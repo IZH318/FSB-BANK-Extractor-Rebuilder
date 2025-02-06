@@ -314,7 +314,47 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
 
 int main(int argc, const char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+        // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+
+        std::cerr << std::endl;
+        std::cerr << std::endl;
+        std::cerr << std::endl;
+        std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
+        std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+        std::cerr << std::endl;
+        std::cerr << " Usage             : program <audio_file_path> [Options]" << std::endl;
+        std::cerr << std::endl;
+        std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
+        std::cerr << "                     (* Example : \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
+        std::cerr << std::endl;
+        std::cerr << std::endl;
+        std::cerr << " [Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
+        std::cerr << "             (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
+        std::cerr << std::endl;
+        std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
+        std::cerr << "             If the *.fsb file path is \"C:\\sounds\\music.fsb\", output files will be saved in the \"C:\\sounds\" folder." << std::endl;
+        std::cerr << "             This is generally useful when you want to manage output files together within the resource folder." << std::endl;
+        std::cerr << std::endl;
+        std::cerr << "   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
+        std::cerr << "             If the program is \"D:\\tools\\audio_extractor.exe\" and you use the '-exe' option," << std::endl;
+        std::cerr << "               output files will be saved in the \"D:\\tools\" folder." << std::endl;
+        std::cerr << "             This is useful when you want to manage output files in the same location as the executable." << std::endl;
+        std::cerr << std::endl;
+        std::cerr << "   -o <output_directory>" << std::endl;
+        std::cerr << "           : Save *.wav files in the user-specified directory." << std::endl;
+        std::cerr << "             You need to enter the path of the folder where you want to save the *.wav files" << std::endl;
+        std::cerr << "               in the <output_directory> place. (* Example : -o \"C:\\output\" or -o \"output_wav\")" << std::endl;
+        std::cerr << "             The path can be an absolute path or a relative path based on the current execution location." << std::endl;
+        std::cerr << "             This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
+        std::cerr << std::endl;
+        std::cerr << std::endl;
+        std::cerr << " Usage Examples:" << std::endl;
+        std::cerr << "   program audio.fsb                           (Default option: same as -res)" << std::endl;
+        std::cerr << "   program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
+        std::cerr << "   program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
+        std::cerr << "   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)" << std::endl;
+        std::cerr << "   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)" << std::endl;
+        std::cerr << std::endl;
         return 1;
     }
 
@@ -365,7 +405,40 @@ int main(int argc, const char** argv) {
             }
             else {
                 std::cerr << "Error: Unknown option: " << arg << std::endl;
-                std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+                // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+
+                std::cerr << "Usage: program <audio_file_path> [Options]" << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "<audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
+                std::cerr << "                    Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\"" << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "[Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "  -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
+                std::cerr << "            If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
+                std::cerr << "            This is generally useful when you want to manage output files together within the resource folder." << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "  -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
+                std::cerr << "            If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option, output files will be saved in the 'D:\\tools' folder." << std::endl;
+                std::cerr << "            This is useful when you want to manage output files in the same location as the executable." << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "  -o <output_directory>" << std::endl;
+                std::cerr << "          : Save *.wav files in the user-specified directory." << std::endl;
+                std::cerr << "            You need to enter the path of the folder where you want to save the *.wav files in the <output_directory> place." << std::endl;
+                std::cerr << "            The path can be an absolute path or a relative path based on the current execution location." << std::endl;
+                std::cerr << "            Example: -o \"C:\\output\" or -o \"output_wav\"" << std::endl;
+                std::cerr << "            This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "(* If you omit the option, the '-res' option is applied by default.)" << std::endl;
+                std::cerr << std::endl;
+                std::cerr << "Usage Examples:" << std::endl;
+                std::cerr << "  program audio.fsb                           (Default option: same as -res)" << std::endl;
+                std::cerr << "  program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
+                std::cerr << "  program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
+                std::cerr << "  program voices.fsb -o \"C:\\output\\audio\" (Save in the absolute path folder)" << std::endl;
+                std::cerr << "  program effects.fsb -o \"output_wav\"       (Save in the relative path folder)" << std::endl;
                 return 1;
             }
         }
@@ -373,7 +446,40 @@ int main(int argc, const char** argv) {
         // 옵션 개수 유효성 검사: 반드시 1개 이하의 옵션만 사용 가능
         if (option_count > 1) {
             std::cerr << "Error: Only one output directory option (-res 폴더, -exe, -o) can be used." << std::endl;
-            std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+            // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+
+            std::cerr << "Usage: program <audio_file_path> [Options]" << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "<audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
+            std::cerr << "                    Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\"" << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "[Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "  -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
+            std::cerr << "            If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
+            std::cerr << "            This is generally useful when you want to manage output files together within the resource folder." << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "  -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
+            std::cerr << "            If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option, output files will be saved in the 'D:\\tools' folder." << std::endl;
+            std::cerr << "            This is useful when you want to manage output files in the same location as the executable." << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "  -o <output_directory>" << std::endl;
+            std::cerr << "          : Save *.wav files in the user-specified directory." << std::endl;
+            std::cerr << "            You need to enter the path of the folder where you want to save the *.wav files in the <output_directory> place." << std::endl;
+            std::cerr << "            The path can be an absolute path or a relative path based on the current execution location." << std::endl;
+            std::cerr << "            Example: -o \"C:\\output\" or -o \"output_wav\"" << std::endl;
+            std::cerr << "            This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "(* If you omit the option, the '-res' option is applied by default.)" << std::endl;
+            std::cerr << std::endl;
+            std::cerr << "Usage Examples:" << std::endl;
+            std::cerr << "  program audio.fsb                           (Default option: same as -res)" << std::endl;
+            std::cerr << "  program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
+            std::cerr << "  program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
+            std::cerr << "  program voices.fsb -o \"C:\\output\\audio\" (Save in the absolute path folder)" << std::endl;
+            std::cerr << "  program effects.fsb -o \"output_wav\"       (Save in the relative path folder)" << std::endl;
             return 1;
         }
 
