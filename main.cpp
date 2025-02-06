@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <algorithm> // for std::clamp
-#include <cmath>     // for std::round
+#include <cmath>     // for std::round>
 
 #include <windows.h>
 #include <fmod.hpp>
@@ -141,7 +141,7 @@ int main(int argc, const char** argv, const char** envp) {
 
 
     if (numSubSounds > 0) {
-        std::wcout << L"Processing FSB file: " << inputFilePath.wstring() << std::endl;
+        std::wcout << L"Processing FSB file: " << inputFilePath.filename().wstring() << std::endl << std::endl;
         for (int i = 0; i < numSubSounds; ++i)
         {
             FMOD::Sound* subSound = nullptr;
@@ -226,11 +226,20 @@ int main(int argc, const char** argv, const char** envp) {
                 outputFileName = baseName + "_" + std::to_string(i);
             }
 
-            std::wcout << L"  Processing sub-sound " << i << L": ";
+            std::wcout << L"Processing sub-sound " << i << L"/" << numSubSounds << L":" << std::endl;
+
+            std::wcout << L"Name: ";
             if (std::strlen(subSoundName) > 0) {
-                std::wcout << L"Name: " << subSoundName << L", ";
+                std::wcout << subSoundName;
             }
-            std::wcout << L"Format: " << soundType << L", Channels: " << channels << L", Sample Rate: " << static_cast<int>(defaultFrequency) << L" Hz, Length: " << lengthMs << L" ms" << std::endl;
+            std::wcout << std::endl;
+
+
+            std::wcout << L"Format: " << format << std::endl;
+            std::wcout << L"Channels: " << channels << std::endl;
+            std::wcout << L"Sample Rate: " << static_cast<int>(defaultFrequency) << L" Hz" << std::endl;
+            std::wcout << L"Length: " << lengthMs << L" ms" << std::endl;
+
 
 
             const unsigned int CHUNK_SIZE = 4096;
@@ -239,7 +248,9 @@ int main(int argc, const char** argv, const char** envp) {
             unsigned int totalBytesRead = 0;
 
             std::wstring wOutputFileName = std::filesystem::u8path(outputFileName + ".wav");
-            std::ofstream wavFile(wOutputFileName, std::ios::binary);
+
+            // 파일 열기 모드를 std::ios::trunc로 변경
+            std::ofstream wavFile(wOutputFileName, std::ios::binary | std::ios::trunc);
 
             if (!wavFile.is_open()) {
                 std::wcerr << L"Error opening output WAV file: " << wOutputFileName << std::endl;
@@ -280,7 +291,9 @@ int main(int argc, const char** argv, const char** envp) {
             }
 
             wavFile.close();
-            std::wcout << L"Sub-sound " << i << L" saved to: " << wOutputFileName << std::endl;
+
+            std::wcout << L"Status: Sub-sound " << i << L" saved successfully." << std::endl << std::endl;
+
             subSound->release();
         }
     }
