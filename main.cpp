@@ -325,7 +325,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         std::wcout << std::endl;
     }
 
-    std::wcout << L"Format: " << format << std::endl;
+    // std::wcout << L"Format: " << format << std::endl;
     std::wcout << L"Channels: " << channels << std::endl;
     std::wcout << L"Sample Rate: " << static_cast<int>(defaultFrequency) << L" Hz" << std::endl;
     std::wcout << L"Length: " << lengthMs << L" ms" << std::endl;
@@ -405,6 +405,9 @@ int main(int argc, const char** argv) {
     SetConsoleOutputCP(CP_UTF8);
 #endif
 
+    // inputFilePath를 try 블록 밖, main 함수 시작 부분에 선언.
+    std::filesystem::path inputFilePath;
+
     try {
         // Create the FMOD system object using the RAII wrapper.
         FMODSystemWrapper fmodSystemWrapper;
@@ -412,7 +415,7 @@ int main(int argc, const char** argv) {
         FMOD::System* fmodSystem = fmodSystemWrapper.get();
 
         // Get the input file path from the command-line arguments and convert it to a narrow string.
-        std::filesystem::path inputFilePath = std::filesystem::u8path(argv[1]);
+        inputFilePath = std::filesystem::u8path(argv[1]); // 여기서는 대입만.
         std::string narrowInputPath = inputFilePath.string();
 
         // Create the FMOD sound object using the RAII wrapper.
@@ -428,7 +431,9 @@ int main(int argc, const char** argv) {
         // Process each sub-sound if they exist.
         if (numSubSounds > 0) {
             // Output information about the FSB file being processed.
-            std::wcout << L"Processing FSB file: " << inputFilePath.filename().wstring() << std::endl << std::endl;
+            std::cout << std::endl;
+            std::wstring filename = inputFilePath.filename().wstring();
+            std::wcout << L"===== '" << filename << L"' Processing Start =====" << std::endl << std::endl;
             // Get the file name without the extension.
             std::string baseFileName = inputFilePath.stem().string();
 
@@ -458,9 +463,7 @@ int main(int argc, const char** argv) {
     }
 
     // Indicate successful completion.
-    std::cout << "Audio processing complete." << std::endl;
-    std::cout << std::endl;
-    std::cout << "Press Enter to exit..." << std::endl;
-    std::cin.get(); // Wait for user input before exiting.
+    std::wstring filename = inputFilePath.filename().wstring();
+    std::wcout << L"===== '" << filename << L"' Processing End =====" << std::endl << std::endl;
     return 0; // Return success code.
 }
