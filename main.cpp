@@ -1,11 +1,12 @@
-// 기존 코드 유지하되 기능만 최신으로
-
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
 #include <fmod.hpp>
+#include <string>
+#include <sstream>
+#include <algorithm>
 
 // Error handling function (mapping FMOD error codes to strings)
 const char* FMODErrorString(FMOD_RESULT result) {
@@ -94,7 +95,6 @@ const char* FMODErrorString(FMOD_RESULT result) {
     }
 }
 
-
 // Writes the WAV header
 void WriteWavHeader(FILE* file, int sampleRate, int bitsPerSample, int numChannels, int dataSize) {
     // RIFF chunk
@@ -122,7 +122,21 @@ void WriteWavHeader(FILE* file, int sampleRate, int bitsPerSample, int numChanne
     fwrite(&dataSize, 4, 1, file);
 }
 
+// 파일 이름으로 사용할 수 없는 문자를 '_'로 대체하는 함수
+std::string sanitizeFilename(const std::string& filename) {
+    std::string result = filename;
+    std::replace_if(result.begin(), result.end(), [](char c) {
+        // Windows에서 파일 이름으로 사용할 수 없는 문자들
+        return c == '<' || c == '>' || c == ':' || c == '"' || c == '/' ||
+            c == '\\' || c == '|' || c == '?' || c == '*';
+        }, '_');
+    return result;
+}
+
 int main(int argc, const char** argv) {
+    // 콘솔 출력 코드 페이지를 UTF-8로 설정
+    SetConsoleOutputCP(65001);
+
     if (argc < 2) {
         std::cerr << "Usage: " << argv[0] << " <input_file>" << std::endl;
         return 1;
@@ -139,21 +153,20 @@ int main(int argc, const char** argv) {
     result = system->getVersion(&version);
     if (result != FMOD_OK) {
         std::cerr << "FMOD version check failed: " << FMODErrorString(result) << std::endl;
-        system->release(); // Release system before exit
+        system->release();
         return 1;
     }
 
     if (version < FMOD_VERSION) {
         std::cerr << "FMOD lib version " << version << " is less than header version " << FMOD_VERSION << std::endl;
-        system->release(); // Release system before exit
+        system->release();
         return 1;
     }
-
 
     result = system->init(32, FMOD_INIT_NORMAL, nullptr);
     if (result != FMOD_OK) {
         std::cerr << "FMOD system initialization failed: " << FMODErrorString(result) << std::endl;
-        system->release(); // Release system before exit
+        system->release();
         return 1;
     }
 
@@ -176,9 +189,7 @@ int main(int argc, const char** argv) {
         return 1;
     }
 
-
-    if (numSubSounds > 0)
-    {
+    if (numSubSounds > 0) {
         for (int i = 0; i < numSubSounds; ++i) {
             FMOD::Sound* subSound = nullptr;
             result = sound->getSubSound(i, &subSound);
@@ -190,11 +201,11 @@ int main(int argc, const char** argv) {
                 return 1;
             }
 
-            result = subSound->seekData(0);  // Reset seek position for subsound.  Important!
-            if (result != FMOD_OK)
-            {
+            // readData 전에 반드시 seekData(0) 호출
+            result = subSound->seekData(0);
+            if (result != FMOD_OK) {
                 std::cerr << "seekData failed: " << FMODErrorString(result) << std::endl;
-                subSound->release();  // Release Subsound.
+                subSound->release();
                 sound->release();
                 system->close();
                 system->release();
@@ -202,7 +213,7 @@ int main(int argc, const char** argv) {
             }
 
             float frequency;
-            int   priority; //dummy variable
+            int priority; // 더미 변수
             subSound->getDefaults(&frequency, &priority);
 
             FMOD_SOUND_TYPE soundType;
@@ -212,11 +223,9 @@ int main(int argc, const char** argv) {
             subSound->getFormat(&soundType, &soundFormat, &numchannels, &bits);
 
 
-
             unsigned int length;
-            result = subSound->getLength(&length, FMOD_TIMEUNIT_PCMBYTES); // Using PCM Bytes
-            if (result != FMOD_OK)
-            {
+            result = subSound->getLength(&length, FMOD_TIMEUNIT_PCMBYTES);
+            if (result != FMOD_OK) {
                 std::cerr << "getLength failed: " << FMODErrorString(result) << std::endl;
                 subSound->release();
                 sound->release();
@@ -225,8 +234,8 @@ int main(int argc, const char** argv) {
                 return 1;
             }
 
-            char name[256] = { 0 }; // Initialize to avoid garbage data
-            result = subSound->getName(name, sizeof(name) - 1);  // Leave space for null terminator
+            char name[256] = { 0 };
+            result = subSound->getName(name, sizeof(name) - 1);
             if (result != FMOD_OK)
             {
                 std::cerr << "getName failed: " << FMODErrorString(result) << std::endl;
@@ -237,95 +246,88 @@ int main(int argc, const char** argv) {
                 return 1;
             }
 
-            // Construct output filename
-            char outFilename[256];
-            if (strlen(name) > 0) {
-                snprintf(outFilename, sizeof(outFilename), "%s", name);
+            // std::string과 std::stringstream을 이용한 파일 이름 생성
+            std::stringstream ss;
+            std::string subSoundName(name);
+
+            if (!subSoundName.empty()) {
+                ss << sanitizeFilename(subSoundName);  // 유효하지 않은 문자 처리
             }
-            else
-            {
-                const char* inputFile = argv[1];
-                const char* lastDot = strrchr(inputFile, '.'); // Find last occurrence of '.'
+            else {
+                std::string inputFile(argv[1]);
+                size_t lastDot = inputFile.find_last_of(".");
+                std::string baseName = (lastDot != std::string::npos) ? inputFile.substr(0, lastDot) : inputFile;
+                ss << sanitizeFilename(baseName) << "_" << i;
+            }
+            ss << ".wav"; // WAV 확장자 명시적으로 지정
+            std::string filename = ss.str();
 
-                size_t baseNameLength = (lastDot != nullptr) ? (lastDot - inputFile) : strlen(inputFile);
+            // UTF-8 to Wide Char
+            wchar_t wfilename[260]; // MAX_PATH
+            MultiByteToWideChar(CP_UTF8, 0, filename.c_str(), -1, wfilename, 260);
 
-                // Ensure the base name doesn't overflow the buffer.
-                if (baseNameLength >= sizeof(outFilename) - 10) { // -10 for "_%d.wav" and null terminator.
-                    baseNameLength = sizeof(outFilename) - 11; // Truncate.
+            std::wcout << wfilename << std::endl;  // 유니코드 출력
+
+
+            // 작은 크기의 버퍼 할당 (예: 4KB)
+            const int CHUNK_SIZE = 4096;
+            void* buffer = malloc(CHUNK_SIZE);
+            if (!buffer) {
+                std::cerr << "Memory allocation failed for " << CHUNK_SIZE << " bytes." << std::endl;
+                subSound->release();
+                sound->release();
+                system->close();
+                system->release();
+                return 1;
+            }
+
+            unsigned int totalBytesRead = 0;
+            FILE* outFile = nullptr;
+            errno_t err = _wfopen_s(&outFile, wfilename, L"wb"); // _wfopen_s 사용 (유니코드)
+            if (err != 0 || outFile == nullptr) {
+                std::wcerr << L"Failed to open output file: " << wfilename << std::endl; // 유니코드 에러 출력
+                free(buffer);
+                subSound->release();
+                sound->release();
+                system->close();
+                system->release();
+                return 1;
+            }
+
+            // WAV 헤더 쓰기 (샘플 레이트, 채널 수, 비트 깊이는 subSound에서 가져온 정보 사용)
+            WriteWavHeader(outFile, (int)frequency, bits, numchannels, length); //전체 길이를 인자로 넘겨준다.
+
+            // 청크 단위로 읽고 쓰기
+            while (totalBytesRead < length) {
+                unsigned int bytesToRead = CHUNK_SIZE;
+                if (totalBytesRead + bytesToRead > length) {
+                    bytesToRead = length - totalBytesRead; // 남은 데이터 크기
                 }
 
-                errno_t err;
-                err = strncpy_s(outFilename, sizeof(outFilename), inputFile, baseNameLength);
-                if (err != 0) {
-                    std::cerr << "strncpy_s failed" << std::endl;
+                unsigned int bytesRead;
+                result = subSound->readData(buffer, bytesToRead, &bytesRead);
+
+                if (result != FMOD_OK) {
+                    std::cerr << "FMOD readData failed: " << FMODErrorString(result) << std::endl;
+                    // 오류 처리:  파일 닫기, 메모리 해제, subsound/sound/system 해제, return
+                    fclose(outFile);
+                    free(buffer);
                     subSound->release();
                     sound->release();
                     system->close();
                     system->release();
                     return 1;
                 }
-                outFilename[baseNameLength] = '\0';
-                snprintf(outFilename + baseNameLength, sizeof(outFilename) - baseNameLength, "_%d", i);
 
-            }
-            errno_t err = strncat_s(outFilename, sizeof(outFilename), ".wav", sizeof(outFilename) - strlen(outFilename) - 1);  // Append .wav extension.
-            if (err != 0) {
-                std::cerr << "strncat_s failed" << std::endl;
-                subSound->release();
-                sound->release();
-                system->close();
-                system->release();
-                return 1;
+                fwrite(buffer, 1, bytesRead, outFile);
+                totalBytesRead += bytesRead;
             }
 
-            std::cout << outFilename << std::endl;
-
-
-            void* buffer = malloc(length);
-            if (!buffer) {
-                std::cerr << "Memory allocation failed for " << length << " bytes." << std::endl;
-                subSound->release();
-                sound->release();
-                system->close();
-                system->release();
-                return 1;
-            }
-
-            unsigned int bytesRead;
-
-            result = subSound->readData(buffer, length, &bytesRead);
-
-            if (result != FMOD_OK) {
-                std::cerr << "FMOD readData failed: " << FMODErrorString(result) << std::endl;
-                free(buffer);
-                subSound->release();
-                sound->release();
-                system->close();
-                system->release();
-                return 1;
-            }
-
-
-            FILE* outFile = nullptr; // Use nullptr for FILE* initialization
-            err = fopen_s(&outFile, outFilename, "wb"); // Use fopen_s
-            if (err != 0 || outFile == nullptr) { // Check for both error code and null
-                std::cerr << "Failed to open output file: " << outFilename << std::endl;
-                free(buffer);
-                subSound->release();
-                sound->release();
-                system->close();
-                system->release();
-                return 1;
-            }
-            WriteWavHeader(outFile, (int)frequency, bits, numchannels, bytesRead);
-            fwrite(buffer, 1, bytesRead, outFile); // Write the actual audio data
             fclose(outFile);
             free(buffer);
             subSound->release(); // Release the subsound after processing
-
         }
     }
-
 
     sound->release();
     system->close();
