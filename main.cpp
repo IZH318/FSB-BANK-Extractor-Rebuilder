@@ -1,14 +1,16 @@
-#include <windows.h>
-#include <cstdio>
-#include <cstring>
-#include <cstdlib>
-#include <iostream>
+#include <fmod_studio.hpp>
 #include <fmod.hpp>
+#include <fmod_errors.h>
+#include <iostream>
 #include <string>
 #include <sstream>
 #include <algorithm>
+#include <windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cmath> // std::round, std::clamp
 
-// Error handling function (mapping FMOD error codes to strings)
+// FMOD 오류 코드를 문자열로 변환 (이전과 동일)
 const char* FMODErrorString(FMOD_RESULT result) {
     switch (result) {
     case FMOD_OK: return "No errors.";
@@ -95,7 +97,7 @@ const char* FMODErrorString(FMOD_RESULT result) {
     }
 }
 
-// Writes the WAV header
+// WAV 파일 헤더 (32비트 float PCM 지원하도록 수정)
 void WriteWavHeader(FILE* file, int sampleRate, int bitsPerSample, int numChannels, int dataSize) {
     // RIFF chunk
     fwrite("RIFF", 4, 1, file);
@@ -105,9 +107,9 @@ void WriteWavHeader(FILE* file, int sampleRate, int bitsPerSample, int numChanne
 
     // fmt chunk
     fwrite("fmt ", 4, 1, file);
-    int fmtChunkSize = 16; // PCM format
+    int fmtChunkSize = 16; // PCM = 16,  IEEE Float = 18
     fwrite(&fmtChunkSize, 4, 1, file);
-    short audioFormat = 1; // PCM
+    short audioFormat = (bitsPerSample == 32) ? 3 : 1; // PCM = 1, IEEE Float = 3
     fwrite(&audioFormat, 2, 1, file);
     fwrite(&numChannels, 2, 1, file);
     fwrite(&sampleRate, 4, 1, file);
@@ -117,20 +119,46 @@ void WriteWavHeader(FILE* file, int sampleRate, int bitsPerSample, int numChanne
     fwrite(&blockAlign, 2, 1, file);
     fwrite(&bitsPerSample, 2, 1, file);
 
+    // "fact" chunk (IEEE Float인 경우, 필요할 수도 있음)
+    if (bitsPerSample == 32) {
+        // fwrite("fact", 4, 1, file);
+        // int factChunkSize = 4;
+        // fwrite(&factChunkSize, 4, 1, file);
+        // int numSamples = dataSize / blockAlign;
+        // fwrite(&numSamples, 4, 1, file);
+    }
+
     // data chunk
     fwrite("data", 4, 1, file);
     fwrite(&dataSize, 4, 1, file);
 }
 
-// 파일 이름으로 사용할 수 없는 문자를 '_'로 대체하는 함수
+// 파일 이름으로 사용할 수 없는 문자를 '_'로 대체 (이전과 동일)
 std::string sanitizeFilename(const std::string& filename) {
     std::string result = filename;
     std::replace_if(result.begin(), result.end(), [](char c) {
-        // Windows에서 파일 이름으로 사용할 수 없는 문자들
         return c == '<' || c == '>' || c == ':' || c == '"' || c == '/' ||
             c == '\\' || c == '|' || c == '?' || c == '*';
         }, '_');
     return result;
+}
+
+// 32비트 float -> 16비트 int 변환 함수
+void convertFloatToShort(const float* src, short* dst, int numSamples) {
+    for (int i = 0; i < numSamples; ++i) {
+        // -1.0 ~ 1.0 범위를 -32768 ~ 32767 범위로 스케일링
+        float sample = src[i];
+
+        // 클리핑: -1.0보다 작거나 1.0보다 큰 값은 제한
+        sample = std::clamp(sample, -1.0f, 1.0f);
+
+        // 스케일링 및 반올림
+        int scaledSample = static_cast<int>(std::round(sample * 32767.0f));
+
+
+        // short 타입으로 변환 (오버플로우/언더플로우 방지)
+        dst[i] = static_cast<short>(scaledSample);
+    }
 }
 
 int main(int argc, const char** argv) {
@@ -142,39 +170,61 @@ int main(int argc, const char** argv) {
         return 1;
     }
 
-    FMOD::System* system = nullptr;
-    FMOD_RESULT result = FMOD::System_Create(&system);
+    // FMOD 로깅 활성화
+    FMOD::Debug_Initialize(
+        FMOD_DEBUG_LEVEL_WARNING | FMOD_DEBUG_TYPE_MEMORY | FMOD_DEBUG_TYPE_FILE | FMOD_DEBUG_DISPLAY_TIMESTAMPS,
+        FMOD_DEBUG_MODE_TTY,
+        nullptr,
+        nullptr
+    );
+
+    FMOD::Studio::System* system = nullptr;
+    FMOD_RESULT result = FMOD::Studio::System::create(&system);
     if (result != FMOD_OK) {
-        std::cerr << "FMOD system creation failed: " << FMODErrorString(result) << std::endl;
+        std::cerr << "FMOD Studio system creation failed: " << FMODErrorString(result) << std::endl;
         return 1;
     }
 
+    FMOD::System* lowLevelSystem = nullptr;
+    FMOD_STUDIO_INITFLAGS studioInitFlags = FMOD_STUDIO_INIT_NORMAL;
+    FMOD_INITFLAGS initFlags = FMOD_INIT_NORMAL;
+
+    result = system->initialize(32, studioInitFlags, initFlags, nullptr);
+    if (result != FMOD_OK) {
+        std::cerr << "FMOD Studio system initialization failed: " << FMODErrorString(result) << std::endl;
+        system->release();
+        return 1;
+    }
+
+    result = system->getCoreSystem(&lowLevelSystem);
+    if (result != FMOD_OK) {
+        std::cerr << "getCoreSystem failed: " << FMODErrorString(result) << std::endl;
+        system->release();
+        return 1;
+    }
+
+    result = lowLevelSystem->setStreamBufferSize(64 * 1024, FMOD_TIMEUNIT_RAWBYTES);
+    if (result != FMOD_OK) {
+        std::cerr << "setStreamBufferSize failed: " << FMODErrorString(result) << std::endl;
+    }
+
     unsigned int version;
-    result = system->getVersion(&version);
+    result = lowLevelSystem->getVersion(&version);
     if (result != FMOD_OK) {
         std::cerr << "FMOD version check failed: " << FMODErrorString(result) << std::endl;
         system->release();
         return 1;
     }
-
     if (version < FMOD_VERSION) {
         std::cerr << "FMOD lib version " << version << " is less than header version " << FMOD_VERSION << std::endl;
         system->release();
         return 1;
     }
 
-    result = system->init(32, FMOD_INIT_NORMAL, nullptr);
-    if (result != FMOD_OK) {
-        std::cerr << "FMOD system initialization failed: " << FMODErrorString(result) << std::endl;
-        system->release();
-        return 1;
-    }
-
     FMOD::Sound* sound = nullptr;
-    result = system->createSound(argv[1], FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, 0, &sound);
+    result = lowLevelSystem->createSound(argv[1], FMOD_LOOP_OFF | FMOD_2D | FMOD_CREATESTREAM, 0, &sound);
     if (result != FMOD_OK) {
         std::cerr << "FMOD sound creation failed: " << FMODErrorString(result) << std::endl;
-        system->close();
         system->release();
         return 1;
     }
@@ -184,7 +234,6 @@ int main(int argc, const char** argv) {
     if (result != FMOD_OK) {
         std::cerr << "FMOD getNumSubSounds failed: " << FMODErrorString(result) << std::endl;
         sound->release();
-        system->close();
         system->release();
         return 1;
     }
@@ -196,18 +245,15 @@ int main(int argc, const char** argv) {
             if (result != FMOD_OK) {
                 std::cerr << "getSubSound failed: " << FMODErrorString(result) << std::endl;
                 sound->release();
-                system->close();
                 system->release();
                 return 1;
             }
 
-            // readData 전에 반드시 seekData(0) 호출
             result = subSound->seekData(0);
             if (result != FMOD_OK) {
                 std::cerr << "seekData failed: " << FMODErrorString(result) << std::endl;
                 subSound->release();
                 sound->release();
-                system->close();
                 system->release();
                 return 1;
             }
@@ -229,7 +275,6 @@ int main(int argc, const char** argv) {
                 std::cerr << "getLength failed: " << FMODErrorString(result) << std::endl;
                 subSound->release();
                 sound->release();
-                system->close();
                 system->release();
                 return 1;
             }
@@ -241,12 +286,10 @@ int main(int argc, const char** argv) {
                 std::cerr << "getName failed: " << FMODErrorString(result) << std::endl;
                 subSound->release();  // Release Subsound.
                 sound->release();
-                system->close();
-                system->release();
+                system->release(); // system->close() 대신 system->release()
                 return 1;
             }
 
-            // std::string과 std::stringstream을 이용한 파일 이름 생성
             std::stringstream ss;
             std::string subSoundName(name);
 
@@ -262,75 +305,84 @@ int main(int argc, const char** argv) {
             ss << ".wav"; // WAV 확장자 명시적으로 지정
             std::string filename = ss.str();
 
-            // UTF-8 to Wide Char
-            wchar_t wfilename[260]; // MAX_PATH
+            wchar_t wfilename[260];
             MultiByteToWideChar(CP_UTF8, 0, filename.c_str(), -1, wfilename, 260);
 
-            std::wcout << wfilename << std::endl;  // 유니코드 출력
+            std::wcout << wfilename << std::endl;
 
-
-            // 작은 크기의 버퍼 할당 (예: 4KB)
             const int CHUNK_SIZE = 4096;
             void* buffer = malloc(CHUNK_SIZE);
             if (!buffer) {
-                std::cerr << "Memory allocation failed for " << CHUNK_SIZE << " bytes." << std::endl;
+                std::cerr << "Memory allocation failed." << std::endl;
                 subSound->release();
                 sound->release();
-                system->close();
                 system->release();
                 return 1;
             }
 
-            unsigned int totalBytesRead = 0;
-            FILE* outFile = nullptr;
-            errno_t err = _wfopen_s(&outFile, wfilename, L"wb"); // _wfopen_s 사용 (유니코드)
-            if (err != 0 || outFile == nullptr) {
-                std::wcerr << L"Failed to open output file: " << wfilename << std::endl; // 유니코드 에러 출력
+            // 16비트 PCM 데이터를 위한 버퍼 추가
+            short* shortBuffer = static_cast<short*>(malloc(CHUNK_SIZE * sizeof(short)));
+            if (!shortBuffer) {
+                std::cerr << "Memory allocation for shortBuffer failed." << std::endl;
                 free(buffer);
                 subSound->release();
                 sound->release();
-                system->close();
+                system->release();
+                return 1;
+            }
+            unsigned int totalBytesRead = 0;
+            FILE* outFile = nullptr;
+            errno_t err = _wfopen_s(&outFile, wfilename, L"wb");
+            if (err != 0 || outFile == nullptr)
+            {
+                std::wcerr << L"Failed to open output file: " << wfilename << std::endl;
+                free(buffer);
+                free(shortBuffer);
+                subSound->release();
+                sound->release();
                 system->release();
                 return 1;
             }
 
-            // WAV 헤더 쓰기 (샘플 레이트, 채널 수, 비트 깊이는 subSound에서 가져온 정보 사용)
-            WriteWavHeader(outFile, (int)frequency, bits, numchannels, length); //전체 길이를 인자로 넘겨준다.
+            // 올바른 bitsPerSample과 dataSize로 WAV 헤더 쓰기 (16비트로 저장할 것)
+            WriteWavHeader(outFile, (int)frequency, 16, numchannels, length / (bits / 8) * 2);
 
-            // 청크 단위로 읽고 쓰기
+
             while (totalBytesRead < length) {
                 unsigned int bytesToRead = CHUNK_SIZE;
                 if (totalBytesRead + bytesToRead > length) {
-                    bytesToRead = length - totalBytesRead; // 남은 데이터 크기
+                    bytesToRead = length - totalBytesRead;
                 }
 
                 unsigned int bytesRead;
                 result = subSound->readData(buffer, bytesToRead, &bytesRead);
-
                 if (result != FMOD_OK) {
                     std::cerr << "FMOD readData failed: " << FMODErrorString(result) << std::endl;
-                    // 오류 처리:  파일 닫기, 메모리 해제, subsound/sound/system 해제, return
                     fclose(outFile);
                     free(buffer);
+                    free(shortBuffer);
                     subSound->release();
                     sound->release();
-                    system->close();
                     system->release();
                     return 1;
                 }
 
-                fwrite(buffer, 1, bytesRead, outFile);
+                // 32비트 float -> 16비트 int 변환
+                int numSamples = bytesRead / sizeof(float); // 읽은 바이트 수를 float 샘플 수로
+                convertFloatToShort(static_cast<float*>(buffer), shortBuffer, numSamples);
+
+                // 16비트 PCM 데이터를 파일에 쓰기
+                fwrite(shortBuffer, sizeof(short), numSamples, outFile);
                 totalBytesRead += bytesRead;
             }
-
             fclose(outFile);
             free(buffer);
-            subSound->release(); // Release the subsound after processing
+            free(shortBuffer); //short buffer 해제
+            subSound->release();
         }
     }
 
     sound->release();
-    system->close();
     system->release();
 
     return 0;
