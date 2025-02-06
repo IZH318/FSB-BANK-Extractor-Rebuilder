@@ -1,4 +1,4 @@
-// This code was developed and tested with FMOD Engine version 2.02.26.
+ï»¿// This code was developed and tested with FMOD Engine version 2.02.26.
 // Compatibility with other FMOD versions is not guaranteed.
 // It's recommended to use the same version of FMOD for development and deployment.
 // If you are using a different version, you might encounter unexpected behavior or errors.
@@ -152,15 +152,15 @@ private:
 std::string SanitizeFileName(const std::string& fileName) {
     // Map of invalid Windows characters to their replacements.
     static const std::unordered_map<char, std::string> charMap = {
-        {'<', "¡´"},  //  Less-Than Sign -> LEFT-POINTING ANGLE BRACKET
-        {'>', "¡µ"},  //  Greater-Than Sign -> RIGHT-POINTING ANGLE BRACKET
-        {':', "£º"},  //  Colon -> FULLWIDTH COLON
-        {'"', "£¢"},  //  Quotation Mark -> FULLWIDTH QUOTATION MARK
-        {'/', "£¯"},  //  Slash -> FULLWIDTH SOLIDUS
-        {'\\', "£Ü"}, //  Backslash -> FULLWIDTH REVERSE SOLIDUS
-        {'|', "£ü"},  //  Vertical Bar -> FULLWIDTH VERTICAL LINE
-        {'?', "£¿"},  //  Question Mark -> FULLWIDTH QUESTION MARK
-        {'*', "£ª"}   //  Asterisk -> FULLWIDTH ASTERISK
+        {'<', "ã€ˆ"},  //  Less-Than Sign -> LEFT-POINTING ANGLE BRACKET
+        {'>', "ã€‰"},  //  Greater-Than Sign -> RIGHT-POINTING ANGLE BRACKET
+        {':', "ï¼š"},  //  Colon -> FULLWIDTH COLON
+        {'\"', "ï¼‚"},  //  Quotation Mark -> FULLWIDTH QUOTATION MARK
+        {'/', "ï¼"},  //  Slash -> FULLWIDTH SOLIDUS
+        {'\\', "ï¿¦"}, //  Backslash -> FULLWIDTH REVERSE SOLIDUS
+        {'|', "ï½œ"},  //  Vertical Bar -> FULLWIDTH VERTICAL LINE
+        {'?', "ï¼Ÿ"},  //  Question Mark -> FULLWIDTH QUESTION MARK
+        {'*', "ï¼Š"}   //  Asterisk -> FULLWIDTH ASTERISK
     };
 
     std::string sanitized = fileName;
@@ -257,7 +257,7 @@ void ConvertFloatToShort(const float* src, short* dst, int numSamples) {
 // This function takes an FMOD::Sound object representing a sub-sound,
 // extracts its audio data, converts it to 16-bit PCM format, and writes
 // the data to a new WAV file.
-void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName) {
+void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath) {
 
     // Reset the sub-sound data position to the beginning.  This ensures
     // that we always read from the start of the sub-sound, regardless of
@@ -304,6 +304,12 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         CheckFMODResult(fmodSystemResult, "FMOD::Sound::getName failed for sub-sound " + std::to_string(subSoundIndex));
     }
 
+    std::cout << "Raw subSoundName bytes (before sanitize): ";
+    for (int j = 0; j < std::strlen(subSoundName); ++j) {
+        std::cout << std::hex << (int)(unsigned char)subSoundName[j] << " ";
+    }
+    std::cout << std::dec << std::endl;
+
     std::string outputFileName;
     // Use the sub-sound name if available; otherwise, use a generated name
     // based on the base file name and sub-sound index.
@@ -313,6 +319,16 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     else {
         outputFileName = SanitizeFileName(baseFileName + "_" + std::to_string(subSoundIndex));
     }
+
+    std::cout << "Raw outputFileName bytes (after sanitize): ";
+    for (int j = 0; j < outputFileName.length(); ++j) {
+        std::cout << std::hex << (int)(unsigned char)outputFileName[j] << " ";
+    }
+    std::cout << std::dec << std::endl;
+
+
+    // Construct full output path by combining directory and filename
+    std::filesystem::path fullOutputPath = outputDirectoryPath / (outputFileName + ".wav");
 
     // Output sub-sound information to the console (using wide characters for Unicode).
     std::wcout << L"Processing sub-sound " << subSoundIndex + 1 << "/" << totalSubSounds << L":" << std::endl;
@@ -336,7 +352,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     unsigned int totalBytesRead = 0; // Total bytes read so far.
 
     // Open the output WAV file (using a wide character filename).
-    std::wstring wOutputFileName = std::filesystem::u8path(outputFileName + ".wav");
+    std::wstring wOutputFileName = fullOutputPath.wstring();
     // Open in binary mode and truncate any existing file.
     std::ofstream wavFile(wOutputFileName, std::ios::binary | std::ios::trunc);
 
@@ -404,8 +420,11 @@ int main(int argc, const char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
+    std::locale::global(std::locale("ko_KR.UTF-8"));
+    std::wcout.imbue(std::locale());
 
-    // inputFilePath¸¦ try ºí·Ï ¹Û, main ÇÔ¼ö ½ÃÀÛ ºÎºÐ¿¡ ¼±¾ð.
+
+    // inputFilePathë¥¼ try ë¸”ë¡ ë°–, main í•¨ìˆ˜ ì‹œìž‘ ë¶€ë¶„ì— ì„ ì–¸.
     std::filesystem::path inputFilePath;
 
     try {
@@ -415,8 +434,11 @@ int main(int argc, const char** argv) {
         FMOD::System* fmodSystem = fmodSystemWrapper.get();
 
         // Get the input file path from the command-line arguments and convert it to a narrow string.
-        inputFilePath = std::filesystem::u8path(argv[1]); // ¿©±â¼­´Â ´ëÀÔ¸¸.
+        inputFilePath = std::filesystem::u8path(argv[1]); // ì—¬ê¸°ì„œëŠ” ëŒ€ìž…ë§Œ.
         std::string narrowInputPath = inputFilePath.string();
+
+        // Get the directory path for output files
+        std::filesystem::path outputDirectoryPath = inputFilePath.parent_path();
 
         // Create the FMOD sound object using the RAII wrapper.
         FMODSoundWrapper soundWrapper(fmodSystem, narrowInputPath);
@@ -446,7 +468,7 @@ int main(int argc, const char** argv) {
                     continue; // Skip to the next sub-sound if there's an error.
                 }
                 // Process the sub-sound and write it to a WAV file.
-                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName);
+                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, outputDirectoryPath);
                 // Release each sub-sound after processing.
                 subSound->release();
             }
