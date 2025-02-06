@@ -37,7 +37,7 @@ namespace Constants {
 
 void CheckFMODResult(FMOD_RESULT result, const std::string& message) {
     if (result != FMOD_OK) {
-        std::cerr << message.c_str() << ": " << FMOD_ErrorString(result) << std::endl; // message.c_str() 사용
+        std::cerr << message.c_str() << ": " << FMOD_ErrorString(result) << std::endl;
         throw std::runtime_error(message + ": " + FMOD_ErrorString(result));
     }
 }
@@ -272,12 +272,12 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     std::ofstream wavFile(wOutputFileName, std::ios::binary | std::ios::trunc);
 
     if (!wavFile.is_open()) {
-        std::cerr << "Error opening output WAV file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl; // 수정: u8string() 적용
+        std::cerr << "Error opening output WAV file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to open output WAV file");
     }
 
     if (!WriteWAVHeader(wavFile, sampleRate, channels, soundLengthBytes)) {
-        std::cerr << "Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl; // 수정: u8string() 적용
+        std::cerr << "Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to write WAV header");
     }
 
@@ -314,7 +314,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
 
 int main(int argc, const char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: program <audio_file_path>" << std::endl;
+        std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
         return 1;
     }
 
@@ -324,8 +324,11 @@ int main(int argc, const char** argv) {
     std::locale::global(std::locale("ko_KR.UTF-8"));
     std::cout.imbue(std::locale());
 
-
     std::filesystem::path inputFilePath;
+    std::filesystem::path outputDirectoryPath;
+    std::string filename_start;
+    std::string filename_end;
+    int option_count = 0; // 옵션 개수 카운터
 
     try {
         FMODSystemWrapper fmodSystemWrapper;
@@ -334,7 +337,46 @@ int main(int argc, const char** argv) {
         inputFilePath = std::filesystem::u8path(argv[1]);
         std::string narrowInputPath = inputFilePath.string();
 
-        std::filesystem::path outputDirectoryPath = inputFilePath.parent_path();
+        // 기본 출력 경로는 FSB 파일과 동일한 폴더 (-res 폴더 옵션과 동일)
+        outputDirectoryPath = inputFilePath.parent_path();
+
+
+        // 명령줄 옵션 파싱 (argv[2] 부터)
+        for (int i = 2; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "-res") {
+                outputDirectoryPath = inputFilePath.parent_path();
+                option_count++; // -res 옵션 사용 시 카운터 증가
+            }
+            else if (arg == "-exe") {
+                outputDirectoryPath = std::filesystem::current_path();
+                option_count++; // -exe 옵션 사용 시 카운터 증가
+            }
+            else if (arg == "-o") {
+                if (i + 1 < argc) {
+                    outputDirectoryPath = std::filesystem::u8path(argv[i + 1]);
+                    option_count++; // -o 옵션 사용 시 카운터 증가
+                    i++; // -o 옵션과 폴더 경로 함께 처리 후 i 증가
+                }
+                else {
+                    std::cerr << "Error: -o option requires an output directory path." << std::endl;
+                    return 1;
+                }
+            }
+            else {
+                std::cerr << "Error: Unknown option: " << arg << std::endl;
+                std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+                return 1;
+            }
+        }
+
+        // 옵션 개수 유효성 검사: 반드시 1개 이하의 옵션만 사용 가능
+        if (option_count > 1) {
+            std::cerr << "Error: Only one output directory option (-res 폴더, -exe, -o) can be used." << std::endl;
+            std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
+            return 1;
+        }
+
 
         FMODSoundWrapper soundWrapper(fmodSystem, narrowInputPath);
         FMOD::Sound* sound = soundWrapper.get();
@@ -345,7 +387,7 @@ int main(int argc, const char** argv) {
 
         if (numSubSounds > 0) {
             std::cout << std::endl;
-            std::string filename_start = inputFilePath.filename().u8string();
+            filename_start = inputFilePath.filename().u8string();
             std::cout << "===== '" << filename_start << "' Processing Start =====" << std::endl << std::endl;
             std::string baseFileName = inputFilePath.stem().string();
 
@@ -371,7 +413,7 @@ int main(int argc, const char** argv) {
     }
 
     // Indicate successful completion.
-    std::string filename_end = inputFilePath.filename().u8string();
+    filename_end = inputFilePath.filename().u8string();
     std::cout << "===== '" << filename_end << "' Processing End =====" << std::endl << std::endl;
     return 0;
 }
