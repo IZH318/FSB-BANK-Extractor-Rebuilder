@@ -292,7 +292,7 @@ int main(int argc, const char** argv, const char** envp) {
 
             wavFile.close();
 
-            std::wcout << L"Status: Sub-sound " << i << L" saved successfully." << std::endl << std::endl;
+            std::wcout << L"Status: Successfully" << std::endl << std::endl;
 
             subSound->release();
         }
@@ -308,5 +308,9 @@ int main(int argc, const char** argv, const char** envp) {
     fmodSystem->release();
 
     std::cout << "Audio processing complete." << std::endl;
+    std::cout << std::endl;
+    std::cout << "Press Enter to exit..." << std::endl;
+    std::cin.get();
+
     return 0;
 }
