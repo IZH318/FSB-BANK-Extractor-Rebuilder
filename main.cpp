@@ -16,6 +16,7 @@
 #include <memory>
 #include <unordered_map>
 #include <locale>
+#include <codecvt>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -300,14 +301,6 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         CheckFMODResult(fmodSystemResult, "FMOD::Sound::getName failed for sub-sound " + std::to_string(subSoundIndex));
     }
 
-    /*
-    std::cout << " Raw subSoundName bytes (before sanitize): ";
-    for (int j = 0; j < std::strlen(subSoundName); ++j) {
-        std::cout << std::hex << (int)(unsigned char)subSoundName[j] << " ";
-    }
-    std::cout << std::dec << std::endl;
-    */
-
     std::string outputFileName;
     if (std::strlen(subSoundName) > 0) {
         outputFileName = SanitizeFileName(subSoundName);
@@ -315,14 +308,6 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     else {
         outputFileName = SanitizeFileName(baseFileName + "_" + std::to_string(subSoundIndex));
     }
-
-    /*
-    std::cout << " Raw outputFileName bytes (after sanitize): ";
-    for (int j = 0; j < outputFileName.length(); ++j) {
-        std::cout << std::hex << (int)(unsigned char)outputFileName[j] << " ";
-    }
-    std::cout << std::dec << std::endl;
-    */
 
     std::filesystem::path fullOutputPath = outputDirectoryPath / (outputFileName + ".wav");
 
@@ -390,12 +375,10 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
 
 int main(int argc, const char** argv) {
     if (argc < 2) {
-        // std::cerr << " Usage: program <audio_file_path> [-res | -exe | -o <output_directory>]" << std::endl;
         Usage_Simple();
         return 1;
     }
 
-    // Check for -h or -help as the ONLY argument
     if (argc == 2) {
         std::string arg = argv[1];
         if (arg == "-h" || arg == "-help") {
@@ -403,9 +386,8 @@ int main(int argc, const char** argv) {
             return 0;
         }
     }
-    // Check for -h or -help after file path or with other options (Error case 01)
     if (argc > 2) {
-        for (int i = 1; i < argc; ++i) { // Start from 1 to check all arguments after program name
+        for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "-h" || arg == "-help") {
                 std::cerr << " Error: Help option (-h, -help) must be used alone, e.g., `program -h` or `program -help`." << std::endl;
@@ -419,15 +401,14 @@ int main(int argc, const char** argv) {
     SetConsoleOutputCP(CP_UTF8);
 #endif
     std::locale::global(std::locale(".UTF-8"));
-    // std::locale::global(std::locale("ko_KR.UTF-8"));
     std::cout.imbue(std::locale());
 
     std::filesystem::path inputFilePath;
     std::filesystem::path outputDirectoryPath;
     std::string filename_start;
     std::string filename_end;
-    int option_count = 0; // 옵션 개수 카운터
-    bool help_option_used = false; // 도움말 옵션 사용 여부 플래그 추가
+    int option_count = 0;
+    bool help_option_used = false;
 
     try {
         FMODSystemWrapper fmodSystemWrapper;
@@ -436,26 +417,23 @@ int main(int argc, const char** argv) {
         inputFilePath = std::filesystem::u8path(argv[1]);
         std::string narrowInputPath = inputFilePath.string();
 
-        // 기본 출력 경로는 FSB 파일과 동일한 폴더 (-res 옵션과 동일)
         outputDirectoryPath = inputFilePath.parent_path();
 
-
-        // 명령줄 옵션 파싱 (argv[2] 부터)
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "-res") {
                 outputDirectoryPath = inputFilePath.parent_path();
-                option_count++; // -res 옵션 사용 시 카운터 증가
+                option_count++;
             }
             else if (arg == "-exe") {
                 outputDirectoryPath = std::filesystem::current_path();
-                option_count++; // -exe 옵션 사용 시 카운터 증가
+                option_count++;
             }
             else if (arg == "-o") {
                 if (i + 1 < argc) {
                     outputDirectoryPath = std::filesystem::u8path(argv[i + 1]);
-                    option_count++; // -o 옵션 사용 시 카운터 증가
-                    i++; // -o 옵션과 폴더 경로 함께 처리 후 i 증가
+                    option_count++;
+                    i++;
                 }
                 else {
                     std::cerr << " Error: -o option requires an output directory path." << std::endl;
@@ -463,9 +441,7 @@ int main(int argc, const char** argv) {
                 }
             }
             else if (arg == "-h" || arg == "-help") {
-                // Help option is already handled at the beginning, this should not be reached in normal flow after file path.
-                // If reached here, it means error in logic or user provided help option after file path which is already caught.
-                help_option_used = true; // This line is technically redundant now due to the earlier check, but kept for clarity if logic changes.
+                help_option_used = true;
             }
             else {
                 std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl;
@@ -474,15 +450,14 @@ int main(int argc, const char** argv) {
             }
         }
 
-        // 옵션 개수 유효성 검사: 반드시 1개 이하의 출력 디렉토리 옵션만 사용 가능 (Error case 03 is already handled by this logic)
         if (option_count > 1 && !help_option_used) {
             std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl;
             Usage_Simple();
             return 1;
         }
 
-        if (help_option_used) { // This condition is now redundant as help options are handled earlier, but kept for potential future logic changes.
-            if (option_count > 0) { // This condition should not be reachable in current logic as help options are checked first.
+        if (help_option_used) {
+            if (option_count > 0) {
                 std::cerr << " Error: Cannot use help option (-h, -help) with output directory options (-res, -exe, -o)." << std::endl;
                 Usage_Simple();
                 return 1;
@@ -492,7 +467,6 @@ int main(int argc, const char** argv) {
                 return 0;
             }
         }
-
 
         FMODSoundWrapper soundWrapper(fmodSystem, narrowInputPath);
         FMOD::Sound* sound = soundWrapper.get();
@@ -507,6 +481,20 @@ int main(int argc, const char** argv) {
             std::cout << " ===== '" << filename_start << "' Processing Start =====" << std::endl << std::endl;
             std::string baseFileName = inputFilePath.stem().string();
 
+            std::filesystem::path finalOutputDirectoryPath = outputDirectoryPath;
+
+            std::filesystem::path folderName = inputFilePath.stem();
+            finalOutputDirectoryPath = outputDirectoryPath / folderName;
+            std::error_code ec;
+            std::filesystem::create_directory(finalOutputDirectoryPath, ec);
+            if (ec) {
+                std::cerr << "Error creating directory: " << finalOutputDirectoryPath << " - " << ec.message() << std::endl;
+                finalOutputDirectoryPath = outputDirectoryPath; // Fallback to default output path if folder creation fails
+            } else {
+                std::cout << "Created directory: " << finalOutputDirectoryPath << std::endl;
+            }
+
+
             for (int i = 0; i < numSubSounds; ++i) {
                 FMOD::Sound* subSound = nullptr;
                 result = sound->getSubSound(i, &subSound);
@@ -514,7 +502,7 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
-                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, outputDirectoryPath);
+                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, finalOutputDirectoryPath);
                 subSound->release();
             }
         }
@@ -528,7 +516,6 @@ int main(int argc, const char** argv) {
         return 1;
     }
 
-    // Indicate successful completion.
     filename_end = inputFilePath.filename().u8string();
     std::cout << " ===== '" << filename_end << "' Processing End =====" << std::endl << std::endl;
     return 0;
