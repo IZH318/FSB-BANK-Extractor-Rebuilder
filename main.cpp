@@ -35,6 +35,79 @@ namespace Constants {
     constexpr float MAX_SAMPLE_VALUE = 32767.0f;
 }
 
+void Usage_Simple() {
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
+    std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
+    std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
+    std::cerr << "        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   <audio_file_path> : Path to the FSB audio file" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)" << std::endl;
+    std::cerr << "                       -exe                  : Save wav files in the same folder as exe file" << std::endl;
+    std::cerr << "                       -o <output_directory> : Save wav files in the user-specified folder" << std::endl;
+}
+
+void Usage_Detail() {
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
+    std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
+    std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
+    std::cerr << "                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " [Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             This is generally useful when you want to manage output files together within the resource folder." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option," << std::endl;
+    std::cerr << "               output files will be saved in the 'D:\\tools' folder." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             This is useful when you want to manage output files in the same location as the executable." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   -o <output_directory>" << std::endl;
+    std::cerr << "           : Save *.wav files in the user-specified directory." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             You need to enter the path of the folder where you want to save the *.wav files" << std::endl;
+    std::cerr << "               in the <output_directory> place. (* Example: -o \"C:\\output\" or -o \"output_wav\")" << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             The path can be an absolute path or a relative path based on the current execution location." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << std::endl;
+    std::cerr << " Usage Examples:" << std::endl;
+    std::cerr << "   program audio.fsb                           (Default option: same as -res)" << std::endl;
+    std::cerr << "   program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
+    std::cerr << "   program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
+    std::cerr << "   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)" << std::endl;
+    std::cerr << "   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)" << std::endl;
+}
+
 void CheckFMODResult(FMOD_RESULT result, const std::string& message) {
     if (result != FMOD_OK) {
         std::cerr << message.c_str() << ": " << FMOD_ErrorString(result) << std::endl;
@@ -53,7 +126,7 @@ public:
         CheckFMODResult(result, "FMOD::System::getVersion failed");
 
         if (version < FMOD_VERSION) {
-            std::cerr << "FMOD lib version " << std::hex << version << std::dec
+            std::cerr << " FMOD lib version " << std::hex << version << std::dec
                 << " is less than header version " << FMOD_VERSION << std::endl;
             throw std::runtime_error("FMOD version mismatch");
         }
@@ -66,11 +139,11 @@ public:
         if (system_) {
             FMOD_RESULT result = system_->close();
             if (result != FMOD_OK) {
-                std::cerr << "FMOD::System::close failed: " << FMOD_ErrorString(result) << std::endl;
+                std::cerr << " FMOD::System::close failed: " << FMOD_ErrorString(result) << std::endl;
             }
             result = system_->release();
             if (result != FMOD_OK) {
-                std::cerr << "FMOD::System::release failed: " << FMOD_ErrorString(result) << std::endl;
+                std::cerr << " FMOD::System::release failed: " << FMOD_ErrorString(result) << std::endl;
             }
         }
     }
@@ -96,7 +169,7 @@ public:
         if (sound_) {
             FMOD_RESULT result = sound_->release();
             if (result != FMOD_OK) {
-                std::cerr << "FMOD::Sound::release failed: " << FMOD_ErrorString(result) << std::endl;
+                std::cerr << " FMOD::Sound::release failed: " << FMOD_ErrorString(result) << std::endl;
             }
         }
     }
@@ -138,7 +211,7 @@ std::string SanitizeFileName(const std::string& fileName) {
 
 bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t dataSize) {
     if (!file.is_open()) {
-        std::cerr << "Error: Output file is not open." << std::endl;
+        std::cerr << " Error: Output file is not open." << std::endl;
         return false;
     }
 
@@ -170,11 +243,11 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
 
     }
     catch (const std::ios_base::failure& e) {
-        std::cerr << "Error writing WAV header: " << e.what() << std::endl;
+        std::cerr << " Error writing WAV header: " << e.what() << std::endl;
         return false;
     }
     catch (const std::exception& e) {
-        std::cerr << "Error writing WAV header: " << e.what() << std::endl;
+        std::cerr << " Error writing WAV header: " << e.what() << std::endl;
         return false;
     }
     return true;
@@ -227,11 +300,13 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         CheckFMODResult(fmodSystemResult, "FMOD::Sound::getName failed for sub-sound " + std::to_string(subSoundIndex));
     }
 
-    std::cout << "Raw subSoundName bytes (before sanitize): ";
+    /*
+    std::cout << " Raw subSoundName bytes (before sanitize): ";
     for (int j = 0; j < std::strlen(subSoundName); ++j) {
         std::cout << std::hex << (int)(unsigned char)subSoundName[j] << " ";
     }
     std::cout << std::dec << std::endl;
+    */
 
     std::string outputFileName;
     if (std::strlen(subSoundName) > 0) {
@@ -241,18 +316,19 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         outputFileName = SanitizeFileName(baseFileName + "_" + std::to_string(subSoundIndex));
     }
 
-    std::cout << "Raw outputFileName bytes (after sanitize): ";
+    /*
+    std::cout << " Raw outputFileName bytes (after sanitize): ";
     for (int j = 0; j < outputFileName.length(); ++j) {
         std::cout << std::hex << (int)(unsigned char)outputFileName[j] << " ";
     }
     std::cout << std::dec << std::endl;
-
+    */
 
     std::filesystem::path fullOutputPath = outputDirectoryPath / (outputFileName + ".wav");
 
-    std::cout << "Processing sub-sound " << subSoundIndex + 1 << "/" << totalSubSounds << ":" << std::endl;
+    std::cout << " Processing sub-sound " << subSoundIndex + 1 << "/" << totalSubSounds << ":" << std::endl;
 
-    std::cout << "Name: ";
+    std::cout << " Name: ";
     if (std::strlen(subSoundName) > 0) {
         std::cout << subSoundName << std::endl;
     }
@@ -260,9 +336,9 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         std::cout << std::endl;
     }
 
-    std::cout << "Channels: " << channels << std::endl;
-    std::cout << "Sample Rate: " << static_cast<int>(defaultFrequency) << " Hz" << std::endl;
-    std::cout << "Length: " << lengthMs << " ms" << std::endl;
+    std::cout << " Channels: " << channels << std::endl;
+    std::cout << " Sample Rate: " << static_cast<int>(defaultFrequency) << " Hz" << std::endl;
+    std::cout << " Length: " << lengthMs << " ms" << std::endl;
 
     std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float));
     std::vector<short> shortBuffer(Constants::CHUNK_SIZE / sizeof(float));
@@ -272,12 +348,12 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     std::ofstream wavFile(wOutputFileName, std::ios::binary | std::ios::trunc);
 
     if (!wavFile.is_open()) {
-        std::cerr << "Error opening output WAV file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
+        std::cerr << " Error opening output WAV file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to open output WAV file");
     }
 
     if (!WriteWAVHeader(wavFile, sampleRate, channels, soundLengthBytes)) {
-        std::cerr << "Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
+        std::cerr << " Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to write WAV header");
     }
 
@@ -291,7 +367,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         unsigned int bytesRead = 0;
         fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
         if (fmodSystemResult != FMOD_OK) {
-            std::cerr << "FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+            std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
             throw std::runtime_error("Failed to read sub-sound data");
         }
 
@@ -302,66 +378,48 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
             wavFile.write(reinterpret_cast<const char*>(shortBuffer.data()), numSamples * sizeof(short));
         }
         catch (const std::ios_base::failure& e) {
-            std::cerr << "Error writing WAV data: " << e.what() << std::endl;
+            std::cerr << " Error writing WAV data: " << e.what() << std::endl;
             throw;
         }
 
         totalBytesRead += bytesRead;
     }
 
-    std::cout << "Status: Successfully" << std::endl << std::endl;
+    std::cout << " Status: Successfully" << std::endl << std::endl;
 }
 
 int main(int argc, const char** argv) {
     if (argc < 2) {
-        // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
-
-        std::cerr << std::endl;
-        std::cerr << std::endl;
-        std::cerr << std::endl;
-        std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
-        std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
-        std::cerr << std::endl;
-        std::cerr << " Usage             : program <audio_file_path> [Options]" << std::endl;
-        std::cerr << std::endl;
-        std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
-        std::cerr << "                     (* Example : \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
-        std::cerr << std::endl;
-        std::cerr << std::endl;
-        std::cerr << " [Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
-        std::cerr << "             (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
-        std::cerr << std::endl;
-        std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
-        std::cerr << "             If the *.fsb file path is \"C:\\sounds\\music.fsb\", output files will be saved in the \"C:\\sounds\" folder." << std::endl;
-        std::cerr << "             This is generally useful when you want to manage output files together within the resource folder." << std::endl;
-        std::cerr << std::endl;
-        std::cerr << "   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
-        std::cerr << "             If the program is \"D:\\tools\\audio_extractor.exe\" and you use the '-exe' option," << std::endl;
-        std::cerr << "               output files will be saved in the \"D:\\tools\" folder." << std::endl;
-        std::cerr << "             This is useful when you want to manage output files in the same location as the executable." << std::endl;
-        std::cerr << std::endl;
-        std::cerr << "   -o <output_directory>" << std::endl;
-        std::cerr << "           : Save *.wav files in the user-specified directory." << std::endl;
-        std::cerr << "             You need to enter the path of the folder where you want to save the *.wav files" << std::endl;
-        std::cerr << "               in the <output_directory> place. (* Example : -o \"C:\\output\" or -o \"output_wav\")" << std::endl;
-        std::cerr << "             The path can be an absolute path or a relative path based on the current execution location." << std::endl;
-        std::cerr << "             This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
-        std::cerr << std::endl;
-        std::cerr << std::endl;
-        std::cerr << " Usage Examples:" << std::endl;
-        std::cerr << "   program audio.fsb                           (Default option: same as -res)" << std::endl;
-        std::cerr << "   program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
-        std::cerr << "   program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
-        std::cerr << "   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)" << std::endl;
-        std::cerr << "   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)" << std::endl;
-        std::cerr << std::endl;
+        // std::cerr << " Usage: program <audio_file_path> [-res | -exe | -o <output_directory>]" << std::endl;
+        Usage_Simple();
         return 1;
+    }
+
+    // Check for -h or -help as the ONLY argument
+    if (argc == 2) {
+        std::string arg = argv[1];
+        if (arg == "-h" || arg == "-help") {
+            Usage_Detail();
+            return 0;
+        }
+    }
+    // Check for -h or -help after file path or with other options (Error case 01)
+    if (argc > 2) {
+        for (int i = 1; i < argc; ++i) { // Start from 1 to check all arguments after program name
+            std::string arg = argv[i];
+            if (arg == "-h" || arg == "-help") {
+                std::cerr << " Error: Help option (-h, -help) must be used alone, e.g., `program -h` or `program -help`." << std::endl;
+                Usage_Simple();
+                return 1;
+            }
+        }
     }
 
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
-    std::locale::global(std::locale("ko_KR.UTF-8"));
+    std::locale::global(std::locale(".UTF-8"));
+    // std::locale::global(std::locale("ko_KR.UTF-8"));
     std::cout.imbue(std::locale());
 
     std::filesystem::path inputFilePath;
@@ -369,6 +427,7 @@ int main(int argc, const char** argv) {
     std::string filename_start;
     std::string filename_end;
     int option_count = 0; // 옵션 개수 카운터
+    bool help_option_used = false; // 도움말 옵션 사용 여부 플래그 추가
 
     try {
         FMODSystemWrapper fmodSystemWrapper;
@@ -377,7 +436,7 @@ int main(int argc, const char** argv) {
         inputFilePath = std::filesystem::u8path(argv[1]);
         std::string narrowInputPath = inputFilePath.string();
 
-        // 기본 출력 경로는 FSB 파일과 동일한 폴더 (-res 폴더 옵션과 동일)
+        // 기본 출력 경로는 FSB 파일과 동일한 폴더 (-res 옵션과 동일)
         outputDirectoryPath = inputFilePath.parent_path();
 
 
@@ -399,88 +458,39 @@ int main(int argc, const char** argv) {
                     i++; // -o 옵션과 폴더 경로 함께 처리 후 i 증가
                 }
                 else {
-                    std::cerr << "Error: -o option requires an output directory path." << std::endl;
+                    std::cerr << " Error: -o option requires an output directory path." << std::endl;
                     return 1;
                 }
             }
+            else if (arg == "-h" || arg == "-help") {
+                // Help option is already handled at the beginning, this should not be reached in normal flow after file path.
+                // If reached here, it means error in logic or user provided help option after file path which is already caught.
+                help_option_used = true; // This line is technically redundant now due to the earlier check, but kept for clarity if logic changes.
+            }
             else {
-                std::cerr << "Error: Unknown option: " << arg << std::endl;
-                // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
-
-                std::cerr << "Usage: program <audio_file_path> [Options]" << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "<audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
-                std::cerr << "                    Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\"" << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "[Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "  -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
-                std::cerr << "            If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
-                std::cerr << "            This is generally useful when you want to manage output files together within the resource folder." << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "  -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
-                std::cerr << "            If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option, output files will be saved in the 'D:\\tools' folder." << std::endl;
-                std::cerr << "            This is useful when you want to manage output files in the same location as the executable." << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "  -o <output_directory>" << std::endl;
-                std::cerr << "          : Save *.wav files in the user-specified directory." << std::endl;
-                std::cerr << "            You need to enter the path of the folder where you want to save the *.wav files in the <output_directory> place." << std::endl;
-                std::cerr << "            The path can be an absolute path or a relative path based on the current execution location." << std::endl;
-                std::cerr << "            Example: -o \"C:\\output\" or -o \"output_wav\"" << std::endl;
-                std::cerr << "            This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "(* If you omit the option, the '-res' option is applied by default.)" << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "Usage Examples:" << std::endl;
-                std::cerr << "  program audio.fsb                           (Default option: same as -res)" << std::endl;
-                std::cerr << "  program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
-                std::cerr << "  program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
-                std::cerr << "  program voices.fsb -o \"C:\\output\\audio\" (Save in the absolute path folder)" << std::endl;
-                std::cerr << "  program effects.fsb -o \"output_wav\"       (Save in the relative path folder)" << std::endl;
+                std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl;
+                Usage_Simple();
                 return 1;
             }
         }
 
-        // 옵션 개수 유효성 검사: 반드시 1개 이하의 옵션만 사용 가능
-        if (option_count > 1) {
-            std::cerr << "Error: Only one output directory option (-res 폴더, -exe, -o) can be used." << std::endl;
-            // std::cerr << "Usage: program <audio_file_path> [-res 폴더 | -exe | -o <output_directory>]" << std::endl;
-
-            std::cerr << "Usage: program <audio_file_path> [Options]" << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "<audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
-            std::cerr << "                    Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\"" << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "[Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "  -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
-            std::cerr << "            If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
-            std::cerr << "            This is generally useful when you want to manage output files together within the resource folder." << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "  -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
-            std::cerr << "            If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option, output files will be saved in the 'D:\\tools' folder." << std::endl;
-            std::cerr << "            This is useful when you want to manage output files in the same location as the executable." << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "  -o <output_directory>" << std::endl;
-            std::cerr << "          : Save *.wav files in the user-specified directory." << std::endl;
-            std::cerr << "            You need to enter the path of the folder where you want to save the *.wav files in the <output_directory> place." << std::endl;
-            std::cerr << "            The path can be an absolute path or a relative path based on the current execution location." << std::endl;
-            std::cerr << "            Example: -o \"C:\\output\" or -o \"output_wav\"" << std::endl;
-            std::cerr << "            This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "(* If you omit the option, the '-res' option is applied by default.)" << std::endl;
-            std::cerr << std::endl;
-            std::cerr << "Usage Examples:" << std::endl;
-            std::cerr << "  program audio.fsb                           (Default option: same as -res)" << std::endl;
-            std::cerr << "  program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
-            std::cerr << "  program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
-            std::cerr << "  program voices.fsb -o \"C:\\output\\audio\" (Save in the absolute path folder)" << std::endl;
-            std::cerr << "  program effects.fsb -o \"output_wav\"       (Save in the relative path folder)" << std::endl;
+        // 옵션 개수 유효성 검사: 반드시 1개 이하의 출력 디렉토리 옵션만 사용 가능 (Error case 03 is already handled by this logic)
+        if (option_count > 1 && !help_option_used) {
+            std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl;
+            Usage_Simple();
             return 1;
+        }
+
+        if (help_option_used) { // This condition is now redundant as help options are handled earlier, but kept for potential future logic changes.
+            if (option_count > 0) { // This condition should not be reachable in current logic as help options are checked first.
+                std::cerr << " Error: Cannot use help option (-h, -help) with output directory options (-res, -exe, -o)." << std::endl;
+                Usage_Simple();
+                return 1;
+            }
+            else {
+                Usage_Detail();
+                return 0;
+            }
         }
 
 
@@ -494,14 +504,14 @@ int main(int argc, const char** argv) {
         if (numSubSounds > 0) {
             std::cout << std::endl;
             filename_start = inputFilePath.filename().u8string();
-            std::cout << "===== '" << filename_start << "' Processing Start =====" << std::endl << std::endl;
+            std::cout << " ===== '" << filename_start << "' Processing Start =====" << std::endl << std::endl;
             std::string baseFileName = inputFilePath.stem().string();
 
             for (int i = 0; i < numSubSounds; ++i) {
                 FMOD::Sound* subSound = nullptr;
                 result = sound->getSubSound(i, &subSound);
                 if (result != FMOD_OK) {
-                    std::cerr << "FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
+                    std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
                 ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, outputDirectoryPath);
@@ -509,17 +519,17 @@ int main(int argc, const char** argv) {
             }
         }
         else {
-            std::cout << "No sub-sounds found in the audio file." << std::endl;
+            std::cout << " No sub-sounds found in the audio file." << std::endl;
         }
 
     }
     catch (const std::exception& e) {
-        std::cerr << "Exception caught: " << e.what() << std::endl;
+        std::cerr << " Exception caught: " << e.what() << std::endl;
         return 1;
     }
 
     // Indicate successful completion.
     filename_end = inputFilePath.filename().u8string();
-    std::cout << "===== '" << filename_end << "' Processing End =====" << std::endl << std::endl;
+    std::cout << " ===== '" << filename_end << "' Processing End =====" << std::endl << std::endl;
     return 0;
 }
