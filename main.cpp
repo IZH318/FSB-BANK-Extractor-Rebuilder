@@ -1,10 +1,4 @@
-﻿// This code was developed and tested with FMOD Engine version 2.02.26.
-// Compatibility with other FMOD versions is not guaranteed.
-// It's recommended to use the same version of FMOD for development and deployment.
-// If you are using a different version, you might encounter unexpected behavior or errors.
-// Please refer to the FMOD documentation for your specific version if you encounter any issues.
-
-#include <iostream>
+﻿#include <iostream>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -36,6 +30,10 @@ namespace Constants {
     constexpr float MAX_SAMPLE_VALUE = 32767.0f;
 }
 
+// Forward declaration for logging function
+void WriteLogMessage(std::ofstream& logFile, const std::string& message, bool verboseLogEnabled);
+
+
 void Usage_Simple() {
     std::cerr << std::endl;
     std::cerr << std::endl;
@@ -54,6 +52,7 @@ void Usage_Simple() {
     std::cerr << "   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)" << std::endl;
     std::cerr << "                       -exe                  : Save wav files in the same folder as exe file" << std::endl;
     std::cerr << "                       -o <output_directory> : Save wav files in the user-specified folder" << std::endl;
+    std::cerr << "                       -v                    : Enable verbose logging for chunk processing verification" << std::endl; // Verbose log option 추가
 }
 
 void Usage_Detail() {
@@ -66,7 +65,6 @@ void Usage_Detail() {
     std::cerr << std::endl;
     std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
     std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
-    std::cerr << std::endl;
     std::cerr << std::endl;
     std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
     std::cerr << "                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
@@ -98,7 +96,13 @@ void Usage_Detail() {
     std::cerr << std::endl;
     std::cerr << "             The path can be an absolute path or a relative path based on the current execution location." << std::endl;
     std::cerr << std::endl;
-    std::cerr << "             This is useful when you want to explicitly control the path where *.wav files are saved." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "   -v      : Enable verbose logging to verify chunk processing." << std::endl; // Verbose log option 상세 설명 추가
+    std::cerr << std::endl;
+    std::cerr << "             When this option is enabled, detailed information about each audio chunk" << std::endl;
+    std::cerr << "               read from the FSB file will be logged to a file (*.log)." << std::endl;
+    std::cerr << std::endl;
+    std::cerr << "             This is helpful for developers to verify if the audio data is being read and processed correctly." << std::endl;
     std::cerr << std::endl;
     std::cerr << std::endl;
     std::cerr << " Usage Examples:" << std::endl;
@@ -107,6 +111,7 @@ void Usage_Detail() {
     std::cerr << "   program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
     std::cerr << "   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)" << std::endl;
     std::cerr << "   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)" << std::endl;
+    std::cerr << "   program music.fsb -v                       (Enable verbose logging)" << std::endl; // Verbose log example 추가
 }
 
 void CheckFMODResult(FMOD_RESULT result, const std::string& message) {
@@ -263,15 +268,44 @@ void ConvertFloatToShort(const float* src, short* dst, int numSamples) {
     }
 }
 
-void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath) {
+void WriteLogMessage(std::ofstream& logFile, const std::string& message, bool verboseLogEnabled) {
+    if (logFile.is_open()) {
+        if (verboseLogEnabled) { // verboseLogEnabled 가 true 일때만 로그 기록
+            logFile << message << std::endl;
+        }
+    }
+}
+
+
+void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled) { // verboseLogEnabled 인자 추가
+
+    std::filesystem::path logFilePath = outputDirectoryPath / (baseFileName + "_" + std::to_string(subSoundIndex) + ".log"); // 로그 파일 경로 설정
+    std::ofstream logFile(logFilePath, std::ios::trunc); // 로그 파일 열기 (덮어쓰기 모드)
+
+    WriteLogMessage(logFile, "[INFO] Processing sub-sound " + std::to_string(subSoundIndex + 1) + "/" + std::to_string(totalSubSounds), verboseLogEnabled); // 로그 기록 (verboseLogEnabled 에 따라 기록 여부 결정)
+
 
     FMOD_RESULT fmodSystemResult = subSound->seekData(0);
-    CheckFMODResult(fmodSystemResult, "FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex));
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "[ERROR] FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::seekData successful", verboseLogEnabled); // 성공 로그 기록
+    }
+
 
     float defaultFrequency = 0.0f;
     int defaultPriority = 0;
     fmodSystemResult = subSound->getDefaults(&defaultFrequency, &defaultPriority);
-    CheckFMODResult(fmodSystemResult, "FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex));
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "[ERROR] FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::getDefaults successful", verboseLogEnabled); // 성공 로그 기록
+    }
+
 
     FMOD_SOUND_FORMAT format;
     FMOD_SOUND_TYPE soundType;
@@ -280,7 +314,14 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     int channels = 0;
 
     fmodSystemResult = subSound->getFormat(&soundType, &format, &channels, &bitsPerSample);
-    CheckFMODResult(fmodSystemResult, "FMOD::Sound::getFormat failed for sub-sound " + std::to_string(subSoundIndex));
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "[ERROR] FMOD::Sound::getFormat failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getFormat failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::getFormat successful - Channels: " + std::to_string(channels) + ", Sample Rate: " + std::to_string(static_cast<int>(defaultFrequency)) + " Hz", verboseLogEnabled); // 성공 로그 기록 및 정보 기록
+    }
+
 
     if (defaultFrequency > 0) {
         sampleRate = static_cast<int>(defaultFrequency);
@@ -288,18 +329,37 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
 
     unsigned int soundLengthBytes = 0;
     fmodSystemResult = subSound->getLength(&soundLengthBytes, FMOD_TIMEUNIT_PCMBYTES);
-    CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength failed for sub-sound " + std::to_string(subSoundIndex));
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "[ERROR] FMOD::Sound::getLength (bytes) failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength (bytes) failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::getLength (bytes) successful - Length: " + std::to_string(soundLengthBytes) + " bytes", verboseLogEnabled); // 성공 로그 기록 및 정보 기록
+    }
+
 
     unsigned int lengthMs;
     fmodSystemResult = subSound->getLength(&lengthMs, FMOD_TIMEUNIT_MS);
-    CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength failed for sub-sound " + std::to_string(subSoundIndex));
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "[ERROR] FMOD::Sound::getLength (ms) failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength (ms) failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::getLength (ms) successful - Length: " + std::to_string(lengthMs) + " ms", verboseLogEnabled); // 성공 로그 기록 및 정보 기록
+    }
+
 
     char subSoundName[256] = { 0 };
     fmodSystemResult = subSound->getName(subSoundName, sizeof(subSoundName) - 1);
     if (fmodSystemResult != FMOD_OK && fmodSystemResult != FMOD_ERR_TAGNOTFOUND)
     {
-        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getName failed for sub-sound " + std::to_string(subSoundIndex));
+        WriteLogMessage(logFile, "[WARNING] FMOD::Sound::getName failed or tag not found for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 경고 로그 기록
+        // CheckFMODResult(fmodSystemResult, "FMOD::Sound::getName failed for sub-sound " + std::to_string(subSoundIndex)); //  TAGNOTFOUND 는 오류가 아니므로 주석 처리
     }
+    else {
+        WriteLogMessage(logFile, "[INFO] FMOD::Sound::getName successful - Name: " + std::string(subSoundName), verboseLogEnabled); // 성공 로그 기록 및 정보 기록
+    }
+
 
     std::string outputFileName;
     if (std::strlen(subSoundName) > 0) {
@@ -328,19 +388,30 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float));
     std::vector<short> shortBuffer(Constants::CHUNK_SIZE / sizeof(float));
     unsigned int totalBytesRead = 0;
+    unsigned int chunkCount = 0; // 청크 카운터 추가
 
     std::wstring wOutputFileName = fullOutputPath.wstring();
     std::ofstream wavFile(wOutputFileName, std::ios::binary | std::ios::trunc);
 
     if (!wavFile.is_open()) {
+        WriteLogMessage(logFile, "[ERROR] Error opening output WAV file: " + std::filesystem::path(wOutputFileName).u8string(), verboseLogEnabled); // 오류 로그 기록
         std::cerr << " Error opening output WAV file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to open output WAV file");
     }
+    else {
+        WriteLogMessage(logFile, "[INFO] Output WAV file opened: " + std::filesystem::path(wOutputFileName).u8string(), verboseLogEnabled); // 성공 로그 기록
+    }
+
 
     if (!WriteWAVHeader(wavFile, sampleRate, channels, soundLengthBytes)) {
+        WriteLogMessage(logFile, "[ERROR] Error writing WAV header to file: " + std::filesystem::path(wOutputFileName).u8string(), verboseLogEnabled); // 오류 로그 기록
         std::cerr << " Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to write WAV header");
     }
+    else {
+        WriteLogMessage(logFile, "[INFO] WAV header written successfully", verboseLogEnabled); // 성공 로그 기록
+    }
+
 
     while (totalBytesRead < soundLengthBytes)
     {
@@ -349,27 +420,39 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
             bytesToRead = soundLengthBytes - totalBytesRead;
         }
 
+        WriteLogMessage(logFile, "[INFO] Reading chunk " + std::to_string(chunkCount + 1) + " - Bytes to read: " + std::to_string(bytesToRead) + ", Total bytes read so far: " + std::to_string(totalBytesRead), verboseLogEnabled); // 청크 읽기 시도 로그 기록
+
+
         unsigned int bytesRead = 0;
         fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
         if (fmodSystemResult != FMOD_OK) {
+            WriteLogMessage(logFile, "[ERROR] FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + ": " + FMOD_ErrorString(fmodSystemResult), verboseLogEnabled); // 오류 로그 기록
             std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
             throw std::runtime_error("Failed to read sub-sound data");
         }
+        else {
+            WriteLogMessage(logFile, "[INFO] FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled); // 청크 읽기 성공 로그 기록
+        }
+
 
         int numSamples = bytesRead / sizeof(float);
         ConvertFloatToShort(floatBuffer.data(), shortBuffer.data(), numSamples);
 
         try {
             wavFile.write(reinterpret_cast<const char*>(shortBuffer.data()), numSamples * sizeof(short));
+            WriteLogMessage(logFile, "[INFO] Chunk " + std::to_string(chunkCount + 1) + " data written to WAV file - Samples: " + std::to_string(numSamples), verboseLogEnabled); // WAV 파일 쓰기 성공 로그 기록
         }
         catch (const std::ios_base::failure& e) {
+            WriteLogMessage(logFile, "[ERROR] Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + ": " + e.what(), verboseLogEnabled); // 오류 로그 기록
             std::cerr << " Error writing WAV data: " << e.what() << std::endl;
             throw;
         }
 
         totalBytesRead += bytesRead;
+        chunkCount++; // 청크 카운터 증가
     }
 
+    WriteLogMessage(logFile, "[INFO] Sub-sound processing finished successfully", verboseLogEnabled); // 서브 사운드 처리 완료 로그 기록
     std::cout << " Status: Successfully" << std::endl << std::endl;
 }
 
@@ -409,6 +492,7 @@ int main(int argc, const char** argv) {
     std::string filename_end;
     int option_count = 0;
     bool help_option_used = false;
+    bool verboseLogEnabled = false; // verboseLogEnabled 변수 추가
 
     try {
         FMODSystemWrapper fmodSystemWrapper;
@@ -439,6 +523,9 @@ int main(int argc, const char** argv) {
                     std::cerr << " Error: -o option requires an output directory path." << std::endl;
                     return 1;
                 }
+            }
+            else if (arg == "-v") { // -v 옵션 처리
+                verboseLogEnabled = true;
             }
             else if (arg == "-h" || arg == "-help") {
                 help_option_used = true;
@@ -490,7 +577,8 @@ int main(int argc, const char** argv) {
             if (ec) {
                 std::cerr << "Error creating directory: " << finalOutputDirectoryPath << " - " << ec.message() << std::endl;
                 finalOutputDirectoryPath = outputDirectoryPath; // Fallback to default output path if folder creation fails
-            } else {
+            }
+            else {
                 std::cout << "Created directory: " << finalOutputDirectoryPath << std::endl;
             }
 
@@ -502,7 +590,7 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
-                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, finalOutputDirectoryPath);
+                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, finalOutputDirectoryPath, verboseLogEnabled); // verboseLogEnabled 전달
                 subSound->release();
             }
         }
