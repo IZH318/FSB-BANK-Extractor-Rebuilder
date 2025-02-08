@@ -11,8 +11,8 @@
 #include <unordered_map>
 #include <locale>
 #include <codecvt>
-#include <chrono> // 타임스탬프 사용을 위한 include
-#include <iomanip> // 타임스탬프 포맷팅을 위한 include
+#include <chrono>
+#include <iomanip>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -27,9 +27,10 @@ namespace Constants {
     constexpr const char* FMT_CHUNK = "fmt ";
     constexpr const char* DATA_CHUNK = "data";
     constexpr uint16_t FORMAT_PCM = 1;
+    constexpr uint16_t FORMAT_PCM_FLOAT = 3; // PCMFLOAT Format Tag 추가 (32-bit float)
     constexpr int BITS_IN_BYTE = 8;
     constexpr unsigned int CHUNK_SIZE = 4096;
-    constexpr float MAX_SAMPLE_VALUE = 32767.0f;
+    constexpr float MAX_SAMPLE_VALUE = 32767.0f; // PCM16 MAX 값 (더 이상 PCMFLOAT에 직접 사용되지 않음)
 }
 
 // Forward declaration for logging function
@@ -217,7 +218,7 @@ std::string SanitizeFileName(const std::string& fileName) {
     return sanitized;
 }
 
-bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t dataSize) {
+bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t dataSize, int bitsPerSample, FMOD_SOUND_FORMAT format) { // format 매개변수 추가
     if (!file.is_open()) {
         std::cerr << " Error: Output file is not open." << std::endl;
         return false;
@@ -232,18 +233,25 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
         file.write(Constants::FMT_CHUNK, 4);
         uint32_t fmtChunkSize = 16;
         file.write(reinterpret_cast<const char*>(&fmtChunkSize), 4);
-        uint16_t formatTag = Constants::FORMAT_PCM;
+        uint16_t formatTag;
+        if (format == FMOD_SOUND_FORMAT_PCMFLOAT) { // PCMFLOAT 포맷 태그 사용
+            formatTag = Constants::FORMAT_PCM_FLOAT;
+        }
+        else { // 다른 포맷은 PCM 사용 (PCM8, PCM16, PCM24, PCM32)
+            formatTag = Constants::FORMAT_PCM;
+        }
         file.write(reinterpret_cast<const char*>(&formatTag), 2);
         uint16_t numChannels = static_cast<uint16_t>(channels);
         file.write(reinterpret_cast<const char*>(&numChannels), 2);
         uint32_t sampleRate32 = static_cast<uint32_t>(sampleRate);
         file.write(reinterpret_cast<const char*>(&sampleRate32), 4);
-        uint64_t byteRate = static_cast<uint64_t>(sampleRate) * static_cast<uint64_t>(channels) * 16 / Constants::BITS_IN_BYTE;
+
+        uint32_t byteRate = static_cast<uint32_t>(static_cast<uint64_t>(sampleRate) * static_cast<uint64_t>(channels) * bitsPerSample / Constants::BITS_IN_BYTE);
         file.write(reinterpret_cast<const char*>(&byteRate), 4);
-        uint16_t blockAlign = static_cast<uint16_t>(channels * 16 / Constants::BITS_IN_BYTE);
+        uint16_t blockAlign = static_cast<uint16_t>(channels * bitsPerSample / Constants::BITS_IN_BYTE);
         file.write(reinterpret_cast<const char*>(&blockAlign), 2);
-        uint16_t bitsPerSample = 16;
-        file.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
+        uint16_t bps = static_cast<uint16_t>(bitsPerSample);
+        file.write(reinterpret_cast<const char*>(&bps), 2);
 
         file.write(Constants::DATA_CHUNK, 4);
         uint32_t dataSize32 = static_cast<uint32_t>(dataSize);
@@ -307,8 +315,8 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Getting default sound parameters...", verboseLogEnabled);
-    float defaultFrequency = 0.0f;
-    int defaultPriority = 0;
+    float defaultFrequency;
+    int defaultPriority;
     fmodSystemResult = subSound->getDefaults(&defaultFrequency, &defaultPriority);
     if (fmodSystemResult != FMOD_OK) {
         WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
@@ -371,9 +379,29 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
 
+    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Getting default sound parameters...", verboseLogEnabled);
+    fmodSystemResult = subSound->getDefaults(&defaultFrequency, &defaultPriority);
+    if (fmodSystemResult != FMOD_OK) {
+        WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex) + ": " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+        CheckFMODResult(fmodSystemResult, "FMOD::Sound::getDefaults failed for sub-sound " + std::to_string(subSoundIndex));
+    }
+    else {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::getDefaults successful - Default Frequency: " + std::to_string(defaultFrequency) + ", Default Priority: " + std::to_string(defaultPriority), verboseLogEnabled);
+    }
+
+    // getDefaults 로 샘플레이트 설정 (우선 순위 낮춤)
     if (defaultFrequency > 0) {
         sampleRate = static_cast<int>(defaultFrequency);
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Using sample rate from FMOD::Sound::getDefaults: " + std::to_string(sampleRate), verboseLogEnabled); // 로그 추가
     }
+    else {
+        sampleRate = 44100; // 여전히 샘플레이트를 얻어오지 못했다면 44100Hz 폴백 (최후의 수단)
+        WriteLogMessage(logFile, "WARNING", __FUNCTION__, "FMOD::Sound::getDefaults returned 0 frequency, using fallback sample rate: " + std::to_string(sampleRate), verboseLogEnabled);
+    }
+
+    // 로그 추가: 최종 샘플레이트 값
+    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Final Sample Rate for WAV header: " + std::to_string(sampleRate), verboseLogEnabled);
+
 
     unsigned int soundLengthBytes = 0;
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Getting sound length in bytes...", verboseLogEnabled);
@@ -429,7 +457,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         std::cout << std::endl;
     }
     std::cout << " Channels: " << channels << std::endl;
-    std::cout << " Sample Rate: " << static_cast<int>(defaultFrequency) << " Hz" << std::endl;
+    std::cout << " Sample Rate: " << sampleRate << " Hz" << std::endl; // sampleRate 변수 값으로 출력
     std::cout << " Length: " << lengthMs << " ms" << std::endl;
 
     std::wstring wOutputFileName = fullOutputPath.wstring();
@@ -446,8 +474,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
 
-    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Writing WAV header...", verboseLogEnabled);
-    if (!WriteWAVHeader(wavFile, sampleRate, channels, soundLengthBytes)) {
+    if (!WriteWAVHeader(wavFile, sampleRate, channels, soundLengthBytes, bitsPerSample, format)) { // bitsPerSample 추가
         WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV header to file: " + std::filesystem::path(wOutputFileName).u8string(), verboseLogEnabled);
         std::cerr << " Error writing WAV header to file: " << std::filesystem::path(wOutputFileName).u8string() << std::endl;
         throw std::runtime_error("Failed to write WAV header");
@@ -457,22 +484,63 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
 
-    if (format == FMOD_SOUND_FORMAT_PCM16) { // PCM16 포맷 처리 분기
-        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCM16 format. Processing as PCM16...", verboseLogEnabled);
-        std::vector<short> shortBuffer(Constants::CHUNK_SIZE / sizeof(short));
+    switch (format) {
+    case FMOD_SOUND_FORMAT_PCM8: {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCM8 format. Processing as PCM8...", verboseLogEnabled);
+        std::vector<unsigned char> buffer(Constants::CHUNK_SIZE); // unsigned char 버퍼 사용
         unsigned int totalBytesRead = 0;
         unsigned int chunkCount = 0;
+        bitsPerSample = 8; // bitsPerSample 설정 (WAV 헤더에 사용)
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = Constants::CHUNK_SIZE;
             if (totalBytesRead + bytesToRead > soundLengthBytes) {
                 bytesToRead = soundLengthBytes - totalBytesRead;
             }
+            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (PCM8) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
+            unsigned int bytesRead = 0;
+            fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (PCM8): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                throw std::runtime_error("Failed to read sub-sound data");
+            }
+            else {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+
+
+            try {
+                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead); // unsigned char 버퍼 데이터 쓰기
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (PCM8) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (PCM8): " + e.what(), verboseLogEnabled);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                throw;
+            }
+            totalBytesRead += bytesRead;
+            chunkCount++;
+        }
+        break;
+    }
+    case FMOD_SOUND_FORMAT_PCM16: {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCM16 format. Processing as PCM16...", verboseLogEnabled);
+        std::vector<short> buffer(Constants::CHUNK_SIZE / sizeof(short)); // short 버퍼 사용
+        unsigned int totalBytesRead = 0;
+        unsigned int chunkCount = 0;
+        bitsPerSample = 16; // bitsPerSample 설정 (WAV 헤더에 사용)
+
+        while (totalBytesRead < soundLengthBytes) {
+            unsigned int bytesToRead = Constants::CHUNK_SIZE;
+            if (totalBytesRead + bytesToRead > soundLengthBytes) {
+                bytesToRead = soundLengthBytes - totalBytesRead;
+            }
             WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (PCM16) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
-            fmodSystemResult = subSound->readData(shortBuffer.data(), bytesToRead, &bytesRead);
+            fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (PCM16): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
@@ -484,7 +552,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
 
 
             try {
-                wavFile.write(reinterpret_cast<const char*>(shortBuffer.data()), bytesRead);
+                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead); // short 버퍼 데이터 쓰기
                 WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (PCM16) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
             }
             catch (const std::ios_base::failure& e) {
@@ -492,30 +560,29 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
                 std::cerr << " Error writing WAV data: " << e.what() << std::endl;
                 throw;
             }
-
             totalBytesRead += bytesRead;
             chunkCount++;
         }
+        break;
     }
-    else { // PCM16 외 다른 포맷 (기존 float 처리 방식)
-        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected non-PCM16 format. Processing as float...", verboseLogEnabled);
-        std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float));
-        std::vector<short> shortBuffer(Constants::CHUNK_SIZE / sizeof(float));
+    case FMOD_SOUND_FORMAT_PCM24: {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCM24 format. Processing as PCM24...", verboseLogEnabled);
+        std::vector<unsigned char> buffer(Constants::CHUNK_SIZE); // unsigned char 버퍼 사용
         unsigned int totalBytesRead = 0;
         unsigned int chunkCount = 0;
+        bitsPerSample = 24; // bitsPerSample 설정 (WAV 헤더에 사용)
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = Constants::CHUNK_SIZE;
             if (totalBytesRead + bytesToRead > soundLengthBytes) {
                 bytesToRead = soundLengthBytes - totalBytesRead;
             }
-
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (Float) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
-            fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
+            fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (Float): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (PCM24): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 throw std::runtime_error("Failed to read sub-sound data");
             }
@@ -524,18 +591,98 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
             }
 
 
-            int numSamples = bytesRead / sizeof(float);
-            std::vector<std::string> clampLogMessages = ConvertFloatToShort(floatBuffer.data(), shortBuffer.data(), numSamples, verboseLogEnabled);
-            for (const auto& logMsg : clampLogMessages) {
-                WriteLogMessage(logFile, "WARNING", "ConvertFloatToShort", logMsg, verboseLogEnabled);
+            try {
+                // PCM24 데이터를 24비트 little-endian으로 WAV 파일에 직접 쓰기
+                for (unsigned int i = 0; i < bytesRead; i += 3) {
+                    if (i + 2 < bytesRead) { // bytesRead가 3의 배수가 아닐 경우 처리 필요 (마지막 chunk)
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i]), 1);       // LSB
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 1]), 1);   // MSB 중간 바이트
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 2]), 1);   // MSB
+                    }
+                }
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (PCM24): " + e.what(), verboseLogEnabled);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                throw;
+            }
+            totalBytesRead += bytesRead;
+            chunkCount++;
+        }
+        break;
+    }
+    case FMOD_SOUND_FORMAT_PCM32: {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCM32 format. Processing as PCM32...", verboseLogEnabled);
+        std::vector<int> buffer(Constants::CHUNK_SIZE / sizeof(int)); // int 버퍼 사용
+        unsigned int totalBytesRead = 0;
+        unsigned int chunkCount = 0;
+        bitsPerSample = 32; // bitsPerSample 설정 (WAV 헤더에 사용)
+
+        while (totalBytesRead < soundLengthBytes) {
+            unsigned int bytesToRead = Constants::CHUNK_SIZE;
+            if (totalBytesRead + bytesToRead > soundLengthBytes) {
+                bytesToRead = soundLengthBytes - totalBytesRead;
+            }
+            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (PCM32) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+
+            unsigned int bytesRead = 0;
+            fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (PCM32): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                throw std::runtime_error("Failed to read sub-sound data");
+            }
+            else {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+
+
+            try {
+                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead); // int 버퍼 데이터 쓰기
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (PCM32) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (PCM32): " + e.what(), verboseLogEnabled);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                throw;
+            }
+            totalBytesRead += bytesRead;
+            chunkCount++;
+        }
+        break;
+    }
+    case FMOD_SOUND_FORMAT_PCMFLOAT: {
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Detected PCMFLOAT format. Processing as PCMFLOAT (32-bit float WAV)...", verboseLogEnabled); // 로그 메시지 변경
+        std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float)); // float 버퍼 그대로 사용
+        unsigned int totalBytesRead = 0;
+        unsigned int chunkCount = 0;
+        bitsPerSample = 32; // bitsPerSample 을 32로 설정 (32-bit float)
+
+        while (totalBytesRead < soundLengthBytes) {
+            unsigned int bytesToRead = Constants::CHUNK_SIZE;
+            if (totalBytesRead + bytesToRead > soundLengthBytes) {
+                bytesToRead = soundLengthBytes - totalBytesRead;
+            }
+            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+
+            unsigned int bytesRead = 0;
+            fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (PCMFLOAT): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                throw std::runtime_error("Failed to read sub-sound data");
+            }
+            else {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
             }
 
             try {
-                wavFile.write(reinterpret_cast<const char*>(shortBuffer.data()), numSamples * sizeof(short));
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (Float) data written to WAV file - Samples: " + std::to_string(numSamples), verboseLogEnabled);
+                wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead); // floatBuffer 데이터를 그대로 WAV 파일에 쓰기
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
             }
             catch (const std::ios_base::failure& e) {
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (Float): " + e.what(), verboseLogEnabled);
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (PCMFLOAT): " + e.what(), verboseLogEnabled);
                 std::cerr << " Error writing WAV data: " << e.what() << std::endl;
                 throw;
             }
@@ -543,6 +690,49 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
             totalBytesRead += bytesRead;
             chunkCount++;
         }
+        break;
+    }
+    default: {
+        WriteLogMessage(logFile, "WARNING", __FUNCTION__, "Unsupported format detected: " + std::to_string(format) + ". Processing as PCM16 (potentially incorrect).", verboseLogEnabled);
+        // 지원하지 않는 포맷의 경우 PCM16으로 처리 (최악의 경우를 대비, 하지만 정확하지 않을 수 있음)
+        std::vector<short> buffer(Constants::CHUNK_SIZE / sizeof(short));
+        unsigned int totalBytesRead = 0;
+        unsigned int chunkCount = 0;
+        bitsPerSample = 16; // bitsPerSample 설정 (WAV 헤더에 사용)
+
+        while (totalBytesRead < soundLengthBytes) {
+            unsigned int bytesToRead = Constants::CHUNK_SIZE;
+            if (totalBytesRead + bytesToRead > soundLengthBytes) {
+                bytesToRead = soundLengthBytes - totalBytesRead;
+            }
+            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount + 1) + " (Fallback PCM16) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+
+            unsigned int bytesRead = 0;
+            fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount + 1) + " (Fallback PCM16): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                throw std::runtime_error("Failed to read sub-sound data");
+            }
+            else {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+
+
+            try {
+                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead);
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount + 1) + " (Fallback PCM16) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+            }
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount + 1) + " (Fallback PCM16): " + e.what(), verboseLogEnabled);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                throw;
+            }
+            totalBytesRead += bytesRead;
+            chunkCount++;
+        }
+        break;
+    }
     }
 
 
@@ -686,6 +876,9 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
+                // 로그 추가: 서브 사운드 처리 시작 로그 (인덱스 포함)
+                std::cout << "Processing sub-sound " << i + 1 << "/" << numSubSounds << ":" << std::endl; // ProcessSubSound 내부에서도 출력하지만 main 에서도 시작 로그 추가
+
                 ProcessSubSound(fmodSystem, subSound, i, numSubSounds, baseFileName, finalOutputDirectoryPath, verboseLogEnabled);
                 subSound->release();
             }
