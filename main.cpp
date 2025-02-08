@@ -203,7 +203,7 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
 
     auto write_data = [&](const auto& data) {
         file.write(reinterpret_cast<const char*>(&data), sizeof(data));
-        };
+    };
 
     try {
         file.write(Constants::RIFF_HEADER, 4);
@@ -213,7 +213,6 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
         write_data(static_cast<uint32_t>(16));
         write_data(format == FMOD_SOUND_FORMAT_PCMFLOAT ? Constants::FORMAT_PCM_FLOAT : Constants::FORMAT_PCM);
         write_data(static_cast<uint16_t>(channels));
-        write_data(static_cast<uint32_t>(sampleRate));
         write_data(static_cast<uint32_t>(static_cast<uint64_t>(sampleRate) * channels * bitsPerSample / Constants::BITS_IN_BYTE));
         write_data(static_cast<uint16_t>(channels * bitsPerSample / Constants::BITS_IN_BYTE));
         write_data(static_cast<uint16_t>(bitsPerSample));
@@ -453,10 +452,11 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
     return info;
 }
 
-void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled) {
-    std::filesystem::path logFilePath = outputDirectoryPath / (baseFileName + "_" + std::to_string(subSoundIndex) + "_verbose.log");
-    std::ofstream logFile(logFilePath, std::ios::trunc);
+void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled, std::ofstream& logFile) { // Modified: Added logFile parameter
 
+    if (verboseLogEnabled) { // Check if verbose logging is enabled
+        logFile << std::endl << std::endl << std::endl; // Add 3 empty lines
+    }
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing sub-sound " + std::to_string(subSoundIndex + 1) + "/" + std::to_string(totalSubSounds), verboseLogEnabled);
     CheckFMODResult(subSound->seekData(0), "FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex));
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::seekData successful", verboseLogEnabled);
@@ -568,6 +568,19 @@ int main(int argc, const char** argv) {
             else if (ec) { /* directory already exists or other non-error */ }
             else { std::cout << " Created directory: " << finalOutputDirectoryPath << std::endl; }
 
+            std::ofstream logFile;
+            if (verboseLogEnabled) {
+                std::filesystem::path logFilePath = finalOutputDirectoryPath / (inputFilePath.stem().string() + ".log");
+                logFile.open(logFilePath, std::ios::trunc);
+                if (!logFile.is_open()) {
+                    std::cerr << "Error opening log file: " << logFilePath << std::endl;
+                    verboseLogEnabled = false;
+                }
+                else {
+                    std::cout << " Verbose logging enabled. Log file: " << logFilePath << std::endl;
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "===== Processing FSB file '" + inputFilePath.filename().u8string() + "' Start =====", verboseLogEnabled);
+                }
+            }
 
             for (int i = 0; i < numSubSounds; ++i) {
                 FMOD::Sound* subSound = nullptr;
@@ -576,8 +589,14 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
-                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), finalOutputDirectoryPath, verboseLogEnabled);
+                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), finalOutputDirectoryPath, verboseLogEnabled, logFile);
                 subSound->release();
+            }
+
+            if (logFile.is_open()) {
+                logFile << std::endl << std::endl << std::endl;
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "===== Processing FSB file '" + inputFilePath.filename().u8string() + "' End =====", verboseLogEnabled);
+                logFile.close();
             }
         }
         else {
