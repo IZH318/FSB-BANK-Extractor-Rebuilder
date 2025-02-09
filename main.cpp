@@ -12,6 +12,7 @@
 #include <locale>
 #include <codecvt>
 #include <chrono>
+#include <sstream>
 #include <iomanip>
 
 #ifdef _WIN32
@@ -213,6 +214,7 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
         write_data(static_cast<uint32_t>(16));
         write_data(format == FMOD_SOUND_FORMAT_PCMFLOAT ? Constants::FORMAT_PCM_FLOAT : Constants::FORMAT_PCM);
         write_data(static_cast<uint16_t>(channels));
+        write_data(static_cast<uint32_t>(sampleRate));
         write_data(static_cast<uint32_t>(static_cast<uint64_t>(sampleRate) * channels * bitsPerSample / Constants::BITS_IN_BYTE));
         write_data(static_cast<uint16_t>(channels * bitsPerSample / Constants::BITS_IN_BYTE));
         write_data(static_cast<uint16_t>(bitsPerSample));
@@ -231,15 +233,29 @@ bool WriteWAVHeader(std::ofstream& file, int sampleRate, int channels, size_t da
     return true;
 }
 
-void WriteLogMessage(std::ofstream& logFile, const std::string& level, const std::string& functionName, const std::string& message, bool verboseLogEnabled) {
+void WriteLogMessage(std::ofstream& logFile, const std::string& level, const std::string& functionName, const std::string& message, bool verboseLogEnabled, FMOD_RESULT errorCode = FMOD_OK) {
     if (logFile.is_open() && verboseLogEnabled) {
         auto now = std::chrono::system_clock::now();
-        std::time_t now_c = std::chrono::system_clock::to_time_t(now);
-        std::tm now_tm;
-        localtime_s(&now_tm, &now_c);
-        char timestamp[20];
-        std::strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", &now_tm);
-        logFile << "[" << timestamp << "] [" << level << "] [" << functionName << "] " << message << std::endl;
+
+        std::time_t time_t_value = std::chrono::system_clock::to_time_t(now);
+
+        std::tm time_components;
+        localtime_s(&time_components, &time_t_value);
+
+        auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+
+        std::stringstream timestampStream;
+        timestampStream << std::put_time(&time_components, "%Y-%m-%d %H:%M:%S");
+        timestampStream << "." << std::setfill('0') << std::setw(3) << milliseconds.count();
+
+        logFile << "[" << timestampStream.str() << "] ";
+        logFile << "[" << level << "] ";
+        logFile << "[" << functionName << "] ";
+        logFile << message;
+        if (errorCode != FMOD_OK) {
+            logFile << " (Error code: " << errorCode << ")";
+        }
+        logFile << std::endl;
     }
 }
 
@@ -452,11 +468,10 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
     return info;
 }
 
-void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled, std::ofstream& logFile) { // Modified: Added logFile parameter
+void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled) {
+    std::filesystem::path logFilePath = outputDirectoryPath / (baseFileName + "_" + std::to_string(subSoundIndex) + "_verbose.log");
+    std::ofstream logFile(logFilePath, std::ios::trunc);
 
-    if (verboseLogEnabled) { // Check if verbose logging is enabled
-        logFile << std::endl << std::endl << std::endl; // Add 3 empty lines
-    }
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing sub-sound " + std::to_string(subSoundIndex + 1) + "/" + std::to_string(totalSubSounds), verboseLogEnabled);
     CheckFMODResult(subSound->seekData(0), "FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex));
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::seekData successful", verboseLogEnabled);
@@ -568,19 +583,6 @@ int main(int argc, const char** argv) {
             else if (ec) { /* directory already exists or other non-error */ }
             else { std::cout << " Created directory: " << finalOutputDirectoryPath << std::endl; }
 
-            std::ofstream logFile;
-            if (verboseLogEnabled) {
-                std::filesystem::path logFilePath = finalOutputDirectoryPath / (inputFilePath.stem().string() + ".log");
-                logFile.open(logFilePath, std::ios::trunc);
-                if (!logFile.is_open()) {
-                    std::cerr << "Error opening log file: " << logFilePath << std::endl;
-                    verboseLogEnabled = false;
-                }
-                else {
-                    std::cout << " Verbose logging enabled. Log file: " << logFilePath << std::endl;
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "===== Processing FSB file '" + inputFilePath.filename().u8string() + "' Start =====", verboseLogEnabled);
-                }
-            }
 
             for (int i = 0; i < numSubSounds; ++i) {
                 FMOD::Sound* subSound = nullptr;
@@ -589,14 +591,8 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
-                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), finalOutputDirectoryPath, verboseLogEnabled, logFile);
+                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), finalOutputDirectoryPath, verboseLogEnabled);
                 subSound->release();
-            }
-
-            if (logFile.is_open()) {
-                logFile << std::endl << std::endl << std::endl;
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "===== Processing FSB file '" + inputFilePath.filename().u8string() + "' End =====", verboseLogEnabled);
-                logFile.close();
             }
         }
         else {
@@ -605,7 +601,12 @@ int main(int argc, const char** argv) {
 
     }
     catch (const std::exception& e) {
+        std::cerr << "\n\n\n";
+        std::cerr << " ===== ERROR ===== " << std::endl;
         std::cerr << " Exception caught: " << e.what() << std::endl;
+        std::cerr << "\n";
+        std::cerr << " Press any key to continue..." << std::endl;
+        std::cin.get();
         return 1;
     }
 
