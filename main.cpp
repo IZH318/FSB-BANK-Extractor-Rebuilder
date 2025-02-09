@@ -1,4 +1,16 @@
-﻿#include <iostream>
+﻿// FMOD Engine Version Compatibility:
+//
+// Designed and tested for FMOD Engine v2.02.26 (Studio API minor release, build 148250).
+// Primary test platform: Windows 10 64-bit.
+// Compatibility with other FMOD versions or platforms is not guaranteed.
+//
+// For best results, use FMOD Engine v2.02.26 for development and deployment.
+// Download v2.02.26 from the FMOD website archive (if available) or your development sources.
+//
+// Refer to the FMOD Engine v2.02.26 documentation for troubleshooting.
+// Using different versions may lead to unexpected behavior.
+
+#include <iostream>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -255,7 +267,6 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
@@ -265,7 +276,6 @@ namespace AudioProcessor {
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead);
@@ -287,7 +297,6 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
@@ -297,7 +306,6 @@ namespace AudioProcessor {
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 for (unsigned int i = 0; i < bytesRead; i += 3) {
@@ -325,7 +333,6 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
@@ -335,7 +342,6 @@ namespace AudioProcessor {
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead);
@@ -394,6 +400,7 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
             SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_UNKNOWN)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_AIFF)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_ASF)
+                // SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_DPCM)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_FLAC)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_FSB)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_IT)
@@ -404,6 +411,7 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_PLAYLIST)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_RAW)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_S3M)
+                // SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_STREAM)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_USER)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_WAV)
                 SOUND_TYPE_TO_STR(FMOD_SOUND_TYPE_XM)
@@ -625,7 +633,6 @@ int main(int argc, const char** argv) {
 
     if (logFile.is_open()) {
         logFile << std::endl;
-        // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished.", verboseLogEnabled);
         WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled);
         logFile.close();
     }
