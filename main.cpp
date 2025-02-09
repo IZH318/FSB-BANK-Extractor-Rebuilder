@@ -35,20 +35,16 @@ namespace Constants {
 }
 
 void Usage_Simple() {
-    std::cerr << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n\n";
     std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
     std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
     std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
     std::cerr << "        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)" << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << "   <audio_file_path> : Path to the FSB audio file" << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)" << std::endl;
     std::cerr << "                       -exe                  : Save wav files in the same folder as exe file" << std::endl;
     std::cerr << "                       -o <output_directory> : Save wav files in the user-specified folder" << std::endl;
@@ -56,54 +52,46 @@ void Usage_Simple() {
 }
 
 void Usage_Detail() {
-    std::cerr << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n\n";
     std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
     std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
     std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
     std::cerr << "                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << " [Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             This is generally useful when you want to manage output files together within the resource folder." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << "   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option," << std::endl;
     std::cerr << "               output files will be saved in the 'D:\\tools' folder." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             This is useful when you want to manage output files in the same location as the executable." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << "   -o <output_directory>" << std::endl;
     std::cerr << "           : Save *.wav files in the user-specified directory." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             You need to enter the path of the folder where you want to save the *.wav files" << std::endl;
     std::cerr << "               in the <output_directory> place. (* Example: -o \"C:\\output\" or -o \"output_wav\")" << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             The path can be an absolute path or a relative path based on the current execution location." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << "   -v      : Enable verbose logging to verify chunk processing." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             When this option is enabled, detailed information about each audio chunk" << std::endl;
     std::cerr << "               read from the FSB file will be logged to a file (*.log)." << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n";
     std::cerr << "             This is helpful for developers to verify if the audio data is being read and processed correctly." << std::endl;
-    std::cerr << std::endl;
-    std::cerr << std::endl;
+    std::cerr << "\n\n";
     std::cerr << " Usage Examples:" << std::endl;
     std::cerr << "   program audio.fsb                           (Default option: same as -res)" << std::endl;
     std::cerr << "   program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
@@ -267,20 +255,21 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + ": " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead);
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + ": " + e.what(), verboseLogEnabled);
@@ -298,16 +287,17 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCM24): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 for (unsigned int i = 0; i < bytesRead; i += 3) {
@@ -317,7 +307,7 @@ namespace AudioProcessor {
                         wavFile.write(reinterpret_cast<const char*>(&buffer[i + 2]), 1);
                     }
                 }
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCM24): " + e.what(), verboseLogEnabled);
@@ -335,20 +325,21 @@ namespace AudioProcessor {
 
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
 
             unsigned int bytesRead = 0;
             FMOD_RESULT fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled);
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled);
                 std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
                 return false;
             }
-            WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
+            // WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::readData successful - Bytes read: " + std::to_string(bytesRead), verboseLogEnabled);
 
             try {
                 wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead);
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + e.what(), verboseLogEnabled);
@@ -468,10 +459,10 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
     return info;
 }
 
-void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled) {
-    std::filesystem::path logFilePath = outputDirectoryPath / (baseFileName + "_" + std::to_string(subSoundIndex) + "_verbose.log");
-    std::ofstream logFile(logFilePath, std::ios::trunc);
+void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled, std::ofstream& logFile) {
+    // Log file is passed from main, no need to open/close here
 
+    logFile << std::endl;
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing sub-sound " + std::to_string(subSoundIndex + 1) + "/" + std::to_string(totalSubSounds), verboseLogEnabled);
     CheckFMODResult(subSound->seekData(0), "FMOD::Sound::seekData failed for sub-sound " + std::to_string(subSoundIndex));
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "FMOD::Sound::seekData successful", verboseLogEnabled);
@@ -493,7 +484,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
         std::cerr << " Error opening output WAV file: " << fullOutputPath.u8string() << std::endl;
         throw std::runtime_error("Failed to open output WAV file");
     }
-    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Output WAV file opened successfully: " + fullOutputPath.u8string(), verboseLogEnabled);
+    WriteLogMessage(logFile, "INFO", __FUNCTION__, "WAV file opened successfully: " + fullOutputPath.u8string(), verboseLogEnabled);
 
     if (!WriteWAVHeader(wavFile, soundInfo.sampleRate, soundInfo.channels, soundInfo.soundLengthBytes, soundInfo.bitsPerSample, soundInfo.format)) {
         WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV header to file: " + fullOutputPath.u8string(), verboseLogEnabled);
@@ -524,7 +515,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Sub-sound processing finished successfully", verboseLogEnabled);
-    std::cout << " Status: Successfully" << std::endl << std::endl;
+    std::cout << " Status: Success" << std::endl << std::endl;
 }
 
 int main(int argc, const char** argv) {
@@ -548,6 +539,7 @@ int main(int argc, const char** argv) {
     std::filesystem::path outputDirectoryPath;
     bool verboseLogEnabled = false;
     std::string outputOption;
+    std::ofstream logFile; // Log file stream
 
     try {
         FMODSystem fmodSystem;
@@ -574,14 +566,35 @@ int main(int argc, const char** argv) {
 
         if (numSubSounds > 0) {
             std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing Start =====" << std::endl << std::endl;
-            std::filesystem::path finalOutputDirectoryPath = outputDirectoryPath / inputFilePath.stem();
+
+            std::filesystem::path outputDirectory; // 통합 출력 디렉토리 경로
+            std::filesystem::path logFilePath;
+
+            outputDirectory = outputDirectoryPath / inputFilePath.stem(); // WAV 파일과 로그 파일이 저장될 통합 디렉토리
+
             std::error_code ec;
-            if (!std::filesystem::create_directory(finalOutputDirectoryPath, ec) && ec) {
-                std::cerr << "Error creating directory: " << finalOutputDirectoryPath << " - " << ec.message() << std::endl;
-                finalOutputDirectoryPath = outputDirectoryPath;
+            if (!std::filesystem::create_directory(outputDirectory, ec) && ec) {
+                std::cerr << "Error creating directory: " << outputDirectory << " - " << ec.message() << std::endl;
+                outputDirectory = outputDirectoryPath; // 디렉토리 생성 실패 시 기본 출력 경로 사용
             }
             else if (ec) { /* directory already exists or other non-error */ }
-            else { std::cout << " Created directory: " << finalOutputDirectoryPath << std::endl; }
+            else { std::cout << " Created directory: " << outputDirectory << std::endl; }
+
+
+            if (verboseLogEnabled) {
+                logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // 로그 파일을 WAV 파일과 같은 디렉토리에 저장
+                std::cout << " Log file path: " << logFilePath << std::endl;
+                std::cerr << "\n";
+                logFile.open(logFilePath, std::ios::trunc);
+                if (!logFile.is_open()) {
+                    std::cerr << "Error creating log file: " << logFilePath << std::endl;
+                    verboseLogEnabled = false; // 로그 파일 생성 실패 시 verbose log 비활성화
+                }
+                else {
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + logFilePath.u8string(), verboseLogEnabled);
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + inputFilePath.u8string(), verboseLogEnabled);
+                }
+            }
 
 
             for (int i = 0; i < numSubSounds; ++i) {
@@ -591,7 +604,7 @@ int main(int argc, const char** argv) {
                     std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl;
                     continue;
                 }
-                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), finalOutputDirectoryPath, verboseLogEnabled);
+                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), outputDirectory, verboseLogEnabled, std::ref(logFile)); // outputDirectory 사용
                 subSound->release();
             }
         }
@@ -610,6 +623,12 @@ int main(int argc, const char** argv) {
         return 1;
     }
 
+    if (logFile.is_open()) {
+        logFile << std::endl;
+        // WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished.", verboseLogEnabled);
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled);
+        logFile.close();
+    }
     std::cout << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl;
     return 0;
 }
