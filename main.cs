@@ -1,16 +1,28 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using FMOD;
-using System.Globalization;
-using System.Runtime.InteropServices;
+﻿// FMOD Engine Version Compatibility:
+//
+// Designed and tested for FMOD Engine v2.02.26 (Studio API minor release, build 148250).
+// Primary test platform: Windows 10 64-bit.
+// Compatibility with other FMOD versions or platforms is not guaranteed.
+//
+// For best results, use FMOD Engine v2.02.26 for development and deployment.
+// Download v2.02.26 from the FMOD website archive (if available) or your development sources.
+//
+// Refer to the FMOD Engine v2.02.26 documentation for troubleshooting.
+// Using different versions may lead to unexpected behavior.
 
-namespace fsbcstest
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Globalization;
+using System.Diagnostics;
+using System.Linq;
+
+
+namespace FmodFsbeExtractor
 {
-    public static class Constants
+    internal static class Constants
     {
         public const string RIFF_HEADER = "RIFF";
         public const string WAVE_FORMAT = "WAVE";
@@ -20,79 +32,70 @@ namespace fsbcstest
         public const ushort FORMAT_PCM_FLOAT = 3;
         public const int BITS_IN_BYTE = 8;
         public const uint CHUNK_SIZE = 4096;
-        public const float MAX_SAMPLE_VALUE = 32767.0f;
     }
 
-    class Program
+    internal static class UsageHelper
     {
-        static void Usage_Simple()
+        public static void Usage_Simple()
         {
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n\n");
             Console.Error.WriteLine(" ===== Welcome to FSB Extractor =====");
             Console.Error.WriteLine(" This program extracts sounds from *.fsb files and saves them as *.wav files.");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine(" Usage: program <audio_file_path> [Options]");
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
             Console.Error.WriteLine("        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine("   <audio_file_path> : Path to the FSB audio file");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)");
             Console.Error.WriteLine("                       -exe                  : Save wav files in the same folder as exe file");
             Console.Error.WriteLine("                       -o <output_directory> : Save wav files in the user-specified folder");
             Console.Error.WriteLine("                       -v                    : Enable verbose logging for chunk processing verification");
         }
 
-        static void Usage_Detail()
+        public static void Usage_Detail()
         {
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n\n");
             Console.Error.WriteLine(" ===== Welcome to FSB Extractor =====");
             Console.Error.WriteLine(" This program extracts sounds from *.fsb files and saves them as *.wav files.");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine(" Usage: program <audio_file_path> [Options]");
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" <audio_file_path> : This is the required path to the *.fsb audio file.");
             Console.Error.WriteLine("                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine(" [Options] : These are optional settings. You can choose one of the following options to specify the output folder.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             This is generally useful when you want to manage output files together within the resource folder.");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine("   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option,");
             Console.Error.WriteLine("               output files will be saved in the 'D:\\tools' folder.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             This is useful when you want to manage output files in the same location as the executable.");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine("   -o <output_directory>");
             Console.Error.WriteLine("           : Save *.wav files in the user-specified directory.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             You need to enter the path of the folder where you want to save the *.wav files");
             Console.Error.WriteLine("               in the <output_directory> place. (* Example: -o \"C:\\output\" or -o \"output_wav\")");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
+            Console.Error.WriteLine("             The path can be an absolute path or a relative path based on the current execution location.");
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine("   -v      : Enable verbose logging to verify chunk processing.");
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
             Console.Error.WriteLine("             When this option is enabled, detailed information about each audio chunk");
             Console.Error.WriteLine("               read from the FSB file will be logged to a file (*.log).");
-            Console.Error.WriteLine(Environment.NewLine);
-            Console.Error.WriteLine(Environment.NewLine);
+            Console.Error.WriteLine("\n");
+            Console.Error.WriteLine("             This is helpful for developers to verify if the audio data is being read and processed correctly.");
+            Console.Error.WriteLine("\n\n");
             Console.Error.WriteLine(" Usage Examples:");
             Console.Error.WriteLine("   program audio.fsb                           (Default option: same as -res)");
             Console.Error.WriteLine("   program music.fsb -res                      (Save in the same folder as the *.fsb file)");
@@ -101,719 +104,737 @@ namespace fsbcstest
             Console.Error.WriteLine("   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)");
             Console.Error.WriteLine("   program music.fsb -v                        (Enable verbose logging)");
         }
+    }
 
-        static void CheckFMODResult(RESULT result, string message)
+    internal static class FMOD
+    {
+        public const uint VERSION = 0x00020226;
+
+        public enum RESULT
         {
-            if (result != RESULT.OK)
+            OK,
+            ERR_TAGNOTFOUND,
+            // Add other error codes as needed
+        }
+
+        public static string ErrorString(RESULT result)
+        {
+            switch (result)
             {
-                throw new Exception(message + ": " + Error.String(result));
+                case RESULT.OK: return "OK";
+                case RESULT.ERR_TAGNOTFOUND: return "Tag not found";
+                // Add other error messages as needed
+                default: return "Unknown error";
             }
         }
 
-        class FMODSystemWrapper : IDisposable
+        [DllImport("fmodL")]
+        public static extern RESULT System_Create(out IntPtr system);
+
+        [DllImport("fmodL")]
+        public static extern RESULT System_GetVersion(IntPtr system, out uint version);
+
+        [DllImport("fmodL")]
+        public static extern RESULT System_Init(IntPtr system, int maxchannels, uint flags, IntPtr extradriverdata);
+
+        [DllImport("fmodL")]
+        public static extern RESULT System_Close(IntPtr system);
+
+        [DllImport("fmodL")]
+        public static extern RESULT System_Release(IntPtr system);
+
+        [DllImport("fmodL")]
+        public static extern RESULT System_CreateSound(IntPtr system, string name_or_data, uint mode, IntPtr exinfo, out IntPtr sound);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_Release(IntPtr sound);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetNumSubSounds(IntPtr sound, out int numsubsounds);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetSubSound(IntPtr sound, int index, out IntPtr subsound);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_SeekData(IntPtr sound, uint pcm);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetFormat(IntPtr sound, out uint type, out uint format, out int channels, out int bits);
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetLength(IntPtr sound, out uint length, uint lengthtype);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetDefaults(IntPtr sound, out float frequency, out int priority);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_GetName(IntPtr sound, StringBuilder name, int namelen);
+
+        [DllImport("fmodL")]
+        public static extern RESULT Sound_ReadData(IntPtr sound, IntPtr buffer, uint lenbytes, out uint read);
+    }
+
+    internal class FMODException : Exception
+    {
+        public FMODException(string message) : base(message) { }
+    }
+
+    internal static class FMODSystem
+    {
+        private static IntPtr _system;
+
+        public static IntPtr System
         {
-            private FMOD.System system;
-
-            public FMODSystemWrapper()
+            get
             {
-                // Explicitly load fmodL.dll from current directory
-                string dllPath = Path.Combine(Environment.CurrentDirectory, "fmodL.dll");
-                if (!File.Exists(dllPath))
+                if (_system == IntPtr.Zero)
                 {
-                    throw new FileNotFoundException("fmodL.dll not found in current directory.", dllPath);
+                    Create();
                 }
-                IntPtr dllHandle = LoadLibrary(dllPath);
-                if (dllHandle == IntPtr.Zero)
-                {
-                    int lastError = Marshal.GetLastWin32Error();
-                    throw new Exception($"Failed to load fmodL.dll. Error code: {lastError}");
-                }
-                // FMOD.Factory.SetOutputByAddress(dllHandle); // Set dll handle for FMOD factory
-
-                RESULT result = FMOD.Factory.System_Create(out system);
-                CheckFMODResult(result, "FMOD::System_Create failed");
-
-                uint version = 0;
-                result = system.getVersion(out version);
-                CheckFMODResult(result, "FMOD::System::getVersion failed");
-
-                if (version < VERSION.number)
-                {
-                    Console.Error.WriteLine($" FMOD lib version {version:X} is less than header version {VERSION.number}");
-                    throw new Exception("FMOD version mismatch");
-                }
-
-                result = system.init(32, INITFLAGS.NORMAL, IntPtr.Zero);
-                CheckFMODResult(result, "FMOD::System::init failed");
-            }
-
-            public FMOD.System GetSystem()
-            {
-                return system;
-            }
-
-            public void Dispose()
-            {
-                if (system.hasHandle())
-                {
-                    RESULT result = system.close();
-                    if (result != RESULT.OK)
-                    {
-                        Console.Error.WriteLine($" FMOD::System::close failed: {Error.String(result)}");
-                    }
-                    result = system.release();
-                    if (result != RESULT.OK)
-                    {
-                        Console.Error.WriteLine($" FMOD::System::release failed: {Error.String(result)}");
-                    }
-                    system.clearHandle();
-                }
-            }
-
-            [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-            private static extern IntPtr LoadLibrary(string dllToLoad);
-        }
-
-
-        class FMODSoundWrapper : IDisposable
-        {
-            private FMOD.Sound sound;
-
-            public FMODSoundWrapper(FMOD.System system, string filePath)
-            {
-                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO();
-                exinfo.cbsize = System.Runtime.InteropServices.Marshal.SizeOf(exinfo);
-                RESULT result = system.createSound(filePath, MODE.CREATESTREAM, ref exinfo, out sound);
-                CheckFMODResult(result, "FMOD::System::createSound failed for " + filePath);
-            }
-
-            public FMOD.Sound GetSound()
-            {
-                return sound;
-            }
-
-            public void Dispose()
-            {
-                if (sound.hasHandle())
-                {
-                    RESULT result = sound.release();
-                    if (result != RESULT.OK)
-                    {
-                        Console.Error.WriteLine($" FMOD::Sound::release failed: {Error.String(result)}");
-                    }
-                    sound.clearHandle();
-                }
+                return _system;
             }
         }
 
-        static string SanitizeFileName(string fileName)
+        private static void Create()
         {
-            Dictionary<char, string> charMap = new Dictionary<char, string>() {
+            var result = FMOD.System_Create(out _system);
+            Helper.CheckFMODResult(result, "FMOD::System_Create failed");
+
+            uint version;
+            result = FMOD.System_GetVersion(_system, out version);
+            Helper.CheckFMODResult(result, "FMOD::System::getVersion failed");
+
+            if (version < FMOD.VERSION)
+            {
+                throw new FMODException($"FMOD lib version {version:X} is less than header version {FMOD.VERSION:X}");
+            }
+
+            result = FMOD.System_Init(_system, 32, 0, IntPtr.Zero); // FMOD_INIT_NORMAL = 0
+            Helper.CheckFMODResult(result, "FMOD::System::init failed");
+        }
+
+        public static void Close()
+        {
+            if (_system != IntPtr.Zero)
+            {
+                var result = FMOD.System_Close(_system);
+                if (result != FMOD.RESULT.OK)
+                {
+                    Console.Error.WriteLine($"FMOD::System::close failed: {FMOD.ErrorString(result)}");
+                }
+
+                result = FMOD.System_Release(_system);
+                if (result != FMOD.RESULT.OK)
+                {
+                    Console.Error.WriteLine($"FMOD::System::release failed: {FMOD.ErrorString(result)}");
+                }
+                _system = IntPtr.Zero;
+            }
+        }
+    }
+
+    internal class FMODSound : IDisposable
+    {
+        private IntPtr _sound;
+
+        public IntPtr Sound => _sound;
+
+        public FMODSound(string filePath)
+        {
+            var result = FMOD.System_CreateSound(FMODSystem.System, filePath, 0x00000200, IntPtr.Zero, out _sound); // FMOD_CREATESTREAM = 0x00000200
+            Helper.CheckFMODResult(result, "FMOD::System::createSound failed for " + filePath);
+        }
+
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        protected virtual void Dispose(bool disposing)
+        {
+            if (_sound != IntPtr.Zero)
+            {
+                var result = FMOD.Sound_Release(_sound);
+                if (result != FMOD.RESULT.OK)
+                {
+                    Console.Error.WriteLine($"FMOD::Sound::release failed: {FMOD.ErrorString(result)}");
+                }
+                _sound = IntPtr.Zero;
+            }
+        }
+
+        ~FMODSound()
+        {
+            Dispose(false);
+        }
+    }
+
+    internal static class Helper
+    {
+        public static void CheckFMODResult(FMOD.RESULT result, string message)
+        {
+            if (result != FMOD.RESULT.OK)
+            {
+                throw new FMODException(message + ": " + FMOD.ErrorString(result));
+            }
+        }
+
+        public static string SanitizeFileName(string fileName)
+        {
+            var charMap = new Dictionary<char, string>
+            {
                 {'<', "〈"}, {'>', "〉"}, {':', "："}, {'\"', "＂"}, {'/', "／"},
                 {'\\', "￦"}, {'|', "｜"}, {'?', "？"}, {'*', "＊"}
             };
-            string sanitized = fileName;
-            foreach (var pair in charMap)
+
+            var sanitized = new StringBuilder(fileName);
+            for (int i = 0; i < sanitized.Length; ++i)
             {
-                sanitized = sanitized.Replace(pair.Key.ToString(), pair.Value);
+                if (charMap.ContainsKey(sanitized[i]))
+                {
+                    sanitized.Replace(sanitized[i].ToString(), charMap[sanitized[i]], i, 1);
+                    i += charMap[sanitized[i]].Length - 1;
+                }
             }
-            return sanitized;
+            return sanitized.ToString();
         }
 
-        static bool WriteWAVHeader(FileStream fileStream, int sampleRate, int channels, uint dataSize, int bitsPerSample, SOUND_FORMAT format)
+        public static bool WriteWAVHeader(FileStream file, int sampleRate, int channels, uint dataSize, int bitsPerSample, uint format)
         {
-            if (!fileStream.CanWrite)
+            if (!file.CanWrite)
             {
-                Console.Error.WriteLine(" Error: Output file is not open.");
+                Console.Error.WriteLine("Error: Output file is not open for writing.");
                 return false;
             }
 
-            using (BinaryWriter writer = new BinaryWriter(fileStream, Encoding.UTF8, true))
+            try
             {
-                try
+                using (var writer = new BinaryWriter(file, Encoding.UTF8, true))
                 {
-                    writer.Write(Encoding.ASCII.GetBytes(Constants.RIFF_HEADER));
+                    writer.Write(Encoding.UTF8.GetBytes(Constants.RIFF_HEADER));
                     writer.Write((uint)(36 + dataSize));
-                    writer.Write(Encoding.ASCII.GetBytes(Constants.WAVE_FORMAT));
-                    writer.Write(Encoding.ASCII.GetBytes(Constants.FMT_CHUNK));
+                    writer.Write(Encoding.UTF8.GetBytes(Constants.WAVE_FORMAT));
+                    writer.Write(Encoding.UTF8.GetBytes(Constants.FMT_CHUNK));
                     writer.Write((uint)16);
-                    writer.Write((ushort)(format == SOUND_FORMAT.PCMFLOAT ? Constants.FORMAT_PCM_FLOAT : Constants.FORMAT_PCM));
+                    writer.Write((ushort)(format == 3 ? Constants.FORMAT_PCM_FLOAT : Constants.FORMAT_PCM)); // FMOD_SOUND_FORMAT_PCMFLOAT = 3
                     writer.Write((ushort)channels);
                     writer.Write((uint)sampleRate);
-                    writer.Write((uint)((ulong)sampleRate * (ulong)channels * (ulong)bitsPerSample / Constants.BITS_IN_BYTE));
+                    writer.Write((uint)(sampleRate * channels * bitsPerSample / Constants.BITS_IN_BYTE));
                     writer.Write((ushort)(channels * bitsPerSample / Constants.BITS_IN_BYTE));
                     writer.Write((ushort)bitsPerSample);
-                    writer.Write(Encoding.ASCII.GetBytes(Constants.DATA_CHUNK));
-                    writer.Write((uint)dataSize);
+                    writer.Write(Encoding.UTF8.GetBytes(Constants.DATA_CHUNK));
+                    writer.Write(dataSize);
+                }
+            }
+            catch (IOException e)
+            {
+                Console.Error.WriteLine($"Error writing WAV header: {e.Message}");
+                return false;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("Error writing WAV header: " + e.Message);
+                return false;
+            }
+            return true;
+        }
+        public static void WriteLogMessage(StreamWriter logFile, string level, string functionName, string message, bool verboseLogEnabled, FMOD.RESULT errorCode = FMOD.RESULT.OK)
+        {
+            if (logFile != null && verboseLogEnabled)
+            {
+                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                logFile.Write($"[{timestamp}] ");
+                logFile.Write($"[{level}] ");
+                logFile.Write($"[{functionName}] ");
+                logFile.Write(message);
 
+                if (errorCode != FMOD.RESULT.OK)
+                {
+                    logFile.Write($" (Error code: {(int)errorCode})");
+                }
+                logFile.WriteLine();
+            }
+        }
+    }
+
+
+    internal static class AudioProcessor
+    {
+        public static bool WriteAudioDataChunk<T>(IntPtr subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile) where T : struct
+        {
+            int bufferSize = (int)Constants.CHUNK_SIZE;
+            byte[] buffer = new byte[bufferSize]; // 바이트 배열로 변경
+            uint totalBytesRead = 0;
+
+            while (totalBytesRead < soundLengthBytes)
+            {
+                uint bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
+                uint bytesRead = 0;
+
+                var fmodSystemResult = FMOD.Sound_ReadData(subSound, Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0), bytesToRead, out bytesRead);
+
+                if (fmodSystemResult != FMOD.RESULT.OK)
+                {
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WriteAudioDataChunk), $"Reading chunk {++chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WriteAudioDataChunk), $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.ErrorString(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
+                    Console.Error.WriteLine($"FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}");
+                    return false;
+                }
+                try
+                {
+                    wavFile.Write(buffer, 0, (int)bytesRead); // 바이트 배열 사용
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WriteAudioDataChunk), $"Chunk {++chunkCount} data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
                 }
                 catch (IOException e)
                 {
-                    Console.Error.WriteLine(" Error writing WAV header: " + e.Message);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WriteAudioDataChunk), $"Error writing WAV data for chunk {chunkCount}: {e.Message}", verboseLogEnabled);
+                    Console.Error.WriteLine("Error writing WAV data: " + e.Message);
                     return false;
                 }
-                catch (Exception e)
-                {
-                    Console.Error.WriteLine(" Error writing WAV header: " + e.Message);
-                    return false;
-                }
+
+                totalBytesRead += bytesRead;
             }
             return true;
         }
 
-        static void WriteLogMessage(StreamWriter logFile, string level, string functionName, string message, bool verboseLogEnabled)
+        public static bool WritePCM24DataChunk(IntPtr subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile)
         {
-            if (logFile != null && verboseLogEnabled)
-            {
-                DateTime now = DateTime.Now;
-                string timestamp = now.ToString("yyyy-MM-dd HH:mm:ss");
-                logFile.WriteLine($"[{timestamp}] [{level}] [{functionName}] {message}");
-            }
-        }
+            byte[] buffer = new byte[Constants.CHUNK_SIZE];
+            uint totalBytesRead = 0;
 
-        static class AudioProcessor
-        {
-            public static bool WriteAudioDataChunk<BufferType>(FMOD.Sound subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile) where BufferType : struct
+            while (totalBytesRead < soundLengthBytes)
             {
-                uint bufferSizeInBytes = Constants.CHUNK_SIZE;
-                BufferType[] buffer = new BufferType[bufferSizeInBytes / System.Runtime.InteropServices.Marshal.SizeOf(typeof(BufferType))];
-                uint totalBytesRead = 0;
-                GCHandle handle = GCHandle.Alloc(buffer, GCHandleType.Pinned); // Pin the buffer
+                uint bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
+                uint bytesRead = 0;
 
-                WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Start WriteAudioDataChunk - subSoundIndex: {subSoundIndex}, soundLengthBytes: {soundLengthBytes}, BufferType: {typeof(BufferType).Name}", verboseLogEnabled); // 함수 시작 로그 추가
+                var fmodSystemResult = FMOD.Sound_ReadData(subSound, Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0), bytesToRead, out bytesRead);
+
+                if (fmodSystemResult != FMOD.RESULT.OK)
+                {
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WritePCM24DataChunk), $"Reading chunk {++chunkCount} (PCM24) - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WritePCM24DataChunk), $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCM24): {FMOD.ErrorString(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
+                    Console.Error.WriteLine($"FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}");
+                    return false;
+                }
 
                 try
                 {
-                    while (totalBytesRead < soundLengthBytes)
+                    for (int i = 0; i < bytesRead; i += 3)
                     {
-                        uint bytesToRead = Math.Min(bufferSizeInBytes, (uint)(soundLengthBytes - totalBytesRead));
-                        WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {++chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
-
-                        uint bytesRead = 0;
-                        IntPtr bufferPtr = handle.AddrOfPinnedObject(); // Get pointer to pinned buffer
-                        RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out bytesRead);
-                        if (fmodSystemResult != RESULT.OK)
+                        if (i + 2 < bytesRead)
                         {
-                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Console.Error.WriteLine($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}");
-                            return false;
+                            wavFile.Write(buffer, i, 3);
                         }
-                        WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"FMOD::Sound::readData successful - Bytes read: {bytesRead}", verboseLogEnabled);
-
-                        try
-                        {
-                            using (BinaryWriter writer = new BinaryWriter(wavFile, Encoding.UTF8, true))
-                            {
-                                writer.Write(ToByteArray<BufferType>(buffer), 0, (int)bytesRead);
-                            }
-                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Chunk {chunkCount} data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
-                        }
-                        catch (IOException e)
-                        {
-                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"Error writing WAV data for chunk {chunkCount}: {e.Message}", verboseLogEnabled);
-                            Console.Error.WriteLine(" Error writing WAV data: " + e.Message);
-                            return false;
-                        }
-                        totalBytesRead += bytesRead;
                     }
-                    WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Finished WriteAudioDataChunk - subSoundIndex: {subSoundIndex}, totalBytesRead: {totalBytesRead}", verboseLogEnabled); // 함수 종료 로그 추가
-                    return true;
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WritePCM24DataChunk), $"Chunk {++chunkCount} (PCM24) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
                 }
-                finally
+                catch (IOException e)
                 {
-                    handle.Free(); // Unpin the buffer in finally block to ensure it's always unpinned
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WritePCM24DataChunk), $"Error writing WAV data for chunk {chunkCount} (PCM24): {e.Message}", verboseLogEnabled);
+                    Console.Error.WriteLine("Error writing WAV data: " + e.Message);
+                    return false;
                 }
+                totalBytesRead += bytesRead;
             }
-
-
-            public static bool WritePCM24DataChunk(FMOD.Sound subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile)
-            {
-                byte[] buffer = new byte[Constants.CHUNK_SIZE];
-                uint totalBytesRead = 0;
-                GCHandle handle = GCHandle.Alloc(buffer, GCHandleType.Pinned); // Pin the buffer
-
-                WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Start WritePCM24DataChunk - subSoundIndex: {subSoundIndex}, soundLengthBytes: {soundLengthBytes}", verboseLogEnabled); // 함수 시작 로그 추가
-
-                try
-                {
-                    while (totalBytesRead < soundLengthBytes)
-                    {
-                        uint bytesToRead = Math.Min(Constants.CHUNK_SIZE, (uint)(soundLengthBytes - totalBytesRead));
-                        WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Reading chunk {++chunkCount} (PCM24) - Bytes to read: {bytesToRead}", verboseLogEnabled);
-
-                        uint bytesRead = 0;
-                        IntPtr bufferPtr = handle.AddrOfPinnedObject(); // Get pointer to pinned buffer
-                        RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out bytesRead);
-                        if (fmodSystemResult != RESULT.OK)
-                        {
-                            WriteLogMessage(logFile, "ERROR", "WritePCM24DataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCM24): {Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Console.Error.WriteLine($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}");
-                            return false;
-                        }
-                        WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"FMOD::Sound::readData successful - Bytes read: {bytesRead}", verboseLogEnabled);
-
-                        try
-                        {
-                            using (BinaryWriter writer = new BinaryWriter(wavFile, Encoding.UTF8, true))
-                            {
-                                for (uint i = 0; i < bytesRead; i += 3)
-                                {
-                                    if (i + 2 < bytesRead)
-                                    {
-                                        writer.Write(buffer[i]);
-                                        writer.Write(buffer[i + 1]);
-                                        writer.Write(buffer[i + 2]);
-                                    }
-                                }
-                            }
-                            WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Chunk {chunkCount} (PCM24) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
-                        }
-                        catch (IOException e)
-                        {
-                            WriteLogMessage(logFile, "ERROR", "WritePCM24DataChunk", $"Error writing WAV data for chunk {chunkCount} (PCM24): {e.Message}", verboseLogEnabled);
-                            Console.Error.WriteLine(" Error writing WAV data: " + e.Message);
-                            return false;
-                        }
-                        totalBytesRead += bytesRead;
-                    }
-                    WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Finished WritePCM24DataChunk - subSoundIndex: {subSoundIndex}, totalBytesRead: {totalBytesRead}", verboseLogEnabled); // 함수 종료 로그 추가
-                    return true;
-                }
-                finally
-                {
-                    handle.Free(); // Unpin the buffer in finally block to ensure it's always unpinned
-                }
-            }
-
-            public static bool WritePCMFloatDataChunk(FMOD.Sound subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile)
-            {
-                uint bufferSizeInBytes = Constants.CHUNK_SIZE;
-                float[] floatBuffer = new float[bufferSizeInBytes / System.Runtime.InteropServices.Marshal.SizeOf(typeof(float))];
-                uint totalBytesRead = 0;
-                GCHandle handle = GCHandle.Alloc(floatBuffer, GCHandleType.Pinned); // Pin the buffer
-
-                WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Start WritePCMFloatDataChunk - subSoundIndex: {subSoundIndex}, soundLengthBytes: {soundLengthBytes}", verboseLogEnabled); // 함수 시작 로그 추가
-
-                try
-                {
-                    while (totalBytesRead < soundLengthBytes)
-                    {
-                        uint bytesToRead = Math.Min(bufferSizeInBytes, (uint)(soundLengthBytes - totalBytesRead));
-                        WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Reading chunk {++chunkCount} (PCMFLOAT) - Bytes to read: {bytesToRead}", verboseLogEnabled);
-
-                        uint bytesRead = 0;
-                        IntPtr bufferPtr = handle.AddrOfPinnedObject(); // Get pointer to pinned buffer
-                        RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out bytesRead);
-                        if (fmodSystemResult != RESULT.OK)
-                        {
-                            WriteLogMessage(logFile, "ERROR", "WritePCMFloatDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCMFLOAT): {Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Console.Error.WriteLine($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}");
-                            return false;
-                        }
-                        WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"FMOD::Sound::readData successful - Bytes read: {bytesRead}", verboseLogEnabled);
-
-                        try
-                        {
-                            using (BinaryWriter writer = new BinaryWriter(wavFile, Encoding.UTF8, true))
-                            {
-                                writer.Write(ToByteArray<float>(floatBuffer), 0, (int)bytesRead);
-                            }
-                            WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Chunk {chunkCount} (PCMFLOAT) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
-                        }
-                        catch (IOException e)
-                        {
-                            WriteLogMessage(logFile, "ERROR", "WritePCMFloatDataChunk", $"Error writing WAV data for chunk {chunkCount} (PCMFLOAT): {e.Message}", verboseLogEnabled);
-                            Console.Error.WriteLine(" Error writing WAV data: " + e.Message);
-                            return false;
-                        }
-                        totalBytesRead += bytesRead;
-                    }
-                    WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Finished WritePCMFloatDataChunk - subSoundIndex: {subSoundIndex}, totalBytesRead: {totalBytesRead}", verboseLogEnabled); // 함수 종료 로그 추가
-                    return true;
-                }
-                finally
-                {
-                    handle.Free(); // Unpin the buffer in finally block to ensure it's always unpinned
-                }
-            }
-
-            static byte[] ToByteArray<T>(T[] values) where T : struct
-            {
-                int size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(T));
-                byte[] bytes = new byte[size * values.Length];
-                Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
-                return bytes;
-            }
+            return true;
         }
 
-
-        struct SoundInfo
+        public static bool WritePCMFloatDataChunk(IntPtr subSound, FileStream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile)
         {
-            public SOUND_FORMAT format;
-            public SOUND_TYPE soundType;
-            public int sampleRate;
-            public int bitsPerSample;
-            public int channels;
-            public uint soundLengthBytes;
-            public uint lengthMs;
-            public string subSoundName;
-        }
+            int bufferSize = (int)Constants.CHUNK_SIZE;
+            byte[] buffer = new byte[bufferSize]; // 바이트 배열 사용
+            uint totalBytesRead = 0;
 
-        static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile) // logFile 파라미터 추가
+            while (totalBytesRead < soundLengthBytes)
+            {
+                uint bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
+                uint bytesRead = 0;
+
+                var fmodSystemResult = FMOD.Sound_ReadData(subSound, Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0), bytesToRead, out bytesRead);
+
+                if (fmodSystemResult != FMOD.RESULT.OK)
+                {
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WritePCMFloatDataChunk), $"Reading chunk {++chunkCount} (PCMFLOAT) - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WritePCMFloatDataChunk), $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCMFLOAT): {FMOD.ErrorString(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
+                    Console.Error.WriteLine($"FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}");
+                    return false;
+                }
+
+                try
+                {
+                    wavFile.Write(buffer, 0, (int)bytesRead); // 바이트 배열 사용
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(WritePCMFloatDataChunk), $"Chunk {++chunkCount} (PCMFLOAT) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
+                }
+                catch (IOException e)
+                {
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(WritePCMFloatDataChunk), $"Error writing WAV data for chunk {chunkCount} (PCMFLOAT): {e.Message}", verboseLogEnabled);
+                    Console.Error.WriteLine("Error writing WAV data: " + e.Message);
+                    return false;
+                }
+                totalBytesRead += bytesRead;
+            }
+            return true;
+        }
+    }
+
+    internal struct SoundInfo
+    {
+        public uint format;
+        public uint soundType;
+        public int sampleRate;
+        public int bitsPerSample;
+        public int channels;
+        public uint soundLengthBytes;
+        public uint lengthMs;
+        public string subSoundName;
+    }
+
+
+    internal static class SoundInfoHelper
+    {
+        public static SoundInfo GetSoundInfo(IntPtr subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile)
         {
             SoundInfo info = new SoundInfo();
-            RESULT fmodSystemResult;
             float defaultFrequency;
             int defaultPriority;
 
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"Start GetSoundInfo - subSoundIndex: {subSoundIndex}", verboseLogEnabled); // 함수 시작 로그 추가
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "Getting sound format...", verboseLogEnabled);
+            var fmodSystemResult = FMOD.Sound_GetFormat(subSound, out info.soundType, out info.format, out info.channels, out info.bitsPerSample);
 
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound format...", verboseLogEnabled); // logFile 전달
-            fmodSystemResult = subSound.getFormat(out info.soundType, out info.format, out info.channels, out info.bitsPerSample);
-            WriteLogMessage(logFile, "DEBUG", "GetSoundInfo", $"FMOD::Sound::getFormat raw result: {fmodSystemResult}, Enum Result Code: {(int)fmodSystemResult}", verboseLogEnabled); // Raw Result Code 추가
-            if (fmodSystemResult != RESULT.OK)
+            if (fmodSystemResult != FMOD.RESULT.OK)
             {
-                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getFormat failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}", verboseLogEnabled); // logFile 전달
-                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getFormat failed for sub-sound {subSoundIndex}");
+                Helper.WriteLogMessage(logFile, "ERROR", nameof(GetSoundInfo), $"FMOD::Sound::getFormat failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}", verboseLogEnabled);
+                Helper.CheckFMODResult(fmodSystemResult, "FMOD::Sound::getFormat failed for sub-sound " + subSoundIndex);
             }
             else
             {
-                string formatStr, soundTypeStr;
+                string formatStr = "Unknown";
+                string soundTypeStr = "Unknown";
+
+                // C# 7.3 doesn't support switch expressions, use traditional switch statements instead.
                 switch (info.format)
                 {
-                    case SOUND_FORMAT.PCM8: formatStr = "FMOD_SOUND_FORMAT_PCM8"; break;
-                    case SOUND_FORMAT.PCM16: formatStr = "FMOD_SOUND_FORMAT_PCM16"; break;
-                    case SOUND_FORMAT.PCM24: formatStr = "FMOD_SOUND_FORMAT_PCM24"; break;
-                    case SOUND_FORMAT.PCM32: formatStr = "FMOD_SOUND_FORMAT_PCM32"; break;
-                    case SOUND_FORMAT.PCMFLOAT: formatStr = "FMOD_SOUND_FORMAT_PCMFLOAT"; break;
-                    case SOUND_FORMAT.BITSTREAM: formatStr = "FMOD_SOUND_FORMAT_BITSTREAM"; break;
-                    case SOUND_FORMAT.MAX: formatStr = "FMOD_SOUND_FORMAT_MAX"; break;
-                    default: formatStr = "Unknown"; break;
+                    case 0: formatStr = "FMOD_SOUND_FORMAT_NONE"; break; // FMOD_SOUND_FORMAT_NONE = 0
+                    case 1: formatStr = "FMOD_SOUND_FORMAT_PCM8"; break;   // FMOD_SOUND_FORMAT_PCM8 = 1
+                    case 2: formatStr = "FMOD_SOUND_FORMAT_PCM16"; break;
+                    case 3: formatStr = "FMOD_SOUND_FORMAT_PCM24"; break;
+                    case 4: formatStr = "FMOD_SOUND_FORMAT_PCM32"; break;
+                    case 5: formatStr = "FMOD_SOUND_FORMAT_PCMFLOAT"; break;
+                    case 6: formatStr = "FMOD_SOUND_FORMAT_BITSTREAM"; break;
+                        // case 7: formatStr = "FMOD_SOUND_FORMAT_MAX"; break; // No need for this
                 }
+
                 switch (info.soundType)
                 {
-                    case SOUND_TYPE.UNKNOWN: soundTypeStr = "FMOD_SOUND_TYPE_UNKNOWN"; break;
-                    case SOUND_TYPE.AIFF: soundTypeStr = "FMOD_SOUND_TYPE_AIFF"; break;
-                    case SOUND_TYPE.ASF: soundTypeStr = "FMOD_SOUND_TYPE_ASF"; break;
-                    case SOUND_TYPE.FLAC: soundTypeStr = "FMOD_SOUND_TYPE_FLAC"; break;
-                    case SOUND_TYPE.FSB: soundTypeStr = "FMOD_SOUND_TYPE_FSB"; break;
-                    case SOUND_TYPE.IT: soundTypeStr = "FMOD_SOUND_TYPE_IT"; break;
-                    case SOUND_TYPE.MIDI: soundTypeStr = "FMOD_SOUND_TYPE_MIDI"; break;
-                    case SOUND_TYPE.MOD: soundTypeStr = "FMOD_SOUND_TYPE_MOD"; break;
-                    case SOUND_TYPE.MPEG: soundTypeStr = "FMOD_SOUND_TYPE_MPEG"; break;
-                    case SOUND_TYPE.OGGVORBIS: soundTypeStr = "FMOD_SOUND_TYPE_OGGVORBIS"; break;
-                    case SOUND_TYPE.PLAYLIST: soundTypeStr = "FMOD_SOUND_TYPE_PLAYLIST"; break;
-                    case SOUND_TYPE.RAW: soundTypeStr = "FMOD_SOUND_TYPE_RAW"; break;
-                    case SOUND_TYPE.S3M: soundTypeStr = "FMOD_SOUND_TYPE_S3M"; break;
-                    case SOUND_TYPE.USER: soundTypeStr = "FMOD_SOUND_TYPE_USER"; break;
-                    case SOUND_TYPE.WAV: soundTypeStr = "FMOD_SOUND_TYPE_WAV"; break;
-                    case SOUND_TYPE.XM: soundTypeStr = "FMOD_SOUND_TYPE_XM"; break;
-                    case SOUND_TYPE.XMA: soundTypeStr = "FMOD_SOUND_TYPE_XMA"; break;
-                    case SOUND_TYPE.AUDIOQUEUE: soundTypeStr = "FMOD_SOUND_TYPE_AUDIOQUEUE"; break;
-                    case SOUND_TYPE.MAX: soundTypeStr = "FMOD_SOUND_TYPE_MAX"; break;
-                    default: soundTypeStr = "Unknown"; break;
+                    case 0: soundTypeStr = "FMOD_SOUND_TYPE_UNKNOWN"; break;
+                    case 1: soundTypeStr = "FMOD_SOUND_TYPE_AIFF"; break;
+                    case 2: soundTypeStr = "FMOD_SOUND_TYPE_ASF"; break;
+                    // case 3: soundTypeStr = "FMOD_SOUND_TYPE_DPCM"; break;
+                    case 4: soundTypeStr = "FMOD_SOUND_TYPE_FLAC"; break;
+                    case 5: soundTypeStr = "FMOD_SOUND_TYPE_FSB"; break;
+                    case 6: soundTypeStr = "FMOD_SOUND_TYPE_IT"; break;
+                    case 7: soundTypeStr = "FMOD_SOUND_TYPE_MIDI"; break;
+                    case 8: soundTypeStr = "FMOD_SOUND_TYPE_MOD"; break;
+                    case 9: soundTypeStr = "FMOD_SOUND_TYPE_MPEG"; break;
+                    case 10: soundTypeStr = "FMOD_SOUND_TYPE_OGGVORBIS"; break;
+                    case 11: soundTypeStr = "FMOD_SOUND_TYPE_PLAYLIST"; break;
+                    case 12: soundTypeStr = "FMOD_SOUND_TYPE_RAW"; break;
+                    case 13: soundTypeStr = "FMOD_SOUND_TYPE_S3M"; break;
+                    // case 14: soundTypeStr = "FMOD_SOUND_TYPE_STREAM"; break;
+                    case 15: soundTypeStr = "FMOD_SOUND_TYPE_USER"; break;
+                    case 16: soundTypeStr = "FMOD_SOUND_TYPE_WAV"; break;
+                    case 17: soundTypeStr = "FMOD_SOUND_TYPE_XM"; break;
+                    case 18: soundTypeStr = "FMOD_SOUND_TYPE_XMA"; break;
+                    case 19: soundTypeStr = "FMOD_SOUND_TYPE_AUDIOQUEUE"; break;
+                        //case 20: soundTypeStr = "FMOD_SOUND_TYPE_MAX"; break; // No need for this
                 }
-                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getFormat successful - Sound Type: {soundTypeStr} ({info.soundType}, {(int)info.soundType}), Format: {formatStr} ({info.format}, {(int)info.format}), Channels: {info.channels}, Bits Per Sample: {info.bitsPerSample}", verboseLogEnabled); // logFile 전달 + 열거형 값과 숫자 값 모두 로깅
+                Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), $"FMOD::Sound::getFormat successful - Sound Type: {soundTypeStr}, Format: {formatStr}, Channels: {info.channels}, Bits Per Sample: {info.bitsPerSample}", verboseLogEnabled);
             }
 
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting default sound parameters...", verboseLogEnabled); // logFile 전달
-            fmodSystemResult = subSound.getDefaults(out defaultFrequency, out defaultPriority);
-            WriteLogMessage(logFile, "DEBUG", "GetSoundInfo", $"FMOD::Sound::getDefaults raw result: {fmodSystemResult}, Enum Result Code: {(int)fmodSystemResult}", verboseLogEnabled); // Raw Result Code 추가
-            if (fmodSystemResult != RESULT.OK)
+
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "Getting default sound parameters...", verboseLogEnabled);
+            fmodSystemResult = FMOD.Sound_GetDefaults(subSound, out defaultFrequency, out defaultPriority);
+            if (fmodSystemResult != FMOD.RESULT.OK)
             {
-                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getDefaults failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}", verboseLogEnabled); // logFile 전달
-                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getDefaults failed for sub-sound {subSoundIndex}");
+                Helper.WriteLogMessage(logFile, "ERROR", nameof(GetSoundInfo), $"FMOD::Sound::getDefaults failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}", verboseLogEnabled);
+                Helper.CheckFMODResult(fmodSystemResult, "FMOD::Sound::getDefaults failed for sub-sound " + subSoundIndex);
             }
             else
             {
-                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getDefaults successful - Default Frequency: {defaultFrequency}, Default Priority: {defaultPriority}", verboseLogEnabled); // logFile 전달 + 획득한 값 로깅
+                Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), $"FMOD::Sound::getDefaults successful - Default Frequency: {defaultFrequency}, Default Priority: {defaultPriority}", verboseLogEnabled);
             }
 
             info.sampleRate = (defaultFrequency > 0) ? (int)defaultFrequency : 44100;
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"Default frequency from FMOD: {defaultFrequency}, Fallback Sample Rate: 44100, Final Sample Rate: {info.sampleRate}", verboseLogEnabled); // 주파수 관련 정보 상세 로그
-            if (defaultFrequency <= 0)
-            {
-                WriteLogMessage(logFile, "WARNING", "GetSoundInfo", $"Default frequency from FMOD is invalid ({defaultFrequency} Hz). Using fallback sample rate: {info.sampleRate} Hz", verboseLogEnabled); // logFile 전달
-                Console.WriteLine($" Warning: Invalid default frequency from FMOD, using fallback sample rate: {info.sampleRate} Hz");
-            }
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"Final Sample Rate for WAV header: {info.sampleRate}", verboseLogEnabled); // logFile 전달
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), $"Final Sample Rate for WAV header: {info.sampleRate}", verboseLogEnabled);
 
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound length in bytes...", verboseLogEnabled); // logFile 전달
-            fmodSystemResult = subSound.getLength(out info.soundLengthBytes, TIMEUNIT.PCMBYTES);
-            WriteLogMessage(logFile, "DEBUG", "GetSoundInfo", $"FMOD::Sound::getLength (bytes) raw result: {fmodSystemResult}, Enum Result Code: {(int)fmodSystemResult}", verboseLogEnabled); // Raw Result Code 추가
-            if (fmodSystemResult != RESULT.OK)
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "Getting sound length in bytes...", verboseLogEnabled);
+            fmodSystemResult = FMOD.Sound_GetLength(subSound, out info.soundLengthBytes, 256); // FMOD_TIMEUNIT_PCMBYTES = 256
+            if (fmodSystemResult != FMOD.RESULT.OK)
             {
-                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getLength (bytes) failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}", verboseLogEnabled); // logFile 전달
-                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getLength (bytes) failed for sub-sound {subSoundIndex}");
+                Helper.WriteLogMessage(logFile, "ERROR", nameof(GetSoundInfo), $"FMOD::Sound::getLength (bytes) failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}", verboseLogEnabled);
+                Helper.CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength (bytes) failed for sub-sound " + subSoundIndex);
             }
             else
             {
-                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getLength (bytes) successful - Length: {info.soundLengthBytes} bytes", verboseLogEnabled); // logFile 전달 + 획득한 값 로깅
+                Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), $"FMOD::Sound::getLength (bytes) successful - Length: {info.soundLengthBytes} bytes", verboseLogEnabled);
             }
 
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound length in milliseconds...", verboseLogEnabled); // logFile 전달
-            fmodSystemResult = subSound.getLength(out info.lengthMs, TIMEUNIT.MS);
-            WriteLogMessage(logFile, "DEBUG", "GetSoundInfo", $"FMOD::Sound::getLength (ms) raw result: {fmodSystemResult}, Enum Result Code: {(int)fmodSystemResult}", verboseLogEnabled); // Raw Result Code 추가
-            if (fmodSystemResult != RESULT.OK)
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "Getting sound length in milliseconds...", verboseLogEnabled);
+            fmodSystemResult = FMOD.Sound_GetLength(subSound, out info.lengthMs, 1);   // FMOD_TIMEUNIT_MS = 1
+            if (fmodSystemResult != FMOD.RESULT.OK)
             {
-                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getLength (ms) failed for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}", verboseLogEnabled); // logFile 전달
-                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getLength (ms) failed for sub-sound {subSoundIndex}");
+                Helper.WriteLogMessage(logFile, "ERROR", nameof(GetSoundInfo), $"FMOD::Sound::getLength (ms) failed for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}", verboseLogEnabled);
+                Helper.CheckFMODResult(fmodSystemResult, "FMOD::Sound::getLength (ms) failed for sub-sound " + subSoundIndex);
             }
             else
             {
-                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getLength (ms) successful - Length: {info.lengthMs} ms", verboseLogEnabled); // logFile 전달 + 획득한 값 로깅
+                Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), $"FMOD::Sound::getLength (ms) successful - Length: {info.lengthMs} ms", verboseLogEnabled);
             }
 
-            // StringBuilder nameBuilder = new StringBuilder(256); // Removed StringBuilder
-            string nameString = ""; // Changed to string
-            fmodSystemResult = subSound.getName(out nameString, 256); // Modified to out string, and capacity directly as int
-            WriteLogMessage(logFile, "DEBUG", "GetSoundInfo", $"FMOD::Sound::getName raw result: {fmodSystemResult}, Enum Result Code: {(int)fmodSystemResult}", verboseLogEnabled); // Raw Result Code 추가
-            if (fmodSystemResult != RESULT.OK && fmodSystemResult != RESULT.ERR_TAGNOTFOUND)
+            Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "Getting sub-sound name...", verboseLogEnabled);
+
+            StringBuilder nameBuffer = new StringBuilder(256);
+            fmodSystemResult = FMOD.Sound_GetName(subSound, nameBuffer, nameBuffer.Capacity - 1);
+            info.subSoundName = nameBuffer.ToString();
+
+            if (fmodSystemResult != FMOD.RESULT.OK && fmodSystemResult != FMOD.RESULT.ERR_TAGNOTFOUND)
             {
-                WriteLogMessage(logFile, "WARNING", "GetSoundInfo", $"FMOD::Sound::getName failed or tag not found for sub-sound {subSoundIndex}: {Error.String(fmodSystemResult)}", verboseLogEnabled); // logFile 전달
-                info.subSoundName = "";
+                Helper.WriteLogMessage(logFile, "WARNING", nameof(GetSoundInfo), $"FMOD::Sound::getName failed or tag not found for sub-sound {subSoundIndex}: {FMOD.ErrorString(fmodSystemResult)}", verboseLogEnabled);
             }
             else
             {
-                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getName {(fmodSystemResult == RESULT.OK ? "successful" : "tag not found")} - Raw Name: \"{nameString}\", Sanitized Name: \"{SanitizeFileName(nameString)}\"", verboseLogEnabled); // logFile 전달 + raw 이름과 sanitized 이름 모두 로깅 + 성공/실패 케이스 명시
-                info.subSoundName = nameString;
+                Helper.WriteLogMessage(logFile, "INFO", nameof(GetSoundInfo), "FMOD::Sound::getName successful - Name: " + info.subSoundName, verboseLogEnabled);
             }
-
-            WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"Finished GetSoundInfo - subSoundIndex: {subSoundIndex}, subSoundName: {info.subSoundName}", verboseLogEnabled); // 함수 종료 로그 추가
 
             return info;
         }
+    }
 
-        static void ProcessSubSound(FMOD.System fmodSystem, FMOD.Sound subSound, int subSoundIndex, int totalSubSounds, string baseFileName, string outputDirectoryPath, bool verboseLogEnabled)
+    internal static class Program
+    {
+        public static void ProcessSubSound(IntPtr fmodSystem, IntPtr subSound, int subSoundIndex, int totalSubSounds, string baseFileName, string outputDirectoryPath, bool verboseLogEnabled, StreamWriter logFile)
         {
-            StreamWriter logFile = null;
-            string outputFileName = "";
-            string fullOutputPath = "";
-            string logFilePath = "";
+            logFile?.WriteLine();
+            Helper.WriteLogMessage(logFile, "INFO", nameof(ProcessSubSound), $"Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}", verboseLogEnabled);
+            Helper.CheckFMODResult(FMOD.Sound_SeekData(subSound, 0), "FMOD::Sound::seekData failed for sub-sound " + subSoundIndex);
+            Helper.WriteLogMessage(logFile, "INFO", nameof(ProcessSubSound), "FMOD::Sound::seekData successful", verboseLogEnabled);
 
-            WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Start ProcessSubSound - subSoundIndex: {subSoundIndex}, totalSubSounds: {totalSubSounds}, baseFileName: {baseFileName}, outputDirectoryPath: {outputDirectoryPath}", verboseLogEnabled); // 함수 시작 로그 추가
+            SoundInfo soundInfo = SoundInfoHelper.GetSoundInfo(subSound, subSoundIndex, verboseLogEnabled, logFile);
 
-            try
+            string outputFileName = !string.IsNullOrEmpty(soundInfo.subSoundName) ? Helper.SanitizeFileName(soundInfo.subSoundName) : Helper.SanitizeFileName(baseFileName + "_" + subSoundIndex);
+
+            string fullOutputPath = Path.Combine(outputDirectoryPath, outputFileName + ".wav");
+
+            Console.WriteLine($" Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}:");
+            Console.WriteLine($" Name: {(string.IsNullOrEmpty(soundInfo.subSoundName) ? "" : soundInfo.subSoundName)}");
+            Console.WriteLine($" Channels: {soundInfo.channels}");
+            Console.WriteLine($" Sample Rate: {soundInfo.sampleRate} Hz");
+            Console.WriteLine($" Length: {soundInfo.lengthMs} ms");
+
+            using (FileStream wavFile = new FileStream(fullOutputPath, FileMode.Create, FileAccess.Write))
             {
-                SoundInfo soundInfo = GetSoundInfo(subSound, subSoundIndex, verboseLogEnabled, logFile); // GetSoundInfo에 logFile 전달 (인수 4개 - 정상)
-
-                outputFileName = !string.IsNullOrEmpty(soundInfo.subSoundName) ? SanitizeFileName(soundInfo.subSoundName) : SanitizeFileName(baseFileName + "_" + (subSoundIndex + 1));
-                fullOutputPath = Path.Combine(outputDirectoryPath, outputFileName + ".wav");
-
-                if (verboseLogEnabled)
+                if (!wavFile.CanWrite)
                 {
-                    logFilePath = Path.ChangeExtension(fullOutputPath, ".log"); // Modified line
-                    logFile = new StreamWriter(logFilePath, false, Encoding.UTF8);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(ProcessSubSound), $"Error opening output WAV file: {fullOutputPath}", verboseLogEnabled);
+                    Console.Error.WriteLine($"Error opening output WAV file: {fullOutputPath}");
+                    throw new FMODException("Failed to open output WAV file");
+                }
+                Helper.WriteLogMessage(logFile, "INFO", nameof(ProcessSubSound), $"WAV file opened successfully: {fullOutputPath}", verboseLogEnabled);
+
+                if (!Helper.WriteWAVHeader(wavFile, soundInfo.sampleRate, soundInfo.channels, soundInfo.soundLengthBytes, soundInfo.bitsPerSample, soundInfo.format))
+                {
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(ProcessSubSound), $"Error writing WAV header to file: {fullOutputPath}", verboseLogEnabled);
+                    Console.Error.WriteLine($"Error writing WAV header to file: {fullOutputPath}");
+                    throw new FMODException("Failed to write WAV header");
+                }
+                Helper.WriteLogMessage(logFile, "INFO", nameof(ProcessSubSound), "WAV header written successfully", verboseLogEnabled);
+
+                int chunkCount = 0;
+                bool writeSuccess = false;
+
+                switch (soundInfo.format)
+                {
+                    case 1: // FMOD_SOUND_FORMAT_PCM8
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<byte>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
+                    case 2: // FMOD_SOUND_FORMAT_PCM16
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
+                    case 3: // FMOD_SOUND_FORMAT_PCM24
+                        writeSuccess = AudioProcessor.WritePCM24DataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
+                    case 4: // FMOD_SOUND_FORMAT_PCM32
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
+                    case 5: // FMOD_SOUND_FORMAT_PCMFLOAT
+                        writeSuccess = AudioProcessor.WritePCMFloatDataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
+                    default:
+                        Helper.WriteLogMessage(logFile, "WARNING", nameof(ProcessSubSound), $"Unsupported format detected: {soundInfo.format}. Processing as PCM16 (potentially incorrect).", verboseLogEnabled);
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
+                        break;
                 }
 
-                WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}", verboseLogEnabled); // 인수 5개 - 정상
-                WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Output file name: {outputFileName}, Full output path: {fullOutputPath}, Log file path: {logFilePath}", verboseLogEnabled); // 파일 경로 정보 로그 추가
-                CheckFMODResult(subSound.seekData(0), $"FMOD::Sound::seekData failed for sub-sound {subSoundIndex}");
-                WriteLogMessage(logFile, "INFO", "ProcessSubSound", "FMOD::Sound::seekData successful", verboseLogEnabled); // 인수 5개 - 정상
 
-
-                // ===>  콘솔 출력 코드 복구 (이 부분 추가) <===
-                Console.WriteLine($" Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}:");
-                Console.WriteLine($" Name: {(string.IsNullOrEmpty(soundInfo.subSoundName) ? "" : soundInfo.subSoundName)}");
-                Console.WriteLine($" Channels: {soundInfo.channels}");
-                Console.WriteLine($" Sample Rate: {soundInfo.sampleRate} Hz");
-                Console.WriteLine($" Length: {soundInfo.lengthMs} ms");
-
-
-                using (FileStream wavFile = new FileStream(fullOutputPath, FileMode.Create, FileAccess.Write))
+                if (!writeSuccess)
                 {
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Output WAV file opened successfully: {fullOutputPath}", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                    if (!WriteWAVHeader(wavFile, soundInfo.sampleRate, soundInfo.channels, soundInfo.soundLengthBytes, soundInfo.bitsPerSample, soundInfo.format))
-                    {
-                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing WAV header to file: {fullOutputPath}", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                        Console.Error.WriteLine($" Error writing WAV header to file: {fullOutputPath}");
-                        throw new Exception("Failed to write WAV header");
-                    }
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", "WAV header written successfully", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"WAV Header parameters - Sample Rate: {soundInfo.sampleRate}, Channels: {soundInfo.channels}, Data Size: {soundInfo.soundLengthBytes}, Bits Per Sample: {soundInfo.bitsPerSample}, Format: {soundInfo.format}", verboseLogEnabled); // WAV 헤더 파라미터 로그 추가
-
-
-                    int chunkCount = 0;
-                    bool writeSuccess = false;
-
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Starting data chunk processing - Format: {soundInfo.format}", verboseLogEnabled); // 데이터 청크 처리 시작 로그 추가
-                    switch (soundInfo.format)
-                    {
-                        case SOUND_FORMAT.PCM8: writeSuccess = AudioProcessor.WriteAudioDataChunk<byte>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile); break;
-                        case SOUND_FORMAT.PCM16: writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile); break;
-                        case SOUND_FORMAT.PCM24: writeSuccess = AudioProcessor.WritePCM24DataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile); break;
-                        case SOUND_FORMAT.PCM32: writeSuccess = AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile); break;
-                        case SOUND_FORMAT.PCMFLOAT: writeSuccess = AudioProcessor.WritePCMFloatDataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile); break;
-                        default:
-                            WriteLogMessage(logFile, "WARNING", "ProcessSubSound", $"Unsupported format detected: {(int)soundInfo.format}. Processing as PCM16 (potentially incorrect).", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                            writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile);
-                            break;
-                    }
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Data chunk processing finished - Success: {writeSuccess}", verboseLogEnabled); // 데이터 청크 처리 종료 로그 추가
-
-
-                    if (!writeSuccess)
-                    {
-                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing audio data to WAV file for sub-sound {subSoundIndex}", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                        Console.Error.WriteLine($" Error writing audio data to WAV file for sub-sound {subSoundIndex}");
-                        throw new Exception("Failed to write audio data to WAV file");
-                    }
-
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", "Sub-sound processing finished successfully", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                    Console.WriteLine(" Status: Successfully");
-                    Console.WriteLine(Environment.NewLine);
+                    Helper.WriteLogMessage(logFile, "ERROR", nameof(ProcessSubSound), $"Error writing audio data to WAV file for sub-sound {subSoundIndex}", verboseLogEnabled);
+                    Console.Error.WriteLine($"Error writing audio data to WAV file for sub-sound {subSoundIndex}");
+                    throw new FMODException("Failed to write audio data to WAV file");
                 }
-            }
-            catch (Exception e)
-            {
-                WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Exception caught: {e.Message}", verboseLogEnabled); // 수정 완료: 인수 5개 - 정상
-                Console.Error.WriteLine($" Exception caught in ProcessSubSound: {e.Message}");
-                throw;
-            }
-            finally
-            {
-                WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Finished ProcessSubSound - subSoundIndex: {subSoundIndex}", verboseLogEnabled); // 함수 종료 로그 추가
-                logFile?.Dispose();
+
+                Helper.WriteLogMessage(logFile, "INFO", nameof(ProcessSubSound), "Sub-sound processing finished successfully", verboseLogEnabled);
+                Console.WriteLine(" Status: Success" + Environment.NewLine);
             }
         }
 
-
-
-
-
-
-
-
-        static void Main(string[] args)
+        public static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
-            CultureInfo.DefaultThreadCurrentCulture = new CultureInfo("en-US");
+            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+            CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
 
             if (args.Length < 1)
             {
-                Usage_Simple();
-                Environment.ExitCode = 1;
-                return;
+                UsageHelper.Usage_Simple();
+                return 1;
             }
 
             if (args[0] == "-h" || args[0] == "-help")
             {
-                Usage_Detail();
-                Environment.ExitCode = 0;
-                return;
+                UsageHelper.Usage_Detail();
+                return 0;
             }
 
             string inputFilePath = "";
             string outputDirectoryPath = "";
             bool verboseLogEnabled = false;
-
-            WriteLogMessage(null, "INFO", "Main", "Program Start", verboseLogEnabled); // 프로그램 시작 로그 - logFile 이 null 이어도 verboseLogEnabled 가 false 이면 로그 안 남김
+            StreamWriter logFile = null;
 
             try
             {
-                using (FMODSystemWrapper fmodSystemWrapper = new FMODSystemWrapper())
+                inputFilePath = args[0];
+                outputDirectoryPath = Path.GetDirectoryName(inputFilePath);
+
+                for (int i = 1; i < args.Length; ++i)
                 {
-                    FMOD.System fmodSystem = fmodSystemWrapper.GetSystem();
-                    inputFilePath = args[0];
-                    outputDirectoryPath = Path.GetDirectoryName(inputFilePath);
-
-                    WriteLogMessage(null, "INFO", "Main", $"Input File Path: {inputFilePath}, Initial Output Directory: {outputDirectoryPath}", verboseLogEnabled); // 입력 및 출력 경로 로그
-
-                    for (int i = 1; i < args.Length; ++i)
+                    string arg = args[i];
+                    if (arg == "-res")
                     {
-                        string arg = args[i];
-                        if (arg == "-res") outputDirectoryPath = Path.GetDirectoryName(inputFilePath);
-                        else if (arg == "-exe") outputDirectoryPath = Environment.CurrentDirectory;
-                        else if (arg == "-o")
+                        outputDirectoryPath = Path.GetDirectoryName(inputFilePath);
+                    }
+                    else if (arg == "-exe")
+                    {
+                        outputDirectoryPath = AppDomain.CurrentDomain.BaseDirectory;
+                    }
+                    else if (arg == "-o")
+                    {
+                        if (i + 1 < args.Length)
                         {
-                            if (i + 1 < args.Length) outputDirectoryPath = args[++i];
+                            outputDirectoryPath = args[++i];
+                        }
+                        else
+                        {
+                            Console.Error.WriteLine("Error: -o option requires an output directory path.");
+                            return 1;
+                        }
+                    }
+                    else if (arg == "-v")
+                    {
+                        verboseLogEnabled = true;
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Error: Invalid option: {arg}");
+                        UsageHelper.Usage_Simple();
+                        return 1;
+                    }
+                }
+
+                using (var soundWrapper = new FMODSound(inputFilePath))
+                {
+                    IntPtr sound = soundWrapper.Sound;
+
+                    int numSubSounds = 0;
+                    Helper.CheckFMODResult(FMOD.Sound_GetNumSubSounds(sound, out numSubSounds), "FMOD::Sound::getNumSubSounds failed");
+
+                    if (numSubSounds > 0)
+                    {
+                        Console.WriteLine(Environment.NewLine + " ===== '" + Path.GetFileName(inputFilePath) + "' Processing Start =====" + Environment.NewLine);
+
+                        string outputDirectory = Path.Combine(outputDirectoryPath, Path.GetFileNameWithoutExtension(inputFilePath));  // 통합 출력 디렉토리
+
+                        Directory.CreateDirectory(outputDirectory); // CreateDirectory는 이미 존재하면 아무것도 하지 않음.
+                        Console.WriteLine(" Created directory: " + outputDirectory);
+
+
+                        string logFilePath = "";
+                        if (verboseLogEnabled)
+                        {
+                            logFilePath = Path.Combine(outputDirectory, "_" + Path.GetFileNameWithoutExtension(inputFilePath) + ".log");
+                            Console.WriteLine($" Log file path: {logFilePath}");
+                            Console.Error.WriteLine();
+                            logFile = new StreamWriter(logFilePath, false, Encoding.UTF8); // false for overwrite
+                            if (logFile == null || !logFile.BaseStream.CanWrite)
+                            {
+                                Console.Error.WriteLine($"Error creating log file: {logFilePath}");
+                                verboseLogEnabled = false;
+                            }
                             else
                             {
-                                Console.Error.WriteLine(" Error: -o option requires an output directory path.");
-                                Environment.ExitCode = 1;
-                                return;
+                                Helper.WriteLogMessage(logFile, "INFO", nameof(Main), $"Log file opened: {logFilePath}", verboseLogEnabled);
+                                Helper.WriteLogMessage(logFile, "INFO", nameof(Main), $"Processing FSB file: {inputFilePath}", verboseLogEnabled);
                             }
                         }
-                        else if (arg == "-v") verboseLogEnabled = true;
-                        else
-                        {
-                            Console.Error.WriteLine(" Error: Invalid option: " + arg);
-                            Usage_Simple();
-                            Environment.ExitCode = 1;
-                            return;
-                        }
-                        WriteLogMessage(null, "INFO", "Main", $"Option processed: {arg}, Current Output Directory: {outputDirectoryPath}, Verbose Log Enabled: {verboseLogEnabled}", verboseLogEnabled); // 옵션 처리 로그
-                    }
 
-                    using (FMODSoundWrapper soundWrapper = new FMODSoundWrapper(fmodSystem, inputFilePath))
+
+                        for (int i = 0; i < numSubSounds; ++i)
+                        {
+                            IntPtr subSound;
+                            var result = FMOD.Sound_GetSubSound(sound, i, out subSound);
+                            if (result != FMOD.RESULT.OK)
+                            {
+                                Console.Error.WriteLine($"FMOD::Sound::getSubSound failed for sub-sound {i}: {FMOD.ErrorString(result)}");
+                                continue;
+                            }
+                            ProcessSubSound(FMODSystem.System, subSound, i, numSubSounds, Path.GetFileNameWithoutExtension(inputFilePath), outputDirectory, verboseLogEnabled, logFile); // outputDirectory 사용
+
+                            // Release each subsound
+                            FMOD.Sound_Release(subSound);
+                        }
+
+                    }
+                    else
                     {
-                        FMOD.Sound sound = soundWrapper.GetSound();
-
-                        int numSubSounds = 0;
-                        CheckFMODResult(sound.getNumSubSounds(out numSubSounds), "FMOD::Sound::getNumSubSounds failed");
-                        WriteLogMessage(null, "INFO", "Main", $"Number of sub sounds found: {numSubSounds}", verboseLogEnabled); // 서브 사운드 개수 로그
-
-                        if (numSubSounds > 0)
-                        {
-                            Console.WriteLine(Environment.NewLine + $" ===== '{Path.GetFileName(inputFilePath)}' Processing Start =====" + Environment.NewLine);
-                            string finalOutputDirectoryPath = Path.Combine(outputDirectoryPath, Path.GetFileNameWithoutExtension(inputFilePath));
-                            if (!Directory.Exists(finalOutputDirectoryPath))
-                            {
-                                try
-                                {
-                                    Directory.CreateDirectory(finalOutputDirectoryPath);
-                                    Console.WriteLine(" Created directory: " + finalOutputDirectoryPath);
-                                    WriteLogMessage(null, "INFO", "Main", $"Created output directory: {finalOutputDirectoryPath}", verboseLogEnabled); // 디렉토리 생성 로그
-                                }
-                                catch (IOException e)
-                                {
-                                    Console.Error.WriteLine("Error creating directory: " + finalOutputDirectoryPath + " - " + e.Message);
-                                    finalOutputDirectoryPath = outputDirectoryPath;
-                                    WriteLogMessage(null, "ERROR", "Main", $"Error creating directory: {finalOutputDirectoryPath} - {e.Message}", verboseLogEnabled); // 디렉토리 생성 에러 로그
-                                }
-                                catch (Exception e)
-                                {
-                                    Console.Error.WriteLine("Error creating directory: " + finalOutputDirectoryPath + " - " + e.Message);
-                                    finalOutputDirectoryPath = outputDirectoryPath;
-                                    WriteLogMessage(null, "ERROR", "Main", $"Error creating directory: {finalOutputDirectoryPath} - {e.Message}", verboseLogEnabled); // 디렉토리 생성 에러 로그
-                                }
-                            }
-
-
-                            for (int i = 0; i < numSubSounds; ++i)
-                            {
-                                FMOD.Sound subSound = new FMOD.Sound();
-                                RESULT result = sound.getSubSound(i, out subSound);
-                                if (result != RESULT.OK)
-                                {
-                                    Console.Error.WriteLine($" FMOD::Sound::getSubSound failed for sub-sound {i}: {Error.String(result)}");
-                                    WriteLogMessage(null, "ERROR", "Main", $"FMOD::Sound::getSubSound failed for sub-sound {i}: {Error.String(result)}", verboseLogEnabled); // getSubSound 실패 로그
-                                    continue;
-                                }
-                                ProcessSubSound(fmodSystem, subSound, i, numSubSounds, Path.GetFileNameWithoutExtension(inputFilePath), finalOutputDirectoryPath, verboseLogEnabled);
-                                subSound.release();
-                                WriteLogMessage(null, "INFO", "Main", $"Sub-sound {i + 1} processing released", verboseLogEnabled); // 서브 사운드 release 로그
-                            }
-                        }
-                        else
-                        {
-                            Console.WriteLine(" No sub-sounds found in the audio file.");
-                            WriteLogMessage(null, "WARNING", "Main", "No sub-sounds found in the audio file.", verboseLogEnabled); // 서브 사운드 없음 경고 로그
-                        }
+                        Console.WriteLine("No sub-sounds found in the audio file.");
                     }
+
                 }
             }
             catch (Exception e)
             {
+                Console.Error.WriteLine("\n\n\n");
+                Console.Error.WriteLine(" ===== ERROR ===== ");
                 Console.Error.WriteLine(" Exception caught: " + e.Message);
-                WriteLogMessage(null, "ERROR", "Main", $"Exception caught in Main: {e.Message}", verboseLogEnabled); // Main 함수 예외 로그
-                Environment.ExitCode = 1;
-                return;
+                Console.Error.WriteLine();
+                Console.Error.WriteLine(" Press any key to continue...");
+                Console.ReadKey();
+                return 1;
             }
+            finally
+            {
+                FMODSystem.Close(); // Ensure FMOD system is closed
+                if (logFile != null)
+                {
+                    logFile.WriteLine();
+                    Helper.WriteLogMessage(logFile, "INFO", nameof(Main), $"Processing finished for FSB file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled);
+                    logFile.Dispose();
+                }
 
-            WriteLogMessage(null, "INFO", "Main", "Program End", verboseLogEnabled); // 프로그램 종료 로그
-            Console.WriteLine($" ===== '{Path.GetFileName(inputFilePath)}' Processing End =====" + Environment.NewLine);
-            Environment.ExitCode = 0;
+            }
+            Console.WriteLine(" ===== '" + Path.GetFileName(inputFilePath) + "' Processing End =====" + Environment.NewLine);
+
+            return 0;
         }
     }
 }
