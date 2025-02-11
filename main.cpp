@@ -557,38 +557,46 @@ namespace AudioProcessor {
      *
      * @details
      * This template function reads audio data from the FMOD sub-sound in chunks and writes it to the WAV file.
-     * It handles reading data in chunks of Constants::CHUNK_SIZE and iterates until all audio data is written.
-     * It supports various PCM formats based on the BufferType template parameter.
+     * It reads data in chunks of Constants::CHUNK_SIZE and iterates until all audio data is written.
+     * It supports various PCM integer formats based on the BufferType template parameter.
+     * PCM float format is handled by WritePCMFloatDataChunk function.
      */
     template <typename BufferType>
     bool WriteAudioDataChunk(FMOD::Sound* subSound, std::ofstream& wavFile, size_t soundLengthBytes, int subSoundIndex, int& chunkCount, bool verboseLogEnabled, std::ofstream& logFile) {
-        std::vector<BufferType> buffer(Constants::CHUNK_SIZE / sizeof(BufferType)); // Creates a buffer of appropriate type and size (CHUNK_SIZE bytes)
-        unsigned int totalBytesRead = 0; // Keeps track of total bytes read from the sub-sound
+        // Calculate buffer size based on chunk size and data type
+        std::vector<BufferType> buffer(Constants::CHUNK_SIZE / sizeof(BufferType));
+        unsigned int totalBytesRead = 0; // Initialize total bytes read counter
 
-        while (totalBytesRead < soundLengthBytes) { // Loops until all audio data is read
-            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Calculates bytes to read in the current chunk (up to CHUNK_SIZE or remaining bytes)
+        // Loop until all sound data is read
+        while (totalBytesRead < soundLengthBytes) {
+            // Determine how many bytes to read in this chunk, ensuring not to read beyond sound length or chunk size
+            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
 
-            unsigned int bytesRead = 0; // Stores the actual bytes read by FMOD API
-            FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead); // Reads audio data from the sub-sound into the buffer
-            if (fmodSystemResult != FMOD_OK) { // Checks if reading data failed
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK); // Logs chunk reading attempt (INFO level)
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + ": " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, FMOD_OK); // Logs FMOD error message (ERROR level)
-                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl; // Prints error message to std::cerr
-                return false; // Returns false to indicate failure
+            ++chunkCount; // Increment chunk counter before processing current chunk
+            unsigned int bytesRead = 0; // Initialize bytes read for current chunk
+            // Read data from FMOD sub-sound into buffer
+            FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount) + " - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK);
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + ": " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, fmodSystemResult);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                return false; // Return false to indicate failure
             }
 
             try {
-                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead); // Writes the read audio data from buffer to the WAV file
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK); // Logs successful chunk write (INFO level)
+                // Write the buffer data to the WAV file
+                wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead);
+                // Log chunk write information if verbose logging is enabled
+                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
-            catch (const std::ios_base::failure& e) { // Catches file stream exceptions during write
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + ": " + e.what(), verboseLogEnabled, FMOD_OK); // Logs file write error (ERROR level)
-                std::cerr << " Error writing WAV data: " << e.what() << std::endl; // Prints error message to std::cerr
-                return false; // Returns false to indicate failure
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + ": " + e.what(), verboseLogEnabled, FMOD_OK);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                return false; // Return false to indicate failure
             }
-            totalBytesRead += bytesRead; // Updates total bytes read counter
+            totalBytesRead += bytesRead; // Update total bytes read counter
         }
-        return true; // Returns true to indicate successful data chunk writing
+        return true; // Return true to indicate success after writing all data chunks
     }
 
 
@@ -605,44 +613,50 @@ namespace AudioProcessor {
      * @return bool True if writing data chunks was successful, false otherwise.
      *
      * @details
-     * This function specifically handles 24-bit PCM data. FMOD reads 24-bit PCM as 3 bytes per sample,
-     * and writes it byte by byte to ensure compatibility with WAV format which expects 24-bit PCM in 3 bytes per sample.
-     * It reads the data in chunks and writes each 24-bit sample (3 bytes) individually to the WAV file.
+     * This function specifically handles 24-bit PCM data.
+     * FMOD reads 24-bit PCM data as packed 3-byte samples.
+     * This function iterates through the read buffer and writes each 3-byte sample individually to maintain WAV compatibility.
+     * WAV format expects 24-bit PCM as 3 bytes per sample in little-endian byte order.
      */
     bool WritePCM24DataChunk(FMOD::Sound* subSound, std::ofstream& wavFile, size_t soundLengthBytes, int subSoundIndex, int& chunkCount, bool verboseLogEnabled, std::ofstream& logFile) {
-        std::vector<unsigned char> buffer(Constants::CHUNK_SIZE); // Buffer to hold raw bytes read from FMOD (CHUNK_SIZE bytes)
-        unsigned int totalBytesRead = 0; // Tracks total bytes read from the sub-sound
+        std::vector<unsigned char> buffer(Constants::CHUNK_SIZE);
+        unsigned int totalBytesRead = 0;
 
-        while (totalBytesRead < soundLengthBytes) { // Loops until all audio data is read
-            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Calculates bytes to read in current chunk
+        while (totalBytesRead < soundLengthBytes) {
+            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
 
-            unsigned int bytesRead = 0; // Stores actual bytes read by FMOD API
-            FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead); // Reads audio data from sub-sound
-            if (fmodSystemResult != FMOD_OK) { // Checks if reading data failed
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK); // Logs chunk reading attempt (INFO level)
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCM24): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, FMOD_OK); // Logs FMOD error (ERROR level)
-                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl; // Prints error to std::cerr
-                return false; // Returns false to indicate failure
+            ++chunkCount;
+            unsigned int bytesRead = 0;
+            FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK);
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCM24): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, fmodSystemResult);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                return false; // Return false to indicate failure
             }
 
             try {
-                for (unsigned int i = 0; i < bytesRead; i += 3) { // Iterates through read bytes, incrementing by 3 (24-bit PCM = 3 bytes per sample)
-                    if (i + 2 < bytesRead) { // Makes sure there are enough bytes left for a 3-byte sample
-                        wavFile.write(reinterpret_cast<const char*>(&buffer[i]), 1); // Writes byte 1
-                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 1]), 1); // Writes byte 2
-                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 2]), 1); // Writes byte 3
+                // Iterate through the buffer, writing 3 bytes at a time for each 24-bit sample
+                for (unsigned int i = 0; i < bytesRead; i += 3) {
+                    // Ensure there are enough bytes left to read a complete 24-bit sample
+                    if (i + 2 < bytesRead) {
+                        // Write each byte of the 24-bit sample individually
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i]), 1);
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 1]), 1);
+                        wavFile.write(reinterpret_cast<const char*>(&buffer[i + 2]), 1);
                     }
                 }
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK); // Logs successful chunk write (INFO level)
+                // Log chunk write information if verbose logging is enabled
+                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
-            catch (const std::ios_base::failure& e) { // Catches file stream exceptions during write
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCM24): " + e.what(), verboseLogEnabled, FMOD_OK); // Logs file write error (ERROR level)
-                std::cerr << " Error writing WAV data: " << e.what() << std::endl; // Prints error to std::cerr
-                return false; // Returns false to indicate failure
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCM24): " + e.what(), verboseLogEnabled, FMOD_OK);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                return false; // Return false to indicate failure
             }
-            totalBytesRead += bytesRead; // Updates total bytes read counter
+            totalBytesRead += bytesRead; // Update total bytes read counter
         }
-        return true; // Returns true to indicate successful data chunk writing
+        return true; // Return true to indicate success after writing all data chunks
     }
 
 
@@ -660,36 +674,44 @@ namespace AudioProcessor {
      *
      * @details
      * This function handles writing PCM float audio data to the WAV file.
-     * It reads data as float samples and writes them directly to the WAV file as binary float data.
+     * It reads data as float samples from FMOD and writes them directly to the WAV file as binary float data.
+     * WAV format stores PCM float data as IEEE 754 single-precision floating-point numbers.
      */
     bool WritePCMFloatDataChunk(FMOD::Sound* subSound, std::ofstream& wavFile, size_t soundLengthBytes, int subSoundIndex, int& chunkCount, bool verboseLogEnabled, std::ofstream& logFile) {
-        std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float)); // Buffer to hold float samples (CHUNK_SIZE bytes)
-        unsigned int totalBytesRead = 0; // Tracks total bytes read from the sub-sound
+        // Calculate buffer size for float data based on chunk size
+        std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float));
+        unsigned int totalBytesRead = 0;
 
-        while (totalBytesRead < soundLengthBytes) { // Loops until all audio data is read
-            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Calculates bytes to read in current chunk
+        // Loop until all sound data is read
+        while (totalBytesRead < soundLengthBytes) {
+            // Determine how many bytes to read in this chunk, ensuring not to read beyond sound length or chunk size
+            unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
 
-            unsigned int bytesRead = 0; // Stores actual bytes read by FMOD API
-            FMOD_RESULT fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead); // Reads audio data from sub-sound as float samples
-            if (fmodSystemResult != FMOD_OK) { // Checks if reading data failed
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK); // Logs chunk read attempt (INFO level)
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, FMOD_OK); // Logs FMOD error (ERROR level)
-                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl; // Prints error to std::cerr
-                return false; // Returns false to indicate failure
+            ++chunkCount; // Increment chunk counter before processing current chunk
+            unsigned int bytesRead = 0; // Initialize bytes read for current chunk
+            // Read float data from FMOD sub-sound into float buffer
+            FMOD_RESULT fmodSystemResult = subSound->readData(floatBuffer.data(), bytesToRead, &bytesRead);
+            if (fmodSystemResult != FMOD_OK) {
+                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount) + " (PCMFLOAT) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK);
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "FMOD::Sound::readData failed for sub-sound " + std::to_string(subSoundIndex) + ", chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + FMOD_ErrorString(fmodSystemResult) + " (Result code: " + std::to_string(fmodSystemResult) + ")", verboseLogEnabled, fmodSystemResult);
+                std::cerr << " FMOD::Sound::readData failed for sub-sound " << subSoundIndex << ": " << FMOD_ErrorString(fmodSystemResult) << std::endl;
+                return false; // Return false to indicate failure
             }
 
             try {
-                wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead); // Writes float sample data to WAV file
-                WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(++chunkCount) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK); // Logs successful chunk write (INFO level)
+                // Write the float buffer data directly to the WAV file
+                wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead);
+                // Log chunk write information if verbose logging is enabled
+                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
-            catch (const std::ios_base::failure& e) { // Catches file stream exceptions during write
-                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + e.what(), verboseLogEnabled, FMOD_OK); // Logs file write error (ERROR level)
-                std::cerr << " Error writing WAV data: " << e.what() << std::endl; // Prints error to std::cerr
-                return false; // Returns false to indicate failure
+            catch (const std::ios_base::failure& e) {
+                WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + e.what(), verboseLogEnabled, FMOD_OK);
+                std::cerr << " Error writing WAV data: " << e.what() << std::endl;
+                return false; // Return false to indicate failure
             }
-            totalBytesRead += bytesRead; // Updates total bytes read counter
+            totalBytesRead += bytesRead; // Update total bytes read counter
         }
-        return true; // Returns true to indicate successful data chunk writing
+        return true; // Return true to indicate success after writing all data chunks
     }
 }
 
