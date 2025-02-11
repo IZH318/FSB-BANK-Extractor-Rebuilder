@@ -243,7 +243,6 @@ namespace FSBExtractor
 
         static class AudioProcessor
         {
-
             internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
             {
                 uint totalBytesRead = 0;
@@ -297,6 +296,15 @@ namespace FSBExtractor
                                 bw.Write(BitConverter.ToSingle(byteBuffer, i));
                             }
                         }
+                        else if (typeof(T) == typeof(Pcm24)) // PCM24 처리 추가
+                        {
+                            for (int i = 0; i < bytesRead; i += 3)
+                            {
+                                bw.Write(byteBuffer[i]);
+                                bw.Write(byteBuffer[i + 1]);
+                                bw.Write(byteBuffer[i + 2]);
+                            }
+                        }
                         else
                         {
                             Console.Error.WriteLine("Unsupported type");
@@ -317,54 +325,9 @@ namespace FSBExtractor
                     }
                 }
             }
-
-            internal static bool WritePCM24DataChunk(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw)
-            {
-                uint totalBytesRead = 0;
-                uint bytesToRead;
-                IntPtr bufferPtr = IntPtr.Zero;
-
-                try
-                {
-                    while (totalBytesRead < soundLengthBytes)
-                    {
-                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead);
-
-                        var fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead);
-
-                        if (fmodSystemResult != FMOD.RESULT.OK)
-                        {
-                            WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Reading chunk {++chunkCount} (PCM24) - Bytes to read: {bytesToRead}", verboseLogEnabled);
-                            WriteLogMessage(logFile, "ERROR", "WritePCM24DataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCM24): {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Console.Error.WriteLine($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}");
-                            return false;
-                        }
-
-                        for (int i = 0; i < bytesRead; i += 3)
-                        {
-                            if (i + 2 < bytesRead)
-                            {
-                                bw.Write(Marshal.ReadByte(bufferPtr, i));
-                                bw.Write(Marshal.ReadByte(bufferPtr, i + 1));
-                                bw.Write(Marshal.ReadByte(bufferPtr, i + 2));
-                            }
-                        }
-
-                        WriteLogMessage(logFile, "INFO", "WritePCM24DataChunk", $"Chunk {++chunkCount} (PCM24) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
-                        totalBytesRead += bytesRead;
-                    }
-                    return true;
-                }
-                finally
-                {
-                    if (bufferPtr != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(bufferPtr);
-                    }
-                }
-            }
         }
+        // Helper struct for handling 24-bit PCM data
+        public struct Pcm24 { }
 
         struct SoundInfo
         {
@@ -509,6 +472,7 @@ namespace FSBExtractor
                 int chunkCount = 0;
                 bool writeSuccess = false;
 
+                // Use the generic WriteAudioDataChunk method for all formats
                 switch (soundInfo.format)
                 {
                     case SOUND_FORMAT.PCM8:
@@ -518,13 +482,13 @@ namespace FSBExtractor
                         writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     case SOUND_FORMAT.PCM24:
-                        writeSuccess = AudioProcessor.WritePCM24DataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        // Treat PCM24 as a custom type
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<Pcm24>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     case SOUND_FORMAT.PCM32:
                         writeSuccess = AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     case SOUND_FORMAT.PCMFLOAT:
-                        // PCMFLOAT의 T타입을 float으로 명시적으로 지정
                         writeSuccess = AudioProcessor.WriteAudioDataChunk<float>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     default:
@@ -600,7 +564,6 @@ namespace FSBExtractor
             string inputFilePath = null;
             string outputDirectoryPath = null;
             bool verboseLogEnabled = false;
-            string outputOption = null;
             StreamWriter logFile = null;
 
             try
