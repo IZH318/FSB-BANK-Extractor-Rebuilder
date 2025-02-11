@@ -3,7 +3,7 @@
  * @brief Extracts audio streams from FMOD Sound Bank (.fsb) files and saves them as Waveform Audio (.wav) files.
  *
  * @details
- * This program utilizes the FMOD Engine API (via the FMOD for .NET wrapper) to load and process FSB audio files.
+ * This program utilizes the FMOD Engine API to load and process FSB audio files.
  * It extracts individual sounds (sub-sounds) contained within the FSB file and saves each one as a separate WAV file.
  * The program supports different output options for saving the extracted WAV files, such as:
  * - Saving in the same directory as the FSB file (default).
@@ -293,7 +293,7 @@ namespace FSBExtractor
         static string SanitizeFileName(string fileName)
         {
             // Dictionary to store character replacements for sanitization.
-            // Using a static dictionary improves performance by initializing it only once and reusing it across calls.
+            // Using a dictionary improves performance by initializing it only once and reusing it across calls.
             var charMap = new Dictionary<char, string>
             {
                 {'<', "〈"}, {'>', "〉"}, {':', "："}, {'\"', "＂"}, {'/', "／"},
