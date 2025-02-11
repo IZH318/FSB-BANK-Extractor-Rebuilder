@@ -282,7 +282,7 @@ int main(int argc, const char** argv) {
 
             if (verboseLogEnabled) { // If verbose logging is enabled
                 logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // Creates log file path inside the output directory, prefixed with "_" and FSB file name
-                std::cout << " Log file path: " << logFilePath << std::endl; // Prints log file path
+                std::cout << " Log file path: " << logFilePath; // Prints log file path
                 std::cerr << "\n";
                 logFile.open(logFilePath, std::ios::trunc); // Opens log file in truncate mode (overwrite if exists)
                 if (!logFile.is_open()) { // Checks if log file opening failed
@@ -326,7 +326,7 @@ int main(int argc, const char** argv) {
         WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled, FMOD_OK); // Writes log message for FSB file processing completion
         logFile.close(); // Closes the log file
     }
-    std::cout << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Prints processing end message
+    std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Prints processing end message
     return 0; // Returns 0 to indicate successful execution
 }
 
@@ -834,7 +834,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     std::string outputFileName = std::strlen(soundInfo.subSoundName) > 0 ? SanitizeFileName(soundInfo.subSoundName) : SanitizeFileName(baseFileName + "_" + std::to_string(subSoundIndex)); // Constructs output file name, using sub-sound name if available, otherwise using base file name and sub-sound index, sanitizing the name
     std::filesystem::path fullOutputPath = outputDirectoryPath / (outputFileName + ".wav"); // Creates the full output file path by combining output directory, file name, and ".wav" extension
 
-    std::cout << " Processing sub-sound " << subSoundIndex + 1 << "/" << totalSubSounds << ":" << std::endl; // Prints processing start message to console
+    std::cout << std::endl << " Processing sub-sound " << subSoundIndex + 1 << "/" << totalSubSounds << ":" << std::endl; // Prints processing start message to console
     std::cout << " Name: " << (std::strlen(soundInfo.subSoundName) > 0 ? soundInfo.subSoundName : "") << std::endl; // Prints sub-sound name to console (if available)
     std::cout << " Channels: " << soundInfo.channels << std::endl; // Prints number of channels to console
     std::cout << " Sample Rate: " << soundInfo.sampleRate << " Hz" << std::endl; // Prints sample rate to console
@@ -877,5 +877,5 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
     }
 
     WriteLogMessage(logFile, "INFO", __FUNCTION__, "Sub-sound processing finished successfully", verboseLogEnabled, FMOD_OK); // Logs successful sub-sound processing (INFO level)
-    std::cout << " Status: Success" << std::endl << std::endl; // Prints success status to console
+    std::cout << " Status: Success" << std::endl; // Prints success status to console
 }
