@@ -268,42 +268,39 @@ namespace FSBExtractor
                             return false;
                         }
 
-                        // 버퍼에서 float 값을 읽기 위해 임시 float 배열을 사용합니다.
-                        if (typeof(T) == typeof(float))
-                        {
-                            float[] floatBuffer = new float[bytesRead / sizeof(float)];
-                            Marshal.Copy(bufferPtr, floatBuffer, 0, floatBuffer.Length);
+                        byte[] byteBuffer = new byte[bytesRead];
+                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length);
 
-                            for (int i = 0; i < floatBuffer.Length; ++i)
+                        // Write data to BinaryWriter based on data type
+                        if (typeof(T) == typeof(byte))
+                        {
+                            bw.Write(byteBuffer, 0, (int)bytesRead); // Write all bytes directly
+                        }
+                        else if (typeof(T) == typeof(short))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
                             {
-                                bw.Write(floatBuffer[i]);
+                                bw.Write(BitConverter.ToInt16(byteBuffer, i));
+                            }
+                        }
+                        else if (typeof(T) == typeof(int))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            {
+                                bw.Write(BitConverter.ToInt32(byteBuffer, i));
+                            }
+                        }
+                        else if (typeof(T) == typeof(float))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            {
+                                bw.Write(BitConverter.ToSingle(byteBuffer, i));
                             }
                         }
                         else
                         {
-                            byte[] byteBuffer = new byte[bytesRead];
-                            Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length);
-
-                            for (int i = 0; i < bytesRead; i += sampleSize)
-                            {
-                                if (typeof(T) == typeof(byte))
-                                {
-                                    bw.Write(byteBuffer[i]);
-                                }
-                                else if (typeof(T) == typeof(short))
-                                {
-                                    bw.Write(BitConverter.ToInt16(byteBuffer, i));
-                                }
-                                else if (typeof(T) == typeof(int))
-                                {
-                                    bw.Write(BitConverter.ToInt32(byteBuffer, i));
-                                }
-                                else
-                                {
-                                    Console.Error.WriteLine("Unsupported type");
-                                    return false;
-                                }
-                            }
+                            Console.Error.WriteLine("Unsupported type");
+                            return false;
                         }
 
                         WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Chunk {++chunkCount} data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
@@ -317,53 +314,6 @@ namespace FSBExtractor
                     if (bufferPtr != IntPtr.Zero)
                     {
                         Marshal.FreeHGlobal(bufferPtr);
-                    }
-                }
-            }
-
-
-            internal static bool WritePCMFloatDataChunk(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw)
-            {
-                uint totalBytesRead = 0;
-                uint bytesToRead;
-                IntPtr floatBufferPtr = IntPtr.Zero;
-
-                try
-                {
-                    while (totalBytesRead < soundLengthBytes)
-                    {
-                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-                        floatBufferPtr = Marshal.AllocHGlobal((int)bytesToRead);
-
-                        var fmodSystemResult = subSound.readData(floatBufferPtr, bytesToRead, out uint bytesRead);
-
-                        if (fmodSystemResult != FMOD.RESULT.OK)
-                        {
-                            WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Reading chunk {++chunkCount} (PCMFLOAT) - Bytes to read: {bytesToRead}", verboseLogEnabled);
-                            WriteLogMessage(logFile, "ERROR", "WritePCMFloatDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount} (PCMFLOAT): {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Console.Error.WriteLine($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}");
-                            return false;
-                        }
-
-                        // 버퍼에서 float 값을 읽기 위해 임시 float 배열을 사용합니다.
-                        float[] floatBuffer = new float[bytesRead / sizeof(float)];
-                        Marshal.Copy(floatBufferPtr, floatBuffer, 0, floatBuffer.Length);
-
-                        foreach (float val in floatBuffer)
-                        {
-                            bw.Write(val);
-                        }
-
-                        WriteLogMessage(logFile, "INFO", "WritePCMFloatDataChunk", $"Chunk {++chunkCount} (PCMFLOAT) data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
-                        totalBytesRead += bytesRead;
-                    }
-                    return true;
-                }
-                finally
-                {
-                    if (floatBufferPtr != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(floatBufferPtr);
                     }
                 }
             }
@@ -574,7 +524,8 @@ namespace FSBExtractor
                         writeSuccess = AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     case SOUND_FORMAT.PCMFLOAT:
-                        writeSuccess = AudioProcessor.WritePCMFloatDataChunk(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        // PCMFLOAT의 T타입을 float으로 명시적으로 지정
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<float>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
                         break;
                     default:
                         if (logFile != null)
