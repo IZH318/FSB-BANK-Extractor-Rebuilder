@@ -1,6 +1,4 @@
-﻿// SPDX-License-Identifier: MIT
-
-/**
+﻿/**
  * @file FSBExtractor.cs
  * @brief Extracts audio streams from FMOD Sound Bank (.fsb) files and saves them as Waveform Audio (.wav) files.
  *
