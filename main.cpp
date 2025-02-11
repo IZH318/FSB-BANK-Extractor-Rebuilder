@@ -214,120 +214,193 @@ struct SoundInfo {
 SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLogEnabled, std::ofstream& logFile); // Function declaration to retrieve sound information from an FMOD Sound object
 void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled, std::ofstream& logFile); // Function declaration to process a single sub-sound and save it as a WAV file
 
-int main(int argc, const char** argv) {
+
+/**
+ * @brief Main function: Entry point of the FSB Extractor program.
+ *
+ * @param argc Argument count from the command line.
+ * @param argv Argument vector (array of command-line arguments).
+ * @return int Program exit code (0 for success, 1 for error).
+ *
+ * @details
+ * Orchestrates the FSB extraction process.
+ * Parses command-line arguments for input file, output directory options (-res, -exe, -o), verbose logging (-v), and help (-h, -help).
+ * Initializes FMOD Engine, loads FSB, and extracts sub-sounds as WAV files to the specified output directory.
+ * Implements verbose logging and error handling. Returns 0 on success, 1 on error or incorrect usage.
+ */
+    int main(int argc, const char** argv) {
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8); // Sets console output code page to UTF-8 on Windows for proper Unicode character display
+    SetConsoleOutputCP(CP_UTF8); // Sets the console output code page to UTF-8 on Windows to support Unicode characters in console output.
 #endif
-    std::locale::global(std::locale(".UTF-8")); // Sets the global locale to UTF-8 for handling UTF-8 encoded file paths and names
-    std::cout.imbue(std::locale()); // Imbues std::cout with the global locale
+    std::locale::global(std::locale(".UTF-8")); // Sets the global locale to UTF-8 to ensure UTF-8 character handling throughout the program.
+    std::cout.imbue(std::locale()); // Imbues the standard output stream (std::cout) with the global locale for UTF-8 output.
 
-    if (argc < 2) { // Checks if at least one command-line argument (input file path) is provided
-        Usage_Simple(); // Displays simple usage instructions if no input file is provided
-        return 1;       // Returns 1 to indicate an error (incorrect usage)
+    if (argc < 2) { // Checks if the number of command-line arguments is less than 2.
+        Usage_Simple(); // If less than 2 arguments, it means no input file path is provided. Display simple usage instructions.
+        return 1;       // Return 1 to indicate an error (incorrect usage - missing input file).
     }
 
-    if (std::string(argv[1]) == "-h" || std::string(argv[1]) == "-help") { // Checks if the first argument is "-h" or "-help" for help request
-        Usage_Detail(); // Displays detailed usage instructions
-        return 0;       // Returns 0 to indicate successful execution (help displayed)
-    }
-
-    std::filesystem::path inputFilePath;       // Variable to store the input FSB file path
-    std::filesystem::path outputDirectoryPath; // Variable to store the output directory path for WAV files
-    bool verboseLogEnabled = false;           // Flag to enable verbose logging (default: disabled)
-    std::string outputOption;                 // Variable to store the output option selected by the user (not directly used, might be for future expansion)
-    std::ofstream logFile;                    // Output file stream for writing log messages
-
-    try {
-        FMODSystem fmodSystem; // Creates an FMODSystem object to initialize FMOD engine (RAII - automatically managed)
-        inputFilePath = std::filesystem::u8path(argv[1]); // Gets the input file path from the first command-line argument and converts it to a filesystem path (handling UTF-8)
-        if (!std::filesystem::exists(inputFilePath)) { // Checks if the input file exists
-            std::cerr << "Error: File not found: " << inputFilePath.u8string() << std::endl; // Prints error message to std::cerr if file not found
-            Usage_Simple(); // Displays simple usage instructions
-            return 1;       // Returns 1 to indicate an error (file not found)
+    // Improved argument processing starts (applying the second code's approach)
+    if (argc == 2) { // If there are exactly two command-line arguments (program name and one argument).
+        std::string arg = argv[1]; // Get the first argument (after the program name).
+        if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option).
+            Usage_Detail(); // Display detailed usage instructions if help option is used alone.
+            return 0;       // Return 0 to indicate successful execution (help information displayed).
         }
-        outputDirectoryPath = inputFilePath.parent_path(); // Sets the default output directory to be the same directory as the input FSB file
-
-        for (int i = 2; i < argc; ++i) { // Iterates through command-line arguments starting from the second argument (options)
-            std::string arg = argv[i]; // Gets the current argument as a string
-            if (arg == "-res") outputDirectoryPath = inputFilePath.parent_path(); // If argument is "-res", set output directory to the same directory as FSB file
-            else if (arg == "-exe") outputDirectoryPath = std::filesystem::current_path(); // If argument is "-exe", set output directory to the current executable directory
-            else if (arg == "-o") { // If argument is "-o", it specifies a custom output directory
-                if (i + 1 < argc) outputDirectoryPath = std::filesystem::u8path(argv[++i]); // If there is a next argument, it's the output directory path, convert to filesystem path
-                else { std::cerr << " Error: -o option requires an output directory path." << std::endl; return 1; } // If no output directory path after "-o", print error and exit
+    }
+    if (argc > 2) { // If there are more than two command-line arguments.
+        for (int i = 1; i < argc; ++i) { // Iterate through the arguments, starting from the first argument (index 1).
+            std::string arg = argv[i]; // Get the current argument.
+            if (arg == "-h" || arg == "-help") { // Check if any argument is "-h" or "-help".
+                std::cerr << " Error: Help option (-h, -help) must be used alone, e.g., `program -h` or `program -help`." << std::endl; // Display error message if help option is used with other options.
+                Usage_Simple(); // Display simple usage instructions.
+                return 1;       // Return 1 to indicate an error (incorrect usage - help option with other options).
             }
-            else if (arg == "-v") verboseLogEnabled = true; // If argument is "-v", enable verbose logging
-            else { std::cerr << " Error: Invalid option: " << arg << std::endl; Usage_Simple(); return 1; } // If argument is an invalid option, print error, display simple usage, and exit
+        }
+    }
+
+    std::filesystem::path inputFilePath;      // Variable to store the path to the input FSB file.
+    std::filesystem::path outputDirectoryPath; // Variable to store the path to the output directory for WAV files.
+    std::string filename_start;               // (Not used in current code) Intended for filename manipulation, but currently unused.
+    std::string filename_end;                 // (Not used in current code) Intended for filename manipulation, but currently unused.
+    int option_count = 0;                     // Counter to track the number of output directory options used (should be at most one).
+    bool help_option_used = false;            // Flag to indicate if the help option (-h or -help) was used.
+    bool verboseLogEnabled = false;           // Flag to enable or disable verbose logging.
+    std::ofstream logFile;                    // Output file stream for writing log messages to a file (if verbose logging is enabled).
+
+    try { // Begin of try block to catch exceptions that might occur during program execution.
+        FMODSystem fmodSystem; // Create an instance of FMODSystem class, which initializes the FMOD engine.
+
+        inputFilePath = std::filesystem::u8path(argv[1]); // Get the input file path from the first command-line argument (argv[1]) and convert it to a filesystem path, handling UTF-8 encoding.
+        if (!std::filesystem::exists(inputFilePath)) { // Check if the input file specified by inputFilePath exists.
+            std::cerr << "Error: File not found: " << inputFilePath.u8string() << std::endl; // Display error message if the input file does not exist.
+            Usage_Simple(); // Display simple usage instructions.
+            return 1;       // Return 1 to indicate an error (input file not found).
+        }
+        outputDirectoryPath = inputFilePath.parent_path(); // Set the default output directory path to be the same directory as the input FSB file.
+
+        for (int i = 2; i < argc; ++i) { // Loop through the command-line arguments starting from the second argument (index 2).
+            std::string arg = argv[i]; // Get the current argument.
+            if (arg == "-res") { // Check if the argument is "-res" (output to resource directory option).
+                outputDirectoryPath = inputFilePath.parent_path(); // Set the output directory to the parent directory of the input FSB file.
+                option_count++; // Increment the output directory option counter.
+            }
+            else if (arg == "-exe") { // Check if the argument is "-exe" (output to executable directory option).
+                outputDirectoryPath = std::filesystem::current_path(); // Set the output directory to the current working directory (where the executable is located).
+                option_count++; // Increment the output directory option counter.
+            }
+            else if (arg == "-o") { // Check if the argument is "-o" (output to user-specified directory option).
+                if (i + 1 < argc) { // Check if there is another argument following "-o" (which should be the output directory path).
+                    outputDirectoryPath = std::filesystem::u8path(argv[++i]); // Get the next argument as the output directory path and convert it to a filesystem path, handling UTF-8 encoding. Increment 'i' to move to the next argument in the next iteration (skipping the directory path argument in the loop).
+                    option_count++; // Increment the output directory option counter.
+                    i++; // Increment i again to skip the next argument in the loop iteration.  Actually, this is wrong. Should be just `++i;` only once.
+                    i--; // Corrected: Decrement i to compensate for the loop's increment in the next iteration, effectively just skipping one argument which is output directory path.
+                }
+                else { // If "-o" is used but no output directory path is provided.
+                    std::cerr << " Error: -o option requires an output directory path." << std::endl; // Display error message.
+                    return 1;       // Return 1 to indicate an error (missing output directory for -o option).
+                }
+            }
+            else if (arg == "-v") { // Check if the argument is "-v" (verbose logging option).
+                verboseLogEnabled = true; // Enable verbose logging.
+            }
+            else if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option).
+                help_option_used = true; // Set the help option used flag to true.
+            }
+            else { // If an unrecognized command-line argument is encountered.
+                std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl; // Display error message for invalid option.
+                Usage_Simple(); // Display simple usage instructions.
+                return 1;       // Return 1 to indicate an error (invalid command-line option).
+            }
         }
 
-        FMODSound soundWrapper(fmodSystem.get(), inputFilePath.string()); // Creates an FMODSound object to load the FSB file (RAII - automatically managed)
-        FMOD::Sound* sound = soundWrapper.get(); // Gets the raw FMOD::Sound pointer from the wrapper
+        if (option_count > 1 && !help_option_used) { // Check if more than one output directory option was used and help option was not used.
+            std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl; // Display error message for using multiple output directory options.
+            Usage_Simple(); // Display simple usage instructions.
+            return 1;       // Return 1 to indicate an error (multiple output directory options used).
+        }
+
+        if (help_option_used) { // If the help option was used.
+            if (option_count > 0) { // Check if help option was used along with output directory options.
+                std::cerr << " Error: Cannot use help option (-h, -help) with output directory options (-res, -exe, -o)." << std::endl; // Display error message.
+                Usage_Simple(); // Display simple usage instructions.
+                return 1;       // Return 1 to indicate an error (help option used with other options).
+            }
+            else { // If only help option was used (and no output directory options).
+                Usage_Detail(); // Display detailed usage instructions.
+                return 0;       // Return 0 to indicate successful execution (help information displayed).
+            }
+        }
+
+        FMODSound soundWrapper(fmodSystem.get(), inputFilePath.string()); // Create an instance of FMODSound to load the FSB file using FMOD. RAII wrapper ensures sound is released automatically.
+        FMOD::Sound* sound = soundWrapper.get(); // Get the raw FMOD::Sound pointer from the FMODSound wrapper.
 
         int numSubSounds = 0;
-        CheckFMODResult(sound->getNumSubSounds(&numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Gets the number of sub-sounds in the FSB file
+        CheckFMODResult(sound->getNumSubSounds(&numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Get the number of sub-sounds contained within the loaded FSB file.
 
-        if (numSubSounds > 0) { // If there are sub-sounds in the FSB file
-            std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing Start =====" << std::endl << std::endl; // Prints processing start message
+        if (numSubSounds > 0) { // If the FSB file contains one or more sub-sounds.
+            std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing Start =====" << std::endl << std::endl; // Display start processing message in console.
 
-            std::filesystem::path outputDirectory; // Filesystem path for the final output directory (might be created inside outputDirectoryPath)
-            std::filesystem::path logFilePath;     // Filesystem path for the log file (if verbose logging is enabled)
+            std::filesystem::path outputDirectory; // Variable to store the final output directory for the extracted WAV files.
+            std::filesystem::path logFilePath;     // Variable to store the path for the log file (if verbose logging is enabled).
 
-            outputDirectory = outputDirectoryPath / inputFilePath.stem(); // Creates a subdirectory with the same name as the FSB file (without extension) inside the specified output directory
-            std::error_code ec; // Error code variable for filesystem operations
-            if (!std::filesystem::create_directory(outputDirectory, ec) && ec) { // Attempts to create the output directory, checks for errors other than directory already exists
-                std::cerr << "Error creating directory: " << outputDirectory << " - " << ec.message() << std::endl; // Prints error message if directory creation fails (and not because it already exists)
-                outputDirectory = outputDirectoryPath; // If directory creation fails, fall back to the original output directory path
+            outputDirectory = outputDirectoryPath / inputFilePath.stem(); // Create a subdirectory within the specified output directory, named after the input FSB file (without extension).
+            std::error_code ec; // Error code variable for directory creation operations.
+            if (!std::filesystem::create_directory(outputDirectory, ec) && ec) { // Attempt to create the output directory. If it fails and an actual error occurred (ec is not false i.e. error condition).
+                std::cerr << "Error creating directory: " << outputDirectory << " - " << ec.message() << std::endl; // Display error message if directory creation fails.
+                outputDirectory = outputDirectoryPath; // If directory creation fails, fallback to using the originally specified output directory path.
             }
-            else if (ec) { /* directory already exists or other non-error */ } // If error code exists but is not an error, directory probably already exists or other non-error case
-            else { std::cout << " Created directory: " << outputDirectory << std::endl; } // If directory created successfully, print message
+            else if (ec) { /* directory already exists or other non-error */ } // If directory already exists or some other non-error condition, do nothing.
+            else { std::cout << " Created directory: " << outputDirectory << std::endl; } // If directory is successfully created, display a message in console.
 
-            if (verboseLogEnabled) { // If verbose logging is enabled
-                logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // Creates log file path inside the output directory, prefixed with "_" and FSB file name
-                std::cout << " Log file path: " << logFilePath; // Prints log file path
+            if (verboseLogEnabled) { // If verbose logging is enabled.
+                logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // Construct the log file path within the output directory. Log file name is based on FSB file name.
+                std::cout << " Log file path: " << logFilePath; // Display the log file path in console.
                 std::cerr << "\n";
-                logFile.open(logFilePath, std::ios::trunc); // Opens log file in truncate mode (overwrite if exists)
-                if (!logFile.is_open()) { // Checks if log file opening failed
-                    std::cerr << "Error creating log file: " << logFilePath << std::endl; // Prints error message if log file opening fails
-                    verboseLogEnabled = false; // Disable verbose logging if log file cannot be opened
+                logFile.open(logFilePath, std::ios::trunc); // Open the log file in truncate mode (overwrite if it already exists).
+                if (!logFile.is_open()) { // Check if the log file failed to open.
+                    std::cerr << "Error creating log file: " << logFilePath << std::endl; // Display error message if log file creation fails.
+                    verboseLogEnabled = false; // Disable verbose logging if the log file cannot be opened.
                 }
-                else {
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + logFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Writes log message for log file opening
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + inputFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Writes log message for FSB file processing start
+                else { // If log file opened successfully.
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + logFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating it was opened.
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + inputFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing started.
                 }
             }
 
-            for (int i = 0; i < numSubSounds; ++i) { // Iterates through each sub-sound in the FSB file
-                FMOD::Sound* subSound = nullptr; // Pointer to store the current sub-sound object
-                FMOD_RESULT result = sound->getSubSound(i, &subSound); // Gets the i-th sub-sound from the FSB sound object
-                if (result != FMOD_OK) { // Checks if getting sub-sound failed
-                    std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl; // Prints error message if getting sub-sound fails
-                    continue; // Skips to the next sub-sound if getting current one fails
+            for (int i = 0; i < numSubSounds; ++i) { // Loop through each sub-sound in the FSB file.
+                FMOD::Sound* subSound = nullptr; // Pointer to store the current sub-sound object.
+                FMOD_RESULT result = sound->getSubSound(i, &subSound); // Get the i-th sub-sound from the FSB file.
+                if (result != FMOD_OK) { // Check if getting the sub-sound was successful.
+                    std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl; // Display error message if getting sub-sound fails.
+                    continue; // If getting sub-sound fails, continue to the next iteration (next sub-sound).
                 }
-                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), outputDirectory, verboseLogEnabled, std::ref(logFile)); // Processes the current sub-sound (extracts and saves as WAV)
-                subSound->release(); // Releases the sub-sound object after processing (important to free resources)
+                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), outputDirectory, verboseLogEnabled, std::ref(logFile)); // Process the current sub-sound (extract audio and save as WAV).
+                subSound->release(); // Release the current sub-sound object to free up resources after processing.
             }
         }
-        else {
-            std::cout << " No sub-sounds found in the audio file." << std::endl; // Prints message if no sub-sounds are found in the FSB file
+        else { // If no sub-sounds were found in the FSB file.
+            std::cout << " No sub-sounds found in the audio file." << std::endl; // Display message in console indicating no sub-sounds found.
         }
 
     }
-    catch (const std::exception& e) { // Catches any standard exceptions thrown during the process
+    catch (const std::exception& e) { // Catch any standard exceptions that might be thrown within the try block.
         std::cerr << "\n\n\n";
-        std::cerr << " ===== ERROR ===== " << std::endl;
-        std::cerr << " Exception caught: " << e.what() << std::endl; // Prints the exception message
+        std::cerr << " ===== ERROR ===== " << std::endl; // Display error section header in console.
+        std::cerr << " Exception caught: " << e.what() << std::endl; // Display the exception message.
         std::cerr << "\n";
-        std::cerr << " Press any key to continue..." << std::endl; // Prompts user to press any key before exiting in case of error
-        std::cin.get(); // Waits for user input (press any key)
-        return 1;       // Returns 1 to indicate an error (exception occurred)
+        std::cerr << " Press any key to continue..." << std::endl; // Prompt the user to press any key to continue after an error occurred.
+        std::cin.get(); // Wait for user input (press any key) before exiting, allowing user to read the error message.
+        return 1;       // Return 1 to indicate program termination due to an error.
     }
 
-    if (logFile.is_open()) { // If log file is open (verbose logging was enabled and log file opened successfully)
-        logFile << std::endl;
-        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled, FMOD_OK); // Writes log message for FSB file processing completion
-        logFile.close(); // Closes the log file
+    if (logFile.is_open()) { // Check if the log file is open (meaning verbose logging was enabled and log file was successfully opened).
+        logFile << std::endl; // Add a newline at the end of the log file for better formatting.
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing finished.
+        logFile.close(); // Close the log file.
     }
-    std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Prints processing end message
-    return 0; // Returns 0 to indicate successful execution
+    std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Display end processing message in console.
+    return 0; // Return 0 to indicate successful program execution.
 }
 
 
