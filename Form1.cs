@@ -1,0 +1,786 @@
+﻿using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Data;
+using System.Drawing;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.IO;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using FMOD;
+
+namespace fsbcsguitest
+{
+    public partial class Form1 : Form
+    {
+        private List<string> fsbFileList = new List<string>(); // FSB 파일 목록
+
+        public Form1()
+        {
+            InitializeComponent();
+        }
+
+        // ===== Constants, FMODSystem, FMODSound, AudioProcessor, SoundInfo, Helper Functions (기존 코드와 동일) =====
+        #region Constants 클래스
+
+        static class Constants
+        {
+            public const string RIFF_HEADER = "RIFF";
+            public const string WAVE_FORMAT = "WAVE";
+            public const string FMT_CHUNK = "fmt ";
+            public const string DATA_CHUNK = "data";
+            public const ushort FORMAT_PCM = 1;
+            public const ushort FORMAT_PCM_FLOAT = 3;
+            public const int BITS_IN_BYTE = 8;
+            public const uint CHUNK_SIZE = 4096;
+            public const float MAX_SAMPLE_VALUE = 32767.0f;
+        }
+
+        #endregion
+
+        #region FMOD 관련 클래스 (FMODSystem, FMODSound)
+
+        class FMODSystem : IDisposable
+        {
+            private FMOD.System system;
+
+            public FMODSystem()
+            {
+                FMOD.Factory.System_Create(out system);
+                CheckFMODResult(system.getVersion(out uint version), "FMOD::System::getVersion failed");
+
+                if (version < VERSION.number)
+                {
+                    Form1.LogMessage($" FMOD lib version {version:X} is less than header version {VERSION.number}"); // Form1.LogMessage (static 호출)
+                    throw new Exception("FMOD version mismatch");
+                }
+
+                CheckFMODResult(system.init(32, FMOD.INITFLAGS.NORMAL, IntPtr.Zero), "FMOD::System::init failed");
+            }
+
+            public FMOD.System Get() { return system; }
+
+            public void Dispose()
+            {
+                if (system.hasHandle())
+                {
+                    var result = system.close();
+                    if (result != FMOD.RESULT.OK)
+                    {
+                        Form1.LogError($" FMOD::System::close failed: {FMOD.Error.String(result)}"); // Form1.LogError (static 호출)
+                    }
+                    result = system.release();
+                    if (result != FMOD.RESULT.OK)
+                    {
+                        Form1.LogError($" FMOD::System::release failed: {FMOD.Error.String(result)}"); // Form1.LogError (static 호출)
+                    }
+                    system.clearHandle();
+                }
+            }
+        }
+
+        class FMODSound : IDisposable
+        {
+            private FMOD.Sound sound;
+
+            public FMODSound(FMOD.System system, string filePath)
+            {
+                FMOD.CREATESOUNDEXINFO exinfo = new FMOD.CREATESOUNDEXINFO();
+                exinfo.cbsize = Marshal.SizeOf(exinfo);
+                var result = system.createSound(filePath, FMOD.MODE.CREATESTREAM, ref exinfo, out sound);
+                CheckFMODResult(result, $"FMOD::System::createSound failed for {filePath}");
+            }
+
+            public FMOD.Sound Get() { return sound; }
+
+            public void Dispose()
+            {
+                if (sound.hasHandle())
+                {
+                    var result = sound.release();
+                    if (result != FMOD.RESULT.OK)
+                    {
+                        Form1.LogError($" FMOD::Sound::release failed: {FMOD.Error.String(result)}"); // Form1.LogError (static 호출)
+                    }
+                    sound.clearHandle();
+                }
+            }
+        }
+
+        #endregion
+
+        #region Helper Structs and Classes (Pcm24, AudioProcessor, SoundInfo)
+
+        public struct Pcm24 { }
+
+        static class AudioProcessor
+        {
+            internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
+            {
+                uint totalBytesRead = 0;
+                int sampleSize = Marshal.SizeOf(typeof(T));
+                uint bytesToRead;
+                IntPtr bufferPtr = IntPtr.Zero;
+
+                try
+                {
+                    while (totalBytesRead < soundLengthBytes)
+                    {
+                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
+                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead);
+
+                        FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead);
+
+                        if (fmodSystemResult != FMOD.RESULT.OK)
+                        {
+                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {++chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
+                            Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}"); // Form1.LogError (static 호출)
+                            return false;
+                        }
+
+                        byte[] byteBuffer = new byte[bytesRead];
+                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length);
+
+                        if (typeof(T) == typeof(byte))
+                        {
+                            bw.Write(byteBuffer, 0, (int)bytesRead);
+                        }
+                        else if (typeof(T) == typeof(short))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            {
+                                bw.Write(BitConverter.ToInt16(byteBuffer, i));
+                            }
+                        }
+                        else if (typeof(T) == typeof(int))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            {
+                                bw.Write(BitConverter.ToInt32(byteBuffer, i));
+                            }
+                        }
+                        else if (typeof(T) == typeof(float))
+                        {
+                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            {
+                                bw.Write(BitConverter.ToSingle(byteBuffer, i));
+                            }
+                        }
+                        else if (typeof(T) == typeof(Pcm24))
+                        {
+                            for (int i = 0; i < bytesRead; i += 3)
+                            {
+                                bw.Write(byteBuffer[i]);
+                                bw.Write(byteBuffer[i + 1]);
+                                bw.Write(byteBuffer[i + 2]);
+                            }
+                        }
+                        else
+                        {
+                            Form1.LogError("Unsupported type"); // Form1.LogError (static 호출)
+                            return false;
+                        }
+
+                        WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Chunk {++chunkCount} data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
+                        totalBytesRead += bytesRead;
+                    }
+
+                    return true;
+                }
+                finally
+                {
+                    if (bufferPtr != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(bufferPtr);
+                    }
+                }
+            }
+        }
+
+
+        struct SoundInfo
+        {
+            public SOUND_FORMAT format;
+            public SOUND_TYPE soundType;
+            public int sampleRate;
+            public int bitsPerSample;
+            public int channels;
+            public uint soundLengthBytes;
+            public uint lengthMs;
+            public string subSoundName;
+        }
+
+        #endregion
+
+        #region Helper Functions (CheckFMODResult, SanitizeFileName, WriteWAVHeader, WriteLogMessage, GetSoundInfo, ProcessSubSound)
+
+        static void CheckFMODResult(FMOD.RESULT result, string message)
+        {
+            if (result != FMOD.RESULT.OK)
+            {
+                throw new Exception(message + ": " + FMOD.Error.String(result));
+            }
+        }
+
+        static string SanitizeFileName(string fileName)
+        {
+            var charMap = new Dictionary<char, string>
+            {
+                {'<', "〈"}, {'>', "〉"}, {':', "："}, {'\"', "＂"}, {'/', "／"},
+                {'\\', "￦"}, {'|', "｜"}, {'?', "？"}, {'*', "＊"}
+            };
+
+            string sanitized = fileName;
+            foreach (var kvp in charMap)
+            {
+                sanitized = sanitized.Replace(kvp.Key.ToString(), kvp.Value);
+            }
+            return sanitized;
+        }
+
+        static bool WriteWAVHeader(Stream file, int sampleRate, int channels, long dataSize, int bitsPerSample, SOUND_FORMAT format)
+        {
+            if (!file.CanWrite)
+            {
+                Form1.LogError(" Error: Output file is not open."); // Form1.LogError (static 호출)
+                return false;
+            }
+
+            try
+            {
+                var bw = new BinaryWriter(file);
+
+                bw.Write(Encoding.ASCII.GetBytes(Constants.RIFF_HEADER));
+                bw.Write((uint)(36 + dataSize));
+                bw.Write(Encoding.ASCII.GetBytes(Constants.WAVE_FORMAT));
+                bw.Write(Encoding.ASCII.GetBytes(Constants.FMT_CHUNK));
+                bw.Write((uint)16);
+                bw.Write((ushort)(format == SOUND_FORMAT.PCMFLOAT ? Constants.FORMAT_PCM_FLOAT : Constants.FORMAT_PCM));
+                bw.Write((ushort)channels);
+                bw.Write((uint)sampleRate);
+                bw.Write((uint)((long)sampleRate * channels * bitsPerSample / Constants.BITS_IN_BYTE));
+                bw.Write((ushort)(channels * bitsPerSample / Constants.BITS_IN_BYTE));
+                bw.Write((ushort)bitsPerSample);
+                bw.Write(Encoding.ASCII.GetBytes(Constants.DATA_CHUNK));
+                bw.Write((uint)dataSize);
+
+                return true;
+            }
+            catch (Exception e)
+            {
+                Form1.LogError($" Error writing WAV header: {e.Message}"); // Form1.LogError (static 호출)
+                return false;
+            }
+        }
+
+        static void WriteLogMessage(StreamWriter logFile, string level, string functionName, string message, bool verboseLogEnabled, RESULT errorCode = RESULT.OK)
+        {
+            if (logFile != null && verboseLogEnabled)
+            {
+                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
+                logFile.WriteLine($"[{timestamp}] [{level}] [{functionName}] {message}{(errorCode != RESULT.OK ? $" (Error code: {errorCode})" : "")}");
+            }
+        }
+
+        static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile)
+        {
+            SoundInfo info = new SoundInfo();
+
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound format...", verboseLogEnabled);
+            var fmodSystemResult = subSound.getFormat(out info.soundType, out info.format, out info.channels, out info.bitsPerSample);
+            if (fmodSystemResult != FMOD.RESULT.OK)
+            {
+                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getFormat failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}", verboseLogEnabled);
+                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getFormat failed for sub-sound {subSoundIndex}");
+            }
+            else
+            {
+                string formatStr = info.format.ToString();
+                string soundTypeStr = info.soundType.ToString();
+                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getFormat successful - Sound Type: {soundTypeStr}, Format: {formatStr}, Channels: {info.channels}, Bits Per Sample: {info.bitsPerSample}", verboseLogEnabled);
+            }
+
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting default sound parameters...", verboseLogEnabled);
+            fmodSystemResult = subSound.getDefaults(out float defaultFrequency, out int defaultPriority);
+            if (fmodSystemResult != FMOD.RESULT.OK)
+            {
+                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getDefaults failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}", verboseLogEnabled);
+                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getDefaults failed for sub-sound {subSoundIndex}");
+            }
+            else
+            {
+                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getDefaults successful - Default Frequency: {defaultFrequency}, Default Priority: {defaultPriority}", verboseLogEnabled);
+            }
+
+            info.sampleRate = (defaultFrequency > 0) ? (int)defaultFrequency : 44100;
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"Final Sample Rate for WAV header: {info.sampleRate}", verboseLogEnabled);
+
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound length in bytes...", verboseLogEnabled);
+            fmodSystemResult = subSound.getLength(out uint soundLengthBytes, FMOD.TIMEUNIT.PCMBYTES);
+            if (fmodSystemResult != FMOD.RESULT.OK)
+            {
+                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getLength (bytes) failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}", verboseLogEnabled);
+                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getLength (bytes) failed for sub-sound {subSoundIndex}");
+            }
+            else
+            {
+                info.soundLengthBytes = soundLengthBytes;
+                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getLength (bytes) successful - Length: {info.soundLengthBytes} bytes", verboseLogEnabled);
+            }
+
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sound length in milliseconds...", verboseLogEnabled);
+            fmodSystemResult = subSound.getLength(out uint lengthMs, FMOD.TIMEUNIT.MS);
+            if (fmodSystemResult != FMOD.RESULT.OK)
+            {
+                WriteLogMessage(logFile, "ERROR", "GetSoundInfo", $"FMOD::Sound::getLength (ms) failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}", verboseLogEnabled);
+                CheckFMODResult(fmodSystemResult, $"FMOD::Sound::getLength (ms) failed for sub-sound {subSoundIndex}");
+            }
+            else
+            {
+                info.lengthMs = lengthMs;
+                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getLength (ms) successful - Length: {info.lengthMs} ms", verboseLogEnabled);
+            }
+
+            WriteLogMessage(logFile, "INFO", "GetSoundInfo", "Getting sub-sound name...", verboseLogEnabled);
+            fmodSystemResult = subSound.getName(out string subSoundName, 256);
+            if (fmodSystemResult != FMOD.RESULT.OK && fmodSystemResult != FMOD.RESULT.ERR_TAGNOTFOUND)
+            {
+                WriteLogMessage(logFile, "WARNING", "GetSoundInfo", $"FMOD::Sound::getName failed or tag not found for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}", verboseLogEnabled);
+                info.subSoundName = "";
+            }
+            else
+            {
+                info.subSoundName = subSoundName ?? "";
+                WriteLogMessage(logFile, "INFO", "GetSoundInfo", $"FMOD::Sound::getName successful - Name: {info.subSoundName}", verboseLogEnabled);
+            }
+
+            return info;
+        }
+
+        static void ProcessSubSound(FMOD.System fmodSystem, FMOD.Sound subSound, int totalSubSounds, string baseFileName, string outputDirectoryPath, bool verboseLogEnabled, StreamWriter logFile, int subSoundIndex) // subSoundIndex 파라미터 위치 변경
+        {
+            logFile?.WriteLine();
+            WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}", verboseLogEnabled);
+            CheckFMODResult(subSound.seekData(0), $"FMOD::Sound::seekData failed for sub-sound {subSoundIndex}");
+            WriteLogMessage(logFile, "INFO", "ProcessSubSound", "FMOD::Sound::seekData successful", verboseLogEnabled);
+
+            SoundInfo soundInfo = GetSoundInfo(subSound, subSoundIndex, verboseLogEnabled, logFile);
+
+            string outputFileName = string.IsNullOrEmpty(soundInfo.subSoundName) ? SanitizeFileName($"{baseFileName}_{subSoundIndex}") : SanitizeFileName(soundInfo.subSoundName);
+            string fullOutputPath = Path.Combine(outputDirectoryPath, $"{outputFileName}.wav");
+
+            Form1.LogMessage($" Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}:"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($" Name: {soundInfo.subSoundName}"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($" Channels: {soundInfo.channels}"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($" Sample Rate: {soundInfo.sampleRate} Hz"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($" Length: {soundInfo.lengthMs} ms"); // Form1.LogMessage (static 호출)
+
+            FileStream wavFile = null;
+            BinaryWriter bw = null;
+
+            try
+            {
+                wavFile = new FileStream(fullOutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                bw = new BinaryWriter(wavFile, Encoding.UTF8, leaveOpen: true);
+
+                if (logFile != null)
+                {
+                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"WAV file opened successfully: {fullOutputPath}", verboseLogEnabled);
+                }
+
+                if (!WriteWAVHeader(wavFile, soundInfo.sampleRate, soundInfo.channels, soundInfo.soundLengthBytes, soundInfo.bitsPerSample, soundInfo.format))
+                {
+                    if (logFile != null)
+                    {
+                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing WAV header to file: {fullOutputPath}", verboseLogEnabled);
+                    }
+                    Form1.LogError($" Error writing WAV header to file: {fullOutputPath}"); // Form1.LogError (static 호출)
+                    throw new Exception("Failed to write WAV header");
+                }
+                WriteLogMessage(logFile, "INFO", "ProcessSubSound", "WAV header written successfully", verboseLogEnabled);
+
+                int chunkCount = 0;
+                bool writeSuccess = false;
+
+                switch (soundInfo.format)
+                {
+                    case SOUND_FORMAT.PCM8:
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<byte>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                    case SOUND_FORMAT.PCM16:
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                    case SOUND_FORMAT.PCM24:
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<Pcm24>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                    case SOUND_FORMAT.PCM32:
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                    case SOUND_FORMAT.PCMFLOAT:
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<float>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                    default:
+                        if (logFile != null)
+                        {
+                            WriteLogMessage(logFile, "WARNING", "ProcessSubSound", $"Unsupported format detected: {soundInfo.format}. Processing as PCM16 (potentially incorrect).", verboseLogEnabled);
+                        }
+                        Form1.LogMessage($"Warning: Unsupported format {soundInfo.format}, attempting to extract as PCM16."); // Form1.LogMessage (static 호출)
+                        writeSuccess = AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw);
+                        break;
+                }
+
+                if (!writeSuccess)
+                {
+                    if (logFile != null)
+                    {
+                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing audio data to WAV file for sub-sound {subSoundIndex}", verboseLogEnabled);
+                    }
+                    Form1.LogError($" Error writing audio data to WAV file for sub-sound {subSoundIndex}"); // Form1.LogError (static 호출)
+                    throw new Exception("Failed to write audio data to WAV file");
+                }
+
+                if (logFile != null)
+                {
+                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", "Sub-sound processing finished successfully", verboseLogEnabled);
+                }
+                Form1.LogMessage(" Status: Success"); // Form1.LogMessage (static 호출)
+                Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+            }
+            catch (Exception e)
+            {
+                if (logFile != null)
+                {
+                    WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Exception during sub-sound processing: {e.Message}", verboseLogEnabled);
+                }
+                Form1.LogError($" Exception during sub-sound processing: {e.Message}"); // Form1.LogError (static 호출)
+                throw;
+            }
+            finally
+            {
+                bw?.Close();
+                wavFile?.Close();
+            }
+        }
+
+        #endregion
+
+        #region GUI 이벤트 핸들러 및 함수 (Button_*, RadioButton_*, CheckBox_*, LogMessage, LogError, Form1_Load, Button_AddFiles_*, Button_ClearFileList_*)
+
+        private void Button_AddFiles_Click(object sender, EventArgs e) // "파일 추가" 버튼 클릭 이벤트 핸들러
+        {
+            OpenFileDialog openFileDialog = new OpenFileDialog();
+            openFileDialog.Multiselect = true; // 다중 파일 선택 가능하도록 설정
+            openFileDialog.Filter = "FSB Files (*.fsb)|*.fsb|All files (*.*)|*.*";
+            openFileDialog.Title = "FSB 파일 추가";
+
+            if (openFileDialog.ShowDialog() == DialogResult.OK)
+            {
+                foreach (string filePath in openFileDialog.FileNames)
+                {
+                    if (!fsbFileList.Contains(filePath)) // 중복 파일 추가 방지
+                    {
+                        fsbFileList.Add(filePath);
+                        ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
+                        item.SubItems.Add("대기"); // 상태 열 추가 및 "대기" 상태로 초기화
+                        item.Tag = filePath; // 파일 경로를 Tag 속성에 저장 (나중에 사용)
+                        listViewFSBFiles.Items.Add(item);
+                    }
+                }
+            }
+        }
+
+        private void Button_AddFolder_Click(object sender, EventArgs e) // "폴더 추가" 버튼 클릭 이벤트 핸들러
+        {
+            FolderBrowserDialog folderBrowserDialog = new FolderBrowserDialog();
+            folderBrowserDialog.Description = "FSB 파일이 있는 폴더 선택";
+
+            if (folderBrowserDialog.ShowDialog() == DialogResult.OK)
+            {
+                string folderPath = folderBrowserDialog.SelectedPath;
+                string[] files = Directory.GetFiles(folderPath, "*.fsb", SearchOption.AllDirectories); // 폴더 및 하위 폴더에서 FSB 파일 검색
+
+                foreach (string filePath in files)
+                {
+                    if (!fsbFileList.Contains(filePath)) // 중복 파일 추가 방지
+                    {
+                        fsbFileList.Add(filePath);
+                        ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
+                        item.SubItems.Add("대기"); // 상태 열 추가 및 "대기" 상태로 초기화
+                        item.Tag = filePath; // 파일 경로를 Tag 속성에 저장
+                        listViewFSBFiles.Items.Add(item);
+                    }
+                }
+            }
+        }
+
+        private void Button_RemoveSelectedFiles_Click(object sender, EventArgs e) // "선택 제거" 버튼 클릭 이벤트 핸들러
+        {
+            if (listViewFSBFiles.SelectedItems.Count > 0)
+            {
+                foreach (ListViewItem selectedItem in listViewFSBFiles.SelectedItems)
+                {
+                    string filePath = selectedItem.Tag as string;
+                    if (filePath != null)
+                    {
+                        fsbFileList.Remove(filePath); // 파일 목록에서 제거
+                    }
+                    listViewFSBFiles.Items.Remove(selectedItem); // ListView 에서 제거
+                }
+            }
+        }
+
+
+        private void Button_ClearFileList_Click(object sender, EventArgs e) // "목록 비우기" 버튼 클릭 이벤트 핸들러
+        {
+            fsbFileList.Clear(); // 파일 목록 비우기
+            listViewFSBFiles.Items.Clear(); // ListView 비우기
+        }
+
+
+        private void RadioButton_OutputDirCustom_CheckedChanged(object sender, EventArgs e)
+        {
+            textBoxOutputDirPath.Enabled = radioButtonOutputDirCustom.Checked;
+            buttonOutputDirBrowse.Enabled = radioButtonOutputDirCustom.Checked;
+        }
+
+        private void Button_OutputDirBrowse_Click(object sender, EventArgs e)
+        {
+            FolderBrowserDialog folderBrowserDialog = new FolderBrowserDialog();
+            folderBrowserDialog.Description = "출력 폴더 선택";
+
+            if (folderBrowserDialog.ShowDialog() == DialogResult.OK)
+            {
+                textBoxOutputDirPath.Text = folderBrowserDialog.SelectedPath;
+            }
+        }
+
+        private async void Button_BatchExtract_Click(object sender, EventArgs e) // "일괄 추출 시작" 버튼 클릭 이벤트 핸들러 (async)
+        {
+            if (fsbFileList.Count == 0)
+            {
+                MessageBox.Show("FSB 파일 목록에 파일을 추가해주세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string outputDirectoryPath = GetOutputDirectoryPath(); // 출력 폴더 경로 가져오기 (함수로 분리)
+            if (string.IsNullOrEmpty(outputDirectoryPath))
+            {
+                MessageBox.Show("출력 폴더를 선택해주세요.", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            bool verboseLogEnabled = checkBoxVerboseLog.Checked;
+            textBoxLog.Clear();
+            progressBarBatch.Value = 0; // 진행률 초기화
+            progressBarBatch.Maximum = fsbFileList.Count; // Progress Bar 최대값 설정
+            buttonBatchExtract.Enabled = false; // 일괄 추출 중에는 버튼 비활성화
+
+            Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 ====="); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage($"출력 폴더: {outputDirectoryPath}"); // Form1.LogMessage (static 호출)
+            Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+
+
+            try
+            {
+                using (FMODSystem fmodSystem = new FMODSystem())
+                {
+                    for (int i = 0; i < fsbFileList.Count; i++)
+                    {
+                        string inputFilePath = fsbFileList[i];
+                        string baseFileName = Path.GetFileNameWithoutExtension(inputFilePath);
+                        string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
+
+                        UpdateFileStatus(inputFilePath, "처리 중..."); // 파일 상태 업데이트
+                        LogMessage($"\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---"); // 로그 메시지 개선
+
+                        try
+                        {
+                            if (!Directory.Exists(outputDirectory))
+                            {
+                                Directory.CreateDirectory(outputDirectory);
+                                Form1.LogMessage(" Created directory: " + outputDirectory); // Form1.LogMessage (static 호출)
+                            }
+
+                            StreamWriter logFile = null;
+                            string logFilePath = "";
+                            if (verboseLogEnabled)
+                            {
+                                logFilePath = Path.Combine(outputDirectory, "_" + baseFileName + ".log");
+                                try
+                                {
+                                    logFile = new StreamWriter(logFilePath, false, Encoding.UTF8);
+                                    WriteLogMessage(logFile, "INFO", "Main", $"Log file opened: {logFilePath}", verboseLogEnabled);
+                                    WriteLogMessage(logFile, "INFO", "Main", $"Processing FSB file: {Path.GetFullPath(inputFilePath)}", verboseLogEnabled);
+                                    Form1.LogMessage(" Log file path: " + logFilePath); // Form1.LogMessage (static 호출)
+                                    Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+                                }
+                                catch (Exception ex)
+                                {
+                                    Form1.LogError($"Error creating log file: {logFilePath} - {ex.Message}"); // Form1.LogError (static 호출)
+                                    verboseLogEnabled = false;
+                                    logFile = null;
+                                }
+                            }
+
+                            using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), inputFilePath))
+                            {
+                                FMOD.Sound sound = soundWrapper.Get();
+                                CheckFMODResult(sound.getNumSubSounds(out int numSubSounds), "FMOD::Sound::getNumSubSounds failed");
+
+                                if (numSubSounds > 0)
+                                {
+                                    Form1.LogMessage($"\r\n===== '{Path.GetFileName(inputFilePath)}' Processing Start ====="); // Form1.LogMessage (static 호출)
+                                    Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+
+                                    for (int subSoundIndex = 0; subSoundIndex < numSubSounds; ++subSoundIndex)
+                                    {
+                                        FMOD.Sound subSound = new FMOD.Sound();
+                                        FMOD.RESULT result = sound.getSubSound(subSoundIndex, out subSound);
+
+                                        if (result != FMOD.RESULT.OK)
+                                        {
+                                            Form1.LogError($" FMOD::Sound::getSubSound failed for sub-sound {subSoundIndex}: {FMOD.Error.String(result)}"); // Form1.LogError (static 호출)
+                                            continue;
+                                        }
+
+                                        if (result == FMOD.RESULT.OK)
+                                        {
+                                            ProcessSubSound(fmodSystem.Get(), subSound, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile, subSoundIndex); // ProcessSubSound 호출 시 subSoundIndex 전달
+                                            subSound.clearHandle();
+                                        }
+                                        else
+                                        {
+                                            Form1.LogError($"Error: subSound is invalid after getSubSound for sub-sound {subSoundIndex}"); // Form1.LogError (static 호출)
+                                        }
+                                    }
+
+                                    if (logFile != null)
+                                    {
+                                        logFile.WriteLine();
+                                        WriteLogMessage(logFile, "INFO", "Main", $"Processing finished for FSB file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled, FMOD.RESULT.OK);
+                                        logFile.Close();
+                                    }
+                                    Form1.LogMessage($"\r\n===== '{Path.GetFileName(inputFilePath)}' Processing End ====="); // Form1.LogMessage (static 호출)
+                                    Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+                                }
+                                else
+                                {
+                                    Form1.LogMessage(" No sub-sounds found in the audio file."); // Form1.LogMessage (static 호출)
+                                }
+                            }
+                            UpdateFileStatus(inputFilePath, "완료"); // 파일 상태 업데이트 (성공)
+                            LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 완료 ---"); // 로그 메시지 개선
+                        }
+                        catch (Exception ex)
+                        {
+                            UpdateFileStatus(inputFilePath, "오류"); // 파일 상태 업데이트 (오류)
+                            Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== "); // Form1.LogError (static 호출)
+                            Form1.LogError(" Exception caught: " + ex.Message); // Form1.LogError (static 호출)
+                            Form1.LogError("\r\nFSB 추출 중 오류가 발생했습니다."); // Form1.LogError (static 호출)
+                            LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---"); // 로그 메시지 개선
+                        }
+                        finally
+                        {
+                            progressBarBatch.Value++; // Progress Bar 진행률 증가
+                        }
+                        await Task.Delay(50); // UI 업데이트 딜레이 (필요에 따라 조절)
+                    }
+                }
+
+                Form1.LogMessage($"\r\n===== 일괄 FSB 추출 완료 ====="); // Form1.LogMessage (static 호출)
+                Form1.LogMessage(""); // Form1.LogMessage (static 호출)
+                MessageBox.Show($"총 {fsbFileList.Count}개 파일 추출 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                Form1.LogError("\r\n===== 일괄 추출 중 오류 발생 ===== "); // Form1.LogError (static 호출)
+                Form1.LogError(" Exception caught: " + ex.Message); // Form1.LogError (static 호출)
+                Form1.LogError("\r\n일괄 FSB 추출 중 오류가 발생했습니다."); // Form1.LogError (static 호출)
+                MessageBox.Show("일괄 FSB 추출 중 오류 발생!", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                buttonBatchExtract.Enabled = true; // 일괄 추출 완료 후 버튼 활성화
+            }
+        }
+
+
+        private string GetOutputDirectoryPath() // 출력 폴더 경로 가져오는 함수 (재사용성 위해 분리)
+        {
+            if (radioButtonOutputDirRes.Checked)
+            {
+                if (fsbFileList.Count > 0)
+                {
+                    return Path.GetDirectoryName(fsbFileList[0]); // 목록의 첫 번째 파일 기준으로 출력 폴더 설정 (FSB 파일과 동일 폴더)
+                }
+                else
+                {
+                    return AppDomain.CurrentDomain.BaseDirectory; // 파일 목록이 비어있으면 실행 파일 폴더를 기본 출력 폴더로 설정
+                }
+            }
+            else if (radioButtonOutputDirExe.Checked)
+            {
+                return AppDomain.CurrentDomain.BaseDirectory; // 실행 파일 폴더
+            }
+            else if (radioButtonOutputDirCustom.Checked)
+            {
+                return textBoxOutputDirPath.Text; // 사용자 지정 폴더
+            }
+            return string.Empty; // 선택된 출력 폴더 없음
+        }
+
+
+        private void UpdateFileStatus(string filePath, string status) // ListView 파일 상태 업데이트 함수
+        {
+            foreach (ListViewItem item in listViewFSBFiles.Items)
+            {
+                if (item.Tag as string == filePath)
+                {
+                    if (item.SubItems.Count > 1) // 상태 열이 있는지 확인
+                    {
+                        item.SubItems[1].Text = status; // 상태 업데이트
+                    }
+                    return;
+                }
+            }
+        }
+
+
+        private static void LogMessage(string message) // static 키워드 추가 (기존 코드와 동일)
+        {
+            if (textBoxLog_static == null) return;
+
+            if (textBoxLog_static.InvokeRequired)
+            {
+                textBoxLog_static.Invoke(new Action(() => textBoxLog_static.AppendText(message + "\r\n")));
+            }
+            else
+            {
+                textBoxLog_static.AppendText(message + "\r\n");
+            }
+        }
+
+        private static void LogError(string errorMessage) // static 키워드 추가 (기존 코드와 동일)
+        {
+            LogMessage("[ERROR] " + errorMessage);
+        }
+
+        private void Form1_Load(object sender, EventArgs e)
+        {
+            radioButtonOutputDirRes.Checked = true;
+            textBoxOutputDirPath.Enabled = false;
+            buttonOutputDirBrowse.Enabled = false;
+            textBoxLog_static = textBoxLog;
+        }
+
+        // static 멤버 변수 추가 (LogMessage 에서 사용) (기존 코드와 동일)
+        private static TextBox textBoxLog_static;
+
+        #endregion
+    }
+}
