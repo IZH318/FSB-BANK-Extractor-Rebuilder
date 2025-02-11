@@ -351,20 +351,19 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
                 outputDirectory = outputDirectoryPath; // If directory creation fails, fallback to using the originally specified output directory path.
             }
             else if (ec) { /* directory already exists or other non-error */ } // If directory already exists or some other non-error condition, do nothing.
-            else { std::cout << " Created directory: " << outputDirectory << std::endl; } // If directory is successfully created, display a message in console.
+            else { std::cout << " Created directory: " << std::filesystem::absolute(outputDirectory).u8string() << std::endl; } // If directory is successfully created, display a message in console.
 
             if (verboseLogEnabled) { // If verbose logging is enabled.
                 logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // Construct the log file path within the output directory. Log file name is based on FSB file name.
-                std::cout << " Log file path: " << logFilePath; // Display the log file path in console.
-                std::cerr << "\n";
+                std::cout << " Log file path: " << std::filesystem::absolute(logFilePath).u8string() << std::endl; // Display the log file path in console.
                 logFile.open(logFilePath, std::ios::trunc); // Open the log file in truncate mode (overwrite if it already exists).
                 if (!logFile.is_open()) { // Check if the log file failed to open.
                     std::cerr << "Error creating log file: " << logFilePath << std::endl; // Display error message if log file creation fails.
                     verboseLogEnabled = false; // Disable verbose logging if the log file cannot be opened.
                 }
                 else { // If log file opened successfully.
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + logFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating it was opened.
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + inputFilePath.u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing started.
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + std::filesystem::absolute(logFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating it was opened.
+                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + std::filesystem::absolute(inputFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing started.
                 }
             }
 
