@@ -580,10 +580,9 @@ namespace fsbcsguitest
             UpdateCombinedProgressLabel(0, fsbFileList.Count, 0, 0); // 초기 상태 표시 (파일 진행률 0, Sub-Sound 진행률 0)
             buttonBatchExtract.Enabled = false;
 
-            Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 =====");
-            Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작");
+            Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 =====\r\n");
+            Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작\r\n");
             Form1.LogMessage($"출력 폴더: {outputDirectoryPath}");
-            Form1.LogMessage("");
 
 
             try
@@ -597,7 +596,7 @@ namespace fsbcsguitest
                         string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
 
                         UpdateFileStatus(inputFilePath, "처리 중...");
-                        LogMessage($"\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---");
+                        LogMessage($"\r\n\r\n\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---");
 
                         try
                         {
@@ -695,8 +694,7 @@ namespace fsbcsguitest
                 }
 
                 UpdateCombinedProgressLabel(fsbFileList.Count, fsbFileList.Count, fsbFileList.Count, fsbFileList.Count); // 최종 완료 상태 표시
-                Form1.LogMessage($"\r\n===== 일괄 FSB 추출 완료 =====");
-                Form1.LogMessage("");
+                Form1.LogMessage($"\r\n\r\n\r\n===== 일괄 FSB 추출 완료 =====");
                 MessageBox.Show($"총 {fsbFileList.Count}개 파일 추출 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
@@ -796,7 +794,7 @@ namespace fsbcsguitest
                     {
                         progressText = "대기중"; // 또는 "오류" 등 상황에 맞는 텍스트 설정
                     }
-                    else if (currentFile == totalFiles) // 모든 파일 처리 완료
+                    else if ((currentFile == totalFiles) & (currentSubSound == totalSubSounds)) // 모든 파일 처리 완료
                     {
                         progressText = "완료";
                     }
