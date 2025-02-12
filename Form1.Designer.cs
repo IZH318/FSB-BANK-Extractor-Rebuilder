@@ -82,11 +82,11 @@
             this.groupBoxOutputDir.Controls.Add(this.radioButtonOutputDirExe);
             this.groupBoxOutputDir.Controls.Add(this.radioButtonOutputDirRes);
             this.groupBoxOutputDir.Controls.Add(this.checkBoxVerboseLog);
-            this.groupBoxOutputDir.Location = new System.Drawing.Point(12, 141);
+            this.groupBoxOutputDir.Location = new System.Drawing.Point(12, 151);
             this.groupBoxOutputDir.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.groupBoxOutputDir.Name = "groupBoxOutputDir";
             this.groupBoxOutputDir.Padding = new System.Windows.Forms.Padding(3, 2, 3, 2);
-            this.groupBoxOutputDir.Size = new System.Drawing.Size(515, 110);
+            this.groupBoxOutputDir.Size = new System.Drawing.Size(515, 84);
             this.groupBoxOutputDir.TabIndex = 3;
             this.groupBoxOutputDir.TabStop = false;
             this.groupBoxOutputDir.Text = "출력 옵션";
@@ -106,10 +106,10 @@
             // buttonOutputDirBrowse
             // 
             this.buttonOutputDirBrowse.Enabled = false;
-            this.buttonOutputDirBrowse.Location = new System.Drawing.Point(155, 55);
+            this.buttonOutputDirBrowse.Location = new System.Drawing.Point(409, 55);
             this.buttonOutputDirBrowse.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonOutputDirBrowse.Name = "buttonOutputDirBrowse";
-            this.buttonOutputDirBrowse.Size = new System.Drawing.Size(66, 22);
+            this.buttonOutputDirBrowse.Size = new System.Drawing.Size(100, 22);
             this.buttonOutputDirBrowse.TabIndex = 6;
             this.buttonOutputDirBrowse.Text = "찾아보기";
             this.buttonOutputDirBrowse.UseVisualStyleBackColor = true;
@@ -118,10 +118,11 @@
             // textBoxOutputDirPath
             // 
             this.textBoxOutputDirPath.Enabled = false;
-            this.textBoxOutputDirPath.Location = new System.Drawing.Point(6, 81);
+            this.textBoxOutputDirPath.Location = new System.Drawing.Point(131, 55);
             this.textBoxOutputDirPath.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.textBoxOutputDirPath.Name = "textBoxOutputDirPath";
-            this.textBoxOutputDirPath.Size = new System.Drawing.Size(503, 21);
+            this.textBoxOutputDirPath.ReadOnly = true;
+            this.textBoxOutputDirPath.Size = new System.Drawing.Size(272, 21);
             this.textBoxOutputDirPath.TabIndex = 5;
             // 
             // radioButtonOutputDirExe
@@ -151,7 +152,7 @@
             // checkBoxVerboseLog
             // 
             this.checkBoxVerboseLog.AutoSize = true;
-            this.checkBoxVerboseLog.Location = new System.Drawing.Point(370, 18);
+            this.checkBoxVerboseLog.Location = new System.Drawing.Point(370, 19);
             this.checkBoxVerboseLog.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.checkBoxVerboseLog.Name = "checkBoxVerboseLog";
             this.checkBoxVerboseLog.Size = new System.Drawing.Size(139, 16);
@@ -164,13 +165,13 @@
             this.textBoxLog.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
             | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
-            this.textBoxLog.Location = new System.Drawing.Point(12, 291);
+            this.textBoxLog.Location = new System.Drawing.Point(12, 295);
             this.textBoxLog.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.textBoxLog.Multiline = true;
             this.textBoxLog.Name = "textBoxLog";
             this.textBoxLog.ReadOnly = true;
             this.textBoxLog.ScrollBars = System.Windows.Forms.ScrollBars.Vertical;
-            this.textBoxLog.Size = new System.Drawing.Size(516, 238);
+            this.textBoxLog.Size = new System.Drawing.Size(515, 224);
             this.textBoxLog.TabIndex = 6;
             // 
             // listViewFSBFiles
@@ -180,11 +181,11 @@
             this.columnHeaderStatus});
             this.listViewFSBFiles.FullRowSelect = true;
             this.listViewFSBFiles.HideSelection = false;
-            this.listViewFSBFiles.Location = new System.Drawing.Point(11, 11);
+            this.listViewFSBFiles.Location = new System.Drawing.Point(12, 11);
             this.listViewFSBFiles.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.listViewFSBFiles.MultiSelect = false;
             this.listViewFSBFiles.Name = "listViewFSBFiles";
-            this.listViewFSBFiles.Size = new System.Drawing.Size(516, 100);
+            this.listViewFSBFiles.Size = new System.Drawing.Size(515, 100);
             this.listViewFSBFiles.TabIndex = 7;
             this.listViewFSBFiles.UseCompatibleStateImageBehavior = false;
             this.listViewFSBFiles.View = System.Windows.Forms.View.Details;
@@ -201,10 +202,10 @@
             // 
             // buttonAddFiles
             // 
-            this.buttonAddFiles.Location = new System.Drawing.Point(11, 115);
+            this.buttonAddFiles.Location = new System.Drawing.Point(12, 115);
             this.buttonAddFiles.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonAddFiles.Name = "buttonAddFiles";
-            this.buttonAddFiles.Size = new System.Drawing.Size(81, 22);
+            this.buttonAddFiles.Size = new System.Drawing.Size(100, 22);
             this.buttonAddFiles.TabIndex = 8;
             this.buttonAddFiles.Text = "파일 추가";
             this.buttonAddFiles.UseVisualStyleBackColor = true;
@@ -212,10 +213,10 @@
             // 
             // buttonAddFolder
             // 
-            this.buttonAddFolder.Location = new System.Drawing.Point(97, 115);
+            this.buttonAddFolder.Location = new System.Drawing.Point(118, 115);
             this.buttonAddFolder.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonAddFolder.Name = "buttonAddFolder";
-            this.buttonAddFolder.Size = new System.Drawing.Size(81, 22);
+            this.buttonAddFolder.Size = new System.Drawing.Size(100, 22);
             this.buttonAddFolder.TabIndex = 9;
             this.buttonAddFolder.Text = "폴더 추가";
             this.buttonAddFolder.UseVisualStyleBackColor = true;
@@ -223,10 +224,10 @@
             // 
             // buttonRemoveSelectedFiles
             // 
-            this.buttonRemoveSelectedFiles.Location = new System.Drawing.Point(184, 115);
+            this.buttonRemoveSelectedFiles.Location = new System.Drawing.Point(321, 115);
             this.buttonRemoveSelectedFiles.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonRemoveSelectedFiles.Name = "buttonRemoveSelectedFiles";
-            this.buttonRemoveSelectedFiles.Size = new System.Drawing.Size(95, 22);
+            this.buttonRemoveSelectedFiles.Size = new System.Drawing.Size(100, 22);
             this.buttonRemoveSelectedFiles.TabIndex = 10;
             this.buttonRemoveSelectedFiles.Text = "선택 제거";
             this.buttonRemoveSelectedFiles.UseVisualStyleBackColor = true;
@@ -234,10 +235,10 @@
             // 
             // buttonClearFileList
             // 
-            this.buttonClearFileList.Location = new System.Drawing.Point(285, 115);
+            this.buttonClearFileList.Location = new System.Drawing.Point(427, 115);
             this.buttonClearFileList.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonClearFileList.Name = "buttonClearFileList";
-            this.buttonClearFileList.Size = new System.Drawing.Size(95, 22);
+            this.buttonClearFileList.Size = new System.Drawing.Size(100, 22);
             this.buttonClearFileList.TabIndex = 11;
             this.buttonClearFileList.Text = "목록 비우기";
             this.buttonClearFileList.UseVisualStyleBackColor = true;
@@ -245,7 +246,7 @@
             // 
             // buttonBatchExtract
             // 
-            this.buttonBatchExtract.Location = new System.Drawing.Point(12, 255);
+            this.buttonBatchExtract.Location = new System.Drawing.Point(12, 249);
             this.buttonBatchExtract.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.buttonBatchExtract.Name = "buttonBatchExtract";
             this.buttonBatchExtract.Size = new System.Drawing.Size(515, 32);

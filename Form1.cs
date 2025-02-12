@@ -119,6 +119,7 @@ namespace fsbcsguitest
         {
             internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
             {
+                ++chunkCount;
                 uint totalBytesRead = 0;
                 int sampleSize = Marshal.SizeOf(typeof(T));
                 uint bytesToRead;
@@ -135,7 +136,7 @@ namespace fsbcsguitest
 
                         if (fmodSystemResult != FMOD.RESULT.OK)
                         {
-                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {++chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
                             WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
                             Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}");
                             return false;
@@ -187,7 +188,6 @@ namespace fsbcsguitest
                             return false;
                         }
 
-                        WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Chunk {++chunkCount} data written to WAV file - Bytes: {bytesRead}", verboseLogEnabled);
                         totalBytesRead += bytesRead;
                     }
 
@@ -279,12 +279,23 @@ namespace fsbcsguitest
             }
         }
 
+        static async Task WriteLogMessageAsync(StreamWriter logFile, string level, string functionName, string message, bool verboseLogEnabled, RESULT errorCode = RESULT.OK)
+        {
+            if (logFile != null && verboseLogEnabled)
+            {
+                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
+                await logFile.WriteLineAsync($"[{timestamp}] [{level}] [{functionName}] {message}{(errorCode != RESULT.OK ? $" (Error code: {errorCode})" : "")}");
+                await logFile.FlushAsync(); // 비동기 Flush 사용
+            }
+        }
+
         static void WriteLogMessage(StreamWriter logFile, string level, string functionName, string message, bool verboseLogEnabled, RESULT errorCode = RESULT.OK)
         {
             if (logFile != null && verboseLogEnabled)
             {
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
                 logFile.WriteLine($"[{timestamp}] [{level}] [{functionName}] {message}{(errorCode != RESULT.OK ? $" (Error code: {errorCode})" : "")}");
+                logFile.Flush(); // 동기 Flush 유지 (UI 스레드에서 호출될 가능성 고려)
             }
         }
 
@@ -580,6 +591,15 @@ namespace fsbcsguitest
             UpdateCombinedProgressLabel(0, fsbFileList.Count, 0, 0); // 초기 상태 표시 (파일 진행률 0, Sub-Sound 진행률 0)
             buttonBatchExtract.Enabled = false;
 
+            // UI 컨트롤 비활성화 (BatchExtract 시작 시점에 한 번만)
+            listViewFSBFiles.Enabled = false;
+            buttonAddFiles.Enabled = false;
+            buttonAddFolder.Enabled = false;
+            buttonRemoveSelectedFiles.Enabled = false;
+            buttonClearFileList.Enabled = false;
+            groupBoxOutputDir.Enabled = false;
+
+
             Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 =====\r\n");
             Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작\r\n");
             Form1.LogMessage($"출력 폴더: {outputDirectoryPath}");
@@ -598,6 +618,7 @@ namespace fsbcsguitest
                         UpdateFileStatus(inputFilePath, "처리 중...");
                         LogMessage($"\r\n\r\n\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---");
 
+                        StreamWriter logFile = null; // using 블록 밖에서 선언
                         try
                         {
                             if (!Directory.Exists(outputDirectory))
@@ -606,26 +627,26 @@ namespace fsbcsguitest
                                 Form1.LogMessage(" Created directory: " + outputDirectory);
                             }
 
-                            StreamWriter logFile = null;
                             string logFilePath = "";
+
                             if (verboseLogEnabled)
                             {
                                 logFilePath = Path.Combine(outputDirectory, "_" + baseFileName + ".log");
                                 try
                                 {
-                                    logFile = new StreamWriter(logFilePath, false, Encoding.UTF8);
-                                    WriteLogMessage(logFile, "INFO", "Main", $"Log file opened: {logFilePath}", verboseLogEnabled);
-                                    WriteLogMessage(logFile, "INFO", "Main", $"Processing FSB file: {Path.GetFullPath(inputFilePath)}", verboseLogEnabled);
+                                    logFile = new StreamWriter(logFilePath, false, Encoding.UTF8); // StreamWriter 생성
+                                    await WriteLogMessageAsync(logFile, "INFO", "Main", $"Log file opened: {logFilePath}", verboseLogEnabled); // 비동기 로깅
+                                    await WriteLogMessageAsync(logFile, "INFO", "Main", $"Processing FSB file: {Path.GetFullPath(inputFilePath)}", verboseLogEnabled); // 비동기 로깅
                                     Form1.LogMessage(" Log file path: " + logFilePath);
-                                    Form1.LogMessage("");
                                 }
                                 catch (Exception ex)
                                 {
                                     Form1.LogError($"Error creating log file: {logFilePath} - {ex.Message}");
                                     verboseLogEnabled = false;
-                                    logFile = null;
+                                    logFile = null; // 로그 파일 생성 실패 시 null 처리 유지
                                 }
                             }
+
 
                             using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), inputFilePath))
                             {
@@ -652,7 +673,7 @@ namespace fsbcsguitest
 
                                         if (result == FMOD.RESULT.OK)
                                         {
-                                            await ProcessSubSound(fmodSystem.Get(), subSound, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile, subSoundIndex);
+                                            await ProcessSubSound(fmodSystem.Get(), subSound, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile, subSoundIndex); // logFile 전달
                                             subSound.clearHandle();
                                         }
                                         else
@@ -687,8 +708,14 @@ namespace fsbcsguitest
                         }
                         finally
                         {
+                            if (logFile != null)
+                            {
+                                await logFile.FlushAsync(); // 마지막 Flush 를 보장
+                                logFile.Close(); // 명시적으로 Close 호출
+                            }
+                            // UI 컨트롤 다시 활성화 (각 파일 처리 루프의 finally 블록에서 제거됨)
                             // UpdateFileProgressLabel(i + 1, fsbFileList.Count); // 기존 파일 진행률 업데이트 함수 -> UpdateCombinedProgressLabel 로 대체
-                            await Task.Delay(50);
+                            await Task.Delay(50); // 약간의 딜레이 추가 (선택 사항)
                         }
                     }
                 }
@@ -707,7 +734,14 @@ namespace fsbcsguitest
             }
             finally
             {
+                // UI 컨트롤 다시 활성화 (BatchExtract 전체 작업 종료 시점에 한 번만)
+                listViewFSBFiles.Enabled = true;
                 buttonBatchExtract.Enabled = true;
+                buttonAddFiles.Enabled = true;
+                buttonAddFolder.Enabled = true;
+                buttonRemoveSelectedFiles.Enabled = true;
+                buttonClearFileList.Enabled = true;
+                groupBoxOutputDir.Enabled = true;
             }
         }
 
@@ -800,7 +834,7 @@ namespace fsbcsguitest
                     }
                     else // 작업 중
                     {
-                        progressText = $"작업중 (Sub-Sound 진행률: {currentSubSound}/{totalSubSounds}     FSB 파일 진행률: {currentFile}/{totalFiles})";
+                        progressText = $"작업중 (FSB 파일: {currentFile}/{totalFiles}, Sub-Sound: {currentSubSound}/{totalSubSounds})";
                     }
                     toolStripStatusLabelProgress.Text = progressText;
                 }));
@@ -818,7 +852,7 @@ namespace fsbcsguitest
                 }
                 else // 작업 중
                 {
-                    progressText = $"작업중 (FSB 파일 진행률: {currentFile}/{totalFiles}, Sub-Sound 진행률: {currentSubSound}/{totalSubSounds})";
+                    progressText = $"작업중 (FSB 파일: {currentFile}/{totalFiles}, Sub-Sound: {currentSubSound}/{totalSubSounds})";
                 }
                 toolStripStatusLabelProgress.Text = progressText;
             }
