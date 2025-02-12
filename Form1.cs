@@ -911,6 +911,35 @@ namespace fsbcsguitest
 
         #endregion
 
+        #region 메뉴 이벤트 핸들러
+
+        private void 끝내기ToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            Application.Exit();
+        }
+
+        private void 도움말ToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            MessageBox.Show("FSB Extractor GUI 도움말\n\n" +
+                            "- FSB 파일을 추가하여 WAV 파일로 추출합니다.\n" +
+                            "- '파일 추가', '폴더 추가' 버튼을 사용하여 FSB 파일을 목록에 추가하세요.\n" +
+                            "- '작업 시작' 버튼을 클릭하여 일괄 추출을 시작합니다.\n" +
+                            "- 출력 옵션을 설정하여 WAV 파일 저장 위치를 지정할 수 있습니다.\n" +
+                            "- Verbose 로그 활성화 시 상세 로그가 기록됩니다.\n\n" +
+                            "더 자세한 내용은 개발자에게 문의해주세요.", "도움말");
+        }
+
+        private void 정보ToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            MessageBox.Show("FSB Extractor GUI\n\n" +
+                            "버전: 1.0\n" +
+                            "개발자: [개발자 이름 또는 팀 이름]\n" +
+                            "FMOD 라이브러리 사용\n\n" +
+                            "© [저작권 표시] All rights reserved.", "프로그램 정보");
+        }
+
+        #endregion
+
 
         // static 멤버 변수 추가 (LogMessage 에서 사용)
         private static TextBox textBoxLog_static;
