@@ -21,6 +21,9 @@ namespace fsbcsguitest
         public Form1()
         {
             InitializeComponent();
+
+            this.listViewFSBFiles.DragEnter += new DragEventHandler(listViewFSBFiles_DragEnter);
+            this.listViewFSBFiles.DragDrop += new DragEventHandler(listViewFSBFiles_DragDrop);
         }
 
         #region Constants 클래스
@@ -575,14 +578,14 @@ namespace fsbcsguitest
         {
             if (fsbFileList.Count == 0)
             {
-                MessageBox.Show("FSB 파일 목록에 파일을 추가해주세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("FSB 파일을 추가해주세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             string outputDirectoryPath = GetOutputDirectoryPath();
             if (string.IsNullOrEmpty(outputDirectoryPath))
             {
-                MessageBox.Show("출력 폴더를 선택해주세요.", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("출력 폴더를 지정해 주세요.", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -600,7 +603,7 @@ namespace fsbcsguitest
             groupBoxOutputDir.Enabled = false;
 
 
-            Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 =====\r\n");
+            Form1.LogMessage($"\r\n===== 작업 시작 =====\r\n");
             Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작\r\n");
             Form1.LogMessage($"출력 폴더: {outputDirectoryPath}");
 
@@ -616,7 +619,7 @@ namespace fsbcsguitest
                         string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
 
                         UpdateFileStatus(inputFilePath, "처리 중...");
-                        LogMessage($"\r\n\r\n\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---");
+                        LogMessage($"\r\n\r\n\r\n--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
 
                         StreamWriter logFile = null; // using 블록 밖에서 선언
                         try
@@ -657,7 +660,7 @@ namespace fsbcsguitest
                                 {
                                     UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, numSubSounds); // 파일 진행률 업데이트, Sub-Sound 진행률 초기화
 
-                                    Form1.LogMessage($"\r\n===== '{Path.GetFileName(inputFilePath)}' Processing Start =====");
+                                    Form1.LogMessage($"\r\n\r\n\r\n===== '{Path.GetFileName(inputFilePath)}' Processing Start =====");
                                     Form1.LogMessage("");
 
                                     for (int subSoundIndex = 0; subSoundIndex < numSubSounds; ++subSoundIndex)
@@ -721,16 +724,16 @@ namespace fsbcsguitest
                 }
 
                 UpdateCombinedProgressLabel(fsbFileList.Count, fsbFileList.Count, fsbFileList.Count, fsbFileList.Count); // 최종 완료 상태 표시
-                Form1.LogMessage($"\r\n\r\n\r\n===== 일괄 FSB 추출 완료 =====");
+                Form1.LogMessage($"\r\n\r\n\r\n===== 작업 완료 =====");
                 MessageBox.Show($"총 {fsbFileList.Count}개 파일 추출 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
                 UpdateCombinedProgressLabel(0, 0, 0, 0); // 오류 발생 시 초기 상태 또는 오류 상태 표시
-                Form1.LogError("\r\n===== 일괄 추출 중 오류 발생 ===== ");
+                Form1.LogError("\r\n===== 작업 중 오류 발생 ===== ");
                 Form1.LogError(" Exception caught: " + ex.Message);
-                Form1.LogError("\r\n일괄 FSB 추출 중 오류가 발생했습니다.");
-                MessageBox.Show("일괄 FSB 추출 중 오류 발생!", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Form1.LogError("\r\n작업 중 오류가 발생했습니다.");
+                MessageBox.Show("작업 중 오류 발생!", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
@@ -857,6 +860,56 @@ namespace fsbcsguitest
                 toolStripStatusLabelProgress.Text = progressText;
             }
         }
+
+        #region 드래그 앤 드롭 기능 (listViewFSBFiles 전용)
+
+        private void listViewFSBFiles_DragEnter(object sender, DragEventArgs e) // 이벤트 핸들러 이름 변경
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effect = DragDropEffects.Copy;
+            }
+        }
+
+        private async void listViewFSBFiles_DragDrop(object sender, DragEventArgs e) // 이벤트 핸들러 이름 변경
+        {
+            string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
+
+            if (files != null)
+            {
+                foreach (string filePath in files)
+                {
+                    if (File.Exists(filePath) && filePath.ToLower().EndsWith(".fsb"))
+                    {
+                        if (!fsbFileList.Contains(filePath))
+                        {
+                            fsbFileList.Add(filePath);
+                            ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
+                            item.SubItems.Add("대기");
+                            item.Tag = filePath;
+                            listViewFSBFiles.Items.Add(item);
+                        }
+                    }
+                    else if (Directory.Exists(filePath))
+                    {
+                        string[] fsbFiles = Directory.GetFiles(filePath, "*.fsb", SearchOption.AllDirectories);
+                        foreach (string fsbFilePath in fsbFiles)
+                        {
+                            if (!fsbFileList.Contains(fsbFilePath))
+                            {
+                                fsbFileList.Add(fsbFilePath);
+                                ListViewItem item = new ListViewItem(Path.GetFileName(fsbFilePath));
+                                item.SubItems.Add("대기");
+                                item.Tag = fsbFilePath;
+                                listViewFSBFiles.Items.Add(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #endregion
 
 
         // static 멤버 변수 추가 (LogMessage 에서 사용)
