@@ -173,9 +173,12 @@ namespace fsbcsguitest
                         {
                             for (int i = 0; i < bytesRead; i += 3)
                             {
-                                bw.Write(byteBuffer[i]);
-                                bw.Write(byteBuffer[i + 1]);
-                                bw.Write(byteBuffer[i + 2]);
+                                if (i + 2 < byteBuffer.Length) // IndexOutOfRangeException 방지
+                                {
+                                    bw.Write(byteBuffer[i]);
+                                    bw.Write(byteBuffer[i + 1]);
+                                    bw.Write(byteBuffer[i + 2]);
+                                }
                             }
                         }
                         else
@@ -574,9 +577,7 @@ namespace fsbcsguitest
 
             bool verboseLogEnabled = checkBoxVerboseLog.Checked;
             textBoxLog.Clear();
-            progressBarBatch.Value = 0;
-            progressBarBatch.Maximum = fsbFileList.Count;
-            UpdateFileProgressLabel(0, fsbFileList.Count);
+            UpdateCombinedProgressLabel(0, fsbFileList.Count, 0, 0); // 초기 상태 표시 (파일 진행률 0, Sub-Sound 진행률 0)
             buttonBatchExtract.Enabled = false;
 
             Form1.LogMessage($"\r\n===== 일괄 FSB 추출 시작 =====");
@@ -634,9 +635,7 @@ namespace fsbcsguitest
 
                                 if (numSubSounds > 0)
                                 {
-                                    progressBarSubSound.Value = 0;
-                                    progressBarSubSound.Maximum = numSubSounds;
-                                    UpdateSubSoundProgressLabel(0, numSubSounds);
+                                    UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, numSubSounds); // 파일 진행률 업데이트, Sub-Sound 진행률 초기화
 
                                     Form1.LogMessage($"\r\n===== '{Path.GetFileName(inputFilePath)}' Processing Start =====");
                                     Form1.LogMessage("");
@@ -662,30 +661,26 @@ namespace fsbcsguitest
                                             Form1.LogError($"Error: subSound is invalid after getSubSound for sub-sound {subSoundIndex}");
                                         }
 
-                                        progressBarSubSound.Value++;
-                                        UpdateSubSoundProgressLabel(subSoundIndex + 1, numSubSounds);
+                                        UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, subSoundIndex + 1, numSubSounds); // 파일 및 Sub-Sound 진행률 업데이트
                                     }
 
-                                    if (logFile != null)
-                                    {
-                                        logFile.WriteLine();
-                                        WriteLogMessage(logFile, "INFO", "Main", $"Processing finished for FSB file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled, FMOD.RESULT.OK);
-                                        logFile.Close();
-                                    }
-                                    Form1.LogMessage($"\r\n===== '{Path.GetFileName(inputFilePath)}' Processing End =====");
-                                    Form1.LogMessage("");
+                                    UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, numSubSounds, numSubSounds); // 파일 완료, Sub-Sound 완료로 표시 (실제 Sub-Sound 개수와 동일하게)
+                                    LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 완료 ---");
                                 }
                                 else
                                 {
+                                    UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0); // Sub-Sound 없는 파일, 파일 진행률만 업데이트
                                     Form1.LogMessage(" No sub-sounds found in the audio file.");
+                                    UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0); // 파일 완료, Sub-Sound 완료로 표시 (Sub-Sound 없는 경우)
+                                    LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 완료 ---");
                                 }
                             }
                             UpdateFileStatus(inputFilePath, "완료");
-                            LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 완료 ---");
                         }
                         catch (Exception ex)
                         {
                             UpdateFileStatus(inputFilePath, "오류");
+                            UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0); // 오류 발생 시, 파일 진행률만 업데이트 (Sub-Sound 진행률은 0으로)
                             Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
                             Form1.LogError(" Exception caught: " + ex.Message);
                             Form1.LogError("\r\nFSB 추출 중 오류가 발생했습니다.");
@@ -693,20 +688,20 @@ namespace fsbcsguitest
                         }
                         finally
                         {
-                            progressBarBatch.Value++;
-                            progressBarBatch.Refresh();
-                            UpdateFileProgressLabel(i + 1, fsbFileList.Count);
+                            // UpdateFileProgressLabel(i + 1, fsbFileList.Count); // 기존 파일 진행률 업데이트 함수 -> UpdateCombinedProgressLabel 로 대체
                             await Task.Delay(50);
                         }
                     }
                 }
 
+                UpdateCombinedProgressLabel(fsbFileList.Count, fsbFileList.Count, fsbFileList.Count, fsbFileList.Count); // 최종 완료 상태 표시
                 Form1.LogMessage($"\r\n===== 일괄 FSB 추출 완료 =====");
                 Form1.LogMessage("");
                 MessageBox.Show($"총 {fsbFileList.Count}개 파일 추출 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
+                UpdateCombinedProgressLabel(0, 0, 0, 0); // 오류 발생 시 초기 상태 또는 오류 상태 표시
                 Form1.LogError("\r\n===== 일괄 추출 중 오류 발생 ===== ");
                 Form1.LogError(" Exception caught: " + ex.Message);
                 Form1.LogError("\r\n일괄 FSB 추출 중 오류가 발생했습니다.");
@@ -785,31 +780,52 @@ namespace fsbcsguitest
             textBoxOutputDirPath.Enabled = false;
             buttonOutputDirBrowse.Enabled = false;
             textBoxLog_static = textBoxLog;
+            toolStripStatusLabelProgress.Text = "대기중"; // 초기 상태 "대기중"으로 설정
+            UpdateCombinedProgressLabel(0, 0, 0, 0); // Form_Load 시 초기 진행률 상태 설정
         }
 
-        private void UpdateFileProgressLabel(int currentFile, int totalFiles)
+
+        private void UpdateCombinedProgressLabel(int currentFile, int totalFiles, int currentSubSound, int totalSubSounds) // 새로운 통합 진행률 표시 함수
         {
-            if (labelFileProgress.InvokeRequired)
+            if (toolStripStatusLabelProgress.Owner.InvokeRequired)
             {
-                labelFileProgress.Invoke(new Action(() => labelFileProgress.Text = $"FSB 파일 진행률: {currentFile}/{totalFiles}"));
+                toolStripStatusLabelProgress.Owner.Invoke(new Action(() =>
+                {
+                    string progressText;
+                    if (currentFile == 0 && totalFiles == 0) // 초기 상태 또는 오류 상태
+                    {
+                        progressText = "대기중"; // 또는 "오류" 등 상황에 맞는 텍스트 설정
+                    }
+                    else if (currentFile == totalFiles) // 모든 파일 처리 완료
+                    {
+                        progressText = "완료";
+                    }
+                    else // 작업 중
+                    {
+                        progressText = $"작업중 (Sub-Sound 진행률: {currentSubSound}/{totalSubSounds}     FSB 파일 진행률: {currentFile}/{totalFiles})";
+                    }
+                    toolStripStatusLabelProgress.Text = progressText;
+                }));
             }
             else
             {
-                labelFileProgress.Text = $"FSB 파일 진행률: {currentFile}/{totalFiles}";
+                string progressText;
+                if (currentFile == 0 && totalFiles == 0) // 초기 상태 또는 오류 상태
+                {
+                    progressText = "대기중"; // 또는 "오류" 등 상황에 맞는 텍스트 설정
+                }
+                else if ((currentFile == totalFiles) & (currentSubSound == totalSubSounds)) // 모든 파일 처리 완료
+                {
+                    progressText = "완료";
+                }
+                else // 작업 중
+                {
+                    progressText = $"작업중 (FSB 파일 진행률: {currentFile}/{totalFiles}, Sub-Sound 진행률: {currentSubSound}/{totalSubSounds})";
+                }
+                toolStripStatusLabelProgress.Text = progressText;
             }
         }
 
-        private void UpdateSubSoundProgressLabel(int currentSubSound, int totalSubSounds)
-        {
-            if (labelSubSoundProgress.InvokeRequired)
-            {
-                labelSubSoundProgress.Invoke(new Action(() => labelSubSoundProgress.Text = $"현재 파일 Sub-Sound 진행률: {currentSubSound}/{totalSubSounds}"));
-            }
-            else
-            {
-                labelSubSoundProgress.Text = $"현재 파일 Sub-Sound 진행률: {currentSubSound}/{totalSubSounds}";
-            }
-        }
 
         // static 멤버 변수 추가 (LogMessage 에서 사용)
         private static TextBox textBoxLog_static;
