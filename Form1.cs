@@ -124,85 +124,107 @@ namespace fsbcsguitest
         {
             internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
             {
-                ++chunkCount;
-                uint totalBytesRead = 0;
-                int sampleSize = Marshal.SizeOf(typeof(T));
-                uint bytesToRead;
-                IntPtr bufferPtr = IntPtr.Zero;
+                ++chunkCount; // Increment chunk counter before processing current chunk
+                uint totalBytesRead = 0; // Initialize total bytes read counter
+                int sampleSize = Marshal.SizeOf(typeof(T)); // Gets the size of the data type T in bytes
+                uint bytesToRead; // Variable to store number of bytes to read in each chunk
+                IntPtr bufferPtr = IntPtr.Zero; // Initialize buffer pointer to IntPtr.Zero
 
                 try
                 {
-                    while (totalBytesRead < soundLengthBytes)
+                    while (totalBytesRead < soundLengthBytes) // Loop until all sound data is read
                     {
-                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
-                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead);
+                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Determine bytes to read for this chunk, ensuring not to exceed the remaining sound length or the maximum chunk size.
+                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead); // Allocate unmanaged memory for the buffer
 
-                        FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead);
+                        FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead); // Read data from FMOD sub-sound into buffer
 
-                        if (fmodSystemResult != FMOD.RESULT.OK)
+                        if (fmodSystemResult != FMOD.RESULT.OK) // Checks if reading data was successful
                         {
-                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
-                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
-                            Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}");
-                            return false;
+                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled); // Logs chunk read attempt (INFO level)
+                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled); // Logs FMOD error (ERROR level)
+                            Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}"); // Prints error to Console.Error (in Form1 context, LogError is used)
+                            return false; // Return false to indicate failure
                         }
 
-                        byte[] byteBuffer = new byte[bytesRead];
-                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length);
+                        byte[] byteBuffer = new byte[bytesRead]; // Create a byte array buffer to copy data to
+                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length); // Copy data from unmanaged buffer to managed byte array
 
-                        if (typeof(T) == typeof(byte))
+                        if (typeof(T) == typeof(byte)) // Handle byte (PCM8) data
                         {
-                            bw.Write(byteBuffer, 0, (int)bytesRead);
+                            bw.Write(byteBuffer, 0, (int)bytesRead); // Write byte buffer directly to BinaryWriter
                         }
-                        else if (typeof(T) == typeof(short))
+                        else if (typeof(T) == typeof(short)) // Handle short (PCM16) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
                             {
-                                bw.Write(BitConverter.ToInt16(byteBuffer, i));
+                                bw.Write(BitConverter.ToInt16(byteBuffer, i)); // Convert byte chunk to short and write to BinaryWriter
                             }
                         }
-                        else if (typeof(T) == typeof(int))
+                        else if (typeof(T) == typeof(int)) // Handle int (PCM32) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
                             {
-                                bw.Write(BitConverter.ToInt32(byteBuffer, i));
+                                bw.Write(BitConverter.ToInt32(byteBuffer, i)); // Convert byte chunk to int and write to BinaryWriter
                             }
                         }
-                        else if (typeof(T) == typeof(float))
+                        else if (typeof(T) == typeof(float)) // Handle float (PCMFLOAT) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize)
+                            for (int i = 0; i < bytesRead / sampleSize; ++i) // Iterate through samples (sample-based iteration for PCMFLOAT)
                             {
-                                bw.Write(BitConverter.ToSingle(byteBuffer, i));
-                            }
-                        }
-                        else if (typeof(T) == typeof(Pcm24))
-                        {
-                            for (int i = 0; i < bytesRead; i += 3)
-                            {
-                                if (i + 2 < byteBuffer.Length) // IndexOutOfRangeException 방지
+                                float sampleValue = BitConverter.ToSingle(byteBuffer, i * sampleSize); // Convert byte chunk to a single float sample
+
+                                // ** Clipping Prevention Logic for PCMFLOAT **
+                                // Check for and handle upper/lower clipping for PCMFLOAT
+                                if (sampleValue > 1.0f)
                                 {
-                                    bw.Write(byteBuffer[i]);
-                                    bw.Write(byteBuffer[i + 1]);
-                                    bw.Write(byteBuffer[i + 2]);
+                                    if (verboseLogEnabled) // Verbose logging enabled, log upper bound clipping
+                                    {
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (upper bound): original value={sampleValue}, limited value=1.0", verboseLogEnabled); // Log upper clipping event
+                                    }
+                                    sampleValue = 1.0f; // Apply upper clipping limit to prevent distortion
+                                }
+                                // Check for and handle upper/lower clipping for PCMFLOAT
+                                else if (sampleValue < -1.0f)
+                                {
+                                    if (verboseLogEnabled) // Verbose logging enabled, log lower bound clipping
+                                    {
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (lower bound): original value={sampleValue}, limited value=-1.0", verboseLogEnabled); // Log lower clipping event
+                                    }
+                                    sampleValue = -1.0f; // Apply lower clipping limit to prevent distortion
+                                }
+
+                                bw.Write(sampleValue); // Write the (possibly clipped) float sample to the WAV file
+                            }
+                        }
+                        else if (typeof(T) == typeof(Pcm24)) // Handle Pcm24 (PCM24) data - special handling for 24-bit PCM
+                        {
+                            for (int i = 0; i < bytesRead; i += 3) // Iterate through byte buffer in 3-byte steps (24-bit samples)
+                            {
+                                if (i + 2 < byteBuffer.Length) // IndexOutOfRangeException 방지 - already present in original code.
+                                {
+                                    bw.Write(byteBuffer[i]);     // Write the first byte of the 24-bit sample
+                                    bw.Write(byteBuffer[i + 1]); // Write the second byte of the 24-bit sample
+                                    bw.Write(byteBuffer[i + 2]); // Write the third byte of the 24-bit sample
                                 }
                             }
                         }
-                        else
+                        else // Unsupported data type
                         {
-                            Form1.LogError("Unsupported type");
-                            return false;
+                            Form1.LogError("Unsupported type"); // Prints error to Form1's log (in Form1 context, LogError is used)
+                            return false; // Return false to indicate failure
                         }
 
-                        totalBytesRead += bytesRead;
+                        totalBytesRead += bytesRead; // Update total bytes read counter
                     }
 
-                    return true;
+                    return true; // Return true to indicate success after writing all data chunks
                 }
-                finally
+                finally // Ensure unmanaged memory is freed even if exceptions occur
                 {
-                    if (bufferPtr != IntPtr.Zero)
+                    if (bufferPtr != IntPtr.Zero) // Check if buffer pointer is valid
                     {
-                        Marshal.FreeHGlobal(bufferPtr);
+                        Marshal.FreeHGlobal(bufferPtr); // Free allocated unmanaged memory
                     }
                 }
             }
@@ -219,7 +241,7 @@ namespace fsbcsguitest
             public uint soundLengthBytes;
             public uint lengthMs;
             public string subSoundName;
-            public int defaultPriority; // defaultPriority 필드 추가 (수정됨)
+            public int defaultPriority;
         }
 
         #endregion
@@ -607,7 +629,7 @@ namespace fsbcsguitest
 
 
             Form1.LogMessage($"\r\n===== 작업 시작 =====\r\n");
-            Form1.LogMessage($"총 {fsbFileList.Count}개 파일 추출 시작\r\n");
+            Form1.LogMessage($"총 {fsbFileList.Count}개의 FSB 파일 작업 시작\r\n");
             Form1.LogMessage($"출력 폴더: {outputDirectoryPath}");
 
 
@@ -709,7 +731,7 @@ namespace fsbcsguitest
                             UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0); // 오류 발생 시, 파일 진행률만 업데이트 (Sub-Sound 진행률은 0으로)
                             Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
                             Form1.LogError(" Exception caught: " + ex.Message);
-                            Form1.LogError("\r\nFSB 추출 중 오류가 발생했습니다.");
+                            Form1.LogError("\r\nFSB 파일 작업 중 오류가 발생했습니다.");
                             LogMessage($"--- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
                         }
                         finally
@@ -728,7 +750,7 @@ namespace fsbcsguitest
 
                 UpdateCombinedProgressLabel(fsbFileList.Count, fsbFileList.Count, fsbFileList.Count, fsbFileList.Count); // 최종 완료 상태 표시
                 Form1.LogMessage($"\r\n\r\n\r\n===== 작업 완료 =====");
-                MessageBox.Show($"총 {fsbFileList.Count}개 파일 추출 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show($"총 {fsbFileList.Count}개의 FSB 파일 작업 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
