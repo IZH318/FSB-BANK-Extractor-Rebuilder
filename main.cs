@@ -385,23 +385,33 @@ namespace FSBExtractor
         static class AudioProcessor
         {
             /**
-             * @brief Writes audio data chunks to the WAV file for PCM formats (template-like generic function).
+             * @brief Writes audio data chunks from an FMOD sub-sound to a WAV file.
              *
-             * @tparam T Data type of the audio buffer (e.g., byte, short, int, float).
-             * @param subSound FMOD Sound object representing the sub-sound.
-             * @param wavFile Output file stream for the WAV file.
-             * @param soundLengthBytes Total length of the sub-sound data in bytes.
-             * @param subSoundIndex Index of the sub-sound being processed.
-             * @param chunkCount Counter for chunks processed (for logging).
-             * @param verboseLogEnabled Flag indicating if verbose logging is enabled.
-             * @param logFile Output file stream for the log file.
-             * @param bw BinaryWriter for writing binary data to the WAV file.
-             * @return bool True if writing data chunks was successful, false otherwise.
+             * @tparam T Data type for audio samples. Supported types: `byte`, `short`, `int`, `float`, and `Pcm24`. Must be a value type.
+             * @param subSound The FMOD Sound object to read audio data from.
+             * @param wavFile Stream to write the WAV file data to.
+             * @param soundLengthBytes Total number of bytes to read from the `subSound`.
+             * @param subSoundIndex Index of the sub-sound being processed (used for logging and error messages).
+             * @param chunkCount Counter for the number of chunks processed so far (passed by reference, for logging).
+             * @param verboseLogEnabled Enables detailed logging of the chunk writing process if `true`.
+             * @param logFile StreamWriter for verbose logging output (only used if `verboseLogEnabled` is true).
+             * @param bw BinaryWriter to write binary data to the `wavFile` stream.
+             * @return `true` if all audio data chunks were written successfully; `false` otherwise (indicates an error during the process).
              *
              * @details
-             * This generic function reads audio data from the FMOD sub-sound in chunks and writes it to the WAV file.
-             * It reads data in chunks of Constants.CHUNK_SIZE and iterates until all audio data is written.
-             * It supports various PCM integer and float formats based on the generic type parameter <T>.
+             * This generic method reads audio data from an FMOD sub-sound in chunks and appends it to a WAV file's data section.
+             * It's designed to handle various PCM formats by using a generic type parameter `T` to represent the audio sample type.
+             * The function reads data in iterations, with each iteration reading up to `Constants.CHUNK_SIZE` bytes, ensuring efficient memory usage for large audio streams.
+             *
+             * **Supported PCM Formats (determined by type `T`):**
+             * - `byte`: 8-bit PCM
+             * - `short`: 16-bit PCM
+             * - `int`: 32-bit PCM
+             * - `float`: 32-bit PCM floating-point (PCMFLOAT), with clipping prevention applied to ensure values remain within the valid range (-1.0f to 1.0f).
+             * - `Pcm24`: 24-bit PCM (handled as a special case, writing 3 bytes per sample).
+             *
+             * If an unsupported type `T` is used, the function will output an error to `Console.Error` and return `false`.
+             * Verbose logging, if enabled, provides detailed information about each chunk read and written, which is useful for debugging and verification.
              */
             internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
             {
@@ -415,7 +425,7 @@ namespace FSBExtractor
                 {
                     while (totalBytesRead < soundLengthBytes) // Loop until all sound data is read
                     {
-                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Determine how many bytes to read in this chunk, ensuring not to read beyond sound length or chunk size
+                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Determine bytes to read for this chunk, ensuring not to exceed the remaining sound length or the maximum chunk size.
                         bufferPtr = Marshal.AllocHGlobal((int)bytesToRead); // Allocate unmanaged memory for the buffer
 
                         FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead); // Read data from FMOD sub-sound into buffer
@@ -437,32 +447,54 @@ namespace FSBExtractor
                         }
                         else if (typeof(T) == typeof(short)) // Handle short (PCM16) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps
+                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
                             {
                                 bw.Write(BitConverter.ToInt16(byteBuffer, i)); // Convert byte chunk to short and write to BinaryWriter
                             }
                         }
                         else if (typeof(T) == typeof(int)) // Handle int (PCM32) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps
+                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
                             {
                                 bw.Write(BitConverter.ToInt32(byteBuffer, i)); // Convert byte chunk to int and write to BinaryWriter
                             }
                         }
                         else if (typeof(T) == typeof(float)) // Handle float (PCMFLOAT) data
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps
+                            for (int i = 0; i < bytesRead / sampleSize; ++i) // Iterate through samples (sample-based iteration for PCMFLOAT)
                             {
-                                bw.Write(BitConverter.ToSingle(byteBuffer, i)); // Convert byte chunk to float and write to BinaryWriter
+                                float sampleValue = BitConverter.ToSingle(byteBuffer, i * sampleSize); // Convert byte chunk to a single float sample
+
+                                // ** Clipping Prevention Logic for PCMFLOAT **
+                                // Check for and handle upper/lower clipping for PCMFLOAT
+                                if (sampleValue > 1.0f)
+                                {
+                                    if (verboseLogEnabled) // Verbose logging enabled, log upper bound clipping
+                                    {
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (upper bound): original value={sampleValue}, limited value=1.0", verboseLogEnabled); // Log upper clipping event
+                                    }
+                                    sampleValue = 1.0f; // Apply upper clipping limit to prevent distortion
+                                }
+                                // Check for and handle upper/lower clipping for PCMFLOAT
+                                else if (sampleValue < -1.0f)
+                                {
+                                    if (verboseLogEnabled) // Verbose logging enabled, log lower bound clipping
+                                    {
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (lower bound): original value={sampleValue}, limited value=-1.0", verboseLogEnabled); // Log lower clipping event
+                                    }
+                                    sampleValue = -1.0f; // Apply lower clipping limit to prevent distortion
+                                }
+
+                                bw.Write(sampleValue); // Write the (possibly clipped) float sample to the WAV file
                             }
                         }
                         else if (typeof(T) == typeof(Pcm24)) // Handle Pcm24 (PCM24) data - special handling for 24-bit PCM
                         {
                             for (int i = 0; i < bytesRead; i += 3) // Iterate through byte buffer in 3-byte steps (24-bit samples)
                             {
-                                bw.Write(byteBuffer[i]); // Write each byte of the 24-bit sample individually
-                                bw.Write(byteBuffer[i + 1]);
-                                bw.Write(byteBuffer[i + 2]);
+                                bw.Write(byteBuffer[i]);     // Write the first byte of the 24-bit sample
+                                bw.Write(byteBuffer[i + 1]); // Write the second byte of the 24-bit sample
+                                bw.Write(byteBuffer[i + 2]); // Write the third byte of the 24-bit sample
                             }
                         }
                         else // Unsupported data type
