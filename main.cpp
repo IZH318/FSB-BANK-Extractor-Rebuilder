@@ -228,7 +228,7 @@ void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSou
  * Initializes FMOD Engine, loads FSB, and extracts sub-sounds as WAV files to the specified output directory.
  * Implements verbose logging and error handling. Returns 0 on success, 1 on error or incorrect usage.
  */
-    int main(int argc, const char** argv) {
+int main(int argc, const char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8); // Sets the console output code page to UTF-8 on Windows to support Unicode characters in console output.
 #endif
@@ -658,8 +658,6 @@ namespace AudioProcessor {
             try {
                 // Write the buffer data to the WAV file
                 wavFile.write(reinterpret_cast<const char*>(buffer.data()), bytesRead);
-                // Log chunk write information if verbose logging is enabled
-                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + ": " + e.what(), verboseLogEnabled, FMOD_OK);
@@ -697,8 +695,9 @@ namespace AudioProcessor {
         while (totalBytesRead < soundLengthBytes) {
             unsigned int bytesToRead = std::min<unsigned int>(Constants::CHUNK_SIZE, soundLengthBytes - totalBytesRead);
 
-            ++chunkCount;
-            unsigned int bytesRead = 0;
+            ++chunkCount; // Increment chunk counter before processing current chunk
+            unsigned int bytesRead = 0; // Initialize bytes read for current chunk
+            // Read data from FMOD sub-sound into buffer
             FMOD_RESULT fmodSystemResult = subSound->readData(buffer.data(), bytesToRead, &bytesRead);
             if (fmodSystemResult != FMOD_OK) {
                 WriteLogMessage(logFile, "INFO", __FUNCTION__, "Reading chunk " + std::to_string(chunkCount) + " (PCM24) - Bytes to read: " + std::to_string(bytesToRead), verboseLogEnabled, FMOD_OK);
@@ -718,8 +717,6 @@ namespace AudioProcessor {
                         wavFile.write(reinterpret_cast<const char*>(&buffer[i + 2]), 1);
                     }
                 }
-                // Log chunk write information if verbose logging is enabled
-                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCM24) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCM24): " + e.what(), verboseLogEnabled, FMOD_OK);
@@ -746,10 +743,12 @@ namespace AudioProcessor {
      *
      * @details
      * This function handles writing PCM float audio data to the WAV file.
-     * It reads data as float samples from FMOD and writes them directly to the WAV file as binary float data.
-     * WAV format stores PCM float data as IEEE 754 single-precision floating-point numbers.
+     * It first reads audio data as float samples from the FMOD sub-sound.
+     * To prevent clipping, it then clamps these float samples to the range of -1.0f to 1.0f.
+     * Finally, it writes the clamped float sample data to the WAV file in binary float format.
+     * The WAV float format utilizes IEEE 754 single-precision floating-point numbers.
      */
-    bool WritePCMFloatDataChunk(FMOD::Sound* subSound, std::ofstream& wavFile, size_t soundLengthBytes, int subSoundIndex, int& chunkCount, bool verboseLogEnabled, std::ofstream& logFile) {
+    bool AudioProcessor::WritePCMFloatDataChunk(FMOD::Sound* subSound, std::ofstream& wavFile, size_t soundLengthBytes, int subSoundIndex, int& chunkCount, bool verboseLogEnabled, std::ofstream& logFile) {
         // Calculate buffer size for float data based on chunk size
         std::vector<float> floatBuffer(Constants::CHUNK_SIZE / sizeof(float));
         unsigned int totalBytesRead = 0;
@@ -770,11 +769,16 @@ namespace AudioProcessor {
                 return false; // Return false to indicate failure
             }
 
+            // **Clamping Implementation Start**
+            for (int i = 0; i < bytesRead / sizeof(float); ++i) {
+                floatBuffer[i] = std::clamp(floatBuffer[i], -1.0f, 1.0f);
+            }
+            // **Clamping Implementation End**
+
+
             try {
                 // Write the float buffer data directly to the WAV file
                 wavFile.write(reinterpret_cast<const char*>(floatBuffer.data()), bytesRead);
-                // Log chunk write information if verbose logging is enabled
-                if (verboseLogEnabled) WriteLogMessage(logFile, "INFO", __FUNCTION__, "Chunk " + std::to_string(chunkCount) + " (PCMFLOAT) data written to WAV file - Bytes: " + std::to_string(bytesRead), verboseLogEnabled, FMOD_OK);
             }
             catch (const std::ios_base::failure& e) {
                 WriteLogMessage(logFile, "ERROR", __FUNCTION__, "Error writing WAV data for chunk " + std::to_string(chunkCount) + " (PCMFLOAT): " + e.what(), verboseLogEnabled, FMOD_OK);
