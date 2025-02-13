@@ -55,6 +55,12 @@
     <Compile Include="Form1.Designer.cs">
       <DependentUpon>Form1.cs</DependentUpon>
     </Compile>
+    <Compile Include="FSBDetailsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FSBDetailsForm.Designer.cs">
+      <DependentUpon>FSBDetailsForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <EmbeddedResource Include="Form1.resx">

@@ -1,4 +1,5 @@
-﻿using System;
+﻿// Form1.cs (수정된 코드)
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -24,6 +25,7 @@ namespace fsbcsguitest
 
             this.listViewFSBFiles.DragEnter += new DragEventHandler(listViewFSBFiles_DragEnter);
             this.listViewFSBFiles.DragDrop += new DragEventHandler(listViewFSBFiles_DragDrop);
+            this.listViewFSBFiles.DoubleClick += new EventHandler(listViewFSBFiles_DoubleClick); // 더블클릭 이벤트 핸들러 연결
         }
 
         #region Constants 클래스
@@ -207,7 +209,7 @@ namespace fsbcsguitest
         }
 
 
-        struct SoundInfo
+        public struct SoundInfo
         {
             public SOUND_FORMAT format;
             public SOUND_TYPE soundType;
@@ -223,7 +225,7 @@ namespace fsbcsguitest
 
         #region Helper Functions (CheckFMODResult, SanitizeFileName, WriteWAVHeader, WriteLogMessage, GetSoundInfo, ProcessSubSound)
 
-        static void CheckFMODResult(FMOD.RESULT result, string message)
+        public static void CheckFMODResult(FMOD.RESULT result, string message) // public static 변경
         {
             if (result != FMOD.RESULT.OK)
             {
@@ -302,7 +304,7 @@ namespace fsbcsguitest
             }
         }
 
-        static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile)
+        public static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile) // public static 변경
         {
             SoundInfo info = new SoundInfo();
 
@@ -936,6 +938,27 @@ namespace fsbcsguitest
                             "개발자: [개발자 이름 또는 팀 이름]\n" +
                             "FMOD 라이브러리 사용\n\n" +
                             "© [저작권 표시] All rights reserved.", "프로그램 정보");
+        }
+
+        #endregion
+
+        #region ListView 더블 클릭 이벤트 핸들러 (FSB 파일 정보 보기)
+
+        private void listViewFSBFiles_DoubleClick(object sender, EventArgs e)
+        {
+            if (listViewFSBFiles.SelectedItems.Count > 0)
+            {
+                ListViewItem selectedItem = listViewFSBFiles.SelectedItems[0];
+                string fsbFilePath = selectedItem.Tag as string; // Tag에 파일 경로 저장했었음
+
+                if (fsbFilePath != null)
+                {
+                    FSBDetailsForm detailsForm = new FSBDetailsForm();
+                    detailsForm.LoadFSBInfo(fsbFilePath); // 새 폼에 FSB 파일 정보 로드
+                    detailsForm.Text = $"FSB 파일 정보 - {Path.GetFileName(fsbFilePath)}"; // 폼 제목 설정 (선택 사항)
+                    detailsForm.Show(); // 폼을 표시 (ShowDialog() 로 모달 폼으로 표시할 수도 있음)
+                }
+            }
         }
 
         #endregion
