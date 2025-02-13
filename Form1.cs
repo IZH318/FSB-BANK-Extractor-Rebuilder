@@ -219,6 +219,7 @@ namespace fsbcsguitest
             public uint soundLengthBytes;
             public uint lengthMs;
             public string subSoundName;
+            public int defaultPriority; // defaultPriority 필드 추가 (수정됨)
         }
 
         #endregion
