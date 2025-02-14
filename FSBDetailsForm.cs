@@ -1,4 +1,4 @@
-﻿// FSBDetailsForm.cs (트리뷰 버전)
+﻿// FSBDetailsForm.cs (ShowLoadingLabel() 메서드 추가)
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -18,158 +18,30 @@ namespace fsbcsguitest
         public FSBDetailsForm()
         {
             InitializeComponent();
-
-            // TreeView 초기화
-            treeViewDetails.Nodes.Clear();
+            // InitializeComponent() 에서 labelLoading.Visible = false; 가 이미 설정되어 있을 것이므로 여기서는 불필요
+            // treeViewDetails.Nodes.Clear(); // LoadFSBInfo 에서 처리
         }
 
-        public void LoadFSBInfo(string fsbFilePath)
+        public async void LoadFSBInfo(string fsbFilePath)
         {
             FMOD.System system = default(FMOD.System);
             FMOD.Sound sound = default(FMOD.Sound);
 
             try
             {
-                // FMOD 시스템 초기화 (기존 코드 유지)
-                FMOD.Factory.System_Create(out system);
-                Form1.CheckFMODResult(system.init(32, FMOD.INITFLAGS.NORMAL, IntPtr.Zero), "FMOD::System::init failed in FSBDetailsForm");
-
-                // FSB 파일 로드 (기존 코드 유지)
-                FMOD.CREATESOUNDEXINFO exinfo = new FMOD.CREATESOUNDEXINFO();
-                exinfo.cbsize = System.Runtime.InteropServices.Marshal.SizeOf(exinfo);
-                FMOD.RESULT result = system.createSound(fsbFilePath, FMOD.MODE.CREATESTREAM | MODE._3D_HEADRELATIVE, ref exinfo, out sound);
-                Form1.CheckFMODResult(result, $"FMOD::System::createSound failed for {fsbFilePath} in FSBDetailsForm");
-
-                // TreeView 초기화
                 treeViewDetails.Nodes.Clear();
+                labelLoading.Visible = true;
+                labelLoading.Text = "파일 정보를 불러오는 중...";
+                await Task.Delay(1); // UI 업데이트를 위한 딜레이
 
-                // --- 1. 기본적인 사운드 정보 (트리뷰 노드) ---
-                TreeNode basicSoundInfoNode = new TreeNode("기본적인 사운드 정보");
-                basicSoundInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(basicSoundInfoNode);
+                TreeNode rootNode = await Task.Run(() => LoadFSBInfoAsync(fsbFilePath, out system, out sound));
 
-                AddDetailRow(basicSoundInfoNode, "사운드 이름", sound.getSoundName());
-                AddDetailRow(basicSoundInfoNode, "사운드 길이 (ms)", sound.getLengthMs().ToString());
-                AddDetailRow(basicSoundInfoNode, "사운드 유형 (SOUND_TYPE)", sound.getSoundType().ToString());
-                AddDetailRow(basicSoundInfoNode, "사운드 포맷 종류 (SOUND_FORMAT)", sound.getSoundFormat().ToString());
-                AddDetailRow(basicSoundInfoNode, "채널 수", sound.getChannels().ToString());
-                AddDetailRow(basicSoundInfoNode, "비트 심도", sound.getBitsPerSample().ToString());
-
-                // --- 2. FSB 파일 구조 및 서브 사운드 정보 (트리뷰 노드) ---
-                TreeNode subsoundInfoNode = new TreeNode("FSB 파일 구조 및 서브 사운드 정보");
-                subsoundInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(subsoundInfoNode);
-
-                AddDetailRow(subsoundInfoNode, "서브 사운드 개수", sound.getNumSubSounds().ToString());
-
-                int numSubSounds = sound.getNumSubSounds();
-                if (numSubSounds > 0)
+                if (rootNode != null)
                 {
-                    TreeNode subSoundsRootNode = new TreeNode("서브 사운드 목록"); // 서브 사운드들을 묶을 부모 노드
-                    subsoundInfoNode.Nodes.Add(subSoundsRootNode); // "서브 사운드 목록" 노드를 "FSB 파일 구조..." 노드의 자식으로 추가
-
-                    for (int i = 0; i < numSubSounds; i++)
-                    {
-                        FMOD.Sound subSound = sound.getSubSound(i);
-                        // if (subSound != null) // null 체크 불필요 - FMOD.Sound 는 구조체
-                        {
-                            TreeNode subSoundItemNode = new TreeNode($"서브 사운드 ({i + 1})");
-                            subSoundsRootNode.Nodes.Add(subSoundItemNode); // "서브 사운드 (i+1)" 노드를 "서브 사운드 목록" 노드의 자식으로 추가
-
-                            AddDetailRow(subSoundItemNode, "사운드 이름", subSound.getSoundName());
-                            AddDetailRow(subSoundItemNode, "사운드 길이 (ms)", subSound.getLengthMs().ToString());
-                            AddDetailRow(subSoundItemNode, "사운드 유형 (SOUND_TYPE)", subSound.getSoundType().ToString());
-                            AddDetailRow(subSoundItemNode, "사운드 포맷 종류 (SOUND_FORMAT)", subSound.getSoundFormat().ToString());
-                            AddDetailRow(subSoundItemNode, "채널 수", subSound.getChannels().ToString());
-                            AddDetailRow(subSoundItemNode, "비트 심도", subSound.getBitsPerSample().ToString());
-                            AddDetailRow(subSoundItemNode, "서브 사운드 (FMOD.Sound 객체)", subSound.getSoundObjectHandle());
-                            AddDetailRow(subSoundItemNode, "서브 사운드 부모 사운드 (FMOD.Sound 객체)", subSound.getParentSoundObjectHandle());
-
-                            subSound.release(); // Dispose() 대신 release() 호출 (구조체이므로)
-                        }
-                    }
+                    treeViewDetails.Nodes.Add(rootNode);
+                    treeViewDetails.BeginInvoke(new Action(() => treeViewDetails.TopNode = treeViewDetails.Nodes[0]));
+                    treeViewDetails.ExpandAll();
                 }
-
-                // --- 3. 메타데이터 태그 정보 (트리뷰 노드) ---
-                TreeNode tagInfoNode = new TreeNode("메타데이터 태그 정보");
-                tagInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(tagInfoNode);
-
-                AddDetailRow(tagInfoNode, "태그 개수", sound.getNumTags().ToString());
-                AddDetailRow(tagInfoNode, "태그 정보 (전체)", sound.getAllTagsText());
-
-                // --- 4. 스트리밍 및 로딩 상태 정보 (트리뷰 노드) ---
-                TreeNode openStateInfoNode = new TreeNode("스트리밍 및 로딩 상태 정보");
-                openStateInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(openStateInfoNode);
-
-                var openStateInfo = sound.getOpenStateInfo();
-                AddDetailRow(openStateInfoNode, "열림 상태 (OPENSTATE)", openStateInfo.openState.ToString());
-                AddDetailRow(openStateInfoNode, "버퍼링 진행률 (%)", openStateInfo.percentBuffered.ToString());
-                AddDetailRow(openStateInfoNode, "Starving 상태", openStateInfo.starving.ToString());
-                AddDetailRow(openStateInfoNode, "Disk Busy 상태", openStateInfo.diskBusy.ToString());
-
-                // --- 5. 3D 사운드 관련 정보 (트리뷰 노드) ---
-                TreeNode _3dSoundInfoNode = new TreeNode("3D 사운드 관련 정보");
-                _3dSoundInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(_3dSoundInfoNode);
-
-                var distanceInfo3D = sound.get3DMinMaxDistance();
-                AddDetailRow(_3dSoundInfoNode, "3D 최소 거리", distanceInfo3D.minDistance3D.ToString());
-                AddDetailRow(_3dSoundInfoNode, "3D 최대 거리", distanceInfo3D.maxDistance3D.ToString());
-
-                var coneSettings3D = sound.get3DConeSettings();
-                string coneSettingsText = $"Inside Angle: {coneSettings3D.insideConeAngle}, Outside Angle: {coneSettings3D.outsideConeAngle}, Outside Volume: {coneSettings3D.outsideVolume}";
-                AddDetailRow(_3dSoundInfoNode, "3D 콘 설정", coneSettingsText);
-
-                var rolloffInfo3D = sound.get3DCustomRolloffInfo();
-                string rolloffText = $"Pointer: {rolloffInfo3D.customRolloffPointsPtr}, Point Count: {rolloffInfo3D.numRolloffPoints}";
-                AddDetailRow(_3dSoundInfoNode, "3D 사용자 정의 RollOff (포인터)", rolloffText);
-                AddDetailRow(_3dSoundInfoNode, "3D 사용자 정의 RollOff (점 개수)", rolloffInfo3D.numRolloffPoints.ToString());
-
-                // --- 6. 음악 관련 정보 (모듈 형식) (트리뷰 노드) ---
-                TreeNode musicInfoNode = new TreeNode("음악 관련 정보 (모듈 형식)");
-                musicInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(musicInfoNode);
-
-                AddDetailRow(musicInfoNode, "음악 채널 개수", sound.getMusicNumChannels().ToString());
-                AddDetailRow(musicInfoNode, "음악 채널 볼륨 (채널 0)", sound.getMusicChannelVolume().ToString());
-                AddDetailRow(musicInfoNode, "음악 속도", sound.getMusicSpeed().ToString());
-
-                // --- 7. 동기화 포인트 정보 (트리뷰 노드) ---
-                TreeNode syncPointSectionNode = new TreeNode("동기화 포인트 정보");
-                syncPointSectionNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(syncPointSectionNode);
-
-                AddDetailRow(syncPointSectionNode, "동기화 포인트 개수", sound.getNumSyncPoints().ToString());
-                AddDetailRow(syncPointSectionNode, "동기화 포인트 정보 (전체)", sound.getAllSyncPointsText());
-
-                // --- 8. 기본 설정 및 루프 정보 (트리뷰 노드) ---
-                TreeNode defaultsAndLoopInfoNode = new TreeNode("기본 설정 및 루프 정보");
-                defaultsAndLoopInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(defaultsAndLoopInfoNode);
-
-                var defaultsInfo = sound.getDefaultsInfo();
-                AddDetailRow(defaultsAndLoopInfoNode, "기본 주파수", defaultsInfo.defaultFrequency.ToString());
-                AddDetailRow(defaultsAndLoopInfoNode, "기본 우선 순위", defaultsInfo.defaultPriority.ToString());
-
-                AddDetailRow(defaultsAndLoopInfoNode, "루프 모드 (MODE)", sound.getLoopMode().ToString());
-                AddDetailRow(defaultsAndLoopInfoNode, "루프 횟수", sound.getLoopCount().ToString());
-
-                var loopPointsInfo = sound.getLoopPointsInfo();
-                AddDetailRow(defaultsAndLoopInfoNode, "루프 시작 지점 (ms)", loopPointsInfo.loopStartMs.ToString());
-                AddDetailRow(defaultsAndLoopInfoNode, "루프 종료 지점 (ms)", loopPointsInfo.loopEndMs.ToString());
-
-                // --- 9. 기타 정보 (트리뷰 노드) ---
-                TreeNode otherInfoNode = new TreeNode("기타 정보");
-                otherInfoNode.NodeFont = new Font(treeViewDetails.Font, FontStyle.Bold);
-                treeViewDetails.Nodes.Add(otherInfoNode);
-
-                AddDetailRow(otherInfoNode, "사운드 그룹 (FMOD.SoundGroup 객체)", sound.getSoundGroupObjectHandle());
-                AddDetailRow(otherInfoNode, "시스템 객체 (FMOD.System 객체)", sound.getSystemObjectHandle());
-                AddDetailRow(otherInfoNode, "사용자 데이터 (포인터)", sound.getUserDataPointer());
-
-                treeViewDetails.ExpandAll(); // 모든 노드 펼치기 (선택 사항)
 
             }
             catch (Exception ex)
@@ -189,17 +61,182 @@ namespace fsbcsguitest
                     system.release();
                     system.clearHandle();
                 }
+                labelLoading.Visible = false;
             }
         }
+
+        private TreeNode LoadFSBInfoAsync(string fsbFilePath, out FMOD.System outSystem, out FMOD.Sound outSound)
+        {
+            FMOD.System system = default(FMOD.System);
+            FMOD.Sound sound = default(FMOD.Sound);
+            TreeNode rootNode = new TreeNode(Path.GetFileName(fsbFilePath));
+
+            try
+            {
+                FMOD.Factory.System_Create(out system);
+                Form1.CheckFMODResult(system.init(32, FMOD.INITFLAGS.NORMAL, IntPtr.Zero), "FMOD::System::init failed in FSBDetailsForm");
+
+                FMOD.CREATESOUNDEXINFO exinfo = new FMOD.CREATESOUNDEXINFO();
+                exinfo.cbsize = System.Runtime.InteropServices.Marshal.SizeOf(exinfo);
+                FMOD.RESULT result = system.createSound(fsbFilePath, FMOD.MODE.CREATESTREAM | MODE._3D_HEADRELATIVE, ref exinfo, out sound);
+                Form1.CheckFMODResult(result, $"FMOD::System::createSound failed for {fsbFilePath} in FSBDetailsForm");
+
+
+                // --- 1. 기본 정보 (트리뷰 노드) ---
+                TreeNode basicSoundInfoNode = new TreeNode("기본 정보");
+                basicSoundInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(basicSoundInfoNode);
+
+                AddDetailRow(basicSoundInfoNode, "사운드 이름", sound.getSoundName());
+                AddDetailRow(basicSoundInfoNode, "사운드 길이 (ms)", sound.getLengthMs().ToString());
+                AddDetailRow(basicSoundInfoNode, "사운드 유형 (SOUND_TYPE)", sound.getSoundType().ToString());
+                AddDetailRow(basicSoundInfoNode, "사운드 포맷 종류 (SOUND_FORMAT)", sound.getSoundFormat().ToString());
+                AddDetailRow(basicSoundInfoNode, "채널 수", sound.getChannels().ToString());
+                AddDetailRow(basicSoundInfoNode, "비트 심도", sound.getBitsPerSample().ToString());
+
+                // --- 2. FSB 파일 구조 및 서브 사운드 정보 (트리뷰 노드) ---
+                TreeNode subsoundInfoNode = new TreeNode("FSB 파일 구조 및 서브 사운드 정보");
+                subsoundInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(subsoundInfoNode);
+
+                AddDetailRow(subsoundInfoNode, "서브 사운드 개수", sound.getNumSubSounds().ToString());
+
+                int numSubSounds = sound.getNumSubSounds();
+                if (numSubSounds > 0)
+                {
+                    TreeNode subSoundsRootNode = new TreeNode("서브 사운드 목록");
+                    subsoundInfoNode.Nodes.Add(subSoundsRootNode);
+
+                    for (int i = 0; i < numSubSounds; i++)
+                    {
+                        FMOD.Sound subSound = sound.getSubSound(i);
+                        {
+                            TreeNode subSoundItemNode = new TreeNode($"서브 사운드 {i + 1}");
+                            subSoundsRootNode.Nodes.Add(subSoundItemNode);
+
+                            AddDetailRow(subSoundItemNode, "사운드 이름", subSound.getSoundName());
+                            AddDetailRow(subSoundItemNode, "사운드 길이 (ms)", subSound.getLengthMs().ToString());
+                            AddDetailRow(subSoundItemNode, "사운드 유형 (SOUND_TYPE)", subSound.getSoundType().ToString());
+                            AddDetailRow(subSoundItemNode, "사운드 포맷 종류 (SOUND_FORMAT)", subSound.getSoundFormat().ToString());
+                            AddDetailRow(subSoundItemNode, "채널 수", subSound.getChannels().ToString());
+                            AddDetailRow(subSoundItemNode, "비트 심도", subSound.getBitsPerSample().ToString());
+                            AddDetailRow(subSoundItemNode, "서브 사운드 (FMOD.Sound 객체)", subSound.getSoundObjectHandle());
+                            AddDetailRow(subSoundItemNode, "서브 사운드 부모 사운드 (FMOD.Sound 객체)", subSound.getParentSoundObjectHandle());
+
+                            subSound.release();
+                        }
+                    }
+                }
+
+                // --- 3. 메타데이터 태그 정보 (트리뷰 노드) ---
+                TreeNode tagInfoNode = new TreeNode("메타데이터 태그 정보");
+                tagInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(tagInfoNode);
+
+                AddDetailRow(tagInfoNode, "태그 개수", sound.getNumTags().ToString());
+                AddDetailRow(tagInfoNode, "태그 정보 (전체)", sound.getAllTagsText());
+
+                // --- 4. 스트리밍 및 로딩 상태 정보 (트리뷰 노드) ---
+                TreeNode openStateInfoNode = new TreeNode("스트리밍 및 로딩 상태 정보");
+                openStateInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(openStateInfoNode);
+
+                var openStateInfo = sound.getOpenStateInfo();
+                AddDetailRow(openStateInfoNode, "열림 상태 (OPENSTATE)", openStateInfo.openState.ToString());
+                AddDetailRow(openStateInfoNode, "버퍼링 진행률 (%)", openStateInfo.percentBuffered.ToString());
+                AddDetailRow(openStateInfoNode, "Starving 상태", openStateInfo.starving.ToString());
+                AddDetailRow(openStateInfoNode, "Disk Busy 상태", openStateInfo.diskBusy.ToString());
+
+                // --- 5. 3D 사운드 관련 정보 (트리뷰 노드) ---
+                TreeNode _3dSoundInfoNode = new TreeNode("3D 사운드 관련 정보");
+                _3dSoundInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(_3dSoundInfoNode);
+
+                var distanceInfo3D = sound.get3DMinMaxDistance();
+                AddDetailRow(_3dSoundInfoNode, "3D 최소 거리", distanceInfo3D.minDistance3D.ToString());
+                AddDetailRow(_3dSoundInfoNode, "3D 최대 거리", distanceInfo3D.maxDistance3D.ToString());
+
+                var coneSettings3D = sound.get3DConeSettings();
+                string coneSettingsText = $"Inside Angle: {coneSettings3D.insideConeAngle}, Outside Angle: {coneSettings3D.outsideConeAngle}, Outside Volume: {coneSettings3D.outsideVolume}";
+                AddDetailRow(_3dSoundInfoNode, "3D 콘 설정", coneSettingsText);
+
+                var rolloffInfo3D = sound.get3DCustomRolloffInfo();
+                string rolloffText = $"Pointer: {rolloffInfo3D.customRolloffPointsPtr}, Point Count: {rolloffInfo3D.numRolloffPoints}";
+                AddDetailRow(_3dSoundInfoNode, "3D 사용자 정의 RollOff (포인터)", rolloffText);
+                AddDetailRow(_3dSoundInfoNode, "3D 사용자 정의 RollOff (점 개수)", rolloffInfo3D.numRolloffPoints.ToString());
+
+                // --- 6. 음악 관련 정보 (모듈 형식) (트리뷰 노드) ---
+                TreeNode musicInfoNode = new TreeNode("음악 관련 정보 (모듈 형식)");
+                musicInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(musicInfoNode);
+
+                AddDetailRow(musicInfoNode, "음악 채널 개수", sound.getMusicNumChannels().ToString());
+                AddDetailRow(musicInfoNode, "음악 채널 볼륨 (채널 0)", sound.getMusicChannelVolume().ToString());
+                AddDetailRow(musicInfoNode, "음악 속도", sound.getMusicSpeed().ToString());
+
+                // --- 7. 동기화 포인트 정보 (트리뷰 노드) ---
+                TreeNode syncPointSectionNode = new TreeNode("동기화 포인트 정보");
+                syncPointSectionNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(syncPointSectionNode);
+
+                AddDetailRow(syncPointSectionNode, "동기화 포인트 개수", sound.getNumSyncPoints().ToString());
+                AddDetailRow(syncPointSectionNode, "동기화 포인트 정보 (전체)", sound.getAllSyncPointsText());
+
+                // --- 8. 기본 설정 및 루프 정보 (트리뷰 노드) ---
+                TreeNode defaultsAndLoopInfoNode = new TreeNode("기본 설정 및 루프 정보");
+                defaultsAndLoopInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(defaultsAndLoopInfoNode);
+
+                var defaultsInfo = sound.getDefaultsInfo();
+                AddDetailRow(defaultsAndLoopInfoNode, "기본 주파수", defaultsInfo.defaultFrequency.ToString());
+                AddDetailRow(defaultsAndLoopInfoNode, "기본 우선 순위", defaultsInfo.defaultPriority.ToString());
+
+                AddDetailRow(defaultsAndLoopInfoNode, "루프 모드 (MODE)", sound.getLoopMode().ToString());
+                AddDetailRow(defaultsAndLoopInfoNode, "루프 횟수", sound.getLoopCount().ToString());
+
+                var loopPointsInfo = sound.getLoopPointsInfo();
+                AddDetailRow(defaultsAndLoopInfoNode, "루프 시작 지점 (ms)", loopPointsInfo.loopStartMs.ToString());
+                AddDetailRow(defaultsAndLoopInfoNode, "루프 종료 지점 (ms)", loopPointsInfo.loopEndMs.ToString());
+
+                // --- 9. 기타 정보 (트리뷰 노드) ---
+                TreeNode otherInfoNode = new TreeNode("기타 정보");
+                otherInfoNode.NodeFont = new Font(treeViewDetails.Font.FontFamily, treeViewDetails.Font.Size, FontStyle.Bold);
+                rootNode.Nodes.Add(otherInfoNode);
+
+                AddDetailRow(otherInfoNode, "사운드 그룹 (FMOD.SoundGroup 객체)", sound.getSoundGroupObjectHandle());
+                AddDetailRow(otherInfoNode, "시스템 객체 (FMOD.System 객체)", sound.getSystemObjectHandle());
+                AddDetailRow(otherInfoNode, "사용자 데이터 (포인터)", sound.getUserDataPointer());
+
+                return rootNode;
+
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                outSystem = system;
+                outSound = sound;
+            }
+        }
+
 
         private void AddDetailRow(TreeNode parentNode, string itemText, string valueText)
         {
             TreeNode itemNode = new TreeNode($"{itemText}: {valueText}");
             parentNode.Nodes.Add(itemNode);
         }
+
+        // ===> ShowLoadingLabel() 메서드 추가 (아래) <===
+        public void ShowLoadingLabel()
+        {
+            labelLoading.Visible = true;
+            labelLoading.Text = "파일 정보를 불러오는 중...";
+        }
     }
 
-    // Helper extension class (기존 코드 유지)
+    // Helper extension class
     public static class FMODSoundExtensions
     {
         public static string getSoundName(this FMOD.Sound sound)

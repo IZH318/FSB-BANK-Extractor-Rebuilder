@@ -1,4 +1,4 @@
-﻿// Form1.cs (수정된 코드)
+﻿// Form1.cs
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -596,6 +596,7 @@ namespace fsbcsguitest
             if (folderBrowserDialog.ShowDialog() == DialogResult.OK)
             {
                 textBoxOutputDirPath.Text = folderBrowserDialog.SelectedPath;
+                textBoxOutputDirPath.SelectionStart = textBoxOutputDirPath.TextLength;
             }
         }
 
@@ -945,13 +946,8 @@ namespace fsbcsguitest
 
         private void 도움말ToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            MessageBox.Show("FSB Extractor GUI 도움말\n\n" +
-                            "- FSB 파일을 추가하여 WAV 파일로 추출합니다.\n" +
-                            "- '파일 추가', '폴더 추가' 버튼을 사용하여 FSB 파일을 목록에 추가하세요.\n" +
-                            "- '작업 시작' 버튼을 클릭하여 일괄 추출을 시작합니다.\n" +
-                            "- 출력 옵션을 설정하여 WAV 파일 저장 위치를 지정할 수 있습니다.\n" +
-                            "- Verbose 로그 활성화 시 상세 로그가 기록됩니다.\n\n" +
-                            "더 자세한 내용은 개발자에게 문의해주세요.", "도움말");
+            HelpForm helpForm = new HelpForm(); // HelpForm 인스턴스 생성
+            helpForm.Show(); // 비 모달 방식으로 도움말 창 띄우기
         }
 
         private void 정보ToolStripMenuItem_Click(object sender, EventArgs e)
@@ -972,14 +968,16 @@ namespace fsbcsguitest
             if (listViewFSBFiles.SelectedItems.Count > 0)
             {
                 ListViewItem selectedItem = listViewFSBFiles.SelectedItems[0];
-                string fsbFilePath = selectedItem.Tag as string; // Tag에 파일 경로 저장했었음
+                string fsbFilePath = selectedItem.Tag as string;
 
                 if (fsbFilePath != null)
                 {
                     FSBDetailsForm detailsForm = new FSBDetailsForm();
-                    detailsForm.LoadFSBInfo(fsbFilePath); // 새 폼에 FSB 파일 정보 로드
-                    detailsForm.Text = $"FSB 파일 정보 - {Path.GetFileName(fsbFilePath)}"; // 폼 제목 설정 (선택 사항)
-                    detailsForm.Show(); // 폼을 표시 (ShowDialog() 로 모달 폼으로 표시할 수도 있음)
+                    detailsForm.ShowLoadingLabel();
+                    detailsForm.Text = $"{Path.GetFileName(fsbFilePath)} 파일 정보";
+                    detailsForm.Show();
+
+                    detailsForm.LoadFSBInfo(fsbFilePath);
                 }
             }
         }
