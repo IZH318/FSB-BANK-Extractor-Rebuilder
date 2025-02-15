@@ -17,15 +17,15 @@ namespace fsbcsguitest
 {
     public partial class Form1 : Form
     {
-        private List<string> fsbFileList = new List<string>(); // FSB 파일 목록
+        private List<string> FileList = new List<string>(); // FSB 파일 목록
 
         public Form1()
         {
             InitializeComponent();
 
-            this.listViewFSBFiles.DragEnter += new DragEventHandler(listViewFSBFiles_DragEnter);
-            this.listViewFSBFiles.DragDrop += new DragEventHandler(listViewFSBFiles_DragDrop);
-            this.listViewFSBFiles.DoubleClick += new EventHandler(listViewFSBFiles_DoubleClick); // 더블클릭 이벤트 핸들러 연결
+            this.listViewFiles.DragEnter += new DragEventHandler(listViewFiles_DragEnter);
+            this.listViewFiles.DragDrop += new DragEventHandler(listViewFiles_DragDrop);
+            this.listViewFiles.DoubleClick += new EventHandler(listViewFiles_DoubleClick); // 더블클릭 이벤트 핸들러 연결
         }
 
         #region Constants 클래스
@@ -523,13 +523,13 @@ namespace fsbcsguitest
             {
                 foreach (string filePath in openFileDialog.FileNames)
                 {
-                    if (!fsbFileList.Contains(filePath))
+                    if (!FileList.Contains(filePath))
                     {
-                        fsbFileList.Add(filePath);
+                        FileList.Add(filePath);
                         ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
                         item.SubItems.Add("대기");
                         item.Tag = filePath;
-                        listViewFSBFiles.Items.Add(item);
+                        listViewFiles.Items.Add(item);
                     }
                 }
             }
@@ -550,13 +550,13 @@ namespace fsbcsguitest
 
                 foreach (string filePath in files)
                 {
-                    if (!fsbFileList.Contains(filePath))
+                    if (!FileList.Contains(filePath))
                     {
-                        fsbFileList.Add(filePath);
+                        FileList.Add(filePath);
                         ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
                         item.SubItems.Add("대기");
                         item.Tag = filePath;
-                        listViewFSBFiles.Items.Add(item);
+                        listViewFiles.Items.Add(item);
                     }
                 }
             }
@@ -564,16 +564,16 @@ namespace fsbcsguitest
 
         private void Button_RemoveSelectedFiles_Click(object sender, EventArgs e)
         {
-            if (listViewFSBFiles.SelectedItems.Count > 0)
+            if (listViewFiles.SelectedItems.Count > 0)
             {
-                foreach (ListViewItem selectedItem in listViewFSBFiles.SelectedItems)
+                foreach (ListViewItem selectedItem in listViewFiles.SelectedItems)
                 {
                     string filePath = selectedItem.Tag as string;
                     if (filePath != null)
                     {
-                        fsbFileList.Remove(filePath);
+                        FileList.Remove(filePath);
                     }
-                    listViewFSBFiles.Items.Remove(selectedItem);
+                    listViewFiles.Items.Remove(selectedItem);
                 }
             }
         }
@@ -581,8 +581,8 @@ namespace fsbcsguitest
 
         private void Button_ClearFileList_Click(object sender, EventArgs e)
         {
-            fsbFileList.Clear();
-            listViewFSBFiles.Items.Clear();
+            FileList.Clear();
+            listViewFiles.Items.Clear();
         }
 
 
@@ -639,13 +639,13 @@ namespace fsbcsguitest
                     {
                         fsbCount++;
                         // 임시 FSB 파일 경로 생성 (Bank 파일 이름 + 순번)
-                        string tempFsbFilePath = Path.Combine(Path.GetTempPath(), $"{baseBankFileName}_{fsbCount}.fsb");
+                        string tempFilePath = Path.Combine(Path.GetTempPath(), $"{baseBankFileName}_{fsbCount}.fsb");
 
-                        tempFsbFiles.Add(tempFsbFilePath);
+                        tempFsbFiles.Add(tempFilePath);
 
                         try
                         {
-                            using (FileStream tempFsbStream = new FileStream(tempFsbFilePath, FileMode.Create, FileAccess.Write))
+                            using (FileStream tempFsbStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write))
                             using (BinaryWriter writer = new BinaryWriter(tempFsbStream))
                             {
                                 // FSB 헤더 정보 읽기 (QuickBMS 스크립트 기반)
@@ -667,12 +667,12 @@ namespace fsbcsguitest
                         }
                         catch (Exception ex)
                         {
-                            LogError($"임시 FSB 파일 생성 중 오류 발생: {tempFsbFilePath} - {ex.Message}");
+                            LogError($"임시 FSB 파일 생성 중 오류 발생: {tempFilePath} - {ex.Message}");
                             // 오류 발생 시 임시 파일 목록에서 제거하고 삭제
-                            tempFsbFiles.Remove(tempFsbFilePath);
-                            if (File.Exists(tempFsbFilePath))
+                            tempFsbFiles.Remove(tempFilePath);
+                            if (File.Exists(tempFilePath))
                             {
-                                File.Delete(tempFsbFilePath);
+                                File.Delete(tempFilePath);
                             }
                             continue; // 다음 FSB 파일 처리
                         }
@@ -692,7 +692,7 @@ namespace fsbcsguitest
 
         private async void Button_BatchExtract_Click(object sender, EventArgs e)
         {
-            if (fsbFileList.Count == 0)
+            if (FileList.Count == 0)
             {
                 MessageBox.Show("*.fsb 또는 *.bank 파일을 추가해주세요.", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -707,10 +707,10 @@ namespace fsbcsguitest
 
             bool verboseLogEnabled = checkBoxVerboseLog.Checked;
             textBoxLog.Clear();
-            UpdateCombinedProgressLabel(0, fsbFileList.Count, 0, 0);
+            UpdateCombinedProgressLabel(0, FileList.Count, 0, 0);
             buttonBatchExtract.Enabled = false;
 
-            listViewFSBFiles.Enabled = false;
+            listViewFiles.Enabled = false;
             buttonAddFiles.Enabled = false;
             buttonAddFolder.Enabled = false;
             buttonRemoveSelectedFiles.Enabled = false;
@@ -719,21 +719,21 @@ namespace fsbcsguitest
 
 
             Form1.LogMessage($"\r\n ===== 작업 시작 =====\r\n");
-            Form1.LogMessage($" 총 {fsbFileList.Count}개의 파일 작업 시작"); // 파일 종류 무관하게 표시
+            Form1.LogMessage($" 총 {FileList.Count}개의 파일 작업 시작"); // 파일 종류 무관하게 표시
 
 
             try
             {
                 using (FMODSystem fmodSystem = new FMODSystem())
                 {
-                    for (int i = 0; i < fsbFileList.Count; i++)
+                    for (int i = 0; i < FileList.Count; i++)
                     {
-                        string inputFilePath = fsbFileList[i];
+                        string inputFilePath = FileList[i];
                         string baseFileName = Path.GetFileNameWithoutExtension(inputFilePath);
                         string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
 
                         UpdateFileStatus(inputFilePath, "처리 중...");
-                        LogMessage($"\r\n\r\n\r\n --- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
+                        LogMessage($"\r\n\r\n\r\n --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
 
                         StreamWriter logFile = null;
                         List<string> currentFileListToProcess = new List<string>(); // 현재 처리할 파일 목록 (FSB 또는 Bank에서 추출된 임시 FSB)
@@ -760,7 +760,7 @@ namespace fsbcsguitest
 
                                     if (numSubSounds > 0)
                                     {
-                                        UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, numSubSounds); // 파일 진행률 업데이트, Sub-Sound 진행률 초기화
+                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, numSubSounds); // 파일 진행률 업데이트, Sub-Sound 진행률 초기화
 
                                         if (!Directory.Exists(outputDirectory))
                                         {
@@ -811,18 +811,18 @@ namespace fsbcsguitest
                                                 Form1.LogError($"Error: subSound is invalid after getSubSound for sub-sound {subSoundIndex}");
                                             }
 
-                                            UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, subSoundIndex + 1, numSubSounds);
+                                            UpdateCombinedProgressLabel(i + 1, FileList.Count, subSoundIndex + 1, numSubSounds);
                                         }
 
-                                        UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, numSubSounds, numSubSounds);
-                                        LogMessage($" --- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
+                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, numSubSounds, numSubSounds);
+                                        LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
                                     }
                                     else
                                     {
-                                        UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0);
+                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
                                         Form1.LogMessage(" No sub-sounds found in the audio file.");
-                                        UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0);
-                                        LogMessage($" --- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
+                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
+                                        LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
                                     }
                                 }
 
@@ -847,11 +847,11 @@ namespace fsbcsguitest
                         catch (Exception ex)
                         {
                             UpdateFileStatus(inputFilePath, "오류");
-                            UpdateCombinedProgressLabel(i + 1, fsbFileList.Count, 0, 0);
+                            UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
                             Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
                             Form1.LogError(" Exception caught: " + ex.Message);
                             Form1.LogError("\r\n파일 작업 중 오류가 발생했습니다.");
-                            LogMessage($" --- 파일 ({i + 1}/{fsbFileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
+                            LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
                         }
                         finally
                         {
@@ -865,9 +865,9 @@ namespace fsbcsguitest
                     }
                 }
 
-                UpdateCombinedProgressLabel(fsbFileList.Count, fsbFileList.Count, fsbFileList.Count, fsbFileList.Count);
+                UpdateCombinedProgressLabel(FileList.Count, FileList.Count, FileList.Count, FileList.Count);
                 Form1.LogMessage($"\r\n\r\n\r\n ===== 작업 완료 =====");
-                MessageBox.Show($"총 {fsbFileList.Count}개의 파일 작업 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show($"총 {FileList.Count}개의 파일 작업 완료!", "알림", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
@@ -879,7 +879,7 @@ namespace fsbcsguitest
             }
             finally
             {
-                listViewFSBFiles.Enabled = true;
+                listViewFiles.Enabled = true;
                 buttonBatchExtract.Enabled = true;
                 buttonAddFiles.Enabled = true;
                 buttonAddFolder.Enabled = true;
@@ -894,9 +894,9 @@ namespace fsbcsguitest
         {
             if (radioButtonOutputDirRes.Checked)
             {
-                if (fsbFileList.Count > 0)
+                if (FileList.Count > 0)
                 {
-                    return Path.GetDirectoryName(fsbFileList[0]);
+                    return Path.GetDirectoryName(FileList[0]);
                 }
                 else
                 {
@@ -917,7 +917,7 @@ namespace fsbcsguitest
 
         private void UpdateFileStatus(string filePath, string status)
         {
-            foreach (ListViewItem item in listViewFSBFiles.Items)
+            foreach (ListViewItem item in listViewFiles.Items)
             {
                 if (item.Tag as string == filePath)
                 {
@@ -1002,9 +1002,9 @@ namespace fsbcsguitest
             }
         }
 
-        #region 드래그 앤 드롭 기능 (listViewFSBFiles 전용)
+        #region 드래그 앤 드롭 기능 (listViewFiles 전용)
 
-        private void listViewFSBFiles_DragEnter(object sender, DragEventArgs e) // 이벤트 핸들러 이름 변경
+        private void listViewFiles_DragEnter(object sender, DragEventArgs e) // 이벤트 핸들러 이름 변경
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
@@ -1012,7 +1012,7 @@ namespace fsbcsguitest
             }
         }
 
-        private async void listViewFSBFiles_DragDrop(object sender, DragEventArgs e)
+        private async void listViewFiles_DragDrop(object sender, DragEventArgs e)
         {
             string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
 
@@ -1023,13 +1023,13 @@ namespace fsbcsguitest
                     // FSB 파일 또는 Bank 파일 확장자 확인
                     if (File.Exists(filePath) && (filePath.ToLower().EndsWith(".fsb") || filePath.ToLower().EndsWith(".bank")))
                     {
-                        if (!fsbFileList.Contains(filePath))
+                        if (!FileList.Contains(filePath))
                         {
-                            fsbFileList.Add(filePath);
+                            FileList.Add(filePath);
                             ListViewItem item = new ListViewItem(Path.GetFileName(filePath));
                             item.SubItems.Add("대기");
                             item.Tag = filePath;
-                            listViewFSBFiles.Items.Add(item);
+                            listViewFiles.Items.Add(item);
                         }
                     }
                     else if (Directory.Exists(filePath))
@@ -1039,15 +1039,15 @@ namespace fsbcsguitest
                         string[] bankFiles = Directory.GetFiles(filePath, "*.bank", SearchOption.AllDirectories);
                         string[] allFiles = fsbFiles.Concat(bankFiles).ToArray();
 
-                        foreach (string fsbFilePath in allFiles)
+                        foreach (string FilePath in allFiles)
                         {
-                            if (!fsbFileList.Contains(fsbFilePath))
+                            if (!FileList.Contains(FilePath))
                             {
-                                fsbFileList.Add(fsbFilePath);
-                                ListViewItem item = new ListViewItem(Path.GetFileName(fsbFilePath));
+                                FileList.Add(FilePath);
+                                ListViewItem item = new ListViewItem(Path.GetFileName(FilePath));
                                 item.SubItems.Add("대기");
-                                item.Tag = fsbFilePath;
-                                listViewFSBFiles.Items.Add(item);
+                                item.Tag = FilePath;
+                                listViewFiles.Items.Add(item);
                             }
                         }
                     }
@@ -1072,7 +1072,7 @@ namespace fsbcsguitest
 
         private void 정보ToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            MessageBox.Show("FSB Extractor GUI\n\n" +
+            MessageBox.Show("FSB/BANK Extractor GUI\n\n" +
                             "버전: 1.0\n" +
                             "개발자: [개발자 이름 또는 팀 이름]\n" +
                             "FMOD 라이브러리 사용\n\n" +
@@ -1083,21 +1083,21 @@ namespace fsbcsguitest
 
         #region ListView 더블 클릭 이벤트 핸들러 (FSB 파일 정보 보기)
 
-        private void listViewFSBFiles_DoubleClick(object sender, EventArgs e)
+        private void listViewFiles_DoubleClick(object sender, EventArgs e)
         {
-            if (listViewFSBFiles.SelectedItems.Count > 0)
+            if (listViewFiles.SelectedItems.Count > 0)
             {
-                ListViewItem selectedItem = listViewFSBFiles.SelectedItems[0];
-                string fsbFilePath = selectedItem.Tag as string;
+                ListViewItem selectedItem = listViewFiles.SelectedItems[0];
+                string FilePath = selectedItem.Tag as string;
 
-                if (fsbFilePath != null)
+                if (FilePath != null)
                 {
                     FSBDetailsForm detailsForm = new FSBDetailsForm();
                     detailsForm.ShowLoadingLabel();
-                    detailsForm.Text = $"{Path.GetFileName(fsbFilePath)} 파일 정보";
+                    detailsForm.Text = $"{Path.GetFileName(FilePath)} 파일 정보";
                     detailsForm.Show();
 
-                    detailsForm.LoadFSBInfo(fsbFilePath);
+                    detailsForm.LoadFSBInfo(FilePath);
                 }
             }
         }

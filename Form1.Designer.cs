@@ -39,7 +39,7 @@ namespace fsbcsguitest
             this.radioButtonOutputDirRes = new System.Windows.Forms.RadioButton();
             this.checkBoxVerboseLog = new System.Windows.Forms.CheckBox();
             this.textBoxLog = new System.Windows.Forms.TextBox();
-            this.listViewFSBFiles = new System.Windows.Forms.ListView();
+            this.listViewFiles = new System.Windows.Forms.ListView();
             this.columnHeaderFileName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.columnHeaderStatus = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.buttonAddFiles = new System.Windows.Forms.Button();
@@ -182,22 +182,22 @@ namespace fsbcsguitest
             this.textBoxLog.Size = new System.Drawing.Size(515, 150);
             this.textBoxLog.TabIndex = 6;
             // 
-            // listViewFSBFiles
+            // listViewFiles
             // 
-            this.listViewFSBFiles.AllowDrop = true;
-            this.listViewFSBFiles.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
+            this.listViewFiles.AllowDrop = true;
+            this.listViewFiles.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
             this.columnHeaderFileName,
             this.columnHeaderStatus});
-            this.listViewFSBFiles.FullRowSelect = true;
-            this.listViewFSBFiles.HideSelection = false;
-            this.listViewFSBFiles.Location = new System.Drawing.Point(12, 36);
-            this.listViewFSBFiles.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
-            this.listViewFSBFiles.MultiSelect = false;
-            this.listViewFSBFiles.Name = "listViewFSBFiles";
-            this.listViewFSBFiles.Size = new System.Drawing.Size(515, 150);
-            this.listViewFSBFiles.TabIndex = 7;
-            this.listViewFSBFiles.UseCompatibleStateImageBehavior = false;
-            this.listViewFSBFiles.View = System.Windows.Forms.View.Details;
+            this.listViewFiles.FullRowSelect = true;
+            this.listViewFiles.HideSelection = false;
+            this.listViewFiles.Location = new System.Drawing.Point(12, 36);
+            this.listViewFiles.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
+            this.listViewFiles.MultiSelect = false;
+            this.listViewFiles.Name = "listViewFiles";
+            this.listViewFiles.Size = new System.Drawing.Size(515, 150);
+            this.listViewFiles.TabIndex = 7;
+            this.listViewFiles.UseCompatibleStateImageBehavior = false;
+            this.listViewFiles.View = System.Windows.Forms.View.Details;
             // 
             // columnHeaderFileName
             // 
@@ -337,7 +337,7 @@ namespace fsbcsguitest
             this.Controls.Add(this.buttonRemoveSelectedFiles);
             this.Controls.Add(this.buttonAddFolder);
             this.Controls.Add(this.buttonAddFiles);
-            this.Controls.Add(this.listViewFSBFiles);
+            this.Controls.Add(this.listViewFiles);
             this.Controls.Add(this.textBoxLog);
             this.Controls.Add(this.groupBoxOutputDir);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedSingle;
@@ -369,7 +369,7 @@ namespace fsbcsguitest
         private System.Windows.Forms.RadioButton radioButtonOutputDirRes;
         private System.Windows.Forms.CheckBox checkBoxVerboseLog;
         private System.Windows.Forms.TextBox textBoxLog;
-        private System.Windows.Forms.ListView listViewFSBFiles;
+        private System.Windows.Forms.ListView listViewFiles;
         private System.Windows.Forms.ColumnHeader columnHeaderFileName;
         private System.Windows.Forms.ColumnHeader columnHeaderStatus;
         private System.Windows.Forms.Button buttonAddFiles;
