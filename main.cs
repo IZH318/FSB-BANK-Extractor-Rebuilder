@@ -1,12 +1,13 @@
 ﻿/**
- * @file FSBExtractor.cs
- * @brief Extracts audio streams from FMOD Sound Bank (.fsb) files and saves them as Waveform Audio (.wav) files.
+ * @file FSB_BANK_Extractor_CS_CLI.cs
+ * @brief Extracts audio streams from FMOD Sound Bank (.fsb) and Bank (.bank) files and saves them as Waveform Audio (.wav) files.
  *
  * @details
  * This program utilizes the FMOD Engine API to load and process FSB audio files.
- * It extracts individual sounds (sub-sounds) contained within the FSB file and saves each one as a separate WAV file.
- * The program supports different output options for saving the extracted WAV files, such as:
- * - Saving in the same directory as the FSB file (default).
+ * It is designed to extract individual sounds (sub-sounds) from FSB files and save each sound as a separate WAV file.
+ * Additionally, it can process Bank (.bank) files, identify and extract embedded FSB files within them, and then proceed to extract sounds from these embedded FSBs.
+ * The program offers several output options to customize where the extracted WAV files are saved:
+ * - Saving in the same directory as the source file (default).
  * - Saving in the same directory as the executable.
  * - Saving in a user-specified directory.
  *
@@ -62,16 +63,16 @@ namespace FSBExtractor
         static void Usage_Simple()
         {
             Console.Error.WriteLine("\n\n");
-            Console.Error.WriteLine(" ===== Welcome to FSB Extractor =====");
-            Console.Error.WriteLine(" This program extracts sounds from *.fsb files and saves them as *.wav files.");
+            Console.Error.WriteLine(" ===== Welcome to FSB/BANK Extractor =====");
+            Console.Error.WriteLine(" This program extracts sounds from *.fsb and *.bank files and saves them as *.wav files.");
             Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" Usage: program <audio_file_path> [Options]");
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
             Console.Error.WriteLine("        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)");
             Console.Error.WriteLine("\n");
-            Console.Error.WriteLine("   <audio_file_path> : Path to the FSB audio file");
+            Console.Error.WriteLine("   <audio_file_path> : Path to the FSB/BANK audio file");
             Console.Error.WriteLine("");
-            Console.Error.WriteLine("   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)");
+            Console.Error.WriteLine("   [Options]         : -res                  : Save wav files in the same folder as fsb/bank file (default)");
             Console.Error.WriteLine("                       -exe                  : Save wav files in the same folder as exe file");
             Console.Error.WriteLine("                       -o <output_directory> : Save wav files in the user-specified folder");
             Console.Error.WriteLine("                       -v                    : Enable verbose logging for chunk processing verification");
@@ -83,20 +84,21 @@ namespace FSBExtractor
         static void Usage_Detail()
         {
             Console.Error.WriteLine("\n\n");
-            Console.Error.WriteLine(" ===== Welcome to FSB Extractor =====");
-            Console.Error.WriteLine(" This program extracts sounds from *.fsb files and saves them as *.wav files.");
+            Console.Error.WriteLine(" ===== Welcome to FSB/BANK Extractor =====");
+            Console.Error.WriteLine(" This program extracts sounds from *.fsb and *.bank files and saves them as *.wav files.");
             Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" Usage: program <audio_file_path> [Options]");
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
             Console.Error.WriteLine("");
-            Console.Error.WriteLine(" <audio_file_path> : This is the required path to the *.fsb audio file.");
-            Console.Error.WriteLine("                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")");
+            Console.Error.WriteLine(" <audio_file_path> : This is the required path to the *.fsb or *.bank audio file.");
+            Console.Error.WriteLine("                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.bank\")");
             Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" [Options] : These are optional settings. You can choose one of the following options to specify the output folder.");
             Console.Error.WriteLine("");
-            Console.Error.WriteLine("   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)");
+            Console.Error.WriteLine("   -res    : Save *.wav files in the same folder as the *.fsb or *.bank file. (Default option)");
             Console.Error.WriteLine("");
-            Console.Error.WriteLine("             If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder.");
+            Console.Error.WriteLine("             If the *.fsb/bank file path is 'C:\\sounds\\music.fsb' or 'C:\\sounds\\audio.bank',");
+            Console.Error.WriteLine("               output files will be saved in the 'C:\\sounds' folder.");
             Console.Error.WriteLine("");
             Console.Error.WriteLine("             This is generally useful when you want to manage output files together within the resource folder.");
             Console.Error.WriteLine("\n");
@@ -124,11 +126,11 @@ namespace FSBExtractor
             Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" Usage Examples:");
             Console.Error.WriteLine("   program audio.fsb                           (Default option: same as -res)");
-            Console.Error.WriteLine("   program music.fsb -res                      (Save in the same folder as the *.fsb file)");
+            Console.Error.WriteLine("   program music.bank -res                     (Save in the same folder as the *.fsb file)");
             Console.Error.WriteLine("   program sounds.fsb -exe                     (Save in the same folder as the executable file)");
-            Console.Error.WriteLine("   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)");
+            Console.Error.WriteLine("   program voices.bank -o \"C:\\output\\audio\"    (Save in the absolute path folder)");
             Console.Error.WriteLine("   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)");
-            Console.Error.WriteLine("   program music.fsb -v                        (Enable verbose logging)");
+            Console.Error.WriteLine("   program music.bank -v                       (Enable verbose logging)");
         }
 
         /**
@@ -743,6 +745,133 @@ namespace FSBExtractor
             }
         }
 
+
+        /**
+         * @brief Searches for the "FSB5" signature within a BinaryReader stream.
+         *
+         * @param reader The BinaryReader stream to search within.
+         * @return bool True if the "FSB5" signature is found, false otherwise.
+         *
+         * @details
+         * This function searches for the "FSB5" signature (4 bytes) within the provided BinaryReader stream.
+         * It reads 4 bytes at a time and checks if they match the "FSB5" signature.
+         * If the signature is found, the stream pointer is rewound to the beginning of the signature.
+         * The search is performed by moving one byte at a time through the stream.
+         * If the signature is not found by the end of the stream, the stream pointer is reset to its original position.
+         */
+        private static bool FindFSB5Signature(BinaryReader reader)
+        {
+            long startPosition = reader.BaseStream.Position; // Store the initial position of the stream to reset later if signature is not found.
+            while (reader.BaseStream.Position < reader.BaseStream.Length - 3) // Loop as long as there are at least 4 bytes left in the stream to read for the signature.
+            {
+                // Check for "FSB5" signature (4 bytes)
+                byte[] signature = reader.ReadBytes(4); // Read 4 bytes from the stream into a byte array, which could be the signature.
+                if (Encoding.ASCII.GetString(signature) == "FSB5") // Convert the 4 bytes to an ASCII string and compare it with "FSB5".
+                {
+                    reader.BaseStream.Seek(-4, SeekOrigin.Current); // If "FSB5" signature is found, rewind the stream position by 4 bytes to point to the start of the signature.
+                    return true; // Return true indicating that the "FSB5" signature has been found.
+                }
+                reader.BaseStream.Seek(-3, SeekOrigin.Current); // If not "FSB5", move the stream position back by 3 bytes to check the next possible 4-byte sequence.
+            }
+            reader.BaseStream.Position = startPosition; // If the loop finishes without finding the signature, reset the stream position to the original starting position.
+            return false; // Return false indicating that the "FSB5" signature was not found in the stream.
+        }
+
+
+        /**
+         * @brief Extracts FSB files embedded within a BANK file.
+         *
+         * @param bankFilePath Path to the BANK file to extract FSBs from.
+         * @return List<string> List of temporary file paths for the extracted FSB files.
+         *         Returns an empty list if no FSB files are found or if an error occurs.
+         *
+         * @details
+         * This function scans a BANK file for embedded FSB (FMOD Sound Bank) files.
+         * It searches for the "FSB5" signature to identify the start of each FSB file within the BANK file.
+         * For each FSB found, it extracts the FSB data into a temporary file in the system's temporary folder.
+         * The function returns a list of paths to these temporary FSB files.
+         * If any error occurs during file processing or FSB extraction, error messages are printed to the console,
+         * and the function continues to process any remaining FSB files in the BANK.
+         * Temporary FSB files are named based on the BANK file name, with a sequence number appended if multiple FSBs are extracted.
+         */
+        private static List<string> ExtractFSBsFromBankFile(string bankFilePath)
+        {
+            List<string> tempFsbFiles = new List<string>(); // Initialize a list to store paths to the temporary FSB files.
+            string baseBankFileName = Path.GetFileNameWithoutExtension(bankFilePath); // Get the base file name (without extension) of the input BANK file path.
+            string tempPath = Path.GetTempPath(); // Get the system's temporary directory path where extracted FSB files will be stored.
+
+            try // Begin a try-catch block to handle potential exceptions during file operations.
+            {
+                using (FileStream fileStream = new FileStream(bankFilePath, FileMode.Open, FileAccess.Read)) // Open the BANK file for reading using a FileStream. Ensure the file is disposed of properly using 'using'.
+                using (BinaryReader reader = new BinaryReader(fileStream)) // Create a BinaryReader to read binary data from the BANK file stream. Ensure the reader is disposed of properly using 'using'.
+                {
+                    int fsbCount = 0; // Initialize a counter to keep track of the number of FSB files extracted from the BANK file.
+                    while (FindFSB5Signature(reader)) // Loop as long as the FindFSB5Signature function finds an "FSB5" signature in the stream.
+                    {
+                        fsbCount++; // Increment the FSB file counter each time an "FSB5" signature is found, indicating a new FSB file.
+                        string tempFileName; // Declare a variable to store the name of the temporary FSB file.
+
+                        if (fsbCount > 1) // Check if this is not the first FSB file being extracted.
+                        {
+                            // For the second FSB file onwards, append a sequence number to the filename to avoid naming conflicts if multiple FSBs have the same base name.
+                            tempFileName = $"{baseBankFileName}_{fsbCount}.fsb";
+                        }
+                        else // If it is the first FSB file being extracted.
+                        {
+                            // For the first FSB file, use the base name of the BANK file as the temporary FSB file name.
+                            tempFileName = $"{baseBankFileName}.fsb";
+                        }
+
+                        // Construct the full path for the temporary FSB file by combining the temporary directory path and the generated file name.
+                        string tempFilePath = Path.Combine(tempPath, tempFileName);
+
+                        tempFsbFiles.Add(tempFilePath); // Add the full path of the temporary FSB file to the list of temporary FSB files.
+
+                        try // Begin a nested try-catch block to handle exceptions specifically during the creation and writing of temporary FSB files.
+                        {
+                            using (FileStream tempFsbStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write)) // Create a FileStream for the temporary FSB file in create mode for writing. Ensure stream disposal using 'using'.
+                            using (BinaryWriter writer = new BinaryWriter(tempFsbStream)) // Create a BinaryWriter to write binary data to the temporary FSB file stream. Ensure writer disposal using 'using'.
+                            {
+                                // Read FSB header information (structure based on QuickBMS script analysis)
+                                string fsbSign = Encoding.ASCII.GetString(reader.ReadBytes(4)); // Read the 4-byte FSB signature from the BANK file and convert it to an ASCII string. (Should be "FSB5").
+                                uint version = reader.ReadUInt32(); // Read the version number of the FSB file (4 bytes).
+                                uint numSamples = reader.ReadUInt32(); // Read the number of samples in the FSB file (4 bytes).
+                                uint shdrSize = reader.ReadUInt32(); // Read the size of the sound header data in the FSB file (4 bytes).
+                                uint nameSize = reader.ReadUInt32(); // Read the size of the name table data in the FSB file (4 bytes).
+                                uint dataSize = reader.ReadUInt32(); // Read the size of the audio data in the FSB file (4 bytes).
+
+                                // Calculate the total size of the FSB file data within the BANK file based on header information.
+                                uint fsbFileSize = 0x3C + shdrSize + nameSize + dataSize; // 0x3C (60 in decimal) is the size of the basic FSB5 header structure.
+
+                                // Read FSB data from the BANK file and write it to the temporary FSB file.
+                                reader.BaseStream.Seek(-24, SeekOrigin.Current); // Seek back in the BANK file stream by 24 bytes. This moves the stream pointer back to the beginning of the FSB header. (Header size is 4 + 4*5 = 24 bytes).
+                                byte[] fsbData = reader.ReadBytes((int)fsbFileSize); // Read the entire FSB file data (header + data) from the BANK file based on the calculated file size.
+                                writer.Write(fsbData); // Write the read FSB data to the temporary FSB file.
+                            }
+                        }
+                        catch (Exception ex) // Catch any exceptions that occur during temporary FSB file creation or writing.
+                        {
+                            Console.Error.WriteLine($"Error creating temporary *.fsb file: {tempFilePath} - {ex.Message}"); // Print an error message to the console if temporary FSB file creation fails.
+                            // On error, remove the temporary file path from the list and attempt to delete the partially created temporary file.
+                            tempFsbFiles.Remove(tempFilePath);
+                            if (File.Exists(tempFilePath)) // Check if the temporary file exists before attempting to delete it.
+                            {
+                                File.Delete(tempFilePath); // Delete the temporary file if it exists.
+                            }
+                            continue; // Continue to the next iteration of the loop to process any subsequent FSB files within the BANK file.
+                        }
+                        // Stream pointer movement in FindFSB5Signature function handles offset updates for finding subsequent FSB files within the BANK. No explicit offset update needed here.
+                    }
+                }
+            }
+            catch (Exception ex) // Catch any exceptions that occur during the processing of the BANK file itself (e.g., opening, reading errors).
+            {
+                Console.Error.WriteLine($"*.bank file processing error: {bankFilePath} - {ex.Message}"); // Print an error message to the console if BANK file processing fails.
+            }
+            return tempFsbFiles; // Return the list of paths to the successfully extracted temporary FSB files.
+        }
+
+
         /**
          * @brief Main function: Entry point of the FSB Extractor program.
          *
@@ -879,92 +1008,128 @@ namespace FSBExtractor
                         }
                     }
 
-
-                    using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), inputFilePath)) // Create an instance of FMODSound to load the FSB file using FMOD. RAII wrapper ensures sound is released automatically.
+                    List<string> filesToProcess = new List<string>();
+                    if (inputFilePath.ToLower().EndsWith(".bank"))
                     {
-                        FMOD.Sound sound = soundWrapper.Get(); // Get the raw FMOD.Sound object from the FMODSound wrapper.
-
-                        CheckFMODResult(sound.getNumSubSounds(out int numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Get the number of sub-sounds contained within the loaded FSB file.
-
-                        if (numSubSounds > 0) // If the FSB file contains one or more sub-sounds.
+                        filesToProcess = ExtractFSBsFromBankFile(inputFilePath);
+                        if (filesToProcess.Count == 0)
                         {
-                            Console.WriteLine("");
-                            if (!string.IsNullOrEmpty(inputFilePath))
-                            {
-                                Console.WriteLine($" ===== '{Path.GetFileName(inputFilePath)}' Processing Start ====="); // Display start processing message in console.
-                            }
-                            else
-                            {
-                                Console.WriteLine(" ===== Processing Start ====="); // Display generic start processing message in console if input file path is empty.
-                            }
-                            Console.WriteLine();
-
-                            string outputDirectory = Path.Combine(outputDirectoryPath, Path.GetFileNameWithoutExtension(inputFilePath)); // Create a subdirectory within the specified output directory, named after the input FSB file (without extension).
-                            string logFilePath; // Variable to store the path for the log file (if verbose logging is enabled).
-
-
-                            try // Try to create the output directory.
-                            {
-                                if (!Directory.Exists(outputDirectory)) // Check if the output directory already exists.
-                                {
-                                    Directory.CreateDirectory(outputDirectory); // Create the output directory if it doesn't exist.
-                                }
-                                Console.WriteLine(" Created directory: " + Path.GetFullPath(outputDirectory)); // Display message in console if directory is successfully created.
-                            }
-                            catch (Exception ex) // Catch any exceptions that might occur during directory creation.
-                            {
-                                Console.Error.WriteLine($"Error creating directory: {outputDirectory} - {ex.Message}"); // Display error message if directory creation fails.
-                                outputDirectory = outputDirectoryPath; // If directory creation fails, fallback to using the originally specified output directory path.
-                            }
-
-                            if (verboseLogEnabled) // If verbose logging is enabled.
-                            {
-                                logFilePath = Path.Combine(outputDirectory, "_" + Path.GetFileNameWithoutExtension(inputFilePath) + ".log"); // Construct the log file path within the output directory. Log file name is based on FSB file name.
-
-                                try // Try to create and open the log file.
-                                {
-                                    logFile = new StreamWriter(logFilePath, false, Encoding.UTF8); // Open the log file in create mode (overwrite if it already exists) with UTF-8 encoding.
-
-                                    WriteLogMessage(logFile, "INFO", "Main", $"Log file opened: {Path.GetFullPath(logFilePath)}", verboseLogEnabled); // Write an info message to the log file indicating it was opened.
-                                    WriteLogMessage(logFile, "INFO", "Main", $"Processing FSB file: {Path.GetFullPath(inputFilePath)}", verboseLogEnabled); // Write an info message to the log file indicating FSB file processing started.
-
-                                    Console.WriteLine(" Log file path: " + Path.GetFullPath(logFilePath)); // Display the log file path in console.
-                                }
-                                catch (Exception ex) // Catch any exceptions that might occur during log file creation or opening.
-                                {
-                                    Console.Error.WriteLine($"Error creating log file: {logFilePath} - {ex.Message}"); // Display error message if log file creation fails.
-                                    verboseLogEnabled = false; // Disable verbose logging if the log file cannot be opened.
-                                    logFile = null; // Set logFile to null as it failed to open.
-                                }
-                            }
-
-                            for (int i = 0; i < numSubSounds; ++i) // Loop through each sub-sound in the FSB file.
-                            {
-                                FMOD.Sound subSound = new FMOD.Sound(); // Pointer to store the current sub-sound object.
-                                FMOD.RESULT result = sound.getSubSound(i, out subSound); // Get the i-th sub-sound from the FSB file.
-
-                                if (result != FMOD.RESULT.OK) // Check if getting the sub-sound was successful.
-                                {
-                                    Console.Error.WriteLine($" FMOD::Sound::getSubSound failed for sub-sound {i}: {FMOD.Error.String(result)}"); // Display error message if getting sub-sound fails.
-                                    continue; // If getting sub-sound fails, continue to the next iteration (next sub-sound).
-                                }
-
-                                if (result == FMOD.RESULT.OK) // If getting the sub-sound was successful.
-                                {
-                                    ProcessSubSound(fmodSystem.Get(), subSound, i, numSubSounds, Path.GetFileNameWithoutExtension(inputFilePath), outputDirectory, verboseLogEnabled, logFile); // Process the current sub-sound (extract audio and save as WAV).
-                                    subSound.clearHandle(); // Release the current sub-sound object handle to free up resources after processing.
-                                }
-                                else // If subSound is not valid after getSubSound (shouldn't happen if result is not FMOD.RESULT.OK, but as a safety check)
-                                {
-                                    Console.Error.WriteLine($"Error: subSound is invalid after getSubSound for sub-sound {i}"); // Display error message indicating subSound is invalid.
-                                }
-                            }
-                        }
-                        else // If no sub-sounds were found in the FSB file.
-                        {
-                            Console.WriteLine(" No sub-sounds found in the audio file."); // Display message in console indicating no sub-sounds found.
+                            Console.WriteLine($"No FSB files found inside bank file: {inputFilePath}");
+                            return 0; // Exit gracefully if no FSBs are found in the bank.
                         }
                     }
+                    else
+                    {
+                        filesToProcess.Add(inputFilePath);
+                    }
+
+
+                    foreach (string currentInputFilePath in filesToProcess)
+                    {
+                        using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), currentInputFilePath)) // Create an instance of FMODSound to load the FSB file using FMOD. RAII wrapper ensures sound is released automatically.
+                        {
+                            FMOD.Sound sound = soundWrapper.Get(); // Get the raw FMOD.Sound object from the FMODSound wrapper.
+
+                            CheckFMODResult(sound.getNumSubSounds(out int numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Get the number of sub-sounds contained within the loaded FSB file.
+
+                            if (numSubSounds > 0) // If the FSB file contains one or more sub-sounds.
+                            {
+                                Console.WriteLine("");
+                                if (!string.IsNullOrEmpty(currentInputFilePath))
+                                {
+                                    Console.WriteLine($" ===== '{Path.GetFileName(currentInputFilePath)}' Processing Start ====="); // Display start processing message in console.
+                                }
+                                else
+                                {
+                                    Console.WriteLine(" ===== Processing Start ====="); // Display generic start processing message in console if input file path is empty.
+                                }
+                                Console.WriteLine();
+
+                                string baseFileName = Path.GetFileNameWithoutExtension(currentInputFilePath);
+                                string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName); // Create a subdirectory within the specified output directory, named after the input FSB file (without extension).
+                                string logFilePath; // Variable to store the path for the log file (if verbose logging is enabled).
+
+
+                                try // Try to create the output directory.
+                                {
+                                    if (!Directory.Exists(outputDirectory)) // Check if the output directory already exists.
+                                    {
+                                        Directory.CreateDirectory(outputDirectory); // Create the output directory if it doesn't exist.
+                                    }
+                                    Console.WriteLine(" Created directory: " + Path.GetFullPath(outputDirectory)); // Display message in console if directory is successfully created.
+                                }
+                                catch (Exception ex) // Catch any exceptions that might occur during directory creation.
+                                {
+                                    Console.Error.WriteLine($"Error creating directory: {outputDirectory} - {ex.Message}"); // Display error message if directory creation fails.
+                                    outputDirectory = outputDirectoryPath; // If directory creation fails, fallback to using the originally specified output directory path.
+                                }
+
+                                if (verboseLogEnabled) // If verbose logging is enabled.
+                                {
+                                    logFilePath = Path.Combine(outputDirectory, "_" + baseFileName + ".log"); // Construct the log file path within the output directory. Log file name is based on FSB file name.
+
+                                    try // Try to create and open the log file.
+                                    {
+                                        logFile = new StreamWriter(logFilePath, false, Encoding.UTF8); // Open the log file in create mode (overwrite if it already exists) with UTF-8 encoding.
+
+                                        WriteLogMessage(logFile, "INFO", "Main", $"Log file opened: {Path.GetFullPath(logFilePath)}", verboseLogEnabled); // Write an info message to the log file indicating it was opened.
+                                        WriteLogMessage(logFile, "INFO", "Main", $"Processing FSB file: {Path.GetFullPath(currentInputFilePath)}", verboseLogEnabled); // Write an info message to the log file indicating FSB file processing started.
+
+                                        Console.WriteLine(" Log file path: " + Path.GetFullPath(logFilePath)); // Display the log file path in console.
+                                    }
+                                    catch (Exception ex) // Catch any exceptions that might occur during log file creation or opening.
+                                    {
+                                        Console.Error.WriteLine($"Error creating log file: {logFilePath} - {ex.Message}"); // Display error message if log file creation fails.
+                                        verboseLogEnabled = false; // Disable verbose logging if the log file cannot be opened.
+                                        logFile = null; // Set logFile to null as it failed to open.
+                                    }
+                                }
+
+                                for (int i = 0; i < numSubSounds; ++i) // Loop through each sub-sound in the FSB file.
+                                {
+                                    FMOD.Sound subSound = new FMOD.Sound(); // Pointer to store the current sub-sound object.
+                                    FMOD.RESULT result = sound.getSubSound(i, out subSound); // Get the i-th sub-sound from the FSB file.
+
+                                    if (result != FMOD.RESULT.OK) // Check if getting the sub-sound was successful.
+                                    {
+                                        Console.Error.WriteLine($" FMOD::Sound::getSubSound failed for sub-sound {i}: {FMOD.Error.String(result)}"); // Display error message if getting sub-sound fails.
+                                        continue; // If getting sub-sound fails, continue to the next iteration (next sub-sound).
+                                    }
+
+                                    if (result == FMOD.RESULT.OK) // If getting the sub-sound was successful.
+                                    {
+                                        ProcessSubSound(fmodSystem.Get(), subSound, i, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile); // Process the current sub-sound (extract audio and save as WAV).
+                                        subSound.clearHandle(); // Release the current sub-sound object handle to free up resources after processing.
+                                    }
+                                    else // If subSound is not valid after getSubSound (shouldn't happen if result is not FMOD.RESULT.OK, but as a safety check)
+                                    {
+                                        Console.Error.WriteLine($"Error: subSound is invalid after getSubSound for sub-sound {i}"); // Display error message indicating subSound is invalid.
+                                    }
+                                }
+                            }
+                            else // If no sub-sounds were found in the FSB file.
+                            {
+                                Console.WriteLine(" No sub-sounds found in the audio file."); // Display message in console indicating no sub-sounds found.
+                            }
+                        }
+                        if (currentInputFilePath.ToLower().StartsWith(Path.GetTempPath().ToLower()) && File.Exists(currentInputFilePath))
+                        {
+                            try
+                            {
+                                File.Delete(currentInputFilePath);
+                                Console.WriteLine($"Deleted temporary FSB file: {currentInputFilePath}");
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine($"Error deleting temporary FSB file: {currentInputFilePath} - {ex.Message}");
+                            }
+                        }
+                        Console.WriteLine();
+                        Console.WriteLine($" ===== '{Path.GetFileName(currentInputFilePath)}' Processing End ====="); // Display end processing message in console.
+
+                    }
+
+
                 }
             }
             catch (Exception e) // Catch any standard exceptions that might be thrown within the try block.
@@ -982,14 +1147,11 @@ namespace FSBExtractor
                 if (logFile != null) // Check if the log file is open (meaning verbose logging was enabled and log file was successfully opened).
                 {
                     logFile.WriteLine(); // Add a newline at the end of the log file for better formatting.
-                    WriteLogMessage(logFile, "INFO", "Main", $"Processing finished for FSB file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled, FMOD.RESULT.OK); // Write an info message to the log file indicating FSB file processing finished.
+                    WriteLogMessage(logFile, "INFO", "Main", $"Processing finished for input file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled, FMOD.RESULT.OK); // Write an info message to the log file indicating FSB file processing finished.
                     logFile.Close(); // Close the log file.
                 }
             }
 
-            Console.WriteLine();
-            Console.WriteLine($" ===== '{Path.GetFileName(inputFilePath)}' Processing End ====="); // Display end processing message in console.
-            Console.WriteLine();
 
             return 0; // Return 0 to indicate successful program execution.
         }
