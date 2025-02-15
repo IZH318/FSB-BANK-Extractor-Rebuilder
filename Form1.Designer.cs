@@ -151,10 +151,10 @@ namespace fsbcsguitest
             this.radioButtonOutputDirRes.Location = new System.Drawing.Point(6, 18);
             this.radioButtonOutputDirRes.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.radioButtonOutputDirRes.Name = "radioButtonOutputDirRes";
-            this.radioButtonOutputDirRes.Size = new System.Drawing.Size(154, 16);
+            this.radioButtonOutputDirRes.Size = new System.Drawing.Size(143, 16);
             this.radioButtonOutputDirRes.TabIndex = 0;
             this.radioButtonOutputDirRes.TabStop = true;
-            this.radioButtonOutputDirRes.Text = "FSB 파일과 동일한 경로";
+            this.radioButtonOutputDirRes.Text = "각 파일과 동일한 경로";
             this.radioButtonOutputDirRes.UseVisualStyleBackColor = true;
             // 
             // checkBoxVerboseLog
@@ -346,7 +346,7 @@ namespace fsbcsguitest
             this.MaximizeBox = false;
             this.Name = "Form1";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "FSB Extractor GUI";
+            this.Text = "FSB/BANK Extractor GUI";
             this.Load += new System.EventHandler(this.Form1_Load);
             statusStrip1.ResumeLayout(false);
             statusStrip1.PerformLayout();
