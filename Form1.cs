@@ -122,109 +122,107 @@ namespace fsbcsguitest
 
         static class AudioProcessor
         {
-            internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, ref int chunkCount, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
+            internal static bool WriteAudioDataChunk<T>(FMOD.Sound subSound, Stream wavFile, uint soundLengthBytes, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw) where T : struct
             {
-                ++chunkCount; // Increment chunk counter before processing current chunk
-                uint totalBytesRead = 0; // Initialize total bytes read counter
-                int sampleSize = Marshal.SizeOf(typeof(T)); // Gets the size of the data type T in bytes
-                uint bytesToRead; // Variable to store number of bytes to read in each chunk
-                IntPtr bufferPtr = IntPtr.Zero; // Initialize buffer pointer to IntPtr.Zero
+                uint totalBytesRead = 0;
+                int sampleSize = Marshal.SizeOf(typeof(T));
+                uint bytesToRead;
+                IntPtr bufferPtr = IntPtr.Zero;
+                int chunkCount = 0; // Moved chunkCount to local variable
 
                 try
                 {
-                    while (totalBytesRead < soundLengthBytes) // Loop until all sound data is read
+                    while (totalBytesRead < soundLengthBytes)
                     {
-                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead); // Determine bytes to read for this chunk, ensuring not to exceed the remaining sound length or the maximum chunk size.
-                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead); // Allocate unmanaged memory for the buffer
+                        chunkCount++; // Increment chunk counter here
+                        bytesToRead = Math.Min(Constants.CHUNK_SIZE, soundLengthBytes - totalBytesRead);
+                        bufferPtr = Marshal.AllocHGlobal((int)bytesToRead);
 
-                        FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead); // Read data from FMOD sub-sound into buffer
+                        FMOD.RESULT fmodSystemResult = subSound.readData(bufferPtr, bytesToRead, out uint bytesRead);
 
-                        if (fmodSystemResult != FMOD.RESULT.OK) // Checks if reading data was successful
+                        if (fmodSystemResult != FMOD.RESULT.OK)
                         {
-                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled); // Logs chunk read attempt (INFO level)
-                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled); // Logs FMOD error (ERROR level)
-                            Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}"); // Prints error to Console.Error (in Form1 context, LogError is used)
-                            return false; // Return false to indicate failure
+                            WriteLogMessage(logFile, "INFO", "WriteAudioDataChunk", $"Reading chunk {chunkCount} - Bytes to read: {bytesToRead}", verboseLogEnabled);
+                            WriteLogMessage(logFile, "ERROR", "WriteAudioDataChunk", $"FMOD::Sound::readData failed for sub-sound {subSoundIndex}, chunk {chunkCount}: {FMOD.Error.String(fmodSystemResult)} (Result code: {(int)fmodSystemResult})", verboseLogEnabled);
+                            Form1.LogError($" FMOD::Sound::readData failed for sub-sound {subSoundIndex}: {FMOD.Error.String(fmodSystemResult)}");
+                            return false;
                         }
 
-                        byte[] byteBuffer = new byte[bytesRead]; // Create a byte array buffer to copy data to
-                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length); // Copy data from unmanaged buffer to managed byte array
+                        byte[] byteBuffer = new byte[bytesRead];
+                        Marshal.Copy(bufferPtr, byteBuffer, 0, byteBuffer.Length);
 
-                        if (typeof(T) == typeof(byte)) // Handle byte (PCM8) data
+                        if (typeof(T) == typeof(byte))
                         {
-                            bw.Write(byteBuffer, 0, (int)bytesRead); // Write byte buffer directly to BinaryWriter
+                            bw.Write(byteBuffer, 0, (int)bytesRead);
                         }
-                        else if (typeof(T) == typeof(short)) // Handle short (PCM16) data
+                        else if (typeof(T) == typeof(short))
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
+                            for (int i = 0; i < bytesRead; i += sampleSize)
                             {
-                                bw.Write(BitConverter.ToInt16(byteBuffer, i)); // Convert byte chunk to short and write to BinaryWriter
+                                bw.Write(BitConverter.ToInt16(byteBuffer, i));
                             }
                         }
-                        else if (typeof(T) == typeof(int)) // Handle int (PCM32) data
+                        else if (typeof(T) == typeof(int))
                         {
-                            for (int i = 0; i < bytesRead; i += sampleSize) // Iterate through byte buffer in sample-sized steps (byte-based iteration for integer PCM)
+                            for (int i = 0; i < bytesRead; i += sampleSize)
                             {
-                                bw.Write(BitConverter.ToInt32(byteBuffer, i)); // Convert byte chunk to int and write to BinaryWriter
+                                bw.Write(BitConverter.ToInt32(byteBuffer, i));
                             }
                         }
-                        else if (typeof(T) == typeof(float)) // Handle float (PCMFLOAT) data
+                        else if (typeof(T) == typeof(float))
                         {
-                            for (int i = 0; i < bytesRead / sampleSize; ++i) // Iterate through samples (sample-based iteration for PCMFLOAT)
+                            for (int i = 0; i < bytesRead / sampleSize; ++i)
                             {
-                                float sampleValue = BitConverter.ToSingle(byteBuffer, i * sampleSize); // Convert byte chunk to a single float sample
+                                float sampleValue = BitConverter.ToSingle(byteBuffer, i * sampleSize);
 
-                                // ** Clipping Prevention Logic for PCMFLOAT **
-                                // Check for and handle upper/lower clipping for PCMFLOAT
                                 if (sampleValue > 1.0f)
                                 {
-                                    if (verboseLogEnabled) // Verbose logging enabled, log upper bound clipping
+                                    if (verboseLogEnabled)
                                     {
-                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (upper bound): original value={sampleValue}, limited value=1.0", verboseLogEnabled); // Log upper clipping event
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (upper bound): original value={sampleValue}, limited value=1.0", verboseLogEnabled);
                                     }
-                                    sampleValue = 1.0f; // Apply upper clipping limit to prevent distortion
+                                    sampleValue = 1.0f;
                                 }
-                                // Check for and handle upper/lower clipping for PCMFLOAT
                                 else if (sampleValue < -1.0f)
                                 {
-                                    if (verboseLogEnabled) // Verbose logging enabled, log lower bound clipping
+                                    if (verboseLogEnabled)
                                     {
-                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (lower bound): original value={sampleValue}, limited value=-1.0", verboseLogEnabled); // Log lower clipping event
+                                        WriteLogMessage(logFile, "WARNING", "WriteAudioDataChunk", $"PCMFLOAT clipping occurred (lower bound): original value={sampleValue}, limited value=-1.0", verboseLogEnabled);
                                     }
-                                    sampleValue = -1.0f; // Apply lower clipping limit to prevent distortion
+                                    sampleValue = -1.0f;
                                 }
 
-                                bw.Write(sampleValue); // Write the (possibly clipped) float sample to the WAV file
+                                bw.Write(sampleValue);
                             }
                         }
-                        else if (typeof(T) == typeof(Pcm24)) // Handle Pcm24 (PCM24) data - special handling for 24-bit PCM
+                        else if (typeof(T) == typeof(Pcm24))
                         {
-                            for (int i = 0; i < bytesRead; i += 3) // Iterate through byte buffer in 3-byte steps (24-bit samples)
+                            for (int i = 0; i < bytesRead; i += 3)
                             {
-                                if (i + 2 < byteBuffer.Length) // IndexOutOfRangeException 방지 - already present in original code.
+                                if (i + 2 < byteBuffer.Length)
                                 {
-                                    bw.Write(byteBuffer[i]);     // Write the first byte of the 24-bit sample
-                                    bw.Write(byteBuffer[i + 1]); // Write the second byte of the 24-bit sample
-                                    bw.Write(byteBuffer[i + 2]); // Write the third byte of the 24-bit sample
+                                    bw.Write(byteBuffer[i]);
+                                    bw.Write(byteBuffer[i + 1]);
+                                    bw.Write(byteBuffer[i + 2]);
                                 }
                             }
                         }
-                        else // Unsupported data type
+                        else
                         {
-                            Form1.LogError("Unsupported type"); // Prints error to Form1's log (in Form1 context, LogError is used)
-                            return false; // Return false to indicate failure
+                            Form1.LogError("Unsupported type");
+                            return false;
                         }
 
-                        totalBytesRead += bytesRead; // Update total bytes read counter
+                        totalBytesRead += bytesRead;
                     }
 
-                    return true; // Return true to indicate success after writing all data chunks
+                    return true;
                 }
-                finally // Ensure unmanaged memory is freed even if exceptions occur
+                finally
                 {
-                    if (bufferPtr != IntPtr.Zero) // Check if buffer pointer is valid
+                    if (bufferPtr != IntPtr.Zero)
                     {
-                        Marshal.FreeHGlobal(bufferPtr); // Free allocated unmanaged memory
+                        Marshal.FreeHGlobal(bufferPtr);
                     }
                 }
             }
@@ -248,7 +246,7 @@ namespace fsbcsguitest
 
         #region Helper Functions (CheckFMODResult, SanitizeFileName, WriteWAVHeader, WriteLogMessage, GetSoundInfo, ProcessSubSound)
 
-        public static void CheckFMODResult(FMOD.RESULT result, string message) // public static 변경
+        public static void CheckFMODResult(FMOD.RESULT result, string message)
         {
             if (result != FMOD.RESULT.OK)
             {
@@ -313,7 +311,7 @@ namespace fsbcsguitest
             {
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
                 await logFile.WriteLineAsync($"[{timestamp}] [{level}] [{functionName}] {message}{(errorCode != RESULT.OK ? $" (Error code: {errorCode})" : "")}");
-                await logFile.FlushAsync(); // 비동기 Flush 사용
+                await logFile.FlushAsync();
             }
         }
 
@@ -323,11 +321,11 @@ namespace fsbcsguitest
             {
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
                 logFile.WriteLine($"[{timestamp}] [{level}] [{functionName}] {message}{(errorCode != RESULT.OK ? $" (Error code: {errorCode})" : "")}");
-                logFile.Flush(); // 동기 Flush 유지 (UI 스레드에서 호출될 가능성 고려)
+                logFile.Flush();
             }
         }
 
-        public static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile) // public static 변경
+        public static SoundInfo GetSoundInfo(FMOD.Sound subSound, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile)
         {
             SoundInfo info = new SoundInfo();
 
@@ -402,108 +400,163 @@ namespace fsbcsguitest
             return info;
         }
 
-        static async Task ProcessSubSound(FMOD.System fmodSystem, FMOD.Sound subSound, int totalSubSounds, string baseFileName, string outputDirectoryPath, bool verboseLogEnabled, StreamWriter logFile, int subSoundIndex)
+        private async Task WriteWavData(FMOD.Sound subSound, Stream wavFile, SoundInfo soundInfo, int subSoundIndex, bool verboseLogEnabled, StreamWriter logFile, BinaryWriter bw)
         {
-            logFile?.WriteLine();
-            WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}", verboseLogEnabled);
-            CheckFMODResult(subSound.seekData(0), $"FMOD::Sound::seekData failed for sub-sound {subSoundIndex}");
-            WriteLogMessage(logFile, "INFO", "ProcessSubSound", "FMOD::Sound::seekData successful", verboseLogEnabled);
+            bool writeSuccess = false;
+            switch (soundInfo.format)
+            {
+                case SOUND_FORMAT.PCM8:
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<byte>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+                case SOUND_FORMAT.PCM16:
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+                case SOUND_FORMAT.PCM24:
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<Pcm24>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+                case SOUND_FORMAT.PCM32:
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+                case SOUND_FORMAT.PCMFLOAT:
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<float>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+                default:
+                    WriteLogMessage(logFile, "WARNING", "ProcessSubSound", $"Unsupported format detected: {soundInfo.format}. Processing as PCM16 (potentially incorrect).", verboseLogEnabled);
+                    Form1.LogMessage($" Warning: Unsupported format {soundInfo.format}, attempting to extract as PCM16.");
+                    writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, verboseLogEnabled, logFile, bw));
+                    break;
+            }
 
-            SoundInfo soundInfo = GetSoundInfo(subSound, subSoundIndex, verboseLogEnabled, logFile);
+            if (!writeSuccess)
+            {
+                WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing audio data to WAV file for sub-sound {subSoundIndex}", verboseLogEnabled);
+                Form1.LogError($" Error writing audio data to WAV file for sub-sound {subSoundIndex}");
+                throw new Exception("Failed to write audio data to WAV file");
+            }
+        }
 
-            string outputFileName = string.IsNullOrEmpty(soundInfo.subSoundName) ? SanitizeFileName($"{baseFileName}_{subSoundIndex}") : SanitizeFileName(soundInfo.subSoundName);
-            string fullOutputPath = Path.Combine(outputDirectoryPath, $"{outputFileName}.wav");
-
-            Form1.LogMessage($" Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}:");
-            Form1.LogMessage($" Name: {soundInfo.subSoundName}");
-            Form1.LogMessage($" Channels: {soundInfo.channels}");
-            Form1.LogMessage($" Sample Rate: {soundInfo.sampleRate} Hz");
-            Form1.LogMessage($" Length: {soundInfo.lengthMs} ms");
-
+        private async Task CreateWavFile(string fullOutputPath, SoundInfo soundInfo, int subSoundIndex, StreamWriter logFile, bool verboseLogEnabled, FMOD.Sound subSound, string baseFileName)
+        {
             FileStream wavFile = null;
             BinaryWriter bw = null;
-
             try
             {
                 wavFile = new FileStream(fullOutputPath, FileMode.Create, FileAccess.Write, FileShare.None);
                 bw = new BinaryWriter(wavFile, Encoding.UTF8, leaveOpen: true);
 
-                if (logFile != null)
-                {
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"WAV file opened successfully: {fullOutputPath}", verboseLogEnabled);
-                }
+                WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"WAV file opened successfully: {fullOutputPath}", verboseLogEnabled);
 
                 if (!WriteWAVHeader(wavFile, soundInfo.sampleRate, soundInfo.channels, soundInfo.soundLengthBytes, soundInfo.bitsPerSample, soundInfo.format))
                 {
-                    if (logFile != null)
-                    {
-                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing WAV header to file: {fullOutputPath}", verboseLogEnabled);
-                    }
+                    WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing WAV header to file: {fullOutputPath}", verboseLogEnabled);
                     Form1.LogError($" Error writing WAV header to file: {fullOutputPath}");
                     throw new Exception("Failed to write WAV header");
                 }
                 WriteLogMessage(logFile, "INFO", "ProcessSubSound", "WAV header written successfully", verboseLogEnabled);
 
-                int chunkCount = 0;
-                bool writeSuccess = false;
+                await WriteWavData(subSound, wavFile, soundInfo, subSoundIndex, verboseLogEnabled, logFile, bw);
 
-                switch (soundInfo.format)
-                {
-                    case SOUND_FORMAT.PCM8:
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<byte>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                    case SOUND_FORMAT.PCM16:
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                    case SOUND_FORMAT.PCM24:
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<Pcm24>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                    case SOUND_FORMAT.PCM32:
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<int>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                    case SOUND_FORMAT.PCMFLOAT:
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<float>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                    default:
-                        if (logFile != null)
-                        {
-                            WriteLogMessage(logFile, "WARNING", "ProcessSubSound", $"Unsupported format detected: {soundInfo.format}. Processing as PCM16 (potentially incorrect).", verboseLogEnabled);
-                        }
-                        Form1.LogMessage($" Warning: Unsupported format {soundInfo.format}, attempting to extract as PCM16.");
-                        writeSuccess = await Task.Run(() => AudioProcessor.WriteAudioDataChunk<short>(subSound, wavFile, soundInfo.soundLengthBytes, subSoundIndex, ref chunkCount, verboseLogEnabled, logFile, bw));
-                        break;
-                }
-
-                if (!writeSuccess)
-                {
-                    if (logFile != null)
-                    {
-                        WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Error writing audio data to WAV file for sub-sound {subSoundIndex}", verboseLogEnabled);
-                    }
-                    Form1.LogError($" Error writing audio data to WAV file for sub-sound {subSoundIndex}");
-                    throw new Exception("Failed to write audio data to WAV file");
-                }
-
-                if (logFile != null)
-                {
-                    WriteLogMessage(logFile, "INFO", "ProcessSubSound", "Sub-sound processing finished successfully", verboseLogEnabled);
-                }
+                WriteLogMessage(logFile, "INFO", "ProcessSubSound", "Sub-sound processing finished successfully", verboseLogEnabled);
                 Form1.LogMessage(" Status: Success");
-                Form1.LogMessage("");
             }
-            catch (Exception e)
+            catch (Exception)
             {
-                if (logFile != null)
-                {
-                    WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Exception during sub-sound processing: {e.Message}", verboseLogEnabled);
-                }
-                Form1.LogError($" Exception during sub-sound processing: {e.Message}");
-                throw;
+                throw; // Exception is already logged in ProcessSubSound, just re-throw
             }
             finally
             {
                 bw?.Close();
                 wavFile?.Close();
+            }
+        }
+
+        static void LogSubSoundInfo(SoundInfo soundInfo)
+        {
+            Form1.LogMessage($" Name: {soundInfo.subSoundName}");
+            Form1.LogMessage($" Channels: {soundInfo.channels}");
+            Form1.LogMessage($" Sample Rate: {soundInfo.sampleRate} Hz");
+            Form1.LogMessage($" Length: {soundInfo.lengthMs} ms");
+        }
+
+        static string GetOutputFilePath(string outputDirectoryPath, string baseFileName, SoundInfo soundInfo, int subSoundIndex)
+        {
+            string outputFileName = string.IsNullOrEmpty(soundInfo.subSoundName) ? SanitizeFileName($"{baseFileName}_{subSoundIndex}") : SanitizeFileName(soundInfo.subSoundName);
+            return Path.Combine(outputDirectoryPath, $"{outputFileName}.wav");
+        }
+
+
+        static void PrepareOutputDirectory(string outputDirectory)
+        {
+            if (!Directory.Exists(outputDirectory))
+            {
+                Directory.CreateDirectory(outputDirectory);
+                Form1.LogMessage(" Created directory: " + outputDirectory);
+            }
+        }
+
+        static StreamWriter OpenLogFile(string outputDirectory, string baseFileName, bool verboseLogEnabled)
+        {
+            if (!verboseLogEnabled) return null;
+
+            string logFilePath = Path.Combine(outputDirectory, "_" + baseFileName + ".log");
+            try
+            {
+                StreamWriter logFile = new StreamWriter(logFilePath, false, Encoding.UTF8);
+                WriteLogMessage(logFile, "INFO", "Main", $"Log file opened: {logFilePath}", verboseLogEnabled);
+                WriteLogMessage(logFile, "INFO", "Main", $"Processing file: {Path.GetFullPath(baseFileName)}", verboseLogEnabled); // baseFileName으로 변경
+                Form1.LogMessage(" Log file path: " + logFilePath);
+                return logFile;
+            }
+            catch (Exception ex)
+            {
+                Form1.LogError($" Error creating log file: {logFilePath} - {ex.Message}");
+                return null; // Return null if log file creation fails
+            }
+        }
+
+
+        static void CloseLogFile(StreamWriter logFile)
+        {
+            logFile?.Flush();
+            logFile?.Close();
+        }
+
+
+        static void LogProcessStart(int subSoundIndex, int totalSubSounds, StreamWriter logFile, bool verboseLogEnabled)
+        {
+            if (logFile != null) logFile.WriteLine();
+            WriteLogMessage(logFile, "INFO", "ProcessSubSound", $"Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}", verboseLogEnabled);
+        }
+
+        static void SeekSubSoundData(FMOD.Sound subSound, int subSoundIndex, StreamWriter logFile, bool verboseLogEnabled)
+        {
+            CheckFMODResult(subSound.seekData(0), $"FMOD::Sound::seekData failed for sub-sound {subSoundIndex}");
+            WriteLogMessage(logFile, "INFO", "ProcessSubSound", "FMOD::Sound::seekData successful", verboseLogEnabled);
+        }
+
+
+        private async Task ProcessSubSound(FMOD.System fmodSystem, FMOD.Sound subSound, int totalSubSounds, string baseFileName, string outputDirectoryPath, bool verboseLogEnabled, StreamWriter logFile, int subSoundIndex)
+        {
+            LogProcessStart(subSoundIndex, totalSubSounds, logFile, verboseLogEnabled);
+            SeekSubSoundData(subSound, subSoundIndex, logFile, verboseLogEnabled);
+
+            SoundInfo soundInfo = GetSoundInfo(subSound, subSoundIndex, verboseLogEnabled, logFile);
+
+            string fullOutputPath = GetOutputFilePath(outputDirectoryPath, baseFileName, soundInfo, subSoundIndex);
+
+            Form1.LogMessage($"\r\n Processing sub-sound {subSoundIndex + 1}/{totalSubSounds}:");
+            LogSubSoundInfo(soundInfo);
+
+
+            try
+            {
+                await CreateWavFile(fullOutputPath, soundInfo, subSoundIndex, logFile, verboseLogEnabled, subSound, baseFileName);
+            }
+            catch (Exception e)
+            {
+                WriteLogMessage(logFile, "ERROR", "ProcessSubSound", $"Exception during sub-sound processing: {e.Message}", verboseLogEnabled);
+                Form1.LogError($" Exception during sub-sound processing: {e.Message}");
+                throw; // Re-throw the exception to be caught in the batch processing loop
             }
         }
 
@@ -681,7 +734,7 @@ namespace fsbcsguitest
                         }
                         catch (Exception ex)
                         {
-                            Form1.LogError($"임시 *.fsb 파일 생성 중 오류 발생: {tempFilePath} - {ex.Message}");
+                            Form1.LogError($" 임시 *.fsb 파일 생성 중 오류 발생: {tempFilePath} - {ex.Message}");
                             // 오류 발생 시 임시 파일 목록에서 제거하고 삭제
                             tempFsbFiles.Remove(tempFilePath);
                             if (File.Exists(tempFilePath))
@@ -696,7 +749,7 @@ namespace fsbcsguitest
             }
             catch (Exception ex)
             {
-                Form1.LogError($"*.bank 파일 처리 중 오류 발생: {bankFilePath} - {ex.Message}");
+                Form1.LogError($" *.bank 파일 처리 중 오류 발생: {bankFilePath} - {ex.Message}");
             }
             return tempFsbFiles;
         }
@@ -704,7 +757,7 @@ namespace fsbcsguitest
         #endregion
 
 
-        private async void Button_BatchExtract_Click(object sender, EventArgs e)
+        private async void Button_BatchExtract_Click(object sender, EventArgs e) // async Task -> async void 로 변경
         {
             if (FileList.Count == 0)
             {
@@ -722,14 +775,7 @@ namespace fsbcsguitest
             bool verboseLogEnabled = checkBoxVerboseLog.Checked;
             textBoxLog.Clear();
             UpdateCombinedProgressLabel(0, FileList.Count, 0, 0);
-            buttonBatchExtract.Enabled = false;
-
-            listViewFiles.Enabled = false;
-            buttonAddFiles.Enabled = false;
-            buttonAddFolder.Enabled = false;
-            buttonRemoveSelectedFiles.Enabled = false;
-            buttonClearFileList.Enabled = false;
-            groupBoxOutputDir.Enabled = false;
+            DisableUIForBatchProcess();
 
 
             Form1.LogMessage($"\r\n ===== 작업 시작 =====\r\n");
@@ -743,139 +789,7 @@ namespace fsbcsguitest
                     for (int i = 0; i < FileList.Count; i++)
                     {
                         string inputFilePath = FileList[i];
-                        string baseFileName = Path.GetFileNameWithoutExtension(inputFilePath);
-                        string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
-
-                        UpdateFileStatus(inputFilePath, "처리 중...");
-                        Form1.LogMessage($"\r\n\r\n\r\n --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
-
-                        StreamWriter logFile = null;
-                        List<string> currentFileListToProcess = new List<string>(); // 현재 처리할 파일 목록 (FSB 또는 Bank에서 추출된 임시 FSB)
-
-                        try
-                        {
-                            // 파일 종류에 따라 처리 분기
-                            if (inputFilePath.ToLower().EndsWith(".bank"))
-                            {
-                                currentFileListToProcess = ExtractFSBsFromBankFile(inputFilePath); // *.bank 파일에서 FSB 추출
-                            }
-                            else
-                            {
-                                currentFileListToProcess.Add(inputFilePath); // *.fsb 파일은 그대로 처리 목록에 추가
-                            }
-
-
-                            foreach (string currentFilePath in currentFileListToProcess) // 추출된 FSB 또는 원본 *.fsb 파일 목록 순회
-                            {
-                                using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), currentFilePath)) // currentFilePath 사용
-                                {
-                                    FMOD.Sound sound = soundWrapper.Get();
-                                    CheckFMODResult(sound.getNumSubSounds(out int numSubSounds), "FMOD::Sound::getNumSubSounds failed");
-
-                                    if (numSubSounds > 0)
-                                    {
-                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, numSubSounds); // 파일 진행률 업데이트, Sub-Sound 진행률 초기화
-
-                                        if (!Directory.Exists(outputDirectory))
-                                        {
-                                            Directory.CreateDirectory(outputDirectory);
-                                            Form1.LogMessage(" Created directory: " + outputDirectory);
-                                        }
-
-                                        string logFilePath = "";
-
-                                        if (verboseLogEnabled)
-                                        {
-                                            logFilePath = Path.Combine(outputDirectory, "_" + baseFileName + ".log");
-                                            try
-                                            {
-                                                logFile = new StreamWriter(logFilePath, false, Encoding.UTF8);
-                                                await WriteLogMessageAsync(logFile, "INFO", "Main", $"Log file opened: {logFilePath}", verboseLogEnabled);
-                                                await WriteLogMessageAsync(logFile, "INFO", "Main", $"Processing file: {Path.GetFullPath(inputFilePath)}", verboseLogEnabled);
-                                                Form1.LogMessage(" Log file path: " + logFilePath);
-                                            }
-                                            catch (Exception ex)
-                                            {
-                                                Form1.LogError($"Error creating log file: {logFilePath} - {ex.Message}");
-                                                verboseLogEnabled = false;
-                                                logFile = null;
-                                            }
-                                        }
-
-                                        Form1.LogMessage("");
-
-                                        for (int subSoundIndex = 0; subSoundIndex < numSubSounds; ++subSoundIndex)
-                                        {
-                                            FMOD.Sound subSound = new FMOD.Sound();
-                                            FMOD.RESULT result = sound.getSubSound(subSoundIndex, out subSound);
-
-                                            if (result != FMOD.RESULT.OK)
-                                            {
-                                                Form1.LogError($" FMOD::Sound::getSubSound failed for sub-sound {subSoundIndex}: {FMOD.Error.String(result)}");
-                                                continue;
-                                            }
-
-                                            if (result == FMOD.RESULT.OK)
-                                            {
-                                                await ProcessSubSound(fmodSystem.Get(), subSound, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile, subSoundIndex);
-                                                subSound.clearHandle();
-                                            }
-                                            else
-                                            {
-                                                Form1.LogError($"Error: subSound is invalid after getSubSound for sub-sound {subSoundIndex}");
-                                            }
-
-                                            UpdateCombinedProgressLabel(i + 1, FileList.Count, subSoundIndex + 1, numSubSounds);
-                                        }
-
-                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, numSubSounds, numSubSounds);
-                                        Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
-                                    }
-                                    else
-                                    {
-                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
-                                        Form1.LogMessage(" No sub-sounds found in the audio file.");
-                                        UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
-                                        Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
-                                    }
-                                }
-
-                                // 임시 *.fsb 파일 삭제 (*.bank 파일에서 추출된 경우)
-                                if (currentFilePath.ToLower().StartsWith(Path.GetTempPath().ToLower()) && File.Exists(currentFilePath))
-                                {
-                                    try
-                                    {
-                                        File.Delete(currentFilePath);
-                                        // LogMessage($" 임시 *.fsb 파일 삭제: {currentFilePath}");
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        Form1.LogError($"임시 *.fsb 파일 삭제 오류: {currentFilePath} - {ex.Message}");
-                                    }
-                                }
-                            } // foreach (string currentFilePath in currentFileListToProcess) 종료
-
-
-                            UpdateFileStatus(inputFilePath, "완료");
-                        }
-                        catch (Exception ex)
-                        {
-                            UpdateFileStatus(inputFilePath, "오류");
-                            UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
-                            Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
-                            Form1.LogError(" Exception caught: " + ex.Message);
-                            Form1.LogError("\r\n파일 작업 중 오류가 발생했습니다.");
-                            Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
-                        }
-                        finally
-                        {
-                            if (logFile != null)
-                            {
-                                await logFile.FlushAsync();
-                                logFile.Close();
-                            }
-                            await Task.Delay(50);
-                        }
+                        await ProcessFile(fmodSystem, inputFilePath, outputDirectoryPath, verboseLogEnabled, i, FileList.Count);
                     }
                 }
 
@@ -885,22 +799,183 @@ namespace fsbcsguitest
             }
             catch (Exception ex)
             {
-                UpdateCombinedProgressLabel(0, 0, 0, 0);
-                Form1.LogError("\r\n===== 작업 중 오류 발생 ===== ");
-                Form1.LogError(" Exception caught: " + ex.Message);
-                Form1.LogError("\r\n작업 중 오류가 발생했습니다.");
-                MessageBox.Show("작업 중 오류 발생!", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                HandleBatchProcessException(ex);
             }
             finally
             {
-                listViewFiles.Enabled = true;
-                buttonBatchExtract.Enabled = true;
-                buttonAddFiles.Enabled = true;
-                buttonAddFolder.Enabled = true;
-                buttonRemoveSelectedFiles.Enabled = true;
-                buttonClearFileList.Enabled = true;
-                groupBoxOutputDir.Enabled = true;
+                EnableUIForBatchProcess();
             }
+        }
+
+        private async Task ProcessFile(FMODSystem fmodSystem, string inputFilePath, string outputDirectoryPath, bool verboseLogEnabled, int fileIndex, int totalFiles)
+        {
+            string baseFileName = Path.GetFileNameWithoutExtension(inputFilePath);
+            string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
+
+            UpdateFileStatus(inputFilePath, "처리 중...");
+            Form1.LogMessage($"\r\n\r\n\r\n --- 파일 ({fileIndex + 1}/{totalFiles}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
+
+            StreamWriter logFile = null;
+            List<string> currentFileListToProcess = new List<string>();
+
+            try
+            {
+                currentFileListToProcess = GetFileListToProcess(inputFilePath);
+                PrepareOutputDirectory(outputDirectory);
+                logFile = OpenLogFile(outputDirectory, baseFileName, verboseLogEnabled);
+
+
+                foreach (string currentFilePath in currentFileListToProcess)
+                {
+                    await ProcessCurrentFile(fmodSystem, currentFilePath, outputDirectory, verboseLogEnabled, logFile, baseFileName, fileIndex, totalFiles);
+                    DeleteTempFsbFile(currentFilePath);
+                }
+
+                UpdateFileStatus(inputFilePath, "완료");
+            }
+            catch (Exception ex)
+            {
+                UpdateFileStatus(inputFilePath, "오류");
+                UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, 0, 0);
+                Form1.LogError($"\r\n ===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
+                Form1.LogError(" Exception caught: " + ex.Message);
+                Form1.LogError("\r\n 파일 작업 중 오류가 발생했습니다.");
+                Form1.LogMessage($" --- 파일 ({fileIndex + 1}/{totalFiles}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
+                throw; // Re-throw to be caught by BatchExtractClick
+            }
+            finally
+            {
+                CloseLogFile(logFile);
+                await Task.Delay(50);
+            }
+        }
+
+
+        private async Task ProcessCurrentFile(FMODSystem fmodSystem, string currentFilePath, string outputDirectory, bool verboseLogEnabled, StreamWriter logFile, string baseFileName, int fileIndex, int totalFiles)
+        {
+            using (FMODSound soundWrapper = new FMODSound(fmodSystem.Get(), currentFilePath))
+            {
+                FMOD.Sound sound = soundWrapper.Get();
+                CheckFMODResult(sound.getNumSubSounds(out int numSubSounds), "FMOD::Sound::getNumSubSounds failed");
+
+                if (numSubSounds > 0)
+                {
+                    UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, 0, numSubSounds);
+
+                    for (int subSoundIndex = 0; subSoundIndex < numSubSounds; ++subSoundIndex)
+                    {
+                        FMOD.Sound subSound = GetSubSound(sound, subSoundIndex); // Removed using here
+                        if (subSound.hasHandle())
+                        {
+                            await ProcessSubSound(fmodSystem.Get(), subSound, numSubSounds, baseFileName, outputDirectory, verboseLogEnabled, logFile, subSoundIndex);
+                            subSound.clearHandle(); // Manually clear handle here, outside using block
+                        }
+                        else
+                        {
+                            Form1.LogError($" Error: subSound is invalid after getSubSound for sub-sound {subSoundIndex}");
+                        }
+
+                        UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, subSoundIndex + 1, numSubSounds);
+                    }
+
+                    UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, numSubSounds, numSubSounds);
+                    Form1.LogMessage($"\r\n --- 파일 ({fileIndex + 1}/{totalFiles}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---");
+                }
+                else
+                {
+                    HandleNoSubSounds(fileIndex, totalFiles, currentFilePath);
+                }
+            } // using soundWrapper - Dispose soundWrapper here.
+        }
+
+
+        private FMOD.Sound GetSubSound(FMOD.Sound sound, int subSoundIndex)
+        {
+            FMOD.Sound subSound = new FMOD.Sound();
+            FMOD.RESULT result = sound.getSubSound(subSoundIndex, out subSound);
+
+            if (result != FMOD.RESULT.OK)
+            {
+                Form1.LogError($" FMOD::Sound::getSubSound failed for sub-sound {subSoundIndex}: {FMOD.Error.String(result)}");
+            }
+            return subSound; // It is the caller's responsibility to dispose of subSound.
+        }
+
+
+        private void HandleNoSubSounds(int fileIndex, int totalFiles, string currentFilePath)
+        {
+            UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, 0, 0);
+            Form1.LogMessage(" No sub-sounds found in the audio file.");
+            UpdateCombinedProgressLabel(fileIndex + 1, totalFiles, 0, 0);
+            Form1.LogMessage($" --- 파일 ({fileIndex + 1}/{totalFiles}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---");
+        }
+
+
+        private void DeleteTempFsbFile(string currentFilePath)
+        {
+            if (IsTempFsbFile(currentFilePath) && File.Exists(currentFilePath))
+            {
+                try
+                {
+                    File.Delete(currentFilePath);
+                    // LogMessage($" 임시 *.fsb 파일 삭제: {currentFilePath}");
+                }
+                catch (Exception ex)
+                {
+                    Form1.LogError($" 임시 *.fsb 파일 삭제 오류: {currentFilePath} - {ex.Message}");
+                }
+            }
+        }
+
+        private static bool IsTempFsbFile(string filePath)
+        {
+            return filePath.ToLower().StartsWith(Path.GetTempPath().ToLower());
+        }
+
+
+        private List<string> GetFileListToProcess(string inputFilePath)
+        {
+            if (inputFilePath.ToLower().EndsWith(".bank"))
+            {
+                return ExtractFSBsFromBankFile(inputFilePath);
+            }
+            else
+            {
+                return new List<string> { inputFilePath };
+            }
+        }
+
+
+        private void DisableUIForBatchProcess()
+        {
+            buttonBatchExtract.Enabled = false;
+            listViewFiles.Enabled = false;
+            buttonAddFiles.Enabled = false;
+            buttonAddFolder.Enabled = false;
+            buttonRemoveSelectedFiles.Enabled = false;
+            buttonClearFileList.Enabled = false;
+            groupBoxOutputDir.Enabled = false;
+        }
+
+        private void EnableUIForBatchProcess()
+        {
+            listViewFiles.Enabled = true;
+            buttonBatchExtract.Enabled = true;
+            buttonAddFiles.Enabled = true;
+            buttonAddFolder.Enabled = true;
+            buttonRemoveSelectedFiles.Enabled = true;
+            buttonClearFileList.Enabled = true;
+            groupBoxOutputDir.Enabled = true;
+        }
+
+
+        private void HandleBatchProcessException(Exception ex)
+        {
+            UpdateCombinedProgressLabel(0, 0, 0, 0);
+            Form1.LogError("\r\n ===== 작업 중 오류 발생 ===== ");
+            Form1.LogError(" Exception caught: " + ex.Message);
+            Form1.LogError("\r\n 작업 중 오류가 발생했습니다.");
+            MessageBox.Show("작업 중 오류 발생!", "오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
 
@@ -975,50 +1050,41 @@ namespace fsbcsguitest
         }
 
 
-        private void UpdateCombinedProgressLabel(int currentFile, int totalFiles, int currentSubSound, int totalSubSounds) // 새로운 통합 진행률 표시 함수
+        private void UpdateCombinedProgressLabel(int currentFile, int totalFiles, int currentSubSound, int totalSubSounds)
         {
             if (toolStripStatusLabelProgress.Owner.InvokeRequired)
             {
                 toolStripStatusLabelProgress.Owner.Invoke(new Action(() =>
                 {
-                    string progressText;
-                    if (currentFile == 0 && totalFiles == 0) // 초기 상태 또는 오류 상태
-                    {
-                        progressText = "대기중"; // 또는 "오류" 등 상황에 맞는 텍스트 설정
-                    }
-                    else if ((currentFile == totalFiles) & (currentSubSound == totalSubSounds)) // 모든 파일 처리 완료
-                    {
-                        progressText = "완료";
-                    }
-                    else // 작업 중
-                    {
-                        progressText = $"작업중 (파일: {currentFile}/{totalFiles}, 서브 사운드: {currentSubSound}/{totalSubSounds})";
-                    }
-                    toolStripStatusLabelProgress.Text = progressText;
+                    toolStripStatusLabelProgress.Text = GetProgressText(currentFile, totalFiles, currentSubSound, totalSubSounds);
                 }));
             }
             else
             {
-                string progressText;
-                if (currentFile == 0 && totalFiles == 0) // 초기 상태 또는 오류 상태
-                {
-                    progressText = "대기중"; // 또는 "오류" 등 상황에 맞는 텍스트 설정
-                }
-                else if ((currentFile == totalFiles) & (currentSubSound == totalSubSounds)) // 모든 파일 처리 완료
-                {
-                    progressText = "완료";
-                }
-                else // 작업 중
-                {
-                    progressText = $"작업중 (파일: {currentFile}/{totalFiles}, 서브 사운드: {currentSubSound}/{totalSubSounds})";
-                }
-                toolStripStatusLabelProgress.Text = progressText;
+                toolStripStatusLabelProgress.Text = GetProgressText(currentFile, totalFiles, currentSubSound, totalSubSounds);
             }
         }
 
+        private string GetProgressText(int currentFile, int totalFiles, int currentSubSound, int totalSubSounds)
+        {
+            if (currentFile == 0 && totalFiles == 0)
+            {
+                return "대기중";
+            }
+            else if ((currentFile == totalFiles) & (currentSubSound == totalSubSounds))
+            {
+                return "완료";
+            }
+            else
+            {
+                return $"작업중 (파일: {currentFile}/{totalFiles}, 서브 사운드: {currentSubSound}/{totalSubSounds})";
+            }
+        }
+
+
         #region 드래그 앤 드롭 기능 (listViewFiles 전용)
 
-        private void listViewFiles_DragEnter(object sender, DragEventArgs e) // 이벤트 핸들러 이름 변경
+        private void listViewFiles_DragEnter(object sender, DragEventArgs e)
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
@@ -1086,11 +1152,12 @@ namespace fsbcsguitest
 
         private void 정보ToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            MessageBox.Show("FSB/BANK Extractor GUI\n\n" +
-                            "버전: 1.0\n" +
-                            "개발자: [개발자 이름 또는 팀 이름]\n" +
-                            "FMOD 라이브러리 사용\n\n" +
-                            "© [저작권 표시] All rights reserved.", "프로그램 정보");
+            MessageBox.Show("FSB/BANK Extractor GUI\n\n\n" +
+                            "Version: 1.0\n\n" +
+                            "Developer: GitHub IZH318\n\n" +
+                            "Using FMOD Studio API version 2.02.26\n" +
+                            " - Studio API minor release (build 148250)\n\n\n" +
+                            "© 2025 IZH318. All rights reserved.", "Program Information");
         }
 
         #endregion
