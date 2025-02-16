@@ -1,12 +1,13 @@
 ﻿/**
- * @file FSBExtractor.cpp
- * @brief Extracts audio streams from FMOD Sound Bank (.fsb) files and saves them as Waveform Audio (.wav) files.
+ * @file FSB_BANK_Extractor_CPP.cpp
+ * @brief Extracts audio streams from FMOD Sound Bank (.fsb) and Bank (.bank) files and saves them as Waveform Audio (.wav) files.
  *
  * @details
  * This program utilizes the FMOD Engine API to load and process FSB audio files.
- * It extracts individual sounds (sub-sounds) contained within the FSB file and saves each one as a separate WAV file.
- * The program supports different output options for saving the extracted WAV files, such as:
- * - Saving in the same directory as the FSB file (default).
+ * It is designed to extract individual sounds (sub-sounds) from FSB files and save each sound as a separate WAV file.
+ * Additionally, it can process Bank (.bank) files, identify and extract embedded FSB files within them, and then proceed to extract sounds from these embedded FSBs.
+ * The program offers several output options to customize where the extracted WAV files are saved:
+ * - Saving in the same directory as the source file (default).
  * - Saving in the same directory as the executable.
  * - Saving in a user-specified directory.
  *
@@ -215,191 +216,343 @@ SoundInfo GetSoundInfo(FMOD::Sound* subSound, int subSoundIndex, bool verboseLog
 void ProcessSubSound(FMOD::System* fmodSystem, FMOD::Sound* subSound, int subSoundIndex, int totalSubSounds, const std::string& baseFileName, const std::filesystem::path& outputDirectoryPath, bool verboseLogEnabled, std::ofstream& logFile); // Function declaration to process a single sub-sound and save it as a WAV file
 
 
+namespace BANKtoFSBExtractor {
+
+    /**
+     * @brief Searches for the "FSB5" signature within a BinaryReader stream (ported from C#).
+     *
+     * @param reader The std::ifstream to search within.
+     * @return bool True if the "FSB5" signature is found, false otherwise.
+     */
+    bool FindFSB5Signature(std::ifstream& reader) {
+        long long startPosition = reader.tellg(); // Store the initial position of the stream
+
+        while (reader.peek() != EOF) {
+            char signature[4];
+            reader.read(signature, 4);
+            if (reader.gcount() == 4) { // Ensure 4 bytes were read
+                if (std::string(signature, 4) == "FSB5") {
+                    reader.seekg(-4, std::ios::cur); // Rewind by 4 bytes
+                    return true;
+                }
+            }
+            else {
+                break; // Reached end of file prematurely
+            }
+            reader.seekg(-3, std::ios::cur); // Move back 3 bytes to check next sequence
+        }
+        reader.seekg(startPosition); // Reset stream position if not found
+        return false;
+    }
+
+
+    /**
+     * @brief Extracts FSB files embedded within a BANK file (ported from C#).
+     *
+     * @param bankFilePath Path to the BANK file to extract FSBs from.
+     * @return std::vector<std::filesystem::path> List of temporary file paths for the extracted FSB files.
+     *         Returns an empty list if no FSB files are found or if an error occurs.
+     */
+    std::vector<std::filesystem::path> ExtractFSBsFromBankFile(const std::filesystem::path& bankFilePath) {
+        std::vector<std::filesystem::path> tempFsbFiles;
+        std::string baseBankFileName = bankFilePath.stem().string();
+        std::filesystem::path tempPath = std::filesystem::temp_directory_path();
+
+        try {
+            std::ifstream bankFileStream(bankFilePath, std::ios::binary);
+            if (!bankFileStream.is_open()) {
+                std::cerr << "Error opening bank file: " << bankFilePath.u8string() << std::endl;
+                return tempFsbFiles; // Return empty vector on error
+            }
+
+            int fsbCount = 0;
+            while (FindFSB5Signature(bankFileStream)) {
+                fsbCount++;
+                std::string tempFileName;
+                if (fsbCount > 1) {
+                    tempFileName = baseBankFileName + "_" + std::to_string(fsbCount) + ".fsb";
+                }
+                else {
+                    tempFileName = baseBankFileName + ".fsb";
+                }
+                std::filesystem::path tempFilePath = tempPath / tempFileName;
+                tempFsbFiles.push_back(tempFilePath);
+
+                try {
+                    std::ofstream tempFsbStream(tempFilePath, std::ios::binary | std::ios::trunc);
+                    if (!tempFsbStream.is_open()) {
+                        std::cerr << "Error creating temporary *.fsb file: " << tempFilePath.u8string() << std::endl;
+                        tempFsbFiles.pop_back(); // Remove from list
+                        continue;
+                    }
+
+                    // Read FSB header information (structure based on QuickBMS script analysis)
+                    char fsbSign[4];
+                    uint32_t version, numSamples, shdrSize, nameSize, dataSize;
+
+                    bankFileStream.read(fsbSign, 4);
+                    bankFileStream.read(reinterpret_cast<char*>(&version), sizeof(version));
+                    bankFileStream.read(reinterpret_cast<char*>(&numSamples), sizeof(numSamples));
+                    bankFileStream.read(reinterpret_cast<char*>(&shdrSize), sizeof(shdrSize));
+                    bankFileStream.read(reinterpret_cast<char*>(&nameSize), sizeof(nameSize));
+                    bankFileStream.read(reinterpret_cast<char*>(&dataSize), sizeof(dataSize));
+
+                    uint32_t fsbFileSize = 0x3C + shdrSize + nameSize + dataSize;
+
+                    bankFileStream.seekg(-24, std::ios::cur); // Seek back to the beginning of FSB header
+                    std::vector<char> fsbData(fsbFileSize);
+                    bankFileStream.read(fsbData.data(), fsbFileSize);
+                    tempFsbStream.write(fsbData.data(), fsbFileSize);
+
+
+                }
+                catch (const std::exception& ex) {
+                    std::cerr << "Error creating temporary *.fsb file: " << tempFilePath.u8string() << " - " << ex.what() << std::endl;
+                    tempFsbFiles.pop_back(); // Remove from list
+                    std::filesystem::remove(tempFilePath); // Delete the temporary file if it exists
+                    continue;
+                }
+                // No explicit offset update needed, FindFSB5Signature handles stream position
+            }
+        }
+        catch (const std::exception& ex) {
+            std::cerr << "*.bank file processing error: " << bankFilePath.u8string() << " - " << ex.what() << std::endl;
+        }
+        return tempFsbFiles;
+    }
+}
+
+
 /**
- * @brief Main function: Entry point of the FSB Extractor program.
+ * @brief Main entry point of the FSB Extractor program.
  *
- * @param argc Argument count from the command line.
- * @param argv Argument vector (array of command-line arguments).
- * @return int Program exit code (0 for success, 1 for error).
+ * @param argc The number of command-line arguments.
+ * @param argv An array of command-line argument strings.
+ * @return int Returns 0 on successful execution, or 1 on error.
  *
  * @details
- * Orchestrates the FSB extraction process.
- * Parses command-line arguments for input file, output directory options (-res, -exe, -o), verbose logging (-v), and help (-h, -help).
- * Initializes FMOD Engine, loads FSB, and extracts sub-sounds as WAV files to the specified output directory.
- * Implements verbose logging and error handling. Returns 0 on success, 1 on error or incorrect usage.
+ * This function parses command-line arguments, initializes the FMOD system,
+ * processes input FSB or BANK files, extracts sub-sounds, and saves them as WAV files.
+ * It handles various options for output directory selection and verbose logging.
+ * Error handling and resource management are also performed within this function.
  */
 int main(int argc, const char** argv) {
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8); // Sets the console output code page to UTF-8 on Windows to support Unicode characters in console output.
+    SetConsoleOutputCP(CP_UTF8); // Sets the console output code page to UTF-8 on Windows for Unicode characters in console output.
 #endif
     std::locale::global(std::locale(".UTF-8")); // Sets the global locale to UTF-8 to ensure UTF-8 character handling throughout the program.
     std::cout.imbue(std::locale()); // Imbues the standard output stream (std::cout) with the global locale for UTF-8 output.
 
-    if (argc < 2) { // Checks if the number of command-line arguments is less than 2.
-        Usage_Simple(); // If less than 2 arguments, it means no input file path is provided. Display simple usage instructions.
-        return 1;       // Return 1 to indicate an error (incorrect usage - missing input file).
+    if (argc < 2) { // Checks if the number of command-line arguments is less than 2
+        Usage_Simple(); // Display simple usage instructions if no input file path is provided
+        return 1;       // Return 1 to indicate an error (incorrect usage - missing input file)
     }
 
-    // Improved argument processing starts (applying the second code's approach)
-    if (argc == 2) { // If there are exactly two command-line arguments (program name and one argument).
-        std::string arg = argv[1]; // Get the first argument (after the program name).
-        if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option).
-            Usage_Detail(); // Display detailed usage instructions if help option is used alone.
-            return 0;       // Return 0 to indicate successful execution (help information displayed).
+    // Improved argument processing starts
+    if (argc == 2) { // If there are exactly two command-line arguments (program name and one argument)
+        std::string arg = argv[1]; // Get the first argument (after the program name)
+        if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option)
+            Usage_Detail(); // Display detailed usage instructions if help option is used alone
+            return 0;       // Return 0 to indicate successful execution (help information displayed)
         }
     }
-    if (argc > 2) { // If there are more than two command-line arguments.
-        for (int i = 1; i < argc; ++i) { // Iterate through the arguments, starting from the first argument (index 1).
-            std::string arg = argv[i]; // Get the current argument.
-            if (arg == "-h" || arg == "-help") { // Check if any argument is "-h" or "-help".
-                std::cerr << " Error: Help option (-h, -help) must be used alone, e.g., `program -h` or `program -help`." << std::endl; // Display error message if help option is used with other options.
-                Usage_Simple(); // Display simple usage instructions.
-                return 1;       // Return 1 to indicate an error (incorrect usage - help option with other options).
+    if (argc > 2) { // If there are more than two command-line arguments
+        for (int i = 1; i < argc; ++i) { // Iterate through the arguments, starting from the first argument (index 1)
+            std::string arg = argv[i]; // Get the current argument
+            if (arg == "-h" || arg == "-help") { // Check if any argument is "-h" or "-help"
+                std::cerr << " Error: Help option (-h, -help) must be used alone, e.g., `program -h` or `program -help`." << std::endl; // Display error message if help option is used with other options
+                Usage_Simple(); // Display simple usage instructions
+                return 1;       // Return 1 to indicate an error (incorrect usage - help option with other options)
             }
         }
     }
 
-    std::filesystem::path inputFilePath;      // Variable to store the path to the input FSB file.
-    std::filesystem::path outputDirectoryPath; // Variable to store the path to the output directory for WAV files.
+    std::filesystem::path inputFilePath;      // Variable to store the path to the input FSB/BANK file
+    std::filesystem::path outputDirectoryPath; // Variable to store the path to the output directory for WAV files
     std::string filename_start;               // (Not used in current code) Intended for filename manipulation, but currently unused.
     std::string filename_end;                 // (Not used in current code) Intended for filename manipulation, but currently unused.
-    int option_count = 0;                     // Counter to track the number of output directory options used (should be at most one).
-    bool help_option_used = false;            // Flag to indicate if the help option (-h or -help) was used.
-    bool verboseLogEnabled = false;           // Flag to enable or disable verbose logging.
-    std::ofstream logFile;                    // Output file stream for writing log messages to a file (if verbose logging is enabled).
+    int option_count = 0;                     // Counter to track the number of output directory options used (should be at most one)
+    bool help_option_used = false;            // Flag to indicate if the help option (-h or -help) was used
+    bool verboseLogEnabled = false;           // Flag to enable or disable verbose logging
+    std::ofstream logFile;                    // Output file stream for writing log messages to a file (if verbose logging is enabled)
+    std::vector<std::filesystem::path> tempFilesToDelete; // Vector to store paths of temp files to delete.
 
-    try { // Begin of try block to catch exceptions that might occur during program execution.
-        FMODSystem fmodSystem; // Create an instance of FMODSystem class, which initializes the FMOD engine.
+    try { // Begin of try block to catch exceptions that might occur during program execution
+        FMODSystem fmodSystem; // Create an instance of FMODSystem class, which initializes the FMOD engine
 
-        inputFilePath = std::filesystem::u8path(argv[1]); // Get the input file path from the first command-line argument (argv[1]) and convert it to a filesystem path, handling UTF-8 encoding.
-        if (!std::filesystem::exists(inputFilePath)) { // Check if the input file specified by inputFilePath exists.
-            std::cerr << "Error: File not found: " << inputFilePath.u8string() << std::endl; // Display error message if the input file does not exist.
-            Usage_Simple(); // Display simple usage instructions.
-            return 1;       // Return 1 to indicate an error (input file not found).
+        inputFilePath = std::filesystem::u8path(argv[1]); // Get the input file path from the first command-line argument (argv[1]) and convert it to a filesystem path, handling UTF-8 encoding
+        if (!std::filesystem::exists(inputFilePath)) { // Check if the input file specified by inputFilePath exists
+            std::cerr << "Error: File not found: " << inputFilePath.u8string() << std::endl; // Display error message if the input file does not exist
+            Usage_Simple(); // Display simple usage instructions
+            return 1;       // Return 1 to indicate an error (input file not found)
         }
-        outputDirectoryPath = inputFilePath.parent_path(); // Set the default output directory path to be the same directory as the input FSB file.
+        outputDirectoryPath = inputFilePath.parent_path(); // Set the default output directory path to be the same directory as the input FSB/BANK file
 
-        for (int i = 2; i < argc; ++i) { // Loop through the command-line arguments starting from the second argument (index 2).
-            std::string arg = argv[i]; // Get the current argument.
-            if (arg == "-res") { // Check if the argument is "-res" (output to resource directory option).
-                outputDirectoryPath = inputFilePath.parent_path(); // Set the output directory to the parent directory of the input FSB file.
-                option_count++; // Increment the output directory option counter.
+        for (int i = 2; i < argc; ++i) { // Loop through the command-line arguments starting from the second argument (index 2)
+            std::string arg = argv[i]; // Get the current argument
+            if (arg == "-res") { // Check if the argument is "-res" (output to resource directory option)
+                outputDirectoryPath = inputFilePath.parent_path(); // Set the output directory to the parent directory of the input FSB/BANK file
+                option_count++; // Increment the output directory option counter
             }
-            else if (arg == "-exe") { // Check if the argument is "-exe" (output to executable directory option).
-                outputDirectoryPath = std::filesystem::current_path(); // Set the output directory to the current working directory (where the executable is located).
-                option_count++; // Increment the output directory option counter.
+            else if (arg == "-exe") { // Check if the argument is "-exe" (output to executable directory option)
+                outputDirectoryPath = std::filesystem::current_path(); // Set the output directory to the current working directory (where the executable is located)
+                option_count++; // Increment the output directory option counter
             }
-            else if (arg == "-o") { // Check if the argument is "-o" (output to user-specified directory option).
-                if (i + 1 < argc) { // Check if there is another argument following "-o" (which should be the output directory path).
+            else if (arg == "-o") { // Check if the argument is "-o" (output to user-specified directory option)
+                if (i + 1 < argc) { // Check if there is another argument following "-o" (which should be the output directory path)
                     outputDirectoryPath = std::filesystem::u8path(argv[++i]); // Get the next argument as the output directory path and convert it to a filesystem path, handling UTF-8 encoding. Increment 'i' to move to the next argument in the next iteration (skipping the directory path argument in the loop).
-                    option_count++; // Increment the output directory option counter.
-                    i++; // Increment i again to skip the next argument in the loop iteration.  Actually, this is wrong. Should be just `++i;` only once.
-                    i--; // Corrected: Decrement i to compensate for the loop's increment in the next iteration, effectively just skipping one argument which is output directory path.
+                    option_count++; // Increment the output directory option counter
                 }
-                else { // If "-o" is used but no output directory path is provided.
-                    std::cerr << " Error: -o option requires an output directory path." << std::endl; // Display error message.
-                    return 1;       // Return 1 to indicate an error (missing output directory for -o option).
+                else { // If "-o" is used but no output directory path is provided
+                    std::cerr << " Error: -o option requires an output directory path." << std::endl; // Display error message
+                    return 1;       // Return 1 to indicate an error (missing output directory for -o option)
                 }
             }
-            else if (arg == "-v") { // Check if the argument is "-v" (verbose logging option).
-                verboseLogEnabled = true; // Enable verbose logging.
+            else if (arg == "-v") { // Check if the argument is "-v" (verbose logging option)
+                verboseLogEnabled = true; // Enable verbose logging
             }
-            else if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option).
-                help_option_used = true; // Set the help option used flag to true.
+            else if (arg == "-h" || arg == "-help") { // Check if the argument is "-h" or "-help" (help option)
+                help_option_used = true; // Set the help option used flag to true
             }
-            else { // If an unrecognized command-line argument is encountered.
-                std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl; // Display error message for invalid option.
-                Usage_Simple(); // Display simple usage instructions.
-                return 1;       // Return 1 to indicate an error (invalid command-line option).
+            else { // If an unrecognized command-line argument is encountered
+                std::cerr << " Error: Invalid option: " << arg << std::endl; // Display error message for invalid option
+                Usage_Simple(); // Display simple usage instructions
+                return 1;       // Return 1 to indicate an error (invalid command-line option)
             }
         }
 
-        if (option_count > 1 && !help_option_used) { // Check if more than one output directory option was used and help option was not used.
-            std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl; // Display error message for using multiple output directory options.
-            Usage_Simple(); // Display simple usage instructions.
-            return 1;       // Return 1 to indicate an error (multiple output directory options used).
+        if (option_count > 1 && !help_option_used) { // Check if more than one output directory option was used and help option was not used
+            std::cerr << " Error: Only one output directory option (-res, -exe, -o <output_directory>) can be used." << std::endl; // Display error message for using multiple output directory options
+            Usage_Simple(); // Display simple usage instructions
+            return 1;       // Return 1 to indicate an error (multiple output directory options used)
         }
 
-        if (help_option_used) { // If the help option was used.
-            if (option_count > 0) { // Check if help option was used along with output directory options.
-                std::cerr << " Error: Cannot use help option (-h, -help) with output directory options (-res, -exe, -o)." << std::endl; // Display error message.
-                Usage_Simple(); // Display simple usage instructions.
-                return 1;       // Return 1 to indicate an error (help option used with other options).
+        if (help_option_used) { // If the help option was used
+            if (option_count > 0) { // Check if help option was used along with output directory options
+                std::cerr << " Error: Cannot use help option (-h, -help) with output directory options (-res, -exe, -o)." << std::endl; // Display error message
+                Usage_Simple(); // Display simple usage instructions
+                return 1;       // Return 1 to indicate an error (help option used with other options)
             }
-            else { // If only help option was used (and no output directory options).
-                Usage_Detail(); // Display detailed usage instructions.
-                return 0;       // Return 0 to indicate successful execution (help information displayed).
+            else { // If only help option was used (and no output directory options)
+                Usage_Detail(); // Display detailed usage instructions
+                return 0;       // Return 0 to indicate successful execution (help information displayed)
             }
         }
 
-        FMODSound soundWrapper(fmodSystem.get(), inputFilePath.string()); // Create an instance of FMODSound to load the FSB file using FMOD. RAII wrapper ensures sound is released automatically.
-        FMOD::Sound* sound = soundWrapper.get(); // Get the raw FMOD::Sound pointer from the FMODSound wrapper.
+        std::vector<std::filesystem::path> filesToProcess; // Vector to store paths of files to be processed (FSB or extracted FSBs from BANK)
+        std::string inputFilePathLower = inputFilePath.string(); // Convert input file path to lowercase string for extension check
+        std::transform(inputFilePathLower.begin(), inputFilePathLower.end(), inputFilePathLower.begin(), static_cast<int(*)(int)>(&std::tolower)); // Use std::tolower with explicit cast
 
-        int numSubSounds = 0;
-        CheckFMODResult(sound->getNumSubSounds(&numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Get the number of sub-sounds contained within the loaded FSB file.
-
-        if (numSubSounds > 0) { // If the FSB file contains one or more sub-sounds.
-            std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing Start =====" << std::endl << std::endl; // Display start processing message in console.
-
-            std::filesystem::path outputDirectory; // Variable to store the final output directory for the extracted WAV files.
-            std::filesystem::path logFilePath;     // Variable to store the path for the log file (if verbose logging is enabled).
-
-            outputDirectory = outputDirectoryPath / inputFilePath.stem(); // Create a subdirectory within the specified output directory, named after the input FSB file (without extension).
-            std::error_code ec; // Error code variable for directory creation operations.
-            if (!std::filesystem::create_directory(outputDirectory, ec) && ec) { // Attempt to create the output directory. If it fails and an actual error occurred (ec is not false i.e. error condition).
-                std::cerr << "Error creating directory: " << outputDirectory << " - " << ec.message() << std::endl; // Display error message if directory creation fails.
-                outputDirectory = outputDirectoryPath; // If directory creation fails, fallback to using the originally specified output directory path.
+        if (inputFilePathLower.length() >= 5 && inputFilePathLower.substr(inputFilePathLower.length() - 5) == ".bank") { // If the input file is a BANK file
+            filesToProcess = BANKtoFSBExtractor::ExtractFSBsFromBankFile(inputFilePath); // Extract embedded FSB files from the BANK file
+            if (filesToProcess.empty()) { // If no FSB files were found inside the BANK file
+                std::cout << "No FSB files found inside bank file: " << inputFilePath.u8string() << std::endl; // Output message to console
+                return 0; // Exit gracefully if no FSBs are found in the bank.
             }
-            else if (ec) { /* directory already exists or other non-error */ } // If directory already exists or some other non-error condition, do nothing.
-            else { std::cout << " Created directory: " << std::filesystem::absolute(outputDirectory).u8string() << std::endl; } // If directory is successfully created, display a message in console.
+            // Add extracted temp files to the deletion list.
+            tempFilesToDelete.insert(tempFilesToDelete.end(), filesToProcess.begin(), filesToProcess.end());
 
-            if (verboseLogEnabled) { // If verbose logging is enabled.
-                logFilePath = outputDirectory / ("_" + inputFilePath.stem().string() + ".log"); // Construct the log file path within the output directory. Log file name is based on FSB file name.
-                std::cout << " Log file path: " << std::filesystem::absolute(logFilePath).u8string() << std::endl; // Display the log file path in console.
-                logFile.open(logFilePath, std::ios::trunc); // Open the log file in truncate mode (overwrite if it already exists).
-                if (!logFile.is_open()) { // Check if the log file failed to open.
-                    std::cerr << "Error creating log file: " << logFilePath << std::endl; // Display error message if log file creation fails.
-                    verboseLogEnabled = false; // Disable verbose logging if the log file cannot be opened.
+        }
+        else { // If the input file is an FSB file
+            filesToProcess.push_back(inputFilePath); // Add the input FSB file path to the processing list
+        }
+
+
+        for (const auto& currentInputFilePath : filesToProcess) { // Loop through each file to process (could be original FSB or extracted FSB from BANK)
+            FMODSound soundWrapper(fmodSystem.get(), currentInputFilePath.string()); // Create FMODSound object to load the FSB file, using RAII for resource management
+            FMOD::Sound* sound = soundWrapper.get(); // Get the raw FMOD::Sound pointer from the wrapper
+
+            int numSubSounds = 0;
+            CheckFMODResult(sound->getNumSubSounds(&numSubSounds), "FMOD::Sound::getNumSubSounds failed"); // Get the number of sub-sounds within the loaded FSB file
+
+            bool allSubSoundsProcessed = true; // Flag to track if all sub-sounds of the CURRENT FSB were processed successfully.
+
+            if (numSubSounds > 0) { // If the FSB file contains one or more sub-sounds
+                std::cout << std::endl << " ===== '" << currentInputFilePath.filename().u8string() << "' Processing Start =====" << std::endl << std::endl; // Display processing start message in console
+
+                std::filesystem::path outputDirectory; // Filesystem path for the output directory
+                std::filesystem::path logFilePath;     // Filesystem path for the log file
+
+                outputDirectory = outputDirectoryPath / currentInputFilePath.stem(); // Output directory is base output path + FSB filename (without extension)
+                std::error_code ec; // Error code for directory creation
+                if (!std::filesystem::create_directory(outputDirectory, ec) && ec) { // Attempt to create the output directory, check for errors other than directory already existing
+                    std::cerr << "Error creating directory: " << outputDirectory << " - " << ec.message() << std::endl; // Display error message if directory creation fails
+                    outputDirectory = outputDirectoryPath; // Fallback to the base output directory if creation fails
                 }
-                else { // If log file opened successfully.
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + std::filesystem::absolute(logFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating it was opened.
-                    WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + std::filesystem::absolute(inputFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing started.
-                }
-            }
+                else if (ec) { /* directory already exists or other non-error */ } // If directory exists already or non-critical error, ignore
+                else { std::cout << " Created directory: " << std::filesystem::absolute(outputDirectory).u8string() << std::endl; } // Display directory creation success message
 
-            for (int i = 0; i < numSubSounds; ++i) { // Loop through each sub-sound in the FSB file.
-                FMOD::Sound* subSound = nullptr; // Pointer to store the current sub-sound object.
-                FMOD_RESULT result = sound->getSubSound(i, &subSound); // Get the i-th sub-sound from the FSB file.
-                if (result != FMOD_OK) { // Check if getting the sub-sound was successful.
-                    std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl; // Display error message if getting sub-sound fails.
-                    continue; // If getting sub-sound fails, continue to the next iteration (next sub-sound).
+                if (verboseLogEnabled) { // If verbose logging is enabled
+                    logFilePath = outputDirectory / ("_" + currentInputFilePath.stem().string() + ".log"); // Log file path is output directory + _FSBfilename.log
+                    std::cout << " Log file path: " << std::filesystem::absolute(logFilePath).u8string() << std::endl; // Display log file path in console
+                    logFile.open(logFilePath, std::ios::trunc); // Open log file in truncate mode (overwrite existing)
+                    if (!logFile.is_open()) { // Check if log file opening failed
+                        std::cerr << "Error creating log file: " << logFilePath << std::endl; // Display error message if log file creation fails
+                        verboseLogEnabled = false; // Disable verbose logging if log file can't be opened
+                    }
+                    else { // If log file opened successfully
+                        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Log file opened: " + std::filesystem::absolute(logFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Log message for log file opened
+                        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing FSB file: " + std::filesystem::absolute(currentInputFilePath).u8string(), verboseLogEnabled, FMOD_OK); // Log message for FSB processing started
+                    }
                 }
-                ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, inputFilePath.stem().string(), outputDirectory, verboseLogEnabled, std::ref(logFile)); // Process the current sub-sound (extract audio and save as WAV).
-                subSound->release(); // Release the current sub-sound object to free up resources after processing.
+
+                for (int i = 0; i < numSubSounds; ++i) { // Loop through each sub-sound in the FSB file
+                    FMOD::Sound* subSound = nullptr; // Pointer to hold the sub-sound object
+                    FMOD_RESULT result = sound->getSubSound(i, &subSound); // Get the i-th sub-sound from the FSB file
+                    if (result != FMOD_OK) { // Check if getting sub-sound failed
+                        std::cerr << " FMOD::Sound::getSubSound failed for sub-sound " << i << ": " << FMOD_ErrorString(result) << std::endl; // Display error message if getting sub-sound fails
+                        allSubSoundsProcessed = false; // FAIL: Set flag, as a subsound failed.
+                        continue; // Skip to the next sub-sound if this one failed
+                    }
+                    try {
+                        ProcessSubSound(fmodSystem.get(), subSound, i, numSubSounds, currentInputFilePath.stem().string(), outputDirectory, verboseLogEnabled, std::ref(logFile)); // Process the sub-sound (extract to WAV)
+                    }
+                    catch (const std::exception& ex) {
+                        std::cerr << " Exception caught while processing sub-sound " << i << ": " << ex.what() << std::endl;
+                        allSubSoundsProcessed = false; // FAIL: Set flag on exception.
+                    }
+                    subSound->release(); // Release the sub-sound object after processing
+                }
             }
-        }
-        else { // If no sub-sounds were found in the FSB file.
-            std::cout << " No sub-sounds found in the audio file." << std::endl; // Display message in console indicating no sub-sounds found.
-        }
+            else { // If no sub-sounds are found in the FSB file
+                std::cout << " No sub-sounds found in the audio file." << std::endl; // Display message if no sub-sounds found
+            }
+        } // End of filesToProcess loop.
+
+        // All FSBs (or the single FSB) have been processed at this point.
 
     }
-    catch (const std::exception& e) { // Catch any standard exceptions that might be thrown within the try block.
+    catch (const std::exception& e) { // Catch any standard exceptions during program execution
         std::cerr << "\n\n\n";
-        std::cerr << " ===== ERROR ===== " << std::endl; // Display error section header in console.
-        std::cerr << " Exception caught: " << e.what() << std::endl; // Display the exception message.
+        std::cerr << " ===== ERROR ===== " << std::endl; // Display error section header in console
+        std::cerr << " Exception caught: " << e.what() << std::endl; // Display the exception message
         std::cerr << "\n";
-        std::cerr << " Press any key to continue..." << std::endl; // Prompt the user to press any key to continue after an error occurred.
-        std::cin.get(); // Wait for user input (press any key) before exiting, allowing user to read the error message.
-        return 1;       // Return 1 to indicate program termination due to an error.
+        std::cerr << " Press any key to continue..." << std::endl; // Prompt user to press any key to continue after error
+        std::cin.get(); // Wait for user input (press any key)
+        return 1;       // Return 1 to indicate program termination due to an error
     }
 
-    if (logFile.is_open()) { // Check if the log file is open (meaning verbose logging was enabled and log file was successfully opened).
-        logFile << std::endl; // Add a newline at the end of the log file for better formatting.
-        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for FSB file: " + inputFilePath.filename().u8string(), verboseLogEnabled, FMOD_OK); // Write an info message to the log file indicating FSB file processing finished.
-        logFile.close(); // Close the log file.
+    if (logFile.is_open()) { // If the log file is open (verbose logging was enabled)
+        logFile << std::endl; // Add a newline at the end of the log file for better formatting
+        WriteLogMessage(logFile, "INFO", __FUNCTION__, "Processing finished for Input file: " + inputFilePath.filename().u8string(), verboseLogEnabled, FMOD_OK); // Write log message indicating processing finished
+        logFile.close(); // Close the log file
     }
-    std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Display end processing message in console.
-    return 0; // Return 0 to indicate successful program execution.
+    std::cout << std::endl << " ===== '" << inputFilePath.filename().u8string() << "' Processing End =====" << std::endl << std::endl; // Display program processing end message in console
+
+
+    // Delete temporary files after printing the final message.
+    for (const auto& tempFile : tempFilesToDelete) {
+        if (std::filesystem::exists(tempFile)) { // Double-check existence.
+            try {
+                std::filesystem::remove(tempFile);
+            }
+            catch (const std::exception& ex) {
+                std::cerr << std::endl << " Error deleting temporary FSB file: " << tempFile.u8string() << " - " << ex.what() << std::endl;
+            }
+        }
+    }
+
+    return 0; // Return 0 to indicate successful program execution
 }
 
 
@@ -408,17 +561,17 @@ int main(int argc, const char** argv) {
  */
 void Usage_Simple() {
     std::cerr << "\n\n\n";
-    std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
-    std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+    std::cerr << " ===== Welcome to FSB/BANK Extractor =====" << std::endl;
+    std::cerr << " This program extracts sounds from *.fsb and *.bank files and saves them as *.wav files." << std::endl;
     std::cerr << "\n\n";
     std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
     std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
     std::cerr << "        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)" << std::endl;
     std::cerr << "\n\n";
-    std::cerr << "   <audio_file_path> : Path to the FSB audio file" << std::endl;
+    std::cerr << "   <audio_file_path> : Path to the *.fsb or *.bank file" << std::endl;
     std::cerr << "\n";
-    std::cerr << "   [Options]         : -res                  : Save wav files in the same folder as fsb file (default)" << std::endl;
-    std::cerr << "                       -exe                  : Save wav files in the same folder as exe file" << std::endl;
+    std::cerr << "   [Options]         : -res                  : Save wav files in the same folder as fsb/bank file (default)" << std::endl;
+    std::cerr << "                       -exe                  : Save wav files in the same folder as program file" << std::endl;
     std::cerr << "                       -o <output_directory> : Save wav files in the user-specified folder" << std::endl;
     std::cerr << "                       -v                    : Enable verbose logging for chunk processing verification" << std::endl;
 }
@@ -428,24 +581,25 @@ void Usage_Simple() {
  */
 void Usage_Detail() {
     std::cerr << "\n\n\n";
-    std::cerr << " ===== Welcome to FSB Extractor =====" << std::endl;
-    std::cerr << " This program extracts sounds from *.fsb files and saves them as *.wav files." << std::endl;
+    std::cerr << " ===== Welcome to FSB/BANK Extractor =====" << std::endl;
+    std::cerr << " This program extracts sounds from *.fsb and *.bank files and saves them as *.wav files." << std::endl;
     std::cerr << "\n\n";
     std::cerr << " Usage: program <audio_file_path> [Options]" << std::endl;
     std::cerr << "        (* If you omit the option, the '-res' option is applied by default.)" << std::endl;
     std::cerr << "\n";
-    std::cerr << " <audio_file_path> : This is the required path to the *.fsb audio file." << std::endl;
-    std::cerr << "                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.fsb\")" << std::endl;
+    std::cerr << " <audio_file_path> : This is the required path to the *.fsb or *.bank file." << std::endl;
+    std::cerr << "                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.bank\")" << std::endl;
     std::cerr << "\n\n";
     std::cerr << " [Options] : These are optional settings. You can choose one of the following options to specify the output folder." << std::endl;
     std::cerr << "\n";
-    std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb file. (Default option)" << std::endl;
+    std::cerr << "   -res    : Save *.wav files in the same folder as the *.fsb or *.bank file. (Default option)" << std::endl;
     std::cerr << "\n";
-    std::cerr << "             If the *.fsb file path is 'C:\\sounds\\music.fsb', output files will be saved in the 'C:\\sounds' folder." << std::endl;
+    std::cerr << "             If the *.fsb/bank file path is 'C:\\sounds\\music.fsb' or 'C:\\sounds\\audio.bank'," << std::endl;
+    std::cerr << "               output files will be saved in the 'C:\\sounds' folder." << std::endl;
     std::cerr << "\n";
     std::cerr << "             This is generally useful when you want to manage output files together within the resource folder." << std::endl;
     std::cerr << "\n\n";
-    std::cerr << "   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located." << std::endl;
+    std::cerr << "   -exe    : Save *.wav files in the folder where the program file is located." << std::endl;
     std::cerr << "\n";
     std::cerr << "             If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option," << std::endl;
     std::cerr << "               output files will be saved in the 'D:\\tools' folder." << std::endl;
@@ -469,11 +623,11 @@ void Usage_Detail() {
     std::cerr << "\n\n";
     std::cerr << " Usage Examples:" << std::endl;
     std::cerr << "   program audio.fsb                           (Default option: same as -res)" << std::endl;
-    std::cerr << "   program music.fsb -res                      (Save in the same folder as the *.fsb file)" << std::endl;
+    std::cerr << "   program music.bank -res                     (Save in the same folder as the *.fsb file)" << std::endl;
     std::cerr << "   program sounds.fsb -exe                     (Save in the same folder as the executable file)" << std::endl;
-    std::cerr << "   program voices.fsb -o \"C:\\output\\audio\"     (Save in the absolute path folder)" << std::endl;
+    std::cerr << "   program voices.bank -o \"C:\\output\\audio\"    (Save in the absolute path folder)" << std::endl;
     std::cerr << "   program effects.fsb -o \"output_wav\"         (Save in the relative path folder)" << std::endl;
-    std::cerr << "   program music.fsb -v                        (Enable verbose logging)" << std::endl;
+    std::cerr << "   program music.bank -v                       (Enable verbose logging)" << std::endl;
 }
 
 /**
