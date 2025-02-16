@@ -49,7 +49,7 @@ namespace fsbcsguitest
             this.labelLoading.Name = "labelLoading";
             this.labelLoading.Size = new System.Drawing.Size(838, 441);
             this.labelLoading.TabIndex = 1;
-            this.labelLoading.Text = "파일 정보를 불러오는 중...";
+            this.labelLoading.Text = "Loading file information...";
             this.labelLoading.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.labelLoading.Visible = false;
             // 
@@ -62,7 +62,7 @@ namespace fsbcsguitest
             this.Controls.Add(this.treeViewDetails);
             this.Name = "FSBDetailsForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "FSB 파일 상세 정보 (TreeView)";
+            this.Text = "FSB File Details (TreeView)";
             this.ResumeLayout(false);
 
         }

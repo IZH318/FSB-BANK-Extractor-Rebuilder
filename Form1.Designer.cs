@@ -80,7 +80,7 @@ namespace fsbcsguitest
             this.toolStripStatusLabelProgress.Name = "toolStripStatusLabelProgress";
             this.toolStripStatusLabelProgress.Size = new System.Drawing.Size(526, 17);
             this.toolStripStatusLabelProgress.Spring = true;
-            this.toolStripStatusLabelProgress.Text = "대기중";
+            this.toolStripStatusLabelProgress.Text = "Idle";
             this.toolStripStatusLabelProgress.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             // 
             // groupBoxOutputDir
@@ -98,7 +98,7 @@ namespace fsbcsguitest
             this.groupBoxOutputDir.Size = new System.Drawing.Size(515, 84);
             this.groupBoxOutputDir.TabIndex = 3;
             this.groupBoxOutputDir.TabStop = false;
-            this.groupBoxOutputDir.Text = "출력 옵션";
+            this.groupBoxOutputDir.Text = "Output Options";
             // 
             // radioButtonOutputDirCustom
             // 
@@ -106,9 +106,9 @@ namespace fsbcsguitest
             this.radioButtonOutputDirCustom.Location = new System.Drawing.Point(6, 58);
             this.radioButtonOutputDirCustom.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.radioButtonOutputDirCustom.Name = "radioButtonOutputDirCustom";
-            this.radioButtonOutputDirCustom.Size = new System.Drawing.Size(119, 16);
+            this.radioButtonOutputDirCustom.Size = new System.Drawing.Size(137, 16);
             this.radioButtonOutputDirCustom.TabIndex = 4;
-            this.radioButtonOutputDirCustom.Text = "사용자 지정 경로:";
+            this.radioButtonOutputDirCustom.Text = "Custom output path:";
             this.radioButtonOutputDirCustom.UseVisualStyleBackColor = true;
             this.radioButtonOutputDirCustom.CheckedChanged += new System.EventHandler(this.RadioButton_OutputDirCustom_CheckedChanged);
             // 
@@ -120,18 +120,18 @@ namespace fsbcsguitest
             this.buttonOutputDirBrowse.Name = "buttonOutputDirBrowse";
             this.buttonOutputDirBrowse.Size = new System.Drawing.Size(100, 22);
             this.buttonOutputDirBrowse.TabIndex = 6;
-            this.buttonOutputDirBrowse.Text = "찾아보기";
+            this.buttonOutputDirBrowse.Text = "Browse";
             this.buttonOutputDirBrowse.UseVisualStyleBackColor = true;
             this.buttonOutputDirBrowse.Click += new System.EventHandler(this.Button_OutputDirBrowse_Click);
             // 
             // textBoxOutputDirPath
             // 
             this.textBoxOutputDirPath.Enabled = false;
-            this.textBoxOutputDirPath.Location = new System.Drawing.Point(131, 55);
+            this.textBoxOutputDirPath.Location = new System.Drawing.Point(149, 55);
             this.textBoxOutputDirPath.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.textBoxOutputDirPath.Name = "textBoxOutputDirPath";
             this.textBoxOutputDirPath.ReadOnly = true;
-            this.textBoxOutputDirPath.Size = new System.Drawing.Size(272, 21);
+            this.textBoxOutputDirPath.Size = new System.Drawing.Size(254, 21);
             this.textBoxOutputDirPath.TabIndex = 5;
             // 
             // radioButtonOutputDirExe
@@ -140,9 +140,9 @@ namespace fsbcsguitest
             this.radioButtonOutputDirExe.Location = new System.Drawing.Point(6, 38);
             this.radioButtonOutputDirExe.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.radioButtonOutputDirExe.Name = "radioButtonOutputDirExe";
-            this.radioButtonOutputDirExe.Size = new System.Drawing.Size(151, 16);
+            this.radioButtonOutputDirExe.Size = new System.Drawing.Size(153, 16);
             this.radioButtonOutputDirExe.TabIndex = 1;
-            this.radioButtonOutputDirExe.Text = "프로그램과 동일한 경로";
+            this.radioButtonOutputDirExe.Text = "Same path as program";
             this.radioButtonOutputDirExe.UseVisualStyleBackColor = true;
             // 
             // radioButtonOutputDirRes
@@ -152,10 +152,10 @@ namespace fsbcsguitest
             this.radioButtonOutputDirRes.Location = new System.Drawing.Point(6, 18);
             this.radioButtonOutputDirRes.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.radioButtonOutputDirRes.Name = "radioButtonOutputDirRes";
-            this.radioButtonOutputDirRes.Size = new System.Drawing.Size(143, 16);
+            this.radioButtonOutputDirRes.Size = new System.Drawing.Size(176, 16);
             this.radioButtonOutputDirRes.TabIndex = 0;
             this.radioButtonOutputDirRes.TabStop = true;
-            this.radioButtonOutputDirRes.Text = "각 파일과 동일한 경로";
+            this.radioButtonOutputDirRes.Text = "Same path as resource file";
             this.radioButtonOutputDirRes.UseVisualStyleBackColor = true;
             // 
             // checkBoxVerboseLog
@@ -164,9 +164,9 @@ namespace fsbcsguitest
             this.checkBoxVerboseLog.Location = new System.Drawing.Point(370, 19);
             this.checkBoxVerboseLog.Margin = new System.Windows.Forms.Padding(3, 2, 3, 2);
             this.checkBoxVerboseLog.Name = "checkBoxVerboseLog";
-            this.checkBoxVerboseLog.Size = new System.Drawing.Size(139, 16);
+            this.checkBoxVerboseLog.Size = new System.Drawing.Size(128, 16);
             this.checkBoxVerboseLog.TabIndex = 4;
-            this.checkBoxVerboseLog.Text = "Verbose 로그 활성화";
+            this.checkBoxVerboseLog.Text = "Verbose Log Save";
             this.checkBoxVerboseLog.UseVisualStyleBackColor = true;
             // 
             // textBoxLog
@@ -202,12 +202,12 @@ namespace fsbcsguitest
             // 
             // columnHeaderFileName
             // 
-            this.columnHeaderFileName.Text = "파일 이름";
+            this.columnHeaderFileName.Text = "File Name";
             this.columnHeaderFileName.Width = 350;
             // 
             // columnHeaderStatus
             // 
-            this.columnHeaderStatus.Text = "상태";
+            this.columnHeaderStatus.Text = "Status";
             this.columnHeaderStatus.Width = 100;
             // 
             // buttonAddFiles
@@ -217,7 +217,7 @@ namespace fsbcsguitest
             this.buttonAddFiles.Name = "buttonAddFiles";
             this.buttonAddFiles.Size = new System.Drawing.Size(100, 22);
             this.buttonAddFiles.TabIndex = 8;
-            this.buttonAddFiles.Text = "파일 추가";
+            this.buttonAddFiles.Text = "Add Files";
             this.buttonAddFiles.UseVisualStyleBackColor = true;
             this.buttonAddFiles.Click += new System.EventHandler(this.Button_AddFiles_Click);
             // 
@@ -228,7 +228,7 @@ namespace fsbcsguitest
             this.buttonAddFolder.Name = "buttonAddFolder";
             this.buttonAddFolder.Size = new System.Drawing.Size(100, 22);
             this.buttonAddFolder.TabIndex = 9;
-            this.buttonAddFolder.Text = "폴더 추가";
+            this.buttonAddFolder.Text = "Add Folder";
             this.buttonAddFolder.UseVisualStyleBackColor = true;
             this.buttonAddFolder.Click += new System.EventHandler(this.Button_AddFolder_Click);
             // 
@@ -239,7 +239,7 @@ namespace fsbcsguitest
             this.buttonRemoveSelectedFiles.Name = "buttonRemoveSelectedFiles";
             this.buttonRemoveSelectedFiles.Size = new System.Drawing.Size(100, 22);
             this.buttonRemoveSelectedFiles.TabIndex = 10;
-            this.buttonRemoveSelectedFiles.Text = "선택 제거";
+            this.buttonRemoveSelectedFiles.Text = "Remove Selected";
             this.buttonRemoveSelectedFiles.UseVisualStyleBackColor = true;
             this.buttonRemoveSelectedFiles.Click += new System.EventHandler(this.Button_RemoveSelectedFiles_Click);
             // 
@@ -250,7 +250,7 @@ namespace fsbcsguitest
             this.buttonClearFileList.Name = "buttonClearFileList";
             this.buttonClearFileList.Size = new System.Drawing.Size(100, 22);
             this.buttonClearFileList.TabIndex = 11;
-            this.buttonClearFileList.Text = "목록 비우기";
+            this.buttonClearFileList.Text = "Clear File List";
             this.buttonClearFileList.UseVisualStyleBackColor = true;
             this.buttonClearFileList.Click += new System.EventHandler(this.Button_ClearFileList_Click);
             // 
@@ -261,7 +261,7 @@ namespace fsbcsguitest
             this.buttonBatchExtract.Name = "buttonBatchExtract";
             this.buttonBatchExtract.Size = new System.Drawing.Size(515, 32);
             this.buttonBatchExtract.TabIndex = 12;
-            this.buttonBatchExtract.Text = "작업 시작";
+            this.buttonBatchExtract.Text = "Start Batch Extract";
             this.buttonBatchExtract.UseVisualStyleBackColor = true;
             this.buttonBatchExtract.Click += new System.EventHandler(this.Button_BatchExtract_Click);
             // 
