@@ -6,17 +6,38 @@ using System.Windows.Forms;
 
 namespace fsbcsguitest
 {
+    /**
+     * @class HelpForm
+     * @brief Form to display help content for the FSB/BANK Extractor GUI application.
+     *
+     * @details
+     * This form is used to present users with instructions and information on how to use the FSB/BANK Extractor GUI application.
+     * It loads and displays help content in a RichTextBox, making it easy for users to understand the application's features and operation.
+     */
     public partial class HelpForm : Form
     {
+        /**
+         * @brief Constructor for HelpForm.
+         *
+         * @details
+         * Initializes the HelpForm component and calls LoadHelpContent to display the help information.
+         */
         public HelpForm()
         {
-            InitializeComponent();
-            LoadHelpContent();
+            InitializeComponent(); // Initializes the UI components of the form.
+            LoadHelpContent();     // Calls the method to load and display the help text.
         }
 
+        /**
+         * @brief Loads and displays the help content in the RichTextBox control.
+         *
+         * @details
+         * This method loads help text, which includes instructions and information about the application in both Korean and English.
+         * The help text is then displayed in the richTextBoxHelpContent RichTextBox control.
+         */
         private void LoadHelpContent()
         {
-            // 도움말 내용 문자열 (KR)
+            // Help content string (KR) - Help text in Korean
             string helpTextKR =
                 " ===== FSB/BANK Extractor GUI 도움말 (KR) =====\n\n" +
                 " FSB/BANK Extractor GUI는 *.fsb 파일 및 *.bank 파일에서 사운드를 추출하여 표준 WAV 파일로 변환하는 프로그램입니다.\n\n\n" +
@@ -68,9 +89,9 @@ namespace fsbcsguitest
                 "   - 프로그램 정보 메뉴에서 프로그램 버전 및 개발자 정보를 확인할 수 있습니다.";
 
 
-            // 도움말 내용 문자열 (EN)
+            // Help content string (EN) - Help text in English
             string helpTextEN =
-                " \n\n\n---------------------------------------------------\n\n\n" + // 구분선 추가
+                " \n\n\n---------------------------------------------------\n\n\n" +
                 " ===== FSB/BANK Extractor GUI Help (EN) =====\n\n" +
                 " FSB/BANK Extractor GUI is a program that extracts sounds from *.fsb and *.bank files and converts them to standard WAV files.\n\n\n" +
 
@@ -121,10 +142,10 @@ namespace fsbcsguitest
                 "   - You can check the program version and developer information in the Program Information menu.";
 
 
-            string combinedHelpText = helpTextKR + helpTextEN; // 한글 도움말 + 영어 도움말 결합
+            string combinedHelpText = helpTextKR + helpTextEN; // Combines Korean and English help texts into a single string for display.
 
-            richTextBoxHelpContent.Text = combinedHelpText;
-            richTextBoxHelpContent.Select(0, 0); // RichTextBox 시작 위치로 커서 이동
+            richTextBoxHelpContent.Text = combinedHelpText; // Sets the combined help text to the RichTextBox control.
+            richTextBoxHelpContent.Select(0, 0); // Sets the caret position to the start of the RichTextBox.
         }
     }
 }
