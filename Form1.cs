@@ -681,7 +681,7 @@ namespace fsbcsguitest
                         }
                         catch (Exception ex)
                         {
-                            LogError($"임시 *.fsb 파일 생성 중 오류 발생: {tempFilePath} - {ex.Message}");
+                            Form1.LogError($"임시 *.fsb 파일 생성 중 오류 발생: {tempFilePath} - {ex.Message}");
                             // 오류 발생 시 임시 파일 목록에서 제거하고 삭제
                             tempFsbFiles.Remove(tempFilePath);
                             if (File.Exists(tempFilePath))
@@ -696,7 +696,7 @@ namespace fsbcsguitest
             }
             catch (Exception ex)
             {
-                LogError($"*.bank 파일 처리 중 오류 발생: {bankFilePath} - {ex.Message}");
+                Form1.LogError($"*.bank 파일 처리 중 오류 발생: {bankFilePath} - {ex.Message}");
             }
             return tempFsbFiles;
         }
@@ -747,7 +747,7 @@ namespace fsbcsguitest
                         string outputDirectory = Path.Combine(outputDirectoryPath, baseFileName);
 
                         UpdateFileStatus(inputFilePath, "처리 중...");
-                        LogMessage($"\r\n\r\n\r\n --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
+                        Form1.LogMessage($"\r\n\r\n\r\n --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 시작 ---\r\n");
 
                         StreamWriter logFile = null;
                         List<string> currentFileListToProcess = new List<string>(); // 현재 처리할 파일 목록 (FSB 또는 Bank에서 추출된 임시 FSB)
@@ -829,14 +829,14 @@ namespace fsbcsguitest
                                         }
 
                                         UpdateCombinedProgressLabel(i + 1, FileList.Count, numSubSounds, numSubSounds);
-                                        LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
+                                        Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
                                     }
                                     else
                                     {
                                         UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
                                         Form1.LogMessage(" No sub-sounds found in the audio file.");
                                         UpdateCombinedProgressLabel(i + 1, FileList.Count, 0, 0);
-                                        LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
+                                        Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(currentFilePath)}' 처리 완료 ---"); // currentFilePath 파일명 표시
                                     }
                                 }
 
@@ -850,7 +850,7 @@ namespace fsbcsguitest
                                     }
                                     catch (Exception ex)
                                     {
-                                        LogError($"임시 *.fsb 파일 삭제 오류: {currentFilePath} - {ex.Message}");
+                                        Form1.LogError($"임시 *.fsb 파일 삭제 오류: {currentFilePath} - {ex.Message}");
                                     }
                                 }
                             } // foreach (string currentFilePath in currentFileListToProcess) 종료
@@ -865,7 +865,7 @@ namespace fsbcsguitest
                             Form1.LogError($"\r\n===== 파일 '{Path.GetFileName(inputFilePath)}' 처리 중 오류 발생 ===== ");
                             Form1.LogError(" Exception caught: " + ex.Message);
                             Form1.LogError("\r\n파일 작업 중 오류가 발생했습니다.");
-                            LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
+                            Form1.LogMessage($" --- 파일 ({i + 1}/{FileList.Count}): '{Path.GetFileName(inputFilePath)}' 처리 오류 ---");
                         }
                         finally
                         {
@@ -961,7 +961,7 @@ namespace fsbcsguitest
 
         private static void LogError(string errorMessage)
         {
-            LogMessage("[ERROR] " + errorMessage);
+            Form1.LogMessage("[ERROR] " + errorMessage);
         }
 
         private void Form1_Load(object sender, EventArgs e)

@@ -71,6 +71,7 @@ namespace fsbcsguitest
             statusStrip1.Name = "statusStrip1";
             statusStrip1.Padding = new System.Windows.Forms.Padding(1, 0, 12, 0);
             statusStrip1.Size = new System.Drawing.Size(539, 22);
+            statusStrip1.SizingGrip = false;
             statusStrip1.TabIndex = 17;
             statusStrip1.Text = "statusStrip1";
             // 
