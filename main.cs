@@ -1,5 +1,5 @@
 ﻿/**
- * @file FSB_BANK_Extractor_CS_CLI.cs
+ * @file FSB_BANK_Extractor_CS.cs
  * @brief Extracts audio streams from FMOD Sound Bank (.fsb) and Bank (.bank) files and saves them as Waveform Audio (.wav) files.
  *
  * @details
@@ -70,10 +70,10 @@ namespace FSBExtractor
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
             Console.Error.WriteLine("        (** For detailed usage instructions, please refer to `program -h` or `program -help`.)");
             Console.Error.WriteLine("\n");
-            Console.Error.WriteLine("   <audio_file_path> : Path to the FSB/BANK audio file");
+            Console.Error.WriteLine("   <audio_file_path> : Path to the *.fsb or *.bank file");
             Console.Error.WriteLine("");
             Console.Error.WriteLine("   [Options]         : -res                  : Save wav files in the same folder as fsb/bank file (default)");
-            Console.Error.WriteLine("                       -exe                  : Save wav files in the same folder as exe file");
+            Console.Error.WriteLine("                       -exe                  : Save wav files in the same folder as program file");
             Console.Error.WriteLine("                       -o <output_directory> : Save wav files in the user-specified folder");
             Console.Error.WriteLine("                       -v                    : Enable verbose logging for chunk processing verification");
         }
@@ -90,7 +90,7 @@ namespace FSBExtractor
             Console.Error.WriteLine(" Usage: program <audio_file_path> [Options]");
             Console.Error.WriteLine("        (* If you omit the option, the '-res' option is applied by default.)");
             Console.Error.WriteLine("");
-            Console.Error.WriteLine(" <audio_file_path> : This is the required path to the *.fsb or *.bank audio file.");
+            Console.Error.WriteLine(" <audio_file_path> : This is the required path to the *.fsb or *.bank file.");
             Console.Error.WriteLine("                     (* Example: \"C:\\sounds\\music.fsb\" or \"audio.bank\")");
             Console.Error.WriteLine("\n");
             Console.Error.WriteLine(" [Options] : These are optional settings. You can choose one of the following options to specify the output folder.");
@@ -102,7 +102,7 @@ namespace FSBExtractor
             Console.Error.WriteLine("");
             Console.Error.WriteLine("             This is generally useful when you want to manage output files together within the resource folder.");
             Console.Error.WriteLine("\n");
-            Console.Error.WriteLine("   -exe    : Save *.wav files in the folder where the executable (*.exe) file is located.");
+            Console.Error.WriteLine("   -exe    : Save *.wav files in the folder where the program file is located.");
             Console.Error.WriteLine("");
             Console.Error.WriteLine("             If the program is 'D:\\tools\\audio_extractor.exe' and you use the '-exe' option,");
             Console.Error.WriteLine("               output files will be saved in the 'D:\\tools' folder.");
@@ -873,17 +873,17 @@ namespace FSBExtractor
 
 
         /**
-         * @brief Main function: Entry point of the FSB Extractor program.
-         *
-         * @param args Argument array from the command line.
-         * @return int Program exit code (0 for success, 1 for error).
-         *
-         * @details
-         * Orchestrates the FSB extraction process.
-         * Parses command-line arguments for input file, output directory options (-res, -exe, -o), verbose logging (-v), and help (-h, -help).
-         * Initializes FMOD Engine, loads FSB, and extracts sub-sounds as WAV files to the specified output directory.
-         * Implements verbose logging and error handling. Returns 0 on success, 1 on error or incorrect usage.
-         */
+ * @brief Main function: Entry point of the FSB Extractor program.
+ *
+ * @param args Argument array from the command line.
+ * @return int Program exit code (0 for success, 1 for error).
+ *
+ * @details
+ * Orchestrates the FSB extraction process.
+ * Parses command-line arguments for input file, output directory options (-res, -exe, -o), verbose logging (-v), and help (-h, -help).
+ * Initializes FMOD Engine, loads FSB, and extracts sub-sounds as WAV files to the specified output directory.
+ * Implements verbose logging and error handling. Returns 0 on success, 1 on error or incorrect usage.
+ */
         static int Main(string[] args)
         {
 #if _WIN32
@@ -927,6 +927,7 @@ namespace FSBExtractor
             int optionCount = 0;              // Counter to track the number of output directory options used (should be at most one).
             bool helpOptionUsed = false;       // Flag to indicate if the help option (-h or -help) was used.
 
+            List<string> tempFilesToDelete = new List<string>(); // List to store temporary FSB file paths
 
             try // Begin of try block to catch exceptions that might occur during program execution.
             {
@@ -1012,6 +1013,7 @@ namespace FSBExtractor
                     if (inputFilePath.ToLower().EndsWith(".bank"))
                     {
                         filesToProcess = ExtractFSBsFromBankFile(inputFilePath);
+                        tempFilesToDelete = filesToProcess; // Store temporary file paths for deletion in finally block
                         if (filesToProcess.Count == 0)
                         {
                             Console.WriteLine($"No FSB files found inside bank file: {inputFilePath}");
@@ -1112,18 +1114,7 @@ namespace FSBExtractor
                                 Console.WriteLine(" No sub-sounds found in the audio file."); // Display message in console indicating no sub-sounds found.
                             }
                         }
-                        if (currentInputFilePath.ToLower().StartsWith(Path.GetTempPath().ToLower()) && File.Exists(currentInputFilePath))
-                        {
-                            try
-                            {
-                                File.Delete(currentInputFilePath);
-                                Console.WriteLine($"Deleted temporary FSB file: {currentInputFilePath}");
-                            }
-                            catch (Exception ex)
-                            {
-                                Console.Error.WriteLine($"Error deleting temporary FSB file: {currentInputFilePath} - {ex.Message}");
-                            }
-                        }
+                        // No need to delete temporary files here, moved to finally block
                         Console.WriteLine();
                         Console.WriteLine($" ===== '{Path.GetFileName(currentInputFilePath)}' Processing End ====="); // Display end processing message in console.
 
@@ -1149,6 +1140,25 @@ namespace FSBExtractor
                     logFile.WriteLine(); // Add a newline at the end of the log file for better formatting.
                     WriteLogMessage(logFile, "INFO", "Main", $"Processing finished for input file: {Path.GetFileName(inputFilePath)}", verboseLogEnabled, FMOD.RESULT.OK); // Write an info message to the log file indicating FSB file processing finished.
                     logFile.Close(); // Close the log file.
+                }
+
+                // Delete temporary FSB files if BANK file was processed
+                if (inputFilePath != null && inputFilePath.ToLower().EndsWith(".bank"))
+                {
+                    foreach (string tempFile in tempFilesToDelete)
+                    {
+                        if (File.Exists(tempFile))
+                        {
+                            try
+                            {
+                                File.Delete(tempFile);
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine($" \r\n Error deleting temporary FSB file: {tempFile} - {ex.Message}");
+                            }
+                        }
+                    }
                 }
             }
 
