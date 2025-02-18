@@ -1,27 +1,39 @@
 ﻿/**
  * @file FSB_BANK_Extractor_CS.cs
  * @brief Extracts audio streams from FMOD Sound Bank (.fsb) and Bank (.bank) files and saves them as Waveform Audio (.wav) files.
+ * @author Github IZH318 (https://github.com/IZH318)
  *
  * @details
  * This program utilizes the FMOD Engine API to load and process FSB audio files.
  * It is designed to extract individual sounds (sub-sounds) from FSB files and save each sound as a separate WAV file.
  * Additionally, it can process Bank (.bank) files, identify and extract embedded FSB files within them, and then proceed to extract sounds from these embedded FSBs.
  * The program offers several output options to customize where the extracted WAV files are saved:
- * - Saving in the same directory as the source file (default).
- * - Saving in the same directory as the executable.
- * - Saving in a user-specified directory.
+ *  - Saving in the same directory as the source file (default).
+ *  - Saving in the same directory as the executable.
+ *  - Saving in a user-specified directory.
  *
  * Verbose logging is also available to provide detailed information about the extraction process,
  * which can be helpful for debugging or verifying the program's operation.
  *
- * **FMOD Engine Version Compatibility:**
- * - Designed and tested for FMOD Engine v2.02.26 (Studio API minor release, build 148250).
- * - Primary test platform: Windows 10 64-bit.
- * - Compatibility with other FMOD versions or platforms is not guaranteed.
- * - For best results, use FMOD Engine v2.02.26 for development and deployment.
- * - Download v2.02.26 from the FMOD website archive (if available) or your development sources.
- * - Refer to the FMOD Engine v2.02.26 documentation for troubleshooting.
- * - Using different versions may lead to unexpected behavior.
+ * FMOD Engine & Development Environment Compatibility:
+ *
+ * Tested Environment:
+ *  - FMOD Engine Version: v2.03.06 (Studio API minor release, build 149358)
+ *  - Development Environment: Visual Studio 2022 (v143)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Primary Test Platform: Windows 10 64-bit
+ *  - Last Development Date: 2025-02-17
+ *
+ * Recommendations for Best Results:
+ *  - Use FMOD Engine v2.03.06 for development and deployment.
+ *  - Develop and build the program within Visual Studio 2022 (v143).
+ *  - Ensure your C# compiler is set to target .NET Framework 4.8.
+ *
+ * Important Notes:
+ *  - Compatibility with other FMOD versions or platforms is not guaranteed.
+ *  - For troubleshooting, refer to the FMOD Engine v2.03.06 documentation.
+ *  - Using different FMOD versions or development environments may lead to unexpected behavior.
+ *  - Download FMOD Engine v2.03.06 from the FMOD website archive (if available) or your development sources.
  */
 using System;
 using System.Collections.Generic;

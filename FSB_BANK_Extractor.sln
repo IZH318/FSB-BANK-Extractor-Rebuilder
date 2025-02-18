@@ -7,6 +7,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "FSB_BANK_Extractor_CPP", "F
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FSB_BANK_Extractor_CS", "FSB_BANK_Extractor_CS\FSB_BANK_Extractor_CS.csproj", "{07FDB9B3-F212-4082-B892-C5463810AD7C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FSB_BANK_Extractor_CS_GUI", "FSB_BANK_Extractor_CS_GUI\FSB_BANK_Extractor_CS_GUI.csproj", "{C28131C0-E9F3-4E80-86A5-DAB621C28F73}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -41,6 +43,18 @@ Global
 		{07FDB9B3-F212-4082-B892-C5463810AD7C}.Release|x64.Build.0 = Release|Any CPU
 		{07FDB9B3-F212-4082-B892-C5463810AD7C}.Release|x86.ActiveCfg = Release|Any CPU
 		{07FDB9B3-F212-4082-B892-C5463810AD7C}.Release|x86.Build.0 = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|x64.Build.0 = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Debug|x86.Build.0 = Debug|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|x64.ActiveCfg = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|x64.Build.0 = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|x86.ActiveCfg = Release|Any CPU
+		{C28131C0-E9F3-4E80-86A5-DAB621C28F73}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
