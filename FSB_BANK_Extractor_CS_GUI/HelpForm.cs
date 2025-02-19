@@ -84,7 +84,26 @@ namespace FSB_BANK_Extractor_CS_GUI
 
 
                 " ● 추가 정보\n" +
-                "   - 정보(About) 메뉴에서 프로그램 버전 및 개발자 정보를 확인할 수 있습니다.";
+                "   - 정보(About) 메뉴에서 프로그램 버전 및 개발자 정보를 확인할 수 있습니다.\n\n\n" +
+
+                " ● 라이선스 정보\n" +
+                "   - 본 프로그램은 FMOD Engine을 사용하였습니다.\n\n" +
+                "   - FMOD Engine 저작권: © Firelight Technologies Pty Ltd.\n" +
+                "     - FMOD Engine은 라이선스 계약에 따라 사용되었습니다.\n" +
+                "     - 자세한 FMOD Engine 라이선스 조건은 다음 파일을 참조하십시오: FMOD_LICENSE.TXT\n" +
+                "     - 일반적인 FMOD 최종 사용자 라이선스 계약 (EULA) 정보는 FMOD 웹사이트에서 확인하실 수 있습니다:\n" +
+                "       - URL: https://www.fmod.com/licensing#fmod-end-user-license-agreement\n\n" +
+
+                "   - 본 프로그램에 사용된 'Unboxing icons' 아이콘의 출처는 다음과 같습니다.\n" +
+                "     - 아이콘 이름: Unboxing icons\n" +
+                "     - 제작자: Graphix's Art\n" +
+                "     - 제공처: Flaticon\n" +
+                "     - URL: https://www.flaticon.com/free-icons/unboxing\n\n" +
+
+                "   - 본 프로그램의 코드 (FMOD Engine 제외) 는 Apache 2.0 라이선스 하에 배포됩니다.\n" +
+                "     - Apache License 버전 2.0\n" +
+                "       - 귀하는 본 라이선스를 준수하지 않고서는 이 파일을 사용할 수 없습니다.\n" +
+                "       - 특정 언어에 대한 라이선스, 허가 및 제한 사항은 라이선스를 참조하십시오.";
 
 
             // Help content string (EN) - Help text in English
@@ -135,7 +154,26 @@ namespace FSB_BANK_Extractor_CS_GUI
 
 
                 " ● Additional Information\n" +
-                "   - You can check the program version and developer information in the 정보(About) menu.";
+                "   - You can check the program version and developer information in the 정보(About) menu.\n\n\n" +
+
+                " ● License Information\n" +
+                "   - This program uses FMOD Engine.\n\n" +
+                "   - FMOD Engine Copyright: © Firelight Technologies Pty Ltd.\n" +
+                "     - FMOD Engine is used under license agreement.\n" +
+                "     - For detailed FMOD Engine license terms, please refer to the following file: FMOD_LICENSE.TXT\n" +
+                "     - General FMOD End User License Agreement (EULA) information can be found on the FMOD website:\n" +
+                "       - URL: https://www.fmod.com/licensing#fmod-end-user-license-agreement\n\n" +
+
+                "   - Icon Attribution:\n" +
+                "     - Icon Name: Unboxing icons\n" +
+                "     - Creator: Graphix's Art\n" +
+                "     - Provider: Flaticon\n" +
+                "     - URL: https://www.flaticon.com/free-icons/unboxing\n\n" +
+
+                "   - The code of this program (excluding FMOD Engine) is distributed under the Apache 2.0 license.\n" +
+                "     - Apache License Version 2.0\n" +
+                "       - You may not use this file except in compliance with the License.\n" +
+                "       - See the License for the specific language governing permissions and limitations under the License.";
 
 
             string combinedHelpText = helpTextKR + helpTextEN; // Combines Korean and English help texts into a single string for display.
