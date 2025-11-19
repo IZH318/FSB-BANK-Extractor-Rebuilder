@@ -4,10 +4,10 @@
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
     <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
-    <ProjectGuid>{C28131C0-E9F3-4E80-86A5-DAB621C28F73}</ProjectGuid>
+    <ProjectGuid>{3E6AE2D3-87D3-4D0E-8279-EE990AFBDE01}</ProjectGuid>
     <OutputType>WinExe</OutputType>
-    <RootNamespace>FSB_BANK_Extractor_CS_GUI</RootNamespace>
-    <AssemblyName>FSB_BANK_Extractor_CS_GUI</AssemblyName>
+    <RootNamespace>FmodAnalyzer</RootNamespace>
+    <AssemblyName>FmodAnalyzer</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
@@ -31,9 +31,7 @@
     <DefineConstants>TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
-  </PropertyGroup>
-  <PropertyGroup>
-    <ApplicationIcon>unboxing_Edit.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
@@ -52,34 +50,17 @@
     <Compile Include="fmod.cs" />
     <Compile Include="fmod_dsp.cs" />
     <Compile Include="fmod_errors.cs" />
-    <Compile Include="FSB_BANK_Extractor_CS_GUI.cs">
+    <Compile Include="fmod_studio.cs" />
+    <Compile Include="MainForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="FSB_BANK_Extractor_CS_GUI.Designer.cs">
-      <DependentUpon>FSB_BANK_Extractor_CS_GUI.cs</DependentUpon>
-    </Compile>
-    <Compile Include="FSBDetailsForm.cs">
-      <SubType>Form</SubType>
-    </Compile>
-    <Compile Include="FSBDetailsForm.Designer.cs">
-      <DependentUpon>FSBDetailsForm.cs</DependentUpon>
-    </Compile>
-    <Compile Include="HelpForm.cs">
-      <SubType>Form</SubType>
-    </Compile>
-    <Compile Include="HelpForm.Designer.cs">
-      <DependentUpon>HelpForm.cs</DependentUpon>
+    <Compile Include="MainForm.Designer.cs">
+      <DependentUpon>MainForm.cs</DependentUpon>
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <EmbeddedResource Include="FSBDetailsForm.resx">
-      <DependentUpon>FSBDetailsForm.cs</DependentUpon>
-    </EmbeddedResource>
-    <EmbeddedResource Include="FSB_BANK_Extractor_CS_GUI.resx">
-      <DependentUpon>FSB_BANK_Extractor_CS_GUI.cs</DependentUpon>
-    </EmbeddedResource>
-    <EmbeddedResource Include="HelpForm.resx">
-      <DependentUpon>HelpForm.cs</DependentUpon>
+    <EmbeddedResource Include="MainForm.resx">
+      <DependentUpon>MainForm.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>
@@ -104,7 +85,12 @@
     <None Include="App.config" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="unboxing_Edit.ico" />
+    <Content Include="fmod.dll">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="fmodstudio.dll">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

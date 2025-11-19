@@ -8,7 +8,7 @@
 // </auto-generated>
 //------------------------------------------------------------------------------
 
-namespace FSB_BANK_Extractor_CS_GUI.Properties
+namespace FmodAnalyzer.Properties
 {
 
 
