@@ -19,9 +19,15 @@
             this.fileToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.openFileToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.openFolderToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
-            this.exportToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.toolStripSeparator2 = new System.Windows.Forms.ToolStripSeparator();
+            this.extractCheckedToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.extractAllToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.exportCsvToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparator1 = new System.Windows.Forms.ToolStripSeparator();
             this.exitToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.viewToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.expandAllToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.collapseAllToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.statusStrip1 = new System.Windows.Forms.StatusStrip();
             this.lblStatus = new System.Windows.Forms.ToolStripStatusLabel();
             this.progressBar = new System.Windows.Forms.ToolStripProgressBar();
@@ -29,6 +35,15 @@
             this.splitContainer1 = new System.Windows.Forms.SplitContainer();
             this.groupBoxTree = new System.Windows.Forms.GroupBox();
             this.treeViewInfo = new System.Windows.Forms.TreeView();
+            this.treeViewContextMenu = new System.Windows.Forms.ContextMenuStrip(this.components);
+            this.playContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.stopContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.toolStripSeparator3 = new System.Windows.Forms.ToolStripSeparator();
+            this.extractContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.toolStripSeparator4 = new System.Windows.Forms.ToolStripSeparator();
+            this.copyNameContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.copyPathContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.copyGuidContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.imageList1 = new System.Windows.Forms.ImageList(this.components);
             this.panelSearch = new System.Windows.Forms.Panel();
             this.txtSearch = new System.Windows.Forms.TextBox();
@@ -39,14 +54,16 @@
             this.colProperty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colValue = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.panelPlayback = new System.Windows.Forms.Panel();
+            this.btnPlay = new System.Windows.Forms.Button();
+            this.btnStop = new System.Windows.Forms.Button();
             this.trackSeek = new System.Windows.Forms.TrackBar();
-            this.chkLoop = new System.Windows.Forms.CheckBox();
             this.lblTime = new System.Windows.Forms.Label();
             this.lblVol = new System.Windows.Forms.Label();
             this.trackVol = new System.Windows.Forms.TrackBar();
             this.chkAutoPlay = new System.Windows.Forms.CheckBox();
-            this.btnStop = new System.Windows.Forms.Button();
-            this.btnPlay = new System.Windows.Forms.Button();
+            this.chkLoop = new System.Windows.Forms.CheckBox();
+            this.chkVerboseLog = new System.Windows.Forms.CheckBox();
+            this.labelOptions = new System.Windows.Forms.Label();
             this.menuStrip1.SuspendLayout();
             this.statusStrip1.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).BeginInit();
@@ -54,6 +71,7 @@
             this.splitContainer1.Panel2.SuspendLayout();
             this.splitContainer1.SuspendLayout();
             this.groupBoxTree.SuspendLayout();
+            this.treeViewContextMenu.SuspendLayout();
             this.panelSearch.SuspendLayout();
             this.groupBoxDetails.SuspendLayout();
             this.panelPlayback.SuspendLayout();
@@ -64,7 +82,8 @@
             // menuStrip1
             // 
             this.menuStrip1.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
-            this.fileToolStripMenuItem});
+            this.fileToolStripMenuItem,
+            this.viewToolStripMenuItem});
             this.menuStrip1.Location = new System.Drawing.Point(0, 0);
             this.menuStrip1.Name = "menuStrip1";
             this.menuStrip1.Size = new System.Drawing.Size(784, 24);
@@ -76,47 +95,99 @@
             this.fileToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.openFileToolStripMenuItem,
             this.openFolderToolStripMenuItem,
-            this.exportToolStripMenuItem,
+            this.toolStripSeparator2,
+            this.extractCheckedToolStripMenuItem,
+            this.extractAllToolStripMenuItem,
+            this.exportCsvToolStripMenuItem,
             this.toolStripSeparator1,
             this.exitToolStripMenuItem});
             this.fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             this.fileToolStripMenuItem.Size = new System.Drawing.Size(37, 20);
-            this.fileToolStripMenuItem.Text = "File";
+            this.fileToolStripMenuItem.Text = "&File";
             // 
             // openFileToolStripMenuItem
             // 
             this.openFileToolStripMenuItem.Name = "openFileToolStripMenuItem";
             this.openFileToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.O)));
-            this.openFileToolStripMenuItem.Size = new System.Drawing.Size(189, 22);
-            this.openFileToolStripMenuItem.Text = "Open File...";
+            this.openFileToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.openFileToolStripMenuItem.Text = "&Open File...";
             this.openFileToolStripMenuItem.Click += new System.EventHandler(this.openFileToolStripMenuItem_Click);
             // 
             // openFolderToolStripMenuItem
             // 
             this.openFolderToolStripMenuItem.Name = "openFolderToolStripMenuItem";
-            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.F)));
-            this.openFolderToolStripMenuItem.Size = new System.Drawing.Size(189, 22);
-            this.openFolderToolStripMenuItem.Text = "Open Folder...";
+            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            | System.Windows.Forms.Keys.O)));
+            this.openFolderToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.openFolderToolStripMenuItem.Text = "Open F&older...";
             this.openFolderToolStripMenuItem.Click += new System.EventHandler(this.openFolderToolStripMenuItem_Click);
             // 
-            // exportToolStripMenuItem
+            // toolStripSeparator2
             // 
-            this.exportToolStripMenuItem.Name = "exportToolStripMenuItem";
-            this.exportToolStripMenuItem.Size = new System.Drawing.Size(189, 22);
-            this.exportToolStripMenuItem.Text = "Export to CSV...";
-            this.exportToolStripMenuItem.Click += new System.EventHandler(this.btnExport_Click);
+            this.toolStripSeparator2.Name = "toolStripSeparator2";
+            this.toolStripSeparator2.Size = new System.Drawing.Size(253, 6);
+            // 
+            // extractCheckedToolStripMenuItem
+            // 
+            this.extractCheckedToolStripMenuItem.Name = "extractCheckedToolStripMenuItem";
+            this.extractCheckedToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.E)));
+            this.extractCheckedToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.extractCheckedToolStripMenuItem.Text = "E&xtract Checked...";
+            this.extractCheckedToolStripMenuItem.Click += new System.EventHandler(this.extractCheckedToolStripMenuItem_Click);
+            // 
+            // extractAllToolStripMenuItem
+            // 
+            this.extractAllToolStripMenuItem.Name = "extractAllToolStripMenuItem";
+            this.extractAllToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            | System.Windows.Forms.Keys.E)));
+            this.extractAllToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.extractAllToolStripMenuItem.Text = "Extract &All...";
+            this.extractAllToolStripMenuItem.Click += new System.EventHandler(this.extractAllToolStripMenuItem_Click);
+            // 
+            // exportCsvToolStripMenuItem
+            // 
+            this.exportCsvToolStripMenuItem.Name = "exportCsvToolStripMenuItem";
+            this.exportCsvToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            | System.Windows.Forms.Keys.C)));
+            this.exportCsvToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.exportCsvToolStripMenuItem.Text = "Export List to &CSV...";
+            this.exportCsvToolStripMenuItem.Click += new System.EventHandler(this.exportCsvToolStripMenuItem_Click);
             // 
             // toolStripSeparator1
             // 
             this.toolStripSeparator1.Name = "toolStripSeparator1";
-            this.toolStripSeparator1.Size = new System.Drawing.Size(186, 6);
+            this.toolStripSeparator1.Size = new System.Drawing.Size(253, 6);
             // 
             // exitToolStripMenuItem
             // 
             this.exitToolStripMenuItem.Name = "exitToolStripMenuItem";
-            this.exitToolStripMenuItem.Size = new System.Drawing.Size(189, 22);
-            this.exitToolStripMenuItem.Text = "Exit";
+            this.exitToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Alt | System.Windows.Forms.Keys.F4)));
+            this.exitToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.exitToolStripMenuItem.Text = "E&xit";
             this.exitToolStripMenuItem.Click += new System.EventHandler(this.exitToolStripMenuItem_Click);
+            // 
+            // viewToolStripMenuItem
+            // 
+            this.viewToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
+            this.expandAllToolStripMenuItem,
+            this.collapseAllToolStripMenuItem});
+            this.viewToolStripMenuItem.Name = "viewToolStripMenuItem";
+            this.viewToolStripMenuItem.Size = new System.Drawing.Size(45, 20);
+            this.viewToolStripMenuItem.Text = "&View";
+            // 
+            // expandAllToolStripMenuItem
+            // 
+            this.expandAllToolStripMenuItem.Name = "expandAllToolStripMenuItem";
+            this.expandAllToolStripMenuItem.Size = new System.Drawing.Size(137, 22);
+            this.expandAllToolStripMenuItem.Text = "&Expand All";
+            this.expandAllToolStripMenuItem.Click += new System.EventHandler(this.expandAllToolStripMenuItem_Click);
+            // 
+            // collapseAllToolStripMenuItem
+            // 
+            this.collapseAllToolStripMenuItem.Name = "collapseAllToolStripMenuItem";
+            this.collapseAllToolStripMenuItem.Size = new System.Drawing.Size(137, 22);
+            this.collapseAllToolStripMenuItem.Text = "&Collapse All";
+            this.collapseAllToolStripMenuItem.Click += new System.EventHandler(this.collapseAllToolStripMenuItem_Click);
             // 
             // statusStrip1
             // 
@@ -166,7 +237,7 @@
             // 
             this.splitContainer1.Panel2.Controls.Add(this.groupBoxDetails);
             this.splitContainer1.Panel2.Padding = new System.Windows.Forms.Padding(5);
-            this.splitContainer1.Size = new System.Drawing.Size(784, 463);
+            this.splitContainer1.Size = new System.Drawing.Size(784, 433);
             this.splitContainer1.SplitterDistance = 239;
             this.splitContainer1.TabIndex = 2;
             // 
@@ -176,13 +247,15 @@
             this.groupBoxTree.Dock = System.Windows.Forms.DockStyle.Fill;
             this.groupBoxTree.Location = new System.Drawing.Point(5, 40);
             this.groupBoxTree.Name = "groupBoxTree";
-            this.groupBoxTree.Size = new System.Drawing.Size(229, 418);
+            this.groupBoxTree.Size = new System.Drawing.Size(229, 388);
             this.groupBoxTree.TabIndex = 1;
             this.groupBoxTree.TabStop = false;
             this.groupBoxTree.Text = "Structure Explorer";
             // 
             // treeViewInfo
             // 
+            this.treeViewInfo.CheckBoxes = true;
+            this.treeViewInfo.ContextMenuStrip = this.treeViewContextMenu;
             this.treeViewInfo.Dock = System.Windows.Forms.DockStyle.Fill;
             this.treeViewInfo.Font = new System.Drawing.Font("Segoe UI", 9.75F);
             this.treeViewInfo.ImageIndex = 0;
@@ -190,10 +263,77 @@
             this.treeViewInfo.Location = new System.Drawing.Point(3, 17);
             this.treeViewInfo.Name = "treeViewInfo";
             this.treeViewInfo.SelectedImageIndex = 0;
-            this.treeViewInfo.Size = new System.Drawing.Size(223, 398);
+            this.treeViewInfo.Size = new System.Drawing.Size(223, 368);
             this.treeViewInfo.TabIndex = 0;
             this.treeViewInfo.AfterSelect += new System.Windows.Forms.TreeViewEventHandler(this.treeViewInfo_AfterSelect);
+            this.treeViewInfo.NodeMouseClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseClick);
             this.treeViewInfo.NodeMouseDoubleClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseDoubleClick);
+            // 
+            // treeViewContextMenu
+            // 
+            this.treeViewContextMenu.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
+            this.playContextMenuItem,
+            this.stopContextMenuItem,
+            this.toolStripSeparator3,
+            this.extractContextMenuItem,
+            this.toolStripSeparator4,
+            this.copyNameContextMenuItem,
+            this.copyPathContextMenuItem,
+            this.copyGuidContextMenuItem});
+            this.treeViewContextMenu.Name = "treeViewContextMenu";
+            this.treeViewContextMenu.Size = new System.Drawing.Size(173, 148);
+            // 
+            // playContextMenuItem
+            // 
+            this.playContextMenuItem.Name = "playContextMenuItem";
+            this.playContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.playContextMenuItem.Text = "Play / Pause";
+            this.playContextMenuItem.Click += new System.EventHandler(this.playContextMenuItem_Click);
+            // 
+            // stopContextMenuItem
+            // 
+            this.stopContextMenuItem.Name = "stopContextMenuItem";
+            this.stopContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.stopContextMenuItem.Text = "Stop";
+            this.stopContextMenuItem.Click += new System.EventHandler(this.stopContextMenuItem_Click);
+            // 
+            // toolStripSeparator3
+            // 
+            this.toolStripSeparator3.Name = "toolStripSeparator3";
+            this.toolStripSeparator3.Size = new System.Drawing.Size(169, 6);
+            // 
+            // extractContextMenuItem
+            // 
+            this.extractContextMenuItem.Name = "extractContextMenuItem";
+            this.extractContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.extractContextMenuItem.Text = "Extract This Item...";
+            this.extractContextMenuItem.Click += new System.EventHandler(this.extractContextMenuItem_Click);
+            // 
+            // toolStripSeparator4
+            // 
+            this.toolStripSeparator4.Name = "toolStripSeparator4";
+            this.toolStripSeparator4.Size = new System.Drawing.Size(169, 6);
+            // 
+            // copyNameContextMenuItem
+            // 
+            this.copyNameContextMenuItem.Name = "copyNameContextMenuItem";
+            this.copyNameContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.copyNameContextMenuItem.Text = "Copy Name";
+            this.copyNameContextMenuItem.Click += new System.EventHandler(this.copyNameContextMenuItem_Click);
+            // 
+            // copyPathContextMenuItem
+            // 
+            this.copyPathContextMenuItem.Name = "copyPathContextMenuItem";
+            this.copyPathContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.copyPathContextMenuItem.Text = "Copy Path";
+            this.copyPathContextMenuItem.Click += new System.EventHandler(this.copyPathContextMenuItem_Click);
+            // 
+            // copyGuidContextMenuItem
+            // 
+            this.copyGuidContextMenuItem.Name = "copyGuidContextMenuItem";
+            this.copyGuidContextMenuItem.Size = new System.Drawing.Size(172, 22);
+            this.copyGuidContextMenuItem.Text = "Copy GUID";
+            this.copyGuidContextMenuItem.Click += new System.EventHandler(this.copyGuidContextMenuItem_Click);
             // 
             // imageList1
             // 
@@ -236,7 +376,7 @@
             this.groupBoxDetails.Dock = System.Windows.Forms.DockStyle.Fill;
             this.groupBoxDetails.Location = new System.Drawing.Point(5, 5);
             this.groupBoxDetails.Name = "groupBoxDetails";
-            this.groupBoxDetails.Size = new System.Drawing.Size(531, 453);
+            this.groupBoxDetails.Size = new System.Drawing.Size(531, 423);
             this.groupBoxDetails.TabIndex = 0;
             this.groupBoxDetails.TabStop = false;
             this.groupBoxDetails.Text = "Details";
@@ -254,7 +394,7 @@
             this.listViewDetails.HideSelection = false;
             this.listViewDetails.Location = new System.Drawing.Point(3, 17);
             this.listViewDetails.Name = "listViewDetails";
-            this.listViewDetails.Size = new System.Drawing.Size(525, 433);
+            this.listViewDetails.Size = new System.Drawing.Size(525, 403);
             this.listViewDetails.TabIndex = 0;
             this.listViewDetails.UseCompatibleStateImageBehavior = false;
             this.listViewDetails.View = System.Windows.Forms.View.Details;
@@ -277,93 +417,35 @@
             // panelPlayback
             // 
             this.panelPlayback.BackColor = System.Drawing.Color.WhiteSmoke;
+            this.panelPlayback.Controls.Add(this.btnPlay);
+            this.panelPlayback.Controls.Add(this.btnStop);
             this.panelPlayback.Controls.Add(this.trackSeek);
-            this.panelPlayback.Controls.Add(this.chkLoop);
             this.panelPlayback.Controls.Add(this.lblTime);
             this.panelPlayback.Controls.Add(this.lblVol);
             this.panelPlayback.Controls.Add(this.trackVol);
             this.panelPlayback.Controls.Add(this.chkAutoPlay);
-            this.panelPlayback.Controls.Add(this.btnStop);
-            this.panelPlayback.Controls.Add(this.btnPlay);
+            this.panelPlayback.Controls.Add(this.chkLoop);
+            this.panelPlayback.Controls.Add(this.chkVerboseLog);
+            this.panelPlayback.Controls.Add(this.labelOptions);
             this.panelPlayback.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this.panelPlayback.Location = new System.Drawing.Point(0, 487);
+            this.panelPlayback.Location = new System.Drawing.Point(0, 457);
             this.panelPlayback.Name = "panelPlayback";
-            this.panelPlayback.Size = new System.Drawing.Size(784, 50);
+            this.panelPlayback.Size = new System.Drawing.Size(784, 80);
             this.panelPlayback.TabIndex = 3;
             // 
-            // trackSeek
+            // btnPlay
             // 
-            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
-            | System.Windows.Forms.AnchorStyles.Right)));
-            this.trackSeek.AutoSize = false;
-            this.trackSeek.Location = new System.Drawing.Point(314, 10);
-            this.trackSeek.Maximum = 1000;
-            this.trackSeek.Name = "trackSeek";
-            this.trackSeek.Size = new System.Drawing.Size(131, 35);
-            this.trackSeek.TabIndex = 6;
-            this.trackSeek.TickStyle = System.Windows.Forms.TickStyle.None;
-            this.trackSeek.MouseDown += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseDown);
-            this.trackSeek.MouseUp += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseUp);
-            // 
-            // chkLoop
-            // 
-            this.chkLoop.AutoSize = true;
-            this.chkLoop.Location = new System.Drawing.Point(171, 24);
-            this.chkLoop.Name = "chkLoop";
-            this.chkLoop.Size = new System.Drawing.Size(88, 16);
-            this.chkLoop.TabIndex = 5;
-            this.chkLoop.Text = "Force Loop";
-            this.chkLoop.UseVisualStyleBackColor = true;
-            // 
-            // lblTime
-            // 
-            this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.lblTime.AutoSize = true;
-            this.lblTime.Font = new System.Drawing.Font("굴림", 9.75F);
-            this.lblTime.Location = new System.Drawing.Point(451, 18);
-            this.lblTime.Name = "lblTime";
-            this.lblTime.Size = new System.Drawing.Size(135, 13);
-            this.lblTime.TabIndex = 4;
-            this.lblTime.Text = "00:00.000 / 00:00.000";
-            // 
-            // lblVol
-            // 
-            this.lblVol.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.lblVol.AutoSize = true;
-            this.lblVol.Location = new System.Drawing.Point(592, 19);
-            this.lblVol.Name = "lblVol";
-            this.lblVol.Size = new System.Drawing.Size(78, 12);
-            this.lblVol.TabIndex = 3;
-            this.lblVol.Text = "Volume: 70%";
-            // 
-            // trackVol
-            // 
-            this.trackVol.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.trackVol.AutoSize = false;
-            this.trackVol.Location = new System.Drawing.Point(672, 15);
-            this.trackVol.Maximum = 100;
-            this.trackVol.Name = "trackVol";
-            this.trackVol.Size = new System.Drawing.Size(100, 30);
-            this.trackVol.TabIndex = 3;
-            this.trackVol.TickStyle = System.Windows.Forms.TickStyle.None;
-            this.trackVol.Value = 70;
-            this.trackVol.Scroll += new System.EventHandler(this.trackVol_Scroll);
-            // 
-            // chkAutoPlay
-            // 
-            this.chkAutoPlay.AutoSize = true;
-            this.chkAutoPlay.Checked = true;
-            this.chkAutoPlay.CheckState = System.Windows.Forms.CheckState.Checked;
-            this.chkAutoPlay.Location = new System.Drawing.Point(171, 10);
-            this.chkAutoPlay.Name = "chkAutoPlay";
-            this.chkAutoPlay.Size = new System.Drawing.Size(137, 16);
-            this.chkAutoPlay.TabIndex = 2;
-            this.chkAutoPlay.Text = "Auto-Play on Select";
-            this.chkAutoPlay.UseVisualStyleBackColor = true;
+            this.btnPlay.Location = new System.Drawing.Point(12, 12);
+            this.btnPlay.Name = "btnPlay";
+            this.btnPlay.Size = new System.Drawing.Size(75, 30);
+            this.btnPlay.TabIndex = 0;
+            this.btnPlay.Text = "Play (▶)";
+            this.btnPlay.UseVisualStyleBackColor = true;
+            this.btnPlay.Click += new System.EventHandler(this.btnPlay_Click);
             // 
             // btnStop
             // 
-            this.btnStop.Location = new System.Drawing.Point(90, 10);
+            this.btnStop.Location = new System.Drawing.Point(93, 12);
             this.btnStop.Name = "btnStop";
             this.btnStop.Size = new System.Drawing.Size(75, 30);
             this.btnStop.TabIndex = 1;
@@ -371,15 +453,99 @@
             this.btnStop.UseVisualStyleBackColor = true;
             this.btnStop.Click += new System.EventHandler(this.btnStop_Click);
             // 
-            // btnPlay
+            // trackSeek
             // 
-            this.btnPlay.Location = new System.Drawing.Point(10, 10);
-            this.btnPlay.Name = "btnPlay";
-            this.btnPlay.Size = new System.Drawing.Size(75, 30);
-            this.btnPlay.TabIndex = 0;
-            this.btnPlay.Text = "Play (▶)";
-            this.btnPlay.UseVisualStyleBackColor = true;
-            this.btnPlay.Click += new System.EventHandler(this.btnPlay_Click);
+            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            | System.Windows.Forms.AnchorStyles.Right)));
+            this.trackSeek.AutoSize = false;
+            this.trackSeek.Location = new System.Drawing.Point(174, 12);
+            this.trackSeek.Maximum = 1000;
+            this.trackSeek.Name = "trackSeek";
+            this.trackSeek.Size = new System.Drawing.Size(260, 30);
+            this.trackSeek.TabIndex = 2;
+            this.trackSeek.TickStyle = System.Windows.Forms.TickStyle.None;
+            this.trackSeek.MouseDown += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseDown);
+            this.trackSeek.MouseUp += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseUp);
+            // 
+            // lblTime
+            // 
+            this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.lblTime.AutoSize = true;
+            this.lblTime.Font = new System.Drawing.Font("굴림", 9.75F);
+            this.lblTime.Location = new System.Drawing.Point(440, 17);
+            this.lblTime.Name = "lblTime";
+            this.lblTime.Size = new System.Drawing.Size(135, 13);
+            this.lblTime.TabIndex = 3;
+            this.lblTime.Text = "00:00.000 / 00:00.000";
+            // 
+            // lblVol
+            // 
+            this.lblVol.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.lblVol.AutoSize = true;
+            this.lblVol.Location = new System.Drawing.Point(580, 18);
+            this.lblVol.Name = "lblVol";
+            this.lblVol.Size = new System.Drawing.Size(78, 12);
+            this.lblVol.TabIndex = 4;
+            this.lblVol.Text = "Volume: 70%";
+            // 
+            // trackVol
+            // 
+            this.trackVol.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.trackVol.AutoSize = false;
+            this.trackVol.Location = new System.Drawing.Point(660, 12);
+            this.trackVol.Maximum = 100;
+            this.trackVol.Name = "trackVol";
+            this.trackVol.Size = new System.Drawing.Size(110, 30);
+            this.trackVol.TabIndex = 5;
+            this.trackVol.TickStyle = System.Windows.Forms.TickStyle.None;
+            this.trackVol.Value = 70;
+            this.trackVol.Scroll += new System.EventHandler(this.trackVol_Scroll);
+            // 
+            // chkAutoPlay
+            // 
+            this.chkAutoPlay.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.chkAutoPlay.AutoSize = true;
+            this.chkAutoPlay.Checked = true;
+            this.chkAutoPlay.CheckState = System.Windows.Forms.CheckState.Checked;
+            this.chkAutoPlay.Location = new System.Drawing.Point(80, 53);
+            this.chkAutoPlay.Name = "chkAutoPlay";
+            this.chkAutoPlay.Size = new System.Drawing.Size(137, 16);
+            this.chkAutoPlay.TabIndex = 7;
+            this.chkAutoPlay.Text = "Auto-Play on Select";
+            this.chkAutoPlay.UseVisualStyleBackColor = true;
+            // 
+            // chkLoop
+            // 
+            this.chkLoop.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.chkLoop.AutoSize = true;
+            this.chkLoop.Location = new System.Drawing.Point(223, 53);
+            this.chkLoop.Name = "chkLoop";
+            this.chkLoop.Size = new System.Drawing.Size(88, 16);
+            this.chkLoop.TabIndex = 8;
+            this.chkLoop.Text = "Force Loop";
+            this.chkLoop.UseVisualStyleBackColor = true;
+            // 
+            // chkVerboseLog
+            // 
+            this.chkVerboseLog.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.chkVerboseLog.AutoSize = true;
+            this.chkVerboseLog.Location = new System.Drawing.Point(317, 53);
+            this.chkVerboseLog.Name = "chkVerboseLog";
+            this.chkVerboseLog.Size = new System.Drawing.Size(128, 16);
+            this.chkVerboseLog.TabIndex = 9;
+            this.chkVerboseLog.Text = "Verbose Log Save";
+            this.chkVerboseLog.UseVisualStyleBackColor = true;
+            // 
+            // labelOptions
+            // 
+            this.labelOptions.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.labelOptions.AutoSize = true;
+            this.labelOptions.Font = new System.Drawing.Font("굴림", 9F);
+            this.labelOptions.Location = new System.Drawing.Point(13, 54);
+            this.labelOptions.Name = "labelOptions";
+            this.labelOptions.Size = new System.Drawing.Size(52, 12);
+            this.labelOptions.TabIndex = 6;
+            this.labelOptions.Text = "Options:";
             // 
             // MainForm
             // 
@@ -391,9 +557,11 @@
             this.Controls.Add(this.statusStrip1);
             this.Controls.Add(this.menuStrip1);
             this.MainMenuStrip = this.menuStrip1;
+            this.MinimumSize = new System.Drawing.Size(800, 600);
             this.Name = "MainForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "FMOD Bank Analyzer v2.0.0";
+            this.Text = "FMOD Advanced Analyzer v2.0.0";
+            this.KeyDown += new System.Windows.Forms.KeyEventHandler(this.MainForm_KeyDown);
             this.menuStrip1.ResumeLayout(false);
             this.menuStrip1.PerformLayout();
             this.statusStrip1.ResumeLayout(false);
@@ -403,6 +571,7 @@
             ((System.ComponentModel.ISupportInitialize)(this.splitContainer1)).EndInit();
             this.splitContainer1.ResumeLayout(false);
             this.groupBoxTree.ResumeLayout(false);
+            this.treeViewContextMenu.ResumeLayout(false);
             this.panelSearch.ResumeLayout(false);
             this.panelSearch.PerformLayout();
             this.groupBoxDetails.ResumeLayout(false);
@@ -421,7 +590,9 @@
         private System.Windows.Forms.ToolStripMenuItem fileToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem openFileToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem openFolderToolStripMenuItem;
-        private System.Windows.Forms.ToolStripMenuItem exportToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem exportCsvToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem extractCheckedToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem extractAllToolStripMenuItem;
         private System.Windows.Forms.ToolStripSeparator toolStripSeparator1;
         private System.Windows.Forms.ToolStripMenuItem exitToolStripMenuItem;
         private System.Windows.Forms.StatusStrip statusStrip1;
@@ -449,5 +620,20 @@
         private System.Windows.Forms.Label labelSearch;
         private System.Windows.Forms.TrackBar trackSeek;
         private System.Windows.Forms.CheckBox chkLoop;
+        private System.Windows.Forms.CheckBox chkVerboseLog;
+        private System.Windows.Forms.ToolStripSeparator toolStripSeparator2;
+        private System.Windows.Forms.ToolStripMenuItem viewToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem expandAllToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem collapseAllToolStripMenuItem;
+        private System.Windows.Forms.ContextMenuStrip treeViewContextMenu;
+        private System.Windows.Forms.ToolStripMenuItem playContextMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem stopContextMenuItem;
+        private System.Windows.Forms.ToolStripSeparator toolStripSeparator3;
+        private System.Windows.Forms.ToolStripMenuItem extractContextMenuItem;
+        private System.Windows.Forms.ToolStripSeparator toolStripSeparator4;
+        private System.Windows.Forms.ToolStripMenuItem copyNameContextMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem copyPathContextMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem copyGuidContextMenuItem;
+        private System.Windows.Forms.Label labelOptions;
     }
 }
