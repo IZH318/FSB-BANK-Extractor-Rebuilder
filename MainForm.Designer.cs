@@ -34,6 +34,10 @@
             this.lblElapsedTime = new System.Windows.Forms.ToolStripStatusLabel();
             this.splitContainer1 = new System.Windows.Forms.SplitContainer();
             this.groupBoxTree = new System.Windows.Forms.GroupBox();
+            this.lvSearchResults = new System.Windows.Forms.ListView();
+            this.colName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colType = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colPath = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.treeViewInfo = new System.Windows.Forms.TreeView();
             this.treeViewContextMenu = new System.Windows.Forms.ContextMenuStrip(this.components);
             this.playContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -116,7 +120,7 @@
             // openFolderToolStripMenuItem
             // 
             this.openFolderToolStripMenuItem.Name = "openFolderToolStripMenuItem";
-            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.O)));
             this.openFolderToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.openFolderToolStripMenuItem.Text = "Open F&older...";
@@ -138,7 +142,7 @@
             // extractAllToolStripMenuItem
             // 
             this.extractAllToolStripMenuItem.Name = "extractAllToolStripMenuItem";
-            this.extractAllToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.extractAllToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.E)));
             this.extractAllToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.extractAllToolStripMenuItem.Text = "Extract &All...";
@@ -147,7 +151,7 @@
             // exportCsvToolStripMenuItem
             // 
             this.exportCsvToolStripMenuItem.Name = "exportCsvToolStripMenuItem";
-            this.exportCsvToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.exportCsvToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.C)));
             this.exportCsvToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.exportCsvToolStripMenuItem.Text = "Export List to &CSV...";
@@ -243,6 +247,7 @@
             // 
             // groupBoxTree
             // 
+            this.groupBoxTree.Controls.Add(this.lvSearchResults);
             this.groupBoxTree.Controls.Add(this.treeViewInfo);
             this.groupBoxTree.Dock = System.Windows.Forms.DockStyle.Fill;
             this.groupBoxTree.Location = new System.Drawing.Point(5, 40);
@@ -251,6 +256,40 @@
             this.groupBoxTree.TabIndex = 1;
             this.groupBoxTree.TabStop = false;
             this.groupBoxTree.Text = "Structure Explorer";
+            // 
+            // lvSearchResults
+            // 
+            this.lvSearchResults.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
+            this.colName,
+            this.colType,
+            this.colPath});
+            this.lvSearchResults.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.lvSearchResults.FullRowSelect = true;
+            this.lvSearchResults.GridLines = true;
+            this.lvSearchResults.HideSelection = false;
+            this.lvSearchResults.Location = new System.Drawing.Point(3, 17);
+            this.lvSearchResults.MultiSelect = false;
+            this.lvSearchResults.Name = "lvSearchResults";
+            this.lvSearchResults.Size = new System.Drawing.Size(223, 368);
+            this.lvSearchResults.TabIndex = 1;
+            this.lvSearchResults.UseCompatibleStateImageBehavior = false;
+            this.lvSearchResults.View = System.Windows.Forms.View.Details;
+            this.lvSearchResults.Visible = false;
+            // 
+            // colName
+            // 
+            this.colName.Text = "Name";
+            this.colName.Width = 120;
+            // 
+            // colType
+            // 
+            this.colType.Text = "Type";
+            this.colType.Width = 50;
+            // 
+            // colPath
+            // 
+            this.colPath.Text = "Path";
+            this.colPath.Width = 100;
             // 
             // treeViewInfo
             // 
@@ -353,7 +392,7 @@
             // 
             // txtSearch
             // 
-            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
             | System.Windows.Forms.AnchorStyles.Right)));
             this.txtSearch.Location = new System.Drawing.Point(60, 7);
             this.txtSearch.Name = "txtSearch";
@@ -455,7 +494,7 @@
             // 
             // trackSeek
             // 
-            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
             | System.Windows.Forms.AnchorStyles.Right)));
             this.trackSeek.AutoSize = false;
             this.trackSeek.Location = new System.Drawing.Point(174, 12);
@@ -602,6 +641,10 @@
         private System.Windows.Forms.SplitContainer splitContainer1;
         private System.Windows.Forms.GroupBox groupBoxTree;
         private System.Windows.Forms.TreeView treeViewInfo;
+        private System.Windows.Forms.ListView lvSearchResults; // Added ListView
+        private System.Windows.Forms.ColumnHeader colName;
+        private System.Windows.Forms.ColumnHeader colType;
+        private System.Windows.Forms.ColumnHeader colPath;
         private System.Windows.Forms.GroupBox groupBoxDetails;
         private System.Windows.Forms.ListView listViewDetails;
         private System.Windows.Forms.ColumnHeader colCategory;

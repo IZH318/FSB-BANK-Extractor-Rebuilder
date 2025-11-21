@@ -101,6 +101,10 @@ namespace FmodAnalyzer
             this.KeyPreview = true;
 
             this.chkLoop.CheckedChanged += new System.EventHandler(this.chkLoop_CheckedChanged);
+
+            // ListView Search Event Handlers
+            lvSearchResults.SelectedIndexChanged += LvSearchResults_SelectedIndexChanged;
+            lvSearchResults.DoubleClick += LvSearchResults_DoubleClick;
         }
 
         private void SetupIcons()
@@ -160,6 +164,7 @@ namespace FmodAnalyzer
             menuStrip1.Enabled = enabled;
             panelPlayback.Enabled = enabled;
             treeViewInfo.Enabled = enabled;
+            lvSearchResults.Enabled = enabled; // Enable search list
             listViewDetails.Enabled = enabled;
             panelSearch.Enabled = enabled;
             Cursor = enabled ? Cursors.Default : Cursors.WaitCursor;
@@ -390,6 +395,9 @@ namespace FmodAnalyzer
             treeViewInfo.Nodes.Clear();
             listViewDetails.Items.Clear();
             _originalNodes.Clear();
+            lvSearchResults.Items.Clear(); // Clear Search Results too
+            lvSearchResults.Visible = false;
+            treeViewInfo.Visible = true;
 
             if (_studioSystem.isValid())
             {
@@ -796,10 +804,9 @@ namespace FmodAnalyzer
             _isDraggingSeek = false;
         }
 
-        // --- [수정됨] 검색 로직: Debouncing 및 OOM 방지 ---
+        // --- [수정됨] 검색 로직: ListView로 결과 표시 ---
         private void txtSearch_TextChanged(object sender, EventArgs e)
         {
-            // 입력할 때마다 검색하지 않고 타이머를 리셋
             _searchDebounceTimer.Stop();
             _searchDebounceTimer.Start();
         }
@@ -812,67 +819,118 @@ namespace FmodAnalyzer
 
         private void PerformSearch(string query)
         {
-            treeViewInfo.BeginUpdate();
-            treeViewInfo.Nodes.Clear();
-
             string lowerQuery = query.ToLower();
 
             if (string.IsNullOrWhiteSpace(lowerQuery))
             {
-                // 원본 복구
-                if (_originalNodes.Count > 0)
-                {
-                    treeViewInfo.Nodes.AddRange(_originalNodes.ToArray());
-                }
+                // 검색어가 없으면 TreeView 복원
+                lvSearchResults.Visible = false;
+                treeViewInfo.Visible = true;
+                return;
             }
-            else
+
+            // 검색어가 있으면 ListView 표시
+            treeViewInfo.Visible = false;
+            lvSearchResults.Visible = true;
+            lvSearchResults.Items.Clear();
+            lvSearchResults.BeginUpdate();
+
+            if (_originalNodes.Count > 0)
             {
-                // 인덱스 파일보다는 메모리 상의 _originalNodes를 필터링하여 트리 재구성
-                // (파일 읽기는 느리기 때문에 파일은 뷰/덤프 용도로만 사용)
-                foreach (var node in _originalNodes)
-                {
-                    TreeNode match = CreateFilteredNode(node, lowerQuery);
-                    if (match != null)
-                    {
-                        treeViewInfo.Nodes.Add(match);
-                        match.ExpandAll();
-                    }
-                }
+                SearchNodesRecursive(_originalNodes, lowerQuery);
             }
-            treeViewInfo.EndUpdate();
+
+            lvSearchResults.EndUpdate();
         }
 
-        // Clone 대신 새 노드 생성 (OOM 방지)
-        private TreeNode CreateFilteredNode(TreeNode source, string query)
+        private void SearchNodesRecursive(IEnumerable<TreeNode> nodes, string query)
         {
-            bool selfMatch = source.Text.ToLower().Contains(query);
-            List<TreeNode> childMatches = new List<TreeNode>();
-
-            foreach (TreeNode child in source.Nodes)
+            foreach (TreeNode node in nodes)
             {
-                TreeNode childMatch = CreateFilteredNode(child, query);
-                if (childMatch != null)
+                if (node.Text.ToLower().Contains(query))
                 {
-                    childMatches.Add(childMatch);
-                }
-            }
+                    ListViewItem item = new ListViewItem(node.Text);
 
-            if (selfMatch || childMatches.Count > 0)
-            {
-                // 참조만 복사하여 가벼운 새 노드 생성
-                TreeNode newNode = new TreeNode(source.Text, source.ImageIndex, source.SelectedImageIndex);
-                newNode.Tag = source.Tag;
-                newNode.Checked = source.Checked;
+                    // Add Type Info to 2nd Column
+                    string type = "Unknown";
+                    if (node.Tag is NodeData data) type = data.Type.ToString();
+                    item.SubItems.Add(type);
 
-                foreach (var child in childMatches)
-                {
-                    newNode.Nodes.Add(child);
+                    // Add Path Info to 3rd Column
+                    item.SubItems.Add(node.FullPath);
+
+                    item.Tag = node.Tag; // Crucial: Store NodeData for playback details
+                    lvSearchResults.Items.Add(item);
                 }
 
-                return newNode;
+                if (node.Nodes.Count > 0)
+                {
+                    SearchNodesRecursive(node.Nodes.Cast<TreeNode>(), query);
+                }
             }
+        }
 
-            return null;
+        // ListView Event Handlers
+        private void LvSearchResults_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (lvSearchResults.SelectedItems.Count > 0)
+            {
+                _currentSelection = lvSearchResults.SelectedItems[0].Tag as NodeData;
+                UpdateDetailsViewFromSelection();
+            }
+        }
+
+        private void LvSearchResults_DoubleClick(object sender, EventArgs e)
+        {
+            if (lvSearchResults.SelectedItems.Count > 0)
+            {
+                PlaySelection();
+            }
+        }
+
+        // Helper to update details view (shared logic)
+        private void UpdateDetailsViewFromSelection()
+        {
+            if (_isClosing) return;
+
+            StopAudio();
+
+            listViewDetails.Items.Clear();
+            listViewDetails.Groups.Clear();
+
+            if (_currentSelection != null)
+            {
+                listViewDetails.BeginUpdate();
+                switch (_currentSelection.Type)
+                {
+                    case NodeType.Bank: if (_currentSelection.Data is Bank bank) ShowBankDetails(bank, _currentSelection.ExtraInfo); break;
+                    case NodeType.Event: if (_currentSelection.Data is EventDescription desc) ShowEventDetails(desc); break;
+                    case NodeType.AudioData: ShowAudioDetails(_currentSelection.CachedAudio); break;
+                    case NodeType.Bus: if (_currentSelection.Data is Bus bus) ShowBusDetails(bus); break;
+                }
+                listViewDetails.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
+                listViewDetails.EndUpdate();
+
+                uint selectedLengthMs = 0;
+                if (_currentSelection.Type == NodeType.AudioData)
+                {
+                    selectedLengthMs = _currentSelection.CachedAudio.LengthMs;
+                }
+                else if (_currentSelection.Type == NodeType.Event && _currentSelection.Data is EventDescription evt)
+                {
+                    evt.getLength(out int len);
+                    selectedLengthMs = (uint)len;
+                }
+
+                _currentTotalLengthMs = selectedLengthMs;
+                TimeSpan totalDuration = TimeSpan.FromMilliseconds(_currentTotalLengthMs);
+                lblTime.Text = $"00:00.000 / {totalDuration:mm\\:ss\\.fff}";
+
+                if (chkAutoPlay.Checked && (_currentSelection.Type == NodeType.AudioData || _currentSelection.Type == NodeType.Event))
+                {
+                    PlaySelection();
+                }
+            }
         }
 
         // --- CSV Export Logic ---
@@ -1205,39 +1263,8 @@ namespace FmodAnalyzer
             listViewDetails.Groups.Clear();
             _currentSelection = e.Node.Tag as NodeData;
 
-            if (_currentSelection != null)
-            {
-                listViewDetails.BeginUpdate();
-                switch (_currentSelection.Type)
-                {
-                    case NodeType.Bank: if (_currentSelection.Data is Bank bank) ShowBankDetails(bank, _currentSelection.ExtraInfo); break;
-                    case NodeType.Event: if (_currentSelection.Data is EventDescription desc) ShowEventDetails(desc); break;
-                    case NodeType.AudioData: ShowAudioDetails(_currentSelection.CachedAudio); break;
-                    case NodeType.Bus: if (_currentSelection.Data is Bus bus) ShowBusDetails(bus); break;
-                }
-                listViewDetails.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
-                listViewDetails.EndUpdate();
-
-                uint selectedLengthMs = 0;
-                if (_currentSelection.Type == NodeType.AudioData)
-                {
-                    selectedLengthMs = _currentSelection.CachedAudio.LengthMs;
-                }
-                else if (_currentSelection.Type == NodeType.Event && _currentSelection.Data is EventDescription evt)
-                {
-                    evt.getLength(out int len);
-                    selectedLengthMs = (uint)len;
-                }
-
-                _currentTotalLengthMs = selectedLengthMs;
-                TimeSpan totalDuration = TimeSpan.FromMilliseconds(_currentTotalLengthMs);
-                lblTime.Text = $"00:00.000 / {totalDuration:mm\\:ss\\.fff}";
-
-                if (chkAutoPlay.Checked && (_currentSelection.Type == NodeType.AudioData || _currentSelection.Type == NodeType.Event))
-                {
-                    PlaySelection();
-                }
-            }
+            // 공통 업데이트 로직 호출
+            UpdateDetailsView();
         }
         private void treeViewInfo_NodeMouseDoubleClick(object sender, TreeNodeMouseClickEventArgs e) => PlaySelection();
         private void PlaySelection()
@@ -1364,6 +1391,44 @@ namespace FmodAnalyzer
         private void SetVolume(float volume) { if (_currentChannel.hasHandle()) _currentChannel.setVolume(volume); if (_currentEvent.isValid()) _currentEvent.setVolume(volume); }
 
         // --- Details View ---
+        // Reusable method for updating details view from current selection
+        private void UpdateDetailsView()
+        {
+            if (_currentSelection != null)
+            {
+                listViewDetails.BeginUpdate();
+                switch (_currentSelection.Type)
+                {
+                    case NodeType.Bank: if (_currentSelection.Data is Bank bank) ShowBankDetails(bank, _currentSelection.ExtraInfo); break;
+                    case NodeType.Event: if (_currentSelection.Data is EventDescription desc) ShowEventDetails(desc); break;
+                    case NodeType.AudioData: ShowAudioDetails(_currentSelection.CachedAudio); break;
+                    case NodeType.Bus: if (_currentSelection.Data is Bus bus) ShowBusDetails(bus); break;
+                }
+                listViewDetails.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
+                listViewDetails.EndUpdate();
+
+                uint selectedLengthMs = 0;
+                if (_currentSelection.Type == NodeType.AudioData)
+                {
+                    selectedLengthMs = _currentSelection.CachedAudio.LengthMs;
+                }
+                else if (_currentSelection.Type == NodeType.Event && _currentSelection.Data is EventDescription evt)
+                {
+                    evt.getLength(out int len);
+                    selectedLengthMs = (uint)len;
+                }
+
+                _currentTotalLengthMs = selectedLengthMs;
+                TimeSpan totalDuration = TimeSpan.FromMilliseconds(_currentTotalLengthMs);
+                lblTime.Text = $"00:00.000 / {totalDuration:mm\\:ss\\.fff}";
+
+                if (chkAutoPlay.Checked && (_currentSelection.Type == NodeType.AudioData || _currentSelection.Type == NodeType.Event))
+                {
+                    PlaySelection();
+                }
+            }
+        }
+
         private void AddItem(string group, string prop, string val)
         {
             ListViewGroup g = listViewDetails.Groups.Cast<ListViewGroup>().FirstOrDefault(lg => lg.Header == group) ?? new ListViewGroup(group, group);
