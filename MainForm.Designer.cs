@@ -38,7 +38,6 @@
             this.colName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colType = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colPath = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
-            this.treeViewInfo = new System.Windows.Forms.TreeView();
             this.treeViewContextMenu = new System.Windows.Forms.ContextMenuStrip(this.components);
             this.playContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.stopContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -48,6 +47,7 @@
             this.copyNameContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.copyPathContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.copyGuidContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.treeViewInfo = new System.Windows.Forms.TreeView();
             this.imageList1 = new System.Windows.Forms.ImageList(this.components);
             this.panelSearch = new System.Windows.Forms.Panel();
             this.txtSearch = new System.Windows.Forms.TextBox();
@@ -259,11 +259,14 @@
             // 
             // lvSearchResults
             // 
+            this.lvSearchResults.CheckBoxes = true;
             this.lvSearchResults.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
             this.colName,
             this.colType,
             this.colPath});
+            this.lvSearchResults.ContextMenuStrip = this.treeViewContextMenu;
             this.lvSearchResults.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.lvSearchResults.Font = new System.Drawing.Font("Segoe UI", 9.75F);
             this.lvSearchResults.FullRowSelect = true;
             this.lvSearchResults.GridLines = true;
             this.lvSearchResults.HideSelection = false;
@@ -290,23 +293,6 @@
             // 
             this.colPath.Text = "Path";
             this.colPath.Width = 100;
-            // 
-            // treeViewInfo
-            // 
-            this.treeViewInfo.CheckBoxes = true;
-            this.treeViewInfo.ContextMenuStrip = this.treeViewContextMenu;
-            this.treeViewInfo.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.treeViewInfo.Font = new System.Drawing.Font("Segoe UI", 9.75F);
-            this.treeViewInfo.ImageIndex = 0;
-            this.treeViewInfo.ImageList = this.imageList1;
-            this.treeViewInfo.Location = new System.Drawing.Point(3, 17);
-            this.treeViewInfo.Name = "treeViewInfo";
-            this.treeViewInfo.SelectedImageIndex = 0;
-            this.treeViewInfo.Size = new System.Drawing.Size(223, 368);
-            this.treeViewInfo.TabIndex = 0;
-            this.treeViewInfo.AfterSelect += new System.Windows.Forms.TreeViewEventHandler(this.treeViewInfo_AfterSelect);
-            this.treeViewInfo.NodeMouseClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseClick);
-            this.treeViewInfo.NodeMouseDoubleClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseDoubleClick);
             // 
             // treeViewContextMenu
             // 
@@ -373,6 +359,23 @@
             this.copyGuidContextMenuItem.Size = new System.Drawing.Size(172, 22);
             this.copyGuidContextMenuItem.Text = "Copy GUID";
             this.copyGuidContextMenuItem.Click += new System.EventHandler(this.copyGuidContextMenuItem_Click);
+            // 
+            // treeViewInfo
+            // 
+            this.treeViewInfo.CheckBoxes = true;
+            this.treeViewInfo.ContextMenuStrip = this.treeViewContextMenu;
+            this.treeViewInfo.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.treeViewInfo.Font = new System.Drawing.Font("Segoe UI", 9.75F);
+            this.treeViewInfo.ImageIndex = 0;
+            this.treeViewInfo.ImageList = this.imageList1;
+            this.treeViewInfo.Location = new System.Drawing.Point(3, 17);
+            this.treeViewInfo.Name = "treeViewInfo";
+            this.treeViewInfo.SelectedImageIndex = 0;
+            this.treeViewInfo.Size = new System.Drawing.Size(223, 368);
+            this.treeViewInfo.TabIndex = 0;
+            this.treeViewInfo.AfterSelect += new System.Windows.Forms.TreeViewEventHandler(this.treeViewInfo_AfterSelect);
+            this.treeViewInfo.NodeMouseClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseClick);
+            this.treeViewInfo.NodeMouseDoubleClick += new System.Windows.Forms.TreeNodeMouseClickEventHandler(this.treeViewInfo_NodeMouseDoubleClick);
             // 
             // imageList1
             // 
