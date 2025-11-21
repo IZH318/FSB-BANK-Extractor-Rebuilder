@@ -20,6 +20,10 @@ namespace FmodAnalyzer
         private FMOD.Studio.System _studioSystem;
         private FMOD.System _coreSystem;
         private System.Windows.Forms.Timer _uiTimer;
+
+        // 검색 최적화를 위한 타이머 (Debouncing)
+        private System.Windows.Forms.Timer _searchDebounceTimer;
+
         private FMOD.Channel _currentChannel;
         private FMOD.Studio.EventInstance _currentEvent;
         private FMOD.Sound _loadedSound;
@@ -28,14 +32,21 @@ namespace FmodAnalyzer
         private static object _coreSystemLock = new object();
         private uint _currentTotalLengthMs = 0;
         private Stopwatch _scanStopwatch = new Stopwatch();
+
         private volatile bool _isScanning = false;
         private volatile bool _isClosing = false;
+
         private int _totalFilesToScan = 0;
         private int _processedFilesCount = 0;
         private string _currentProcessingFile = "";
         private bool _isDraggingSeek = false;
+
+        // 검색을 위한 원본 노드 리스트 보관
         private List<TreeNode> _originalNodes = new List<TreeNode>();
         private bool _isUpdatingChecks = false;
+
+        // 임시 인덱스 파일 경로
+        private string _tempIndexFilePath;
 
         private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
         private class NodeData
@@ -74,6 +85,13 @@ namespace FmodAnalyzer
             _uiTimer.Tick += UiTimer_Tick;
             _uiTimer.Start();
 
+            // 검색 타이머 초기화 (500ms 딜레이 - 타이핑 중 렉 방지)
+            _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            _searchDebounceTimer.Tick += SearchDebounceTimer_Tick;
+
+            // 임시 파일 경로 설정 (EXE 실행 위치)
+            _tempIndexFilePath = Path.Combine(Application.StartupPath, "fmod_node_index.tmp");
+
             this.AllowDrop = true;
             this.DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
             this.DragDrop += MainForm_DragDropAsync;
@@ -98,6 +116,7 @@ namespace FmodAnalyzer
                 imageList1.Images.Add("audio", SystemIcons.Information); // AudioData
             }
         }
+
         private void InitializeFmod()
         {
             try
@@ -113,7 +132,7 @@ namespace FmodAnalyzer
                     "Initialization Error",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
-                Application.Exit(); // 필수 DLL이 없으면 프로그램을 종료합니다.
+                Application.Exit();
             }
             catch (Exception ex)
             {
@@ -136,6 +155,8 @@ namespace FmodAnalyzer
         private void SetUiState(bool enabled)
         {
             if (_isClosing) return;
+            if (this.IsDisposed) return;
+
             menuStrip1.Enabled = enabled;
             panelPlayback.Enabled = enabled;
             treeViewInfo.Enabled = enabled;
@@ -222,11 +243,7 @@ namespace FmodAnalyzer
             }
             finally
             {
-                if (!string.IsNullOrEmpty(tempDirectoryPath) && Directory.Exists(tempDirectoryPath))
-                {
-                    try { Directory.Delete(tempDirectoryPath, true); }
-                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Failed to delete temp directory: {ex.Message}"); }
-                }
+                // 임시 폴더는 윈도우 탐색기가 복사를 완료할 때까지 유지해야 하므로 즉시 삭제하지 않음
             }
         }
         private List<string> PrepareDragData(TreeNode node, out string tempDirectoryPath)
@@ -281,6 +298,7 @@ namespace FmodAnalyzer
         private void UiTimer_Tick(object sender, EventArgs e)
         {
             if (_isClosing) return;
+
             if (_isScanning)
             {
                 TimeSpan ts = _scanStopwatch.Elapsed;
@@ -293,12 +311,10 @@ namespace FmodAnalyzer
                 }
             }
 
-            if (!_isClosing)
-            {
-                if (_studioSystem.isValid()) _studioSystem.update();
-                if (_coreSystem.hasHandle()) _coreSystem.update();
-                UpdatePlaybackStatus();
-            }
+            if (_studioSystem.isValid()) _studioSystem.update();
+            if (_coreSystem.hasHandle()) _coreSystem.update();
+
+            UpdatePlaybackStatus();
         }
         private void UpdatePlaybackStatus()
         {
@@ -369,11 +385,16 @@ namespace FmodAnalyzer
             _currentProcessingFile = "Initializing...";
             _scanStopwatch.Restart();
             lblElapsedTime.Text = "Elapsed: 00:00.00";
+
             treeViewInfo.BeginUpdate();
             treeViewInfo.Nodes.Clear();
             listViewDetails.Items.Clear();
             _originalNodes.Clear();
-            _studioSystem.unloadAll();
+
+            if (_studioSystem.isValid())
+            {
+                _studioSystem.unloadAll();
+            }
 
             try
             {
@@ -382,12 +403,18 @@ namespace FmodAnalyzer
                 {
                     foreach (string path in inputPaths)
                     {
+                        if (_isClosing) break;
+
                         if (Directory.Exists(path))
                         {
                             try
                             {
                                 string[] stringBanks = Directory.GetFiles(path, "*.strings.bank", SearchOption.TopDirectoryOnly);
-                                foreach (string sb in stringBanks) _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                                foreach (string sb in stringBanks)
+                                {
+                                    if (_studioSystem.isValid())
+                                        _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                                }
                                 allFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
                                 allFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
                             }
@@ -402,7 +429,11 @@ namespace FmodAnalyzer
                                 {
                                     string dir = Path.GetDirectoryName(path);
                                     string[] stringBanks = Directory.GetFiles(dir, "*.strings.bank", SearchOption.TopDirectoryOnly);
-                                    foreach (string sb in stringBanks) _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                                    foreach (string sb in stringBanks)
+                                    {
+                                        if (_studioSystem.isValid())
+                                            _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                                    }
                                 }
                                 catch { }
                                 allFiles.Add(path);
@@ -454,7 +485,11 @@ namespace FmodAnalyzer
                     }
                 }
 
+                // 1. 원본 노드 백업 (메모리 상주)
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
+
+                // 2. 요청하신 임시 인덱스 파일 생성 (비동기)
+                await Task.Run(() => GenerateTempIndexFile(_originalNodes));
 
                 _scanStopwatch.Stop();
                 _isScanning = false;
@@ -478,7 +513,59 @@ namespace FmodAnalyzer
             }
             finally
             {
-                if (!_isClosing) { treeViewInfo.EndUpdate(); SetUiState(true); }
+                if (!_isClosing && !treeViewInfo.IsDisposed)
+                {
+                    treeViewInfo.EndUpdate();
+                    SetUiState(true);
+                }
+            }
+        }
+
+        // --- [추가] 임시 인덱스 파일 생성 로직 ---
+        private void GenerateTempIndexFile(List<TreeNode> nodes)
+        {
+            try
+            {
+                using (StreamWriter writer = new StreamWriter(_tempIndexFilePath, false, Encoding.UTF8))
+                {
+                    writer.WriteLine("Path\tType\tExtraInfo");
+                    foreach (var node in nodes)
+                    {
+                        WriteNodeToIndex(node, writer, "");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Failed to write temp index: {ex.Message}");
+            }
+        }
+
+        private void WriteNodeToIndex(TreeNode node, StreamWriter writer, string parentPath)
+        {
+            string currentPath = string.IsNullOrEmpty(parentPath) ? node.Text : $"{parentPath}/{node.Text}";
+
+            string type = "Folder";
+            string extra = "";
+
+            if (node.Tag is NodeData data)
+            {
+                type = data.Type.ToString();
+                if (data.Type == NodeType.AudioData)
+                {
+                    extra = $"{data.CachedAudio.LengthMs}ms, {data.CachedAudio.Channels}ch, {data.CachedAudio.Format}";
+                }
+                else if (data.Type == NodeType.Bank)
+                {
+                    extra = data.ExtraInfo;
+                }
+            }
+
+            writer.WriteLine($"{currentPath}\t{type}\t{extra}");
+
+            foreach (TreeNode child in node.Nodes)
+            {
+                WriteNodeToIndex(child, writer, currentPath);
             }
         }
 
@@ -489,7 +576,13 @@ namespace FmodAnalyzer
 
             try
             {
-                byte[] fileBytes = File.ReadAllBytes(path);
+                byte[] fileBytes;
+                try
+                {
+                    fileBytes = File.ReadAllBytes(path);
+                }
+                catch (Exception) { return; }
+
                 if (fileBytes.Length < 4) return;
 
                 var fsbOffsets = new List<uint>();
@@ -504,6 +597,8 @@ namespace FmodAnalyzer
                         }
                     }
                 }
+
+                fileBytes = null;
 
                 if (fsbOffsets.Count == 0) return;
 
@@ -536,13 +631,20 @@ namespace FmodAnalyzer
         private int CountSubSounds(string path, uint offset)
         {
             int numSub = 0;
+            Sound sound = new Sound();
             lock (_coreSystemLock)
             {
-                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                if (_coreSystem.createSound(path, MODE.OPENONLY, ref exinfo, out Sound sound) == RESULT.OK)
+                try
                 {
-                    sound.getNumSubSounds(out numSub);
-                    sound.release();
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    if (_coreSystem.createSound(path, MODE.OPENONLY, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        sound.getNumSubSounds(out numSub);
+                    }
+                }
+                finally
+                {
+                    if (sound.hasHandle()) sound.release();
                 }
             }
             return numSub;
@@ -551,13 +653,20 @@ namespace FmodAnalyzer
         private string GetFsbInternalName(string path, uint offset)
         {
             string name = "";
+            Sound sound = new Sound();
             lock (_coreSystemLock)
             {
-                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                if (_coreSystem.createSound(path, MODE.OPENONLY, ref exinfo, out Sound sound) == RESULT.OK)
+                try
                 {
-                    sound.getName(out name, 256);
-                    sound.release();
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    if (_coreSystem.createSound(path, MODE.OPENONLY, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        sound.getName(out name, 256);
+                    }
+                }
+                finally
+                {
+                    if (sound.hasHandle()) sound.release();
                 }
             }
             return name;
@@ -574,36 +683,52 @@ namespace FmodAnalyzer
         {
             if (_isClosing) return;
 
+            Sound sound = new Sound();
+            Sound subSound = new Sound();
+
             lock (_coreSystemLock)
             {
-                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out Sound sound) == RESULT.OK)
+                try
                 {
-                    sound.getNumSubSounds(out int numSub);
-                    if (numSub > 0)
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
                     {
-                        for (int i = 0; i < numSub; i++)
+                        sound.getNumSubSounds(out int numSub);
+                        if (numSub > 0)
                         {
-                            if (_isClosing) break;
-                            sound.getSubSound(i, out Sound subSound);
-                            AudioInfo info = GetAudioInfo(subSound, i, path, offset);
-                            string displayName = string.IsNullOrEmpty(info.Name) ? $"{Path.GetFileNameWithoutExtension(path)}_{offset}_sub_{i}" : info.Name;
-                            TreeNode node = new TreeNode(displayName, 6, 6) { Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info } };
-                            parentNode.Nodes.Add(node);
-                            subSound.release();
+                            for (int i = 0; i < numSub; i++)
+                            {
+                                if (_isClosing) break;
+
+                                try
+                                {
+                                    sound.getSubSound(i, out subSound);
+                                    AudioInfo info = GetAudioInfo(subSound, i, path, offset);
+                                    string displayName = string.IsNullOrEmpty(info.Name) ? $"{Path.GetFileNameWithoutExtension(path)}_{offset}_sub_{i}" : info.Name;
+                                    TreeNode node = new TreeNode(displayName, 6, 6) { Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info } };
+                                    parentNode.Nodes.Add(node);
+                                }
+                                finally
+                                {
+                                    if (subSound.hasHandle()) subSound.release();
+                                }
+                            }
+                        }
+                        else
+                        {
+                            AudioInfo info = GetAudioInfo(sound, 0, path, offset);
+                            if (info.LengthMs > 0)
+                            {
+                                string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
+                                TreeNode node = new TreeNode(displayName, 6, 6) { Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info } };
+                                parentNode.Nodes.Add(node);
+                            }
                         }
                     }
-                    else
-                    {
-                        AudioInfo info = GetAudioInfo(sound, 0, path, offset);
-                        if (info.LengthMs > 0)
-                        {
-                            string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
-                            TreeNode node = new TreeNode(displayName, 6, 6) { Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info } };
-                            parentNode.Nodes.Add(node);
-                        }
-                    }
-                    sound.release();
+                }
+                finally
+                {
+                    if (sound.hasHandle()) sound.release();
                 }
             }
         }
@@ -611,6 +736,9 @@ namespace FmodAnalyzer
         private void AnalyzeBankLogic(string path, TreeNode root)
         {
             if (_isClosing) return;
+
+            if (!_studioSystem.isValid()) return;
+
             RESULT res = _studioSystem.loadBankFile(path, LOAD_BANK_FLAGS.NORMAL, out Bank bank);
             if (res == RESULT.ERR_EVENT_ALREADY_LOADED)
             {
@@ -667,37 +795,84 @@ namespace FmodAnalyzer
             }
             _isDraggingSeek = false;
         }
+
+        // --- [수정됨] 검색 로직: Debouncing 및 OOM 방지 ---
         private void txtSearch_TextChanged(object sender, EventArgs e)
         {
-            string query = txtSearch.Text.ToLower();
+            // 입력할 때마다 검색하지 않고 타이머를 리셋
+            _searchDebounceTimer.Stop();
+            _searchDebounceTimer.Start();
+        }
+
+        private void SearchDebounceTimer_Tick(object sender, EventArgs e)
+        {
+            _searchDebounceTimer.Stop();
+            PerformSearch(txtSearch.Text);
+        }
+
+        private void PerformSearch(string query)
+        {
             treeViewInfo.BeginUpdate();
             treeViewInfo.Nodes.Clear();
-            if (string.IsNullOrWhiteSpace(query))
+
+            string lowerQuery = query.ToLower();
+
+            if (string.IsNullOrWhiteSpace(lowerQuery))
             {
-                foreach (var n in _originalNodes) treeViewInfo.Nodes.Add(n);
+                // 원본 복구
+                if (_originalNodes.Count > 0)
+                {
+                    treeViewInfo.Nodes.AddRange(_originalNodes.ToArray());
+                }
             }
             else
             {
+                // 인덱스 파일보다는 메모리 상의 _originalNodes를 필터링하여 트리 재구성
+                // (파일 읽기는 느리기 때문에 파일은 뷰/덤프 용도로만 사용)
                 foreach (var node in _originalNodes)
                 {
-                    TreeNode clone = CloneNodeIfMatch(node, query);
-                    if (clone != null) { treeViewInfo.Nodes.Add(clone); clone.ExpandAll(); }
+                    TreeNode match = CreateFilteredNode(node, lowerQuery);
+                    if (match != null)
+                    {
+                        treeViewInfo.Nodes.Add(match);
+                        match.ExpandAll();
+                    }
                 }
             }
             treeViewInfo.EndUpdate();
         }
-        private TreeNode CloneNodeIfMatch(TreeNode node, string query)
+
+        // Clone 대신 새 노드 생성 (OOM 방지)
+        private TreeNode CreateFilteredNode(TreeNode source, string query)
         {
-            TreeNode newNode = (TreeNode)node.Clone();
-            newNode.Nodes.Clear();
-            bool matched = node.Text.ToLower().Contains(query);
-            bool childMatched = false;
-            foreach (TreeNode child in node.Nodes)
+            bool selfMatch = source.Text.ToLower().Contains(query);
+            List<TreeNode> childMatches = new List<TreeNode>();
+
+            foreach (TreeNode child in source.Nodes)
             {
-                TreeNode childClone = CloneNodeIfMatch(child, query);
-                if (childClone != null) { newNode.Nodes.Add(childClone); childMatched = true; }
+                TreeNode childMatch = CreateFilteredNode(child, query);
+                if (childMatch != null)
+                {
+                    childMatches.Add(childMatch);
+                }
             }
-            return (matched || childMatched) ? newNode : null;
+
+            if (selfMatch || childMatches.Count > 0)
+            {
+                // 참조만 복사하여 가벼운 새 노드 생성
+                TreeNode newNode = new TreeNode(source.Text, source.ImageIndex, source.SelectedImageIndex);
+                newNode.Tag = source.Tag;
+                newNode.Checked = source.Checked;
+
+                foreach (var child in childMatches)
+                {
+                    newNode.Nodes.Add(child);
+                }
+
+                return newNode;
+            }
+
+            return null;
         }
 
         // --- CSV Export Logic ---
@@ -719,7 +894,6 @@ namespace FmodAnalyzer
                     ExportNodesRecursive(treeViewInfo.Nodes, sb, "");
                     File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
 
-                    // --- [수정된 부분] ---
                     MessageBox.Show($"Analysis data has been successfully exported to:\n\n{sfd.FileName}",
                                     "Export Complete",
                                     MessageBoxButtons.OK,
@@ -773,31 +947,37 @@ namespace FmodAnalyzer
                     }
                     else if (data.Type == NodeType.Event && data.Data is EventDescription evt)
                     {
-                        evt.getLength(out int len);
-                        durationMs = len.ToString();
-                        evt.getID(out GUID id);
-                        guid = GuidStr(id);
-                        evt.is3D(out bool bIs3d);
-                        is3d = bIs3d.ToString();
-                        evt.isOneshot(out bool bIsOneShot);
-                        isOneShot = bIsOneShot.ToString();
-                        sourceFile = GetSourceBankPath(node);
-
-                        evt.getParameterDescriptionCount(out int paramCount);
-                        if (paramCount > 0)
+                        if (evt.isValid())
                         {
-                            var paramList = new List<string>();
-                            for (int i = 0; i < paramCount; i++) { evt.getParameterDescriptionByIndex(i, out PARAMETER_DESCRIPTION desc); paramList.Add($"{desc.name}:{desc.minimum}-{desc.maximum}"); }
-                            parameters = string.Join("; ", paramList);
+                            evt.getLength(out int len);
+                            durationMs = len.ToString();
+                            evt.getID(out GUID id);
+                            guid = GuidStr(id);
+                            evt.is3D(out bool bIs3d);
+                            is3d = bIs3d.ToString();
+                            evt.isOneshot(out bool bIsOneShot);
+                            isOneShot = bIsOneShot.ToString();
+                            sourceFile = GetSourceBankPath(node);
+
+                            evt.getParameterDescriptionCount(out int paramCount);
+                            if (paramCount > 0)
+                            {
+                                var paramList = new List<string>();
+                                for (int i = 0; i < paramCount; i++) { evt.getParameterDescriptionByIndex(i, out PARAMETER_DESCRIPTION desc); paramList.Add($"{desc.name}:{desc.minimum}-{desc.maximum}"); }
+                                parameters = string.Join("; ", paramList);
+                            }
                         }
                     }
                     else if (data.Type == NodeType.Bank && data.Data is Bank bank)
                     {
-                        bank.getID(out GUID id);
-                        guid = GuidStr(id);
-                        bank.getLoadingState(out LOADING_STATE ls);
-                        loadingState = ls.ToString();
-                        sourceFile = data.ExtraInfo;
+                        if (bank.isValid())
+                        {
+                            bank.getID(out GUID id);
+                            guid = GuidStr(id);
+                            bank.getLoadingState(out LOADING_STATE ls);
+                            loadingState = ls.ToString();
+                            sourceFile = data.ExtraInfo;
+                        }
                     }
 
                     sb.AppendLine(string.Join(",",
@@ -830,7 +1010,7 @@ namespace FmodAnalyzer
         }
         private string SanitizeCsvField(string field) { if (string.IsNullOrEmpty(field)) return ""; if (field.Contains(",") || field.Contains("\"")) return $"\"{field.Replace("\"", "\"\"")}\""; return field; }
 
-        // --- WAV Extraction Logic (수정됨) ---
+        // --- WAV Extraction Logic ---
         private async void PerformExtraction(bool onlyChecked)
         {
             if (treeViewInfo.Nodes.Count == 0)
@@ -880,7 +1060,6 @@ namespace FmodAnalyzer
                 progressBar.Value = 0;
                 lblStatus.Text = "Extraction Complete.";
 
-                // --- [수정된 부분] ---
                 MessageBox.Show($"{_processedFilesCount} file(s) have been successfully extracted to:\n\n{targetDir}",
                                 "Extraction Complete",
                                 MessageBoxButtons.OK,
@@ -905,10 +1084,8 @@ namespace FmodAnalyzer
                 if (_isClosing) return;
 
                 string nextPath = currentPath;
-                // 오디오 파일이 아닌 그룹핑 노드(폴더, 파일)인 경우에만 하위 폴더 경로 생성
                 if (!(node.Tag is NodeData data && data.Type == NodeType.AudioData))
                 {
-                    // 확장자를 제거하여 폴더 이름 생성
                     string folderName = SanitizeFileName(Path.GetFileNameWithoutExtension(node.Text));
                     nextPath = Path.Combine(currentPath, folderName);
                 }
@@ -917,7 +1094,6 @@ namespace FmodAnalyzer
                 {
                     _currentProcessingFile = node.Text;
 
-                    // Directory.CreateDirectory는 경로가 이미 존재하면 아무 작업도 하지 않음.
                     Directory.CreateDirectory(nextPath);
                     WriteLog(logger, "INFO", "Directory", $"Ensured directory exists: {nextPath}");
 
@@ -933,22 +1109,38 @@ namespace FmodAnalyzer
                 }
             }
         }
+
         private void ExtractSingleWav(AudioInfo info, string outPath, StreamWriter logger)
         {
             string funcName = "ExtractWav";
             WriteLog(logger, "INFO", funcName, $"Processing: {info.Name}");
+
+            Sound sound = new Sound();
+            Sound subSound = new Sound();
+
             try
             {
                 lock (_coreSystemLock)
                 {
                     CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
-                    CheckResult(_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out Sound sound));
+                    RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out sound);
+
+                    if (res != RESULT.OK)
+                    {
+                        WriteLog(logger, "ERROR", funcName, $"CreateSound failed: {res}");
+                        return;
+                    }
 
                     sound.getNumSubSounds(out int numSub);
-                    Sound subSound;
+
                     if (info.Index < numSub)
                     {
-                        CheckResult(sound.getSubSound(info.Index, out subSound));
+                        res = sound.getSubSound(info.Index, out subSound);
+                        if (res != RESULT.OK)
+                        {
+                            WriteLog(logger, "ERROR", funcName, $"GetSubSound failed: {res}");
+                            return;
+                        }
                     }
                     else
                     {
@@ -972,7 +1164,7 @@ namespace FmodAnalyzer
                         uint totalBytesRead = 0;
                         while (totalBytesRead < soundLengthBytes && !_isClosing)
                         {
-                            var res = subSound.readData(buffer, out uint bytesRead);
+                            res = subSound.readData(buffer, out uint bytesRead);
                             if (res == RESULT.OK && bytesRead > 0)
                             {
                                 bw.Write(buffer, 0, (int)bytesRead);
@@ -986,12 +1178,14 @@ namespace FmodAnalyzer
                         }
                         WriteLog(logger, "INFO", funcName, "Saved OK.");
                     }
-
-                    if (subSound.handle != sound.handle) subSound.release();
-                    sound.release();
                 }
             }
             catch (Exception ex) { WriteLog(logger, "ERROR", funcName, $"Exception: {ex.Message}"); }
+            finally
+            {
+                if (subSound.hasHandle() && subSound.handle != sound.handle) subSound.release();
+                if (sound.hasHandle()) sound.release();
+            }
         }
         private void WriteLog(StreamWriter writer, string level, string func, string msg) { if (writer != null && writer.BaseStream.CanWrite) lock (writer) writer.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{func}] {msg}"); }
         private void WriteWavHeader(BinaryWriter bw, int dataLength, int sampleRate, int channels, int bits, bool isFloat)
@@ -1063,6 +1257,9 @@ namespace FmodAnalyzer
                     lock (_coreSystemLock)
                     {
                         CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
+
+                        if (_loadedSound.hasHandle()) _loadedSound.release();
+
                         CheckResult(_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out _loadedSound));
 
                         _loadedSound.getNumSubSounds(out int numSub);
@@ -1088,11 +1285,14 @@ namespace FmodAnalyzer
                 else if (_currentSelection.Type == NodeType.Event)
                 {
                     EventDescription evt = (EventDescription)_currentSelection.Data;
-                    evt.getLength(out int len);
-                    _currentTotalLengthMs = (uint)len;
-                    evt.createInstance(out _currentEvent);
-                    _currentEvent.setVolume(vol);
-                    _currentEvent.start();
+                    if (evt.isValid())
+                    {
+                        evt.getLength(out int len);
+                        _currentTotalLengthMs = (uint)len;
+                        evt.createInstance(out _currentEvent);
+                        _currentEvent.setVolume(vol);
+                        _currentEvent.start();
+                    }
                 }
             }
             catch (Exception ex) { lblStatus.Text = $"Error: {ex.Message}"; }
@@ -1118,7 +1318,7 @@ namespace FmodAnalyzer
 
             _isPlaying = false;
 
-            if (!this.IsDisposed)
+            if (!this.IsDisposed && !this.Disposing)
             {
                 Action updateUI = () => {
                     TimeSpan totalDuration = TimeSpan.FromMilliseconds(_currentTotalLengthMs);
@@ -1228,11 +1428,43 @@ namespace FmodAnalyzer
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _isClosing = true;
+
             _uiTimer?.Stop();
+            _searchDebounceTimer?.Stop(); // 검색 타이머 정지
+
             StopAudio();
+
+            Application.DoEvents();
+
+            try
+            {
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.unloadAll();
+                    _studioSystem.release();
+                    _studioSystem.clearHandle();
+                }
+                if (_coreSystem.hasHandle())
+                {
+                    _coreSystem.close();
+                    _coreSystem.release();
+                    _coreSystem.clearHandle();
+                }
+
+                // 임시 파일 정리 (선택 사항: 프로그램 종료 시 삭제하려면 주석 해제)
+                /*
+                if (File.Exists(_tempIndexFilePath))
+                {
+                    File.Delete(_tempIndexFilePath);
+                }
+                */
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error during shutdown: {ex.Message}");
+            }
+
             base.OnFormClosing(e);
-            if (_studioSystem.isValid()) _studioSystem.release();
-            Process.GetCurrentProcess().Kill();
         }
         private void MainForm_KeyDown(object sender, KeyEventArgs e)
         {
@@ -1300,19 +1532,17 @@ namespace FmodAnalyzer
                 bool success = false;
                 await Task.Run(() =>
                 {
-                    // ExtractSingleWav는 성공 여부를 반환하도록 수정하는 것이 이상적이지만,
-                    // 여기서는 파일 존재 여부로 간단히 성공을 판단합니다.
-                    ExtractSingleWav(nodeData.CachedAudio, sfd.FileName, null);
-                    if (File.Exists(sfd.FileName))
+                    try
                     {
-                        success = true;
+                        ExtractSingleWav(nodeData.CachedAudio, sfd.FileName, null);
+                        if (File.Exists(sfd.FileName)) success = true;
                     }
+                    catch { success = false; }
                 });
 
                 lblStatus.Text = success ? "Extraction Complete." : "Extraction Failed.";
                 SetUiState(true);
 
-                // --- [추가된 부분] ---
                 if (success)
                 {
                     MessageBox.Show($"'{Path.GetFileName(sfd.FileName)}' has been successfully extracted.",
