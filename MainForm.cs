@@ -19,12 +19,14 @@ namespace FmodAnalyzer
     {
         #region 1. Constants & Configuration
 
-        // Configuration for File Analysis
-        private const int FILE_READ_BUFFER_SIZE = 65536; // 64KB Buffer for reading banks
-        private const int MAX_PARALLEL_FILES = 4;        // Limit concurrent FMOD file streams to save RAM
-        private const string FSB5_SIGNATURE = "FSB5";    // Signature to look for in .bank files
+        // Buffer size for reading files (64KB)
+        private const int FILE_READ_BUFFER_SIZE = 65536;
+        // Limit parallel processing to save RAM
+        private const int MAX_PARALLEL_FILES = 4;
+        // FSB5 header signature
+        private const string FSB5_SIGNATURE = "FSB5";
 
-        // Image List Indices for TreeView
+        // Image List Indices matching the ImageList control
         private static class ImageIndex
         {
             public const int File = 0;
@@ -36,9 +38,6 @@ namespace FmodAnalyzer
             public const int Audio = 6;
         }
 
-        // Types of nodes in the TreeView
-        private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
-
         #endregion
 
         #region 2. Fields & Properties
@@ -47,7 +46,7 @@ namespace FmodAnalyzer
         private FMOD.Studio.System _studioSystem;
         private FMOD.System _coreSystem;
 
-        // Lock object to prevent race conditions when calling Core API from parallel threads
+        // Lock object for thread safety when accessing Core API
         private static readonly object _coreSystemLock = new object();
 
         // --- Playback State ---
@@ -61,7 +60,8 @@ namespace FmodAnalyzer
 
         // --- Data & Selection ---
         private NodeData _currentSelection = null;
-        private List<TreeNode> _originalNodes = new List<TreeNode>(); // Backup for search filtering
+        // Backup of nodes for search filtering
+        private List<TreeNode> _originalNodes = new List<TreeNode>();
 
         // --- UI & Timing ---
         private readonly System.Windows.Forms.Timer _uiTimer;
@@ -71,7 +71,7 @@ namespace FmodAnalyzer
         // --- Process State Flags ---
         private volatile bool _isScanning = false;
         private volatile bool _isClosing = false;
-        private bool _isUpdatingChecks = false; // Flag to prevent recursive Check events
+        private bool _isUpdatingChecks = false; // Prevents recursive check events
 
         // --- Progress Tracking ---
         private int _totalFilesToScan = 0;
@@ -79,46 +79,12 @@ namespace FmodAnalyzer
         private string _currentProcessingFile = "";
 
         // --- Resource Management ---
-        private List<string> _tempDirectories = new List<string>(); // Track temp folders for cleanup
+        // Track temporary folders created for Drag & Drop to clean them up later
+        private List<string> _tempDirectories = new List<string>();
 
         #endregion
 
-        #region 3. Data Structures
-
-        /// <summary>
-        /// Holds metadata associated with a TreeView node.
-        /// </summary>
-        private class NodeData
-        {
-            public NodeType Type { get; set; }
-            public object Data { get; set; }         // FMOD Objects (EventDescription, Bank, etc.)
-            public string ExtraInfo { get; set; }    // File paths or identifiers
-            public AudioInfo CachedAudio { get; set; } // Extracted audio metadata
-        }
-
-        /// <summary>
-        /// Lightweight struct to cache audio properties, reducing the need for FMOD API calls during UI rendering.
-        /// </summary>
-        public struct AudioInfo
-        {
-            public string Name;
-            public uint LengthMs;
-            public uint LengthPcm;
-            public SOUND_TYPE Type;
-            public SOUND_FORMAT Format;
-            public int Channels;
-            public int Bits;
-            public uint LoopStart;
-            public uint LoopEnd;
-            public MODE Mode;
-            public int Index;          // SubSound index within the container
-            public string SourcePath;  // Path to the .bank or .fsb file
-            public long FileOffset;    // Byte offset within the file
-        }
-
-        #endregion
-
-        #region 4. Constructor & Initialization
+        #region 3. Constructor & Initialization
 
         public MainForm()
         {
@@ -126,17 +92,7 @@ namespace FmodAnalyzer
             SetupIcons();
             InitializeFmod();
             SetupAdditionalContextMenu();
-
-            // [NEW] Add Manual Strings Bank Loader to File Menu
-            // This allows users to fix "GUID names" if they loaded content banks before strings banks.
-            ToolStripMenuItem manualLoadItem = new ToolStripMenuItem("Load Strings Bank (Manual)...");
-            manualLoadItem.Click += (s, e) => LoadStringsBankManually();
-
-            // Insert into File menu (assuming menuStrip1 exists and first item is 'File')
-            if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
-            {
-                fileMenu.DropDownItems.Insert(2, manualLoadItem); // Insert after Open Folder
-            }
+            SetupManualBankLoader();
 
             // UI Event Bindings
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
@@ -185,9 +141,6 @@ namespace FmodAnalyzer
             }
         }
 
-        /// <summary>
-        /// Initializes FMOD Studio and Core systems.
-        /// </summary>
         private void InitializeFmod()
         {
             try
@@ -210,7 +163,7 @@ namespace FmodAnalyzer
         {
             if (treeViewContextMenu != null)
             {
-                // Hide static items that are managed dynamically
+                // Hide static items handled dynamically if needed, or just add Select All
                 if (playContextMenuItem != null) playContextMenuItem.Visible = false;
                 if (stopContextMenuItem != null) stopContextMenuItem.Visible = false;
 
@@ -218,6 +171,19 @@ namespace FmodAnalyzer
                 ToolStripMenuItem selectAllItem = new ToolStripMenuItem("Select All");
                 selectAllItem.Click += (s, e) => CheckAllInCurrentView();
                 treeViewContextMenu.Items.Insert(0, selectAllItem);
+            }
+        }
+
+        private void SetupManualBankLoader()
+        {
+            // [NEW] Add Manual Strings Bank Loader to File Menu
+            ToolStripMenuItem manualLoadItem = new ToolStripMenuItem("Load Strings Bank (Manual)...");
+            manualLoadItem.Click += (s, e) => LoadStringsBankManually();
+
+            // Insert into File menu (assuming menuStrip1 exists and first item is 'File')
+            if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
+            {
+                fileMenu.DropDownItems.Insert(2, manualLoadItem); // Insert after Open Folder
             }
         }
 
@@ -248,36 +214,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 5. FMOD Helper Methods
-
-        /// <summary>
-        /// Checks FMOD result and throws an exception if an error occurred.
-        /// </summary>
-        private void CheckFmodResult(RESULT result)
-        {
-            if (result != RESULT.OK)
-            {
-                throw new Exception($"FMOD Error [{result}]: {FMOD.Error.String(result)}");
-            }
-        }
-
-        /// <summary>
-        /// Safely releases an FMOD Sound handle.
-        /// </summary>
-        private void SafeRelease(ref Sound sound)
-        {
-            if (sound.hasHandle())
-            {
-                sound.release();
-                sound.clearHandle();
-            }
-        }
-
-        private string GuidToString(GUID g) => $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{g.Data4:X8}";
-
-        #endregion
-
-        #region 6. UI Logic & Input Handling
+        #region 4. UI Logic & Input Handling
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
@@ -291,11 +228,9 @@ namespace FmodAnalyzer
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        // Required by Designer.cs event binding
         private void MainForm_KeyDown(object sender, KeyEventArgs e) { /* Hook for future shortcuts */ }
 
-        /// <summary>
-        /// Toggles UI interactivity state (Enable/Disable inputs during loading).
-        /// </summary>
         private void SetUiState(bool enabled)
         {
             if (_isClosing || this.IsDisposed) return;
@@ -329,7 +264,6 @@ namespace FmodAnalyzer
             }
 
             // 2. Update FMOD System
-            // FMOD requires regular updates for callbacks and state management
             if (_studioSystem.isValid()) _studioSystem.update();
             if (_coreSystem.hasHandle()) _coreSystem.update();
 
@@ -339,7 +273,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 7. File Analysis Engine (Core Logic)
+        #region 5. File Analysis Engine (Core Logic)
 
         private async void openFileToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -359,14 +293,9 @@ namespace FmodAnalyzer
             if (files != null && files.Length > 0) await LoadContextAsync(files);
         }
 
-        /// <summary>
-        /// Main orchestrator for loading and analyzing files or folders.
-        /// Enhanced to prioritize *.strings.bank loading across ALL input paths first.
-        /// This ensures GUIDs are resolved even if strings banks are in different subfolders.
-        /// </summary>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
         {
-            // --- Step 1: Reset UI and State ---
+            // --- Reset UI and State ---
             StopAudio();
             _currentTotalLengthMs = 0;
             lblTime.Text = "00:00.000 / 00:00.000";
@@ -389,7 +318,7 @@ namespace FmodAnalyzer
             lvSearchResults.Visible = false;
             treeViewInfo.Visible = true;
 
-            // Unload previous banks to free memory
+            // Unload previous banks
             if (_studioSystem.isValid()) _studioSystem.unloadAll();
 
             try
@@ -397,8 +326,7 @@ namespace FmodAnalyzer
                 List<string> allStringsBanks = new List<string>();
                 List<string> allContentFiles = new List<string>();
 
-                // --- Step 2: Categorize Files (Background Thread) ---
-                // We separate Strings Banks from Content Files to ensure load order.
+                // --- Categorize Files (Background) ---
                 await Task.Run(() =>
                 {
                     foreach (string path in inputPaths)
@@ -409,10 +337,7 @@ namespace FmodAnalyzer
                         {
                             try
                             {
-                                // Find ALL strings.bank in the provided folders FIRST
                                 allStringsBanks.AddRange(Directory.GetFiles(path, "*.strings.bank", SearchOption.AllDirectories));
-
-                                // Then find content files
                                 allContentFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
                                 allContentFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
                             }
@@ -427,9 +352,8 @@ namespace FmodAnalyzer
                     }
                 });
 
-                // Deduplicate lists
+                // Deduplicate and Filter
                 allStringsBanks = allStringsBanks.Distinct().ToList();
-                // Filter content files to ensure strings banks aren't added twice
                 allContentFiles = allContentFiles
                     .Where(f => !f.ToLower().EndsWith(".strings.bank"))
                     .Distinct()
@@ -437,8 +361,7 @@ namespace FmodAnalyzer
 
                 _totalFilesToScan = allContentFiles.Count;
 
-                // --- Step 3: Load Strings Banks FIRST ---
-                // This enables GUID resolution for the content banks loaded later.
+                // --- Load Strings Banks FIRST ---
                 foreach (string sb in allStringsBanks)
                 {
                     if (_studioSystem.isValid())
@@ -447,7 +370,7 @@ namespace FmodAnalyzer
                     }
                 }
 
-                // --- Step 4: Parallel Analysis of Content Files (ConcurrentBag for Thread Safety) ---
+                // --- Parallel Analysis of Content Files ---
                 var resultNodes = new ConcurrentBag<TreeNode>();
                 var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES };
 
@@ -471,9 +394,9 @@ namespace FmodAnalyzer
                             resultNodes.Add(rootNode);
                             Interlocked.Increment(ref _processedFilesCount);
                         }
-                        catch (Exception)
+                        catch
                         {
-                            // Safely skip damaged files without crashing the whole process
+                            // Safely skip damaged files
                             Interlocked.Increment(ref _processedFilesCount);
                         }
                     });
@@ -481,11 +404,11 @@ namespace FmodAnalyzer
 
                 if (_isClosing) return;
 
-                // --- Step 5: Update UI (Main Thread) ---
+                // --- Update UI ---
                 List<TreeNode> sortedNodes = resultNodes.OrderBy(n => n.Text).ToList();
                 treeViewInfo.Nodes.AddRange(sortedNodes.ToArray());
 
-                // --- Step 6: Post-Process Banks (Link Studio Logic) ---
+                // --- Post-Process Banks (Link Studio Logic) ---
                 foreach (TreeNode node in treeViewInfo.Nodes)
                 {
                     if (_isClosing) return;
@@ -495,7 +418,7 @@ namespace FmodAnalyzer
                     }
                 }
 
-                // --- Step 7: Finalize ---
+                // --- Finalize ---
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
 
                 _scanStopwatch.Stop();
@@ -522,9 +445,6 @@ namespace FmodAnalyzer
             }
         }
 
-        /// <summary>
-        /// Manually loads a strings.bank file and refreshes existing tree nodes to resolve GUIDs to names.
-        /// </summary>
         private void LoadStringsBankManually()
         {
             OpenFileDialog ofd = new OpenFileDialog
@@ -542,7 +462,6 @@ namespace FmodAnalyzer
                         RESULT res = _studioSystem.loadBankFile(ofd.FileName, LOAD_BANK_FLAGS.NORMAL, out Bank sb);
                         if (res == RESULT.OK || res == RESULT.ERR_EVENT_ALREADY_LOADED)
                         {
-                            // Strings loaded successfully. Now refresh the TreeView.
                             treeViewInfo.BeginUpdate();
                             RefreshNodeNamesRecursive(treeViewInfo.Nodes);
                             treeViewInfo.EndUpdate();
@@ -562,17 +481,12 @@ namespace FmodAnalyzer
             }
         }
 
-        /// <summary>
-        /// Recursively updates node text by querying FMOD again.
-        /// Used when a strings bank is loaded AFTER the content banks.
-        /// </summary>
         private void RefreshNodeNamesRecursive(TreeNodeCollection nodes)
         {
             foreach (TreeNode node in nodes)
             {
                 if (node.Tag is NodeData data)
                 {
-                    // Try to resolve Path again now that strings are loaded
                     string newName = null;
 
                     if (data.Type == NodeType.Event && data.Data is EventDescription evt)
@@ -591,7 +505,6 @@ namespace FmodAnalyzer
                         if (!string.IsNullOrEmpty(p)) newName = p.Substring(p.LastIndexOf('/') + 1);
                     }
 
-                    // If we found a real name (not empty) and it differs, update it
                     if (!string.IsNullOrEmpty(newName) && newName != node.Text)
                     {
                         node.Text = newName;
@@ -605,9 +518,6 @@ namespace FmodAnalyzer
             }
         }
 
-        /// <summary>
-        /// Analyzes a .bank file structure by scanning for internal FSB containers.
-        /// </summary>
         private void AnalyzeBankFile(string path, TreeNode root)
         {
             if (_isClosing) return;
@@ -617,7 +527,6 @@ namespace FmodAnalyzer
             {
                 var fsbOffsets = new List<uint>();
 
-                // Optimization: Read file in chunks to find "FSB5" signature
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     if (fs.Length < 4) return;
@@ -691,45 +600,7 @@ namespace FmodAnalyzer
                     }
                 }
             }
-            catch { /* Safe ignore for bad chunks */ }
-        }
-
-        private int CountSubSounds(string path, uint offset)
-        {
-            int numSub = 0;
-            Sound sound = new Sound();
-            try
-            {
-                lock (_coreSystemLock)
-                {
-                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
-                    {
-                        sound.getNumSubSounds(out numSub);
-                    }
-                }
-            }
-            finally { SafeRelease(ref sound); }
-            return numSub;
-        }
-
-        private string GetFsbInternalName(string path, uint offset)
-        {
-            string name = "";
-            Sound sound = new Sound();
-            try
-            {
-                lock (_coreSystemLock)
-                {
-                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
-                    {
-                        sound.getName(out name, 256);
-                    }
-                }
-            }
-            finally { SafeRelease(ref sound); }
-            return name;
+            catch { /* Safe ignore */ }
         }
 
         private void AnalyzeFsbFile(string path, TreeNode root)
@@ -844,21 +715,9 @@ namespace FmodAnalyzer
             }
         }
 
-        private static AudioInfo GetAudioInfo(Sound sub, int index, string path, long offset)
-        {
-            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = offset };
-            sub.getName(out info.Name, 256);
-            sub.getLength(out info.LengthMs, TIMEUNIT.MS);
-            sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
-            sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
-            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
-            sub.getMode(out info.Mode);
-            return info;
-        }
-
         #endregion
 
-        #region 8. Playback Logic
+        #region 6. Playback Logic
 
         private void UpdatePlaybackStatus()
         {
@@ -1053,7 +912,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 9. Search Logic
+        #region 7. Search Logic
 
         private void txtSearch_TextChanged(object sender, EventArgs e)
         {
@@ -1067,9 +926,6 @@ namespace FmodAnalyzer
             PerformSearch(txtSearch.Text);
         }
 
-        /// <summary>
-        /// Performs search on a background thread to prevent UI freezing.
-        /// </summary>
         private async void PerformSearch(string query)
         {
             string lowerQuery = query.ToLower();
@@ -1095,7 +951,7 @@ namespace FmodAnalyzer
             if (_originalNodes.Count > 0)
             {
                 // Run search in background
-                SetUiState(false); // Temporarily lock to prevent conflicts
+                SetUiState(false); // Temporarily lock
                 List<ListViewItem> results = await Task.Run(() =>
                 {
                     List<ListViewItem> items = new List<ListViewItem>();
@@ -1138,7 +994,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 10. TreeView & Selection Logic
+        #region 8. TreeView & Selection Logic
 
         private void TreeViewInfo_AfterCheck(object sender, TreeViewEventArgs e)
         {
@@ -1183,6 +1039,7 @@ namespace FmodAnalyzer
             UpdateDetailsView();
         }
 
+        // Required by Designer.cs event binding
         private void treeViewInfo_NodeMouseDoubleClick(object sender, TreeNodeMouseClickEventArgs e) => PlaySelection();
 
         private void LvSearchResults_SelectedIndexChanged(object sender, EventArgs e)
@@ -1254,7 +1111,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 11. Details View & Properties
+        #region 9. Details View & Properties
 
         private void UpdateDetailsView()
         {
@@ -1351,7 +1208,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 12. Export & Extraction
+        #region 10. Export & Extraction
 
         private void exportCsvToolStripMenuItem_Click(object sender, EventArgs e) => ExportToCsv();
         private void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: true);
@@ -1366,7 +1223,7 @@ namespace FmodAnalyzer
                 return;
             }
 
-            // User-Friendly Default Filename
+            // Preserved exact filename format
             string defaultName = $"FmodExport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.csv";
             SaveFileDialog sfd = new SaveFileDialog { Filter = "CSV|*.csv", FileName = defaultName };
 
@@ -1375,6 +1232,7 @@ namespace FmodAnalyzer
                 try
                 {
                     StringBuilder sb = new StringBuilder();
+                    // Preserved exact header
                     sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,LoopStart,LoopEnd,Mode,GUID");
                     ExportNodesRecursive(treeViewInfo.Nodes, sb, "");
                     File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
@@ -1477,7 +1335,7 @@ namespace FmodAnalyzer
                 _isScanning = true;
                 _processedFilesCount = 0;
                 _totalFilesToScan = count;
-                int failedCount = 0; // Track failures
+                int failedCount = 0;
 
                 _scanStopwatch.Restart();
 
@@ -1505,12 +1363,11 @@ namespace FmodAnalyzer
                 progressBar.Value = 100;
                 SetUiState(true);
 
-                // Force final UI update to ensure status bar matches the report
                 lblStatus.Text = $"Processing... [{_totalFilesToScan}/{_totalFilesToScan}] Finished.";
                 lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
                 Application.DoEvents();
 
-                // User-Friendly Report Message (No special icons)
+                // Preserved detailed report message
                 string reportMessage = $"Process Complete!\n\n" +
                                        $"Total Processed: {_totalFilesToScan}\n" +
                                        $"Success: {_totalFilesToScan - failedCount}\n" +
@@ -1636,7 +1493,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 13. Drag & Drop Out (TreeView to Explorer)
+        #region 11. Drag & Drop Out (TreeView to Explorer)
 
         private void treeViewInfo_ItemDrag(object sender, ItemDragEventArgs e)
         {
@@ -1657,10 +1514,10 @@ namespace FmodAnalyzer
 
         private List<string> PrepareDragData(TreeNode node)
         {
+            // Preserved temp path logic
             string tempDirectoryPath = Path.Combine(Path.GetTempPath(), "FmodAnalyzer_Drag_" + Guid.NewGuid());
             Directory.CreateDirectory(tempDirectoryPath);
 
-            // Register for cleanup on exit
             _tempDirectories.Add(tempDirectoryPath);
 
             var fileList = new List<string>();
@@ -1705,7 +1562,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 14. Context Menu Handlers
+        #region 12. Context Menu Handlers
 
         private void expandAllToolStripMenuItem_Click(object sender, EventArgs e) => treeViewInfo.ExpandAll();
         private void collapseAllToolStripMenuItem_Click(object sender, EventArgs e) => treeViewInfo.CollapseAll();
@@ -1715,6 +1572,7 @@ namespace FmodAnalyzer
             if (treeViewInfo.SelectedNode != null) Clipboard.SetText(treeViewInfo.SelectedNode.Text);
         }
 
+        // Required by Designer.cs event binding
         private void copyPathContextMenuItem_Click(object sender, EventArgs e)
         {
             if (treeViewInfo.SelectedNode != null) Clipboard.SetText(treeViewInfo.SelectedNode.FullPath);
@@ -1747,6 +1605,124 @@ namespace FmodAnalyzer
                 }
             }
         }
+
+        #endregion
+
+        #region 13. Helper Methods & Classes
+
+        /// <summary>
+        /// Checks FMOD result and throws an exception if an error occurred.
+        /// </summary>
+        private void CheckFmodResult(RESULT result)
+        {
+            if (result != RESULT.OK)
+            {
+                throw new Exception($"FMOD Error [{result}]: {FMOD.Error.String(result)}");
+            }
+        }
+
+        /// <summary>
+        /// Safely releases an FMOD Sound handle.
+        /// </summary>
+        private void SafeRelease(ref Sound sound)
+        {
+            if (sound.hasHandle())
+            {
+                sound.release();
+                sound.clearHandle();
+            }
+        }
+
+        private string GuidToString(GUID g) => $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{g.Data4:X8}";
+
+        // Count subsounds in an FSB
+        private int CountSubSounds(string path, uint offset)
+        {
+            int numSub = 0;
+            Sound sound = new Sound();
+            try
+            {
+                lock (_coreSystemLock)
+                {
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        sound.getNumSubSounds(out numSub);
+                    }
+                }
+            }
+            finally { SafeRelease(ref sound); }
+            return numSub;
+        }
+
+        // Get internal name of sound
+        private string GetFsbInternalName(string path, uint offset)
+        {
+            string name = "";
+            Sound sound = new Sound();
+            try
+            {
+                lock (_coreSystemLock)
+                {
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        sound.getName(out name, 256);
+                    }
+                }
+            }
+            finally { SafeRelease(ref sound); }
+            return name;
+        }
+
+        // Extract audio info struct from sound
+        private static AudioInfo GetAudioInfo(Sound sub, int index, string path, long offset)
+        {
+            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = offset };
+            sub.getName(out info.Name, 256);
+            sub.getLength(out info.LengthMs, TIMEUNIT.MS);
+            sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
+            sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
+            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
+            sub.getMode(out info.Mode);
+            return info;
+        }
+
+        // --- Data Structures ---
+
+        /// <summary>
+        /// Holds metadata associated with a TreeView node.
+        /// </summary>
+        private class NodeData
+        {
+            public NodeType Type { get; set; }
+            public object Data { get; set; }         // FMOD Objects (EventDescription, Bank, etc.)
+            public string ExtraInfo { get; set; }    // File paths or identifiers
+            public AudioInfo CachedAudio { get; set; } // Extracted audio metadata
+        }
+
+        /// <summary>
+        /// Lightweight struct to cache audio properties.
+        /// </summary>
+        public struct AudioInfo
+        {
+            public string Name;
+            public uint LengthMs;
+            public uint LengthPcm;
+            public SOUND_TYPE Type;
+            public SOUND_FORMAT Format;
+            public int Channels;
+            public int Bits;
+            public uint LoopStart;
+            public uint LoopEnd;
+            public MODE Mode;
+            public int Index;          // SubSound index within the container
+            public string SourcePath;  // Path to the .bank or .fsb file
+            public long FileOffset;    // Byte offset within the file
+        }
+
+        // Types of nodes in the TreeView
+        private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
 
         #endregion
     }
