@@ -127,6 +127,17 @@ namespace FmodAnalyzer
             InitializeFmod();
             SetupAdditionalContextMenu();
 
+            // [NEW] Add Manual Strings Bank Loader to File Menu
+            // This allows users to fix "GUID names" if they loaded content banks before strings banks.
+            ToolStripMenuItem manualLoadItem = new ToolStripMenuItem("Load Strings Bank (Manual)...");
+            manualLoadItem.Click += (s, e) => LoadStringsBankManually();
+
+            // Insert into File menu (assuming menuStrip1 exists and first item is 'File')
+            if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
+            {
+                fileMenu.DropDownItems.Insert(2, manualLoadItem); // Insert after Open Folder
+            }
+
             // UI Event Bindings
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
@@ -350,6 +361,8 @@ namespace FmodAnalyzer
 
         /// <summary>
         /// Main orchestrator for loading and analyzing files or folders.
+        /// Enhanced to prioritize *.strings.bank loading across ALL input paths first.
+        /// This ensures GUIDs are resolved even if strings banks are in different subfolders.
         /// </summary>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
         {
@@ -381,8 +394,11 @@ namespace FmodAnalyzer
 
             try
             {
-                // --- Step 2: Gather Files (Background Thread) ---
-                List<string> allFiles = new List<string>();
+                List<string> allStringsBanks = new List<string>();
+                List<string> allContentFiles = new List<string>();
+
+                // --- Step 2: Categorize Files (Background Thread) ---
+                // We separate Strings Banks from Content Files to ensure load order.
                 await Task.Run(() =>
                 {
                     foreach (string path in inputPaths)
@@ -391,38 +407,53 @@ namespace FmodAnalyzer
 
                         if (Directory.Exists(path))
                         {
-                            // Auto-load *.strings.bank first. 
                             try
                             {
-                                string[] stringBanks = Directory.GetFiles(path, "*.strings.bank", SearchOption.TopDirectoryOnly);
-                                foreach (string sb in stringBanks)
-                                {
-                                    if (_studioSystem.isValid()) _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
-                                }
+                                // Find ALL strings.bank in the provided folders FIRST
+                                allStringsBanks.AddRange(Directory.GetFiles(path, "*.strings.bank", SearchOption.AllDirectories));
 
-                                allFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
-                                allFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
+                                // Then find content files
+                                allContentFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
+                                allContentFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
                             }
                             catch (UnauthorizedAccessException) { /* Skip denied folders */ }
                         }
                         else if (File.Exists(path))
                         {
-                            string ext = Path.GetExtension(path).ToLower();
-                            if (ext == ".bank" || ext == ".fsb") allFiles.Add(path);
+                            string name = Path.GetFileName(path).ToLower();
+                            if (name.EndsWith(".strings.bank")) allStringsBanks.Add(path);
+                            else if (name.EndsWith(".bank") || name.EndsWith(".fsb")) allContentFiles.Add(path);
                         }
                     }
                 });
 
-                allFiles = allFiles.Where(f => !Path.GetFileName(f).Contains(".strings.bank")).Distinct().ToList();
-                _totalFilesToScan = allFiles.Count;
+                // Deduplicate lists
+                allStringsBanks = allStringsBanks.Distinct().ToList();
+                // Filter content files to ensure strings banks aren't added twice
+                allContentFiles = allContentFiles
+                    .Where(f => !f.ToLower().EndsWith(".strings.bank"))
+                    .Distinct()
+                    .ToList();
 
-                // --- Step 3: Parallel Analysis (ConcurrentBag for Thread Safety) ---
+                _totalFilesToScan = allContentFiles.Count;
+
+                // --- Step 3: Load Strings Banks FIRST ---
+                // This enables GUID resolution for the content banks loaded later.
+                foreach (string sb in allStringsBanks)
+                {
+                    if (_studioSystem.isValid())
+                    {
+                        _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                    }
+                }
+
+                // --- Step 4: Parallel Analysis of Content Files (ConcurrentBag for Thread Safety) ---
                 var resultNodes = new ConcurrentBag<TreeNode>();
                 var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES };
 
                 await Task.Run(() =>
                 {
-                    Parallel.ForEach(allFiles, parallelOptions, (filePath, loopState) =>
+                    Parallel.ForEach(allContentFiles, parallelOptions, (filePath, loopState) =>
                     {
                         try
                         {
@@ -442,7 +473,7 @@ namespace FmodAnalyzer
                         }
                         catch (Exception)
                         {
-                            // Skip damaged files gracefully
+                            // Safely skip damaged files without crashing the whole process
                             Interlocked.Increment(ref _processedFilesCount);
                         }
                     });
@@ -450,11 +481,11 @@ namespace FmodAnalyzer
 
                 if (_isClosing) return;
 
-                // --- Step 4: Update UI (Main Thread) ---
+                // --- Step 5: Update UI (Main Thread) ---
                 List<TreeNode> sortedNodes = resultNodes.OrderBy(n => n.Text).ToList();
                 treeViewInfo.Nodes.AddRange(sortedNodes.ToArray());
 
-                // --- Step 5: Post-Process Banks (Link Studio Logic) ---
+                // --- Step 6: Post-Process Banks (Link Studio Logic) ---
                 foreach (TreeNode node in treeViewInfo.Nodes)
                 {
                     if (_isClosing) return;
@@ -464,13 +495,13 @@ namespace FmodAnalyzer
                     }
                 }
 
-                // --- Step 6: Finalize ---
+                // --- Step 7: Finalize ---
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
 
                 _scanStopwatch.Stop();
                 _isScanning = false;
                 lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
-                lblStatus.Text = $"Ready. Processed {_totalFilesToScan} files.";
+                lblStatus.Text = $"Ready. Processed {_totalFilesToScan} files. (Strings Banks: {allStringsBanks.Count})";
                 progressBar.Value = 0;
             }
             catch (Exception ex)
@@ -487,6 +518,89 @@ namespace FmodAnalyzer
                 {
                     treeViewInfo.EndUpdate();
                     SetUiState(true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Manually loads a strings.bank file and refreshes existing tree nodes to resolve GUIDs to names.
+        /// </summary>
+        private void LoadStringsBankManually()
+        {
+            OpenFileDialog ofd = new OpenFileDialog
+            {
+                Filter = "FMOD Strings Bank|*.strings.bank",
+                Title = "Select Strings Bank (e.g. Master.strings.bank)"
+            };
+
+            if (ofd.ShowDialog() == DialogResult.OK)
+            {
+                try
+                {
+                    if (_studioSystem.isValid())
+                    {
+                        RESULT res = _studioSystem.loadBankFile(ofd.FileName, LOAD_BANK_FLAGS.NORMAL, out Bank sb);
+                        if (res == RESULT.OK || res == RESULT.ERR_EVENT_ALREADY_LOADED)
+                        {
+                            // Strings loaded successfully. Now refresh the TreeView.
+                            treeViewInfo.BeginUpdate();
+                            RefreshNodeNamesRecursive(treeViewInfo.Nodes);
+                            treeViewInfo.EndUpdate();
+
+                            MessageBox.Show("Strings Bank loaded. Node names have been refreshed.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            CheckFmodResult(res);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Failed to load strings bank: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Recursively updates node text by querying FMOD again.
+        /// Used when a strings bank is loaded AFTER the content banks.
+        /// </summary>
+        private void RefreshNodeNamesRecursive(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode node in nodes)
+            {
+                if (node.Tag is NodeData data)
+                {
+                    // Try to resolve Path again now that strings are loaded
+                    string newName = null;
+
+                    if (data.Type == NodeType.Event && data.Data is EventDescription evt)
+                    {
+                        evt.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p)) newName = p.Substring(p.LastIndexOf('/') + 1);
+                    }
+                    else if (data.Type == NodeType.Bank && data.Data is Bank bank)
+                    {
+                        bank.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p)) newName = Path.GetFileName(p);
+                    }
+                    else if (data.Type == NodeType.Bus && data.Data is Bus bus)
+                    {
+                        bus.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p)) newName = p.Substring(p.LastIndexOf('/') + 1);
+                    }
+
+                    // If we found a real name (not empty) and it differs, update it
+                    if (!string.IsNullOrEmpty(newName) && newName != node.Text)
+                    {
+                        node.Text = newName;
+                    }
+                }
+
+                if (node.Nodes.Count > 0)
+                {
+                    RefreshNodeNamesRecursive(node.Nodes);
                 }
             }
         }
@@ -1253,7 +1367,7 @@ namespace FmodAnalyzer
             }
 
             // User-Friendly Default Filename
-            string defaultName = $"FmodExport_{DateTime.Now:yyyy-MM-dd_HH-mm}.csv";
+            string defaultName = $"FmodExport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.csv";
             SaveFileDialog sfd = new SaveFileDialog { Filter = "CSV|*.csv", FileName = defaultName };
 
             if (sfd.ShowDialog() == DialogResult.OK)
@@ -1391,12 +1505,17 @@ namespace FmodAnalyzer
                 progressBar.Value = 100;
                 SetUiState(true);
 
-                // User-Friendly Report Message
+                // Force final UI update to ensure status bar matches the report
+                lblStatus.Text = $"Processing... [{_totalFilesToScan}/{_totalFilesToScan}] Finished.";
+                lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+                Application.DoEvents();
+
+                // User-Friendly Report Message (No special icons)
                 string reportMessage = $"Process Complete!\n\n" +
                                        $"Total Processed: {_totalFilesToScan}\n" +
                                        $"Success: {_totalFilesToScan - failedCount}\n" +
                                        $"Failed: {failedCount}\n\n" +
-                                       $"Time Taken: {_scanStopwatch.Elapsed:mm\\:ss}";
+                                       $"Elapsed Time: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
 
                 MessageBoxIcon icon = failedCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
                 MessageBox.Show(reportMessage, "Extraction Report", MessageBoxButtons.OK, icon);
