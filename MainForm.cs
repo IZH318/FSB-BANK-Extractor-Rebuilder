@@ -91,8 +91,7 @@ namespace FmodAnalyzer
             InitializeComponent();
             SetupIcons();
             InitializeFmod();
-            SetupAdditionalContextMenu();
-            SetupManualBankLoader();
+            InitializeUiLogic(); // Centralized UI Setup
 
             // UI Event Bindings
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
@@ -125,6 +124,13 @@ namespace FmodAnalyzer
             lvSearchResults.DoubleClick += LvSearchResults_DoubleClick;
             lvSearchResults.MouseClick += LvSearchResults_MouseClick;
             lvSearchResults.ColumnClick += LvSearchResults_ColumnClick;
+        }
+
+        private void InitializeUiLogic()
+        {
+            SetupAdditionalContextMenu();
+            SetupManualBankLoader();
+            SetupHelpMenu();
         }
 
         private void SetupIcons()
@@ -176,7 +182,7 @@ namespace FmodAnalyzer
 
         private void SetupManualBankLoader()
         {
-            // [NEW] Add Manual Strings Bank Loader to File Menu
+            // Add Manual Strings Bank Loader to File Menu
             ToolStripMenuItem manualLoadItem = new ToolStripMenuItem("Load Strings Bank (Manual)...");
             manualLoadItem.Click += (s, e) => LoadStringsBankManually();
 
@@ -185,6 +191,31 @@ namespace FmodAnalyzer
             {
                 fileMenu.DropDownItems.Insert(2, manualLoadItem); // Insert after Open Folder
             }
+        }
+
+        /// <summary>
+        /// Adds "Help" and "About" menu items to the main menu strip programmatically.
+        /// </summary>
+        private void SetupHelpMenu()
+        {
+            if (menuStrip1 == null) return;
+
+            ToolStripMenuItem helpMenu = new ToolStripMenuItem("Help");
+
+            // Help Item (Shortcut F1)
+            ToolStripMenuItem helpItem = new ToolStripMenuItem("View Help");
+            helpItem.ShortcutKeys = Keys.F1;
+            helpItem.Click += (s, e) => ShowHelpForm();
+
+            // About Item
+            ToolStripMenuItem aboutItem = new ToolStripMenuItem("About");
+            aboutItem.Click += (s, e) => ShowAboutDialog();
+
+            helpMenu.DropDownItems.Add(helpItem);
+            helpMenu.DropDownItems.Add(new ToolStripSeparator());
+            helpMenu.DropDownItems.Add(aboutItem);
+
+            menuStrip1.Items.Add(helpMenu);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1562,7 +1593,7 @@ namespace FmodAnalyzer
 
         #endregion
 
-        #region 12. Context Menu Handlers
+        #region 12. Context Menus & Dialogs
 
         private void expandAllToolStripMenuItem_Click(object sender, EventArgs e) => treeViewInfo.ExpandAll();
         private void collapseAllToolStripMenuItem_Click(object sender, EventArgs e) => treeViewInfo.CollapseAll();
@@ -1604,6 +1635,28 @@ namespace FmodAnalyzer
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Displays the Help window.
+        /// </summary>
+        private void ShowHelpForm()
+        {
+            HelpForm helpForm = new HelpForm();
+            helpForm.Show();
+        }
+
+        /// <summary>
+        /// Displays the About dialog with version information.
+        /// </summary>
+        private void ShowAboutDialog()
+        {
+            MessageBox.Show("FSB/BANK Extractor GUI\n\n\n" +
+                            "Version: 1.1.0\n\n" +
+                            "Developer: (GitHub) IZH318\n\n" +
+                            "Using FMOD Studio API version 2.03.06\n" +
+                            " - Studio API minor release (build 149358)\n\n\n" +
+                            "© 2025 IZH318. All rights reserved.", "Program Information");
         }
 
         #endregion

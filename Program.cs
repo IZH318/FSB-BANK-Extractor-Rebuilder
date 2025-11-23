@@ -13,7 +13,6 @@ namespace FmodAnalyzer
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            // Form1 대신 MainForm을 실행합니다.
             Application.Run(new MainForm());
         }
     }
