@@ -1,4 +1,41 @@
-﻿using System;
+﻿/**
+ * @file FSB_BANK_Extractor_CS_GUI.cs
+ * @brief GUI tool for browsing, playing, and extracting audio from FMOD Sound Bank (.fsb) and Bank (.bank) files.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This application utilizes the FMOD Studio & Core API to analyze, preview, and process FMOD audio containers.
+ * It provides a user-friendly interface to explore internal structures of .bank and .fsb files without external tools.
+ *
+ * Key Features:
+ *  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
+ *  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
+ *  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
+ *  - Drag & Drop Support:
+ *      - Drag files INTO the app to load them.
+ *      - Drag nodes OUT of the app to Windows Explorer to extract them immediately.
+ *  - Search & Filtering: Real-time recursive search to quickly find Events or Audio files by name.
+ *  - Data Export: Supports exporting the file tree structure and metadata to CSV format.
+ *  - Logging: Generates detailed TSV (Tab-Separated Values) logs for extraction audits.
+ *
+ * FMOD Engine & Development Environment Compatibility:
+ *
+ * Tested Environment:
+ *  - FMOD Engine Version: v2.03.06 (Studio API minor release, build 149358)
+ *  - Development Environment: Visual Studio 2022 (v143)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Primary Test Platform: Windows 10 64-bit
+ *  - Last Update: 2025-11-25
+ *
+ * Recommendations for Best Results:
+ *  - Use FMOD Engine v2.03.06 libraries (fmod.dll, fmodstudio.dll) for stability.
+ *  - Loading the 'Strings Bank' (e.g., Master.strings.bank) is recommended to resolve proper Event paths.
+ *
+ * Important Notes:
+ *  - Compatibility with older FMOD versions (e.g., FMOD Ex) is not guaranteed.
+ *  - Ensure the correct architecture (x86/x64) DLLs match your build target.
+ */
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,16 +54,18 @@ namespace FSB_BANK_Extractor_CS_GUI
 {
     public partial class FSB_BANK_Extractor_CS_GUI : Form
     {
-        #region 1. Constants & Configuration
+        #region 1. Configuration & Constants
 
-        // Buffer size for reading files (64KB)
+        // Buffer size for file reading operations
         private const int FILE_READ_BUFFER_SIZE = 65536;
-        // Limit parallel processing to save RAM
+
+        // Maximum number of threads to use when scanning files in parallel
         private const int MAX_PARALLEL_FILES = 4;
-        // FSB5 header signature
+
+        // Header signature to identify FSB5 files
         private const string FSB5_SIGNATURE = "FSB5";
 
-        // Image List Indices matching the ImageList control
+        // Image indexes for the TreeView/ListView icons
         private static class ImageIndex
         {
             public const int File = 0;
@@ -40,99 +79,99 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #endregion
 
-        #region 2. Fields & Properties
+        #region 2. Fields: FMOD Engine & State
 
-        // --- FMOD Systems ---
+        // FMOD System Objects
         private FMOD.Studio.System _studioSystem;
         private FMOD.System _coreSystem;
 
-        // Lock object for thread safety when accessing Core API
+        // Lock object to ensure thread safety when accessing the Core System
         private static readonly object _coreSystemLock = new object();
 
-        // --- Playback State ---
+        // Playback Objects
         private FMOD.Channel _currentChannel;
         private FMOD.Studio.EventInstance _currentEvent;
         private FMOD.Sound _loadedSound;
 
+        // Playback State
         private bool _isPlaying = false;
         private uint _currentTotalLengthMs = 0;
         private bool _isDraggingSeek = false;
 
-        // --- Data & Selection ---
+        // UI & Selection State
         private NodeData _currentSelection = null;
-        // Backup of nodes for search filtering
-        private List<TreeNode> _originalNodes = new List<TreeNode>();
+        private List<TreeNode> _originalNodes = new List<TreeNode>(); // Backup for search filtering
+        private List<string> _tempDirectories = new List<string>();   // Track temp folders for cleanup
 
-        // --- UI & Timing ---
-        private readonly System.Windows.Forms.Timer _uiTimer;
-        private readonly System.Windows.Forms.Timer _searchDebounceTimer;
-        private readonly Stopwatch _scanStopwatch = new Stopwatch();
+        // Timers & Utils
+        private readonly System.Windows.Forms.Timer _uiTimer;             // Updates UI (ProgressBar, Time)
+        private readonly System.Windows.Forms.Timer _searchDebounceTimer; // Delays search to prevent lag
+        private readonly Stopwatch _scanStopwatch = new Stopwatch();      // Measures operation time
 
-        // --- Process State Flags ---
+        // Process Flags
         private volatile bool _isScanning = false;
         private volatile bool _isClosing = false;
         private bool _isUpdatingChecks = false; // Prevents recursive check events
 
-        // --- Progress Tracking ---
+        // Progress Tracking
         private int _totalFilesToScan = 0;
         private int _processedFilesCount = 0;
         private string _currentProcessingFile = "";
 
-        // --- Resource Management ---
-        // Track temporary folders created for Drag & Drop to clean them up later
-        private List<string> _tempDirectories = new List<string>();
+        // Logging Utility
+        private LogWriter _logger;
 
         #endregion
 
-        #region 3. Constructor & Initialization
+        #region 3. Initialization & Cleanup
 
         public FSB_BANK_Extractor_CS_GUI()
         {
             InitializeComponent();
-            SetupIcons();
-            InitializeFmod();
-            InitializeUiLogic(); // Centralized UI Setup
 
-            // UI Event Bindings
+            // 1. Setup UI elements (Icons, Menus)
+            SetupIcons();
+            InitializeUiLogic();
+
+            // 2. Initialize Audio Engine
+            InitializeFmod();
+
+            // 3. Setup Event Listeners
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
-            // Timer for UI Updates (Playback Slider, Progress Bar) - Approx 30 FPS
+            // 4. Start UI Refresh Timer (30ms interval ~ 33fps)
             _uiTimer = new System.Windows.Forms.Timer { Interval = 30 };
             _uiTimer.Tick += UiTimer_Tick;
             _uiTimer.Start();
 
-            // Timer for Search Optimization (Debounce) - Waits 500ms after typing stops
+            // 5. Setup Search Timer (500ms delay)
             _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _searchDebounceTimer.Tick += SearchDebounceTimer_Tick;
 
-            // Setup Drag & Drop Support
+            // 6. Enable Drag & Drop
             this.AllowDrop = true;
             this.DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
             this.DragDrop += MainForm_DragDropAsync;
 
-            // Slider Controls
+            // 7. Setup Controls
             trackSeek.Minimum = 0;
             trackSeek.Maximum = 1000;
             chkLoop.CheckedChanged += chkLoop_CheckedChanged;
 
-            // Keyboard Shortcuts
+            // 8. Key Handling
             this.KeyPreview = true;
             this.KeyDown += MainForm_KeyDown;
 
-            // ListView Events
+            // 9. ListView Events
             lvSearchResults.SelectedIndexChanged += LvSearchResults_SelectedIndexChanged;
             lvSearchResults.DoubleClick += LvSearchResults_DoubleClick;
             lvSearchResults.MouseClick += LvSearchResults_MouseClick;
             lvSearchResults.ColumnClick += LvSearchResults_ColumnClick;
         }
 
-        private void InitializeUiLogic()
-        {
-            SetupAdditionalContextMenu();
-            SetupManualBankLoader();
-            SetupHelpMenu();
-        }
-
+        /// <summary>
+        /// Populates the ImageList with system icons.
+        /// </summary>
         private void SetupIcons()
         {
             if (imageList1.Images.Count == 0)
@@ -147,14 +186,15 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Initializes the FMOD Studio and Core systems.
+        /// </summary>
         private void InitializeFmod()
         {
             try
             {
                 CheckFmodResult(FMOD.Studio.System.create(out _studioSystem));
                 CheckFmodResult(_studioSystem.getCoreSystem(out _coreSystem));
-
-                // Initialize with standard flags. 1024 virtual channels.
                 CheckFmodResult(_studioSystem.initialize(1024, FMOD.Studio.INITFLAGS.NORMAL, FMOD.INITFLAGS.NORMAL, IntPtr.Zero));
             }
             catch (Exception ex)
@@ -165,15 +205,21 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
+        private void InitializeUiLogic()
+        {
+            SetupAdditionalContextMenu();
+            SetupManualBankLoader();
+            SetupHelpMenu();
+        }
+
         private void SetupAdditionalContextMenu()
         {
             if (treeViewContextMenu != null)
             {
-                // Hide static items handled dynamically if needed, or just add Select All
+                // Hide default items if necessary or add new ones
                 if (playContextMenuItem != null) playContextMenuItem.Visible = false;
                 if (stopContextMenuItem != null) stopContextMenuItem.Visible = false;
 
-                // Add 'Select All' feature programmatically
                 ToolStripMenuItem selectAllItem = new ToolStripMenuItem("Select All");
                 selectAllItem.Click += (s, e) => CheckAllInCurrentView();
                 treeViewContextMenu.Items.Insert(0, selectAllItem);
@@ -182,28 +228,22 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private void SetupManualBankLoader()
         {
-            // Add Manual Strings Bank Loader to File Menu
             ToolStripMenuItem manualLoadItem = new ToolStripMenuItem("Load Strings Bank (Manual)...");
             manualLoadItem.Click += (s, e) => LoadStringsBankManually();
 
-            // Insert into File menu (assuming menuStrip1 exists and first item is 'File')
+            // Insert into File menu
             if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
             {
-                fileMenu.DropDownItems.Insert(2, manualLoadItem); // Insert after Open Folder
+                fileMenu.DropDownItems.Insert(2, manualLoadItem);
             }
         }
 
-        /// <summary>
-        /// Adds "Help" and "About" menu items to the File menu, ensuring "Exit" stays at the bottom.
-        /// </summary>
         private void SetupHelpMenu()
         {
             if (menuStrip1 == null || menuStrip1.Items.Count == 0) return;
 
-            // Access the 'File' menu
             if (menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
             {
-                // Create new items
                 ToolStripMenuItem helpItem = new ToolStripMenuItem("Help");
                 helpItem.ShortcutKeys = Keys.F1;
                 helpItem.Click += (s, e) => ShowHelpForm();
@@ -213,20 +253,16 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 ToolStripSeparator separator = new ToolStripSeparator();
 
-                // Find the index of the 'Exit' item
                 int exitIndex = fileMenu.DropDownItems.IndexOf(exitToolStripMenuItem);
 
                 if (exitIndex != -1)
                 {
-                    // Insert items BEFORE 'Exit' to keep it at the bottom
-                    // Order: ... -> Help -> About -> Separator -> Exit
                     fileMenu.DropDownItems.Insert(exitIndex, helpItem);
                     fileMenu.DropDownItems.Insert(exitIndex + 1, aboutItem);
                     fileMenu.DropDownItems.Insert(exitIndex + 2, separator);
                 }
                 else
                 {
-                    // Fallback if 'Exit' is not found: Add to the end
                     fileMenu.DropDownItems.Add(new ToolStripSeparator());
                     fileMenu.DropDownItems.Add(helpItem);
                     fileMenu.DropDownItems.Add(aboutItem);
@@ -234,63 +270,58 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Cleanup resources when form is closing.
+        /// </summary>
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // If we are already closing, do nothing (let the process die)
             if (_isClosing)
             {
-                e.Cancel = true;
+                e.Cancel = true; // Already closing
                 return;
             }
 
-            // 1. Cancel the standard WinForms closing mechanism.
-            //    Standard closing triggers individual disposal of thousands of TreeNodes, causing the 13s lag.
-            e.Cancel = true;
+            e.Cancel = true; // Prevent immediate close to allow cleanup
             _isClosing = true;
 
-            // 2. Stop UI updates
             _uiTimer.Stop();
             StopAudio();
 
-            // 3. Update Status to inform the user
-            this.Enabled = false; // Block user input
+            // Dispose Logger
+            _logger?.Dispose();
+
+            this.Enabled = false;
             lblStatus.Text = "Closing application... Cleaning up resources...";
             progressBar.Style = ProgressBarStyle.Marquee;
             progressBar.Visible = true;
-            Application.DoEvents(); // Force UI repaint
+            Application.DoEvents();
 
-            // 4. Perform heavy cleanup in background, then KILL the process
+            // Run cleanup on a background task to prevent UI freeze
             Task.Run(() =>
             {
-                // A. Release FMOD System
-                if (_studioSystem.isValid())
-                {
-                    _studioSystem.release();
-                }
+                if (_studioSystem.isValid()) _studioSystem.release();
 
-                // B. Delete Temporary Files
+                // Clean up temporary files created during Drag&Drop
                 foreach (var dir in _tempDirectories)
                 {
                     try
                     {
                         if (Directory.Exists(dir)) Directory.Delete(dir, true);
                     }
-                    catch { /* Ignore errors if file is in use */ }
+                    catch { /* Ignore cleanup errors */ }
                 }
 
-                // C. Force Process Termination
-                // This bypasses the slow disposal of WinForms controls (TreeView handles)
                 Environment.Exit(0);
             });
         }
 
         #endregion
 
-        #region 4. UI Logic & Input Handling
+        #region 4. UI Interaction & Input
 
+        // Handle keyboard shortcuts (Ctrl+F for search)
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            // Ctrl + F to focus Search Box
             if (keyData == (Keys.Control | Keys.F))
             {
                 txtSearch.Focus();
@@ -300,9 +331,11 @@ namespace FSB_BANK_Extractor_CS_GUI
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // Required by Designer.cs event binding
-        private void MainForm_KeyDown(object sender, KeyEventArgs e) { /* Hook for future shortcuts */ }
+        private void MainForm_KeyDown(object sender, KeyEventArgs e) { }
 
+        /// <summary>
+        /// Toggles the enabled state of the main UI components.
+        /// </summary>
         private void SetUiState(bool enabled)
         {
             if (_isClosing || this.IsDisposed) return;
@@ -317,11 +350,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             Cursor = enabled ? Cursors.Default : Cursors.WaitCursor;
         }
 
+        /// <summary>
+        /// Main UI Loop: Updates status bar, progress, and FMOD engine.
+        /// </summary>
         private void UiTimer_Tick(object sender, EventArgs e)
         {
             if (_isClosing) return;
 
-            // 1. Update Scanning Progress
+            // 1. Update Scanning Status
             if (_isScanning)
             {
                 TimeSpan ts = _scanStopwatch.Elapsed;
@@ -335,17 +371,17 @@ namespace FSB_BANK_Extractor_CS_GUI
                 }
             }
 
-            // 2. Update FMOD System
+            // 2. Update FMOD Engine
             if (_studioSystem.isValid()) _studioSystem.update();
             if (_coreSystem.hasHandle()) _coreSystem.update();
 
-            // 3. Update Playback UI
+            // 3. Update Playback GUI (Seekbar, Time)
             UpdatePlaybackStatus();
         }
 
         #endregion
 
-        #region 5. File Analysis Engine (Core Logic)
+        #region 5. File Analysis (Core Logic)
 
         private async void openFileToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -365,9 +401,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             if (files != null && files.Length > 0) await LoadContextAsync(files);
         }
 
+        /// <summary>
+        /// Main entry point for loading and analyzing files/folders.
+        /// </summary>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
         {
-            // --- Reset UI and State ---
+            // --- Preparation Phase ---
             StopAudio();
             _currentTotalLengthMs = 0;
             lblTime.Text = "00:00.000 / 00:00.000";
@@ -381,7 +420,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             _scanStopwatch.Restart();
             lblElapsedTime.Text = "Elapsed: 00:00.00";
 
-            // Clear UI Containers
+            // Clear UI views
             treeViewInfo.BeginUpdate();
             treeViewInfo.Nodes.Clear();
             listViewDetails.Items.Clear();
@@ -390,15 +429,15 @@ namespace FSB_BANK_Extractor_CS_GUI
             lvSearchResults.Visible = false;
             treeViewInfo.Visible = true;
 
-            // Unload previous banks
+            // Unload previous FMOD banks
             if (_studioSystem.isValid()) _studioSystem.unloadAll();
 
             try
             {
+                // --- Discovery Phase (Threaded) ---
                 List<string> allStringsBanks = new List<string>();
                 List<string> allContentFiles = new List<string>();
 
-                // --- Categorize Files (Background) ---
                 await Task.Run(() =>
                 {
                     foreach (string path in inputPaths)
@@ -413,7 +452,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                                 allContentFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
                                 allContentFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
                             }
-                            catch (UnauthorizedAccessException) { /* Skip denied folders */ }
+                            catch { /* Ignore access errors */ }
                         }
                         else if (File.Exists(path))
                         {
@@ -424,7 +463,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                     }
                 });
 
-                // Deduplicate and Filter
+                // Remove duplicates
                 allStringsBanks = allStringsBanks.Distinct().ToList();
                 allContentFiles = allContentFiles
                     .Where(f => !f.ToLower().EndsWith(".strings.bank"))
@@ -433,7 +472,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 _totalFilesToScan = allContentFiles.Count;
 
-                // --- Load Strings Banks FIRST ---
+                // --- Loading Strings Banks (For Name Resolution) ---
                 foreach (string sb in allStringsBanks)
                 {
                     if (_studioSystem.isValid())
@@ -442,7 +481,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                     }
                 }
 
-                // --- Parallel Analysis of Content Files ---
+                // --- Analysis Phase (Parallel) ---
                 var resultNodes = new ConcurrentBag<TreeNode>();
                 var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES };
 
@@ -460,6 +499,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                             TreeNode rootNode = new TreeNode(fileName, ImageIndex.File, ImageIndex.File);
                             string ext = Path.GetExtension(filePath).ToLower();
 
+                            // Analyze specific file type
                             if (ext == ".bank") AnalyzeBankFile(filePath, rootNode);
                             else if (ext == ".fsb") AnalyzeFsbFile(filePath, rootNode);
 
@@ -468,7 +508,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                         }
                         catch
                         {
-                            // Safely skip damaged files
+                            // Count failed files to keep progress bar accurate
                             Interlocked.Increment(ref _processedFilesCount);
                         }
                     });
@@ -476,11 +516,11 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 if (_isClosing) return;
 
-                // --- Update UI ---
+                // --- UI Population Phase ---
                 List<TreeNode> sortedNodes = resultNodes.OrderBy(n => n.Text).ToList();
                 treeViewInfo.Nodes.AddRange(sortedNodes.ToArray());
 
-                // --- Post-Process Banks (Link Studio Logic) ---
+                // Post-process logic for Banks (resolving Events using the Studio System)
                 foreach (TreeNode node in treeViewInfo.Nodes)
                 {
                     if (_isClosing) return;
@@ -490,9 +530,10 @@ namespace FSB_BANK_Extractor_CS_GUI
                     }
                 }
 
-                // --- Finalize ---
+                // Cache nodes for search
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
 
+                // --- Finalization ---
                 _scanStopwatch.Stop();
                 _isScanning = false;
                 lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
@@ -560,7 +601,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 if (node.Tag is NodeData data)
                 {
                     string newName = null;
-
                     if (data.Type == NodeType.Event && data.Data is EventDescription evt)
                     {
                         evt.getPath(out string p);
@@ -582,14 +622,13 @@ namespace FSB_BANK_Extractor_CS_GUI
                         node.Text = newName;
                     }
                 }
-
-                if (node.Nodes.Count > 0)
-                {
-                    RefreshNodeNamesRecursive(node.Nodes);
-                }
+                if (node.Nodes.Count > 0) RefreshNodeNamesRecursive(node.Nodes);
             }
         }
 
+        /// <summary>
+        /// Reads a .bank file to find embedded FSB5 containers.
+        /// </summary>
         private void AnalyzeBankFile(string path, TreeNode root)
         {
             if (_isClosing) return;
@@ -598,15 +637,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             try
             {
                 var fsbOffsets = new List<uint>();
-
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     if (fs.Length < 4) return;
-
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
                     long position = 0;
 
+                    // Naive scan for "FSB5" header in binary
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         for (int i = 0; i < bytesRead - 3; i++)
@@ -616,21 +654,19 @@ namespace FSB_BANK_Extractor_CS_GUI
                                 fsbOffsets.Add((uint)(position + i));
                             }
                         }
-
+                        // Overlap handling
                         if (fs.Position < fs.Length)
                         {
                             fs.Seek(-3, SeekOrigin.Current);
                             position = fs.Position;
                         }
-                        else
-                        {
-                            position += bytesRead;
-                        }
+                        else position += bytesRead;
                     }
                 }
 
                 if (fsbOffsets.Count == 0) return;
 
+                // Handle Single vs Multiple FSBs inside Bank
                 if (fsbOffsets.Count == 1 && CountSubSounds(path, fsbOffsets[0]) > 1)
                 {
                     ParseFsbFromSource(path, fsbOffsets[0], root);
@@ -655,24 +691,23 @@ namespace FSB_BANK_Extractor_CS_GUI
                         string finalName = baseName + ".fsb";
                         int dupeCounter = 1;
 
+                        // Resolve name collisions
                         while (usedNames.Contains(finalName))
                         {
                             finalName = $"{baseName}_{dupeCounter}.fsb";
                             dupeCounter++;
                         }
-
                         usedNames.Add(finalName);
                         fallbackIndex++;
 
                         TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
                         fsbNode.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path };
-
                         root.Nodes.Add(fsbNode);
                         ParseFsbFromSource(path, offset, fsbNode);
                     }
                 }
             }
-            catch { /* Safe ignore */ }
+            catch { /* File read error */ }
         }
 
         private void AnalyzeFsbFile(string path, TreeNode root)
@@ -682,6 +717,9 @@ namespace FSB_BANK_Extractor_CS_GUI
             ParseFsbFromSource(path, 0, root);
         }
 
+        /// <summary>
+        /// Uses FMOD Core API to open the FSB and list sub-sounds.
+        /// </summary>
         private void ParseFsbFromSource(string path, uint offset, TreeNode parentNode)
         {
             if (_isClosing) return;
@@ -693,12 +731,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 lock (_coreSystemLock)
                 {
+                    // Open as a stream, but do not play yet
                     CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
 
                     if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
                     {
                         sound.getNumSubSounds(out int numSub);
-
                         if (numSub > 0)
                         {
                             for (int i = 0; i < numSub; i++)
@@ -706,7 +744,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                                 if (_isClosing) break;
                                 sound.getSubSound(i, out subSound);
                                 AudioInfo info = GetAudioInfo(subSound, i, path, offset);
-
                                 string displayName = string.IsNullOrEmpty(info.Name) ?
                                     $"{Path.GetFileNameWithoutExtension(path)}_{offset}_sub_{i}" : info.Name;
 
@@ -720,6 +757,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                         }
                         else
                         {
+                            // Single sound in file
                             AudioInfo info = GetAudioInfo(sound, 0, path, offset);
                             if (info.LengthMs > 0)
                             {
@@ -739,12 +777,16 @@ namespace FSB_BANK_Extractor_CS_GUI
             finally { SafeRelease(ref sound); }
         }
 
+        /// <summary>
+        /// Loads the Bank using Studio API to find Events (Logic events, not just audio).
+        /// </summary>
         private void AnalyzeBankLogic(string path, TreeNode root)
         {
             if (_isClosing || !_studioSystem.isValid()) return;
 
             RESULT res = _studioSystem.loadBankFile(path, LOAD_BANK_FLAGS.NORMAL, out Bank bank);
 
+            // Handle case where bank is already loaded
             if (res == RESULT.ERR_EVENT_ALREADY_LOADED)
             {
                 _studioSystem.getBankList(out Bank[] loaded);
@@ -796,6 +838,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             bool playing = false;
             uint currentPos = 0;
 
+            // Check Channel (Raw Audio)
             if (_currentChannel.hasHandle())
             {
                 _currentChannel.isPlaying(out playing);
@@ -803,12 +846,14 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     _currentChannel.getPosition(out currentPos, TIMEUNIT.MS);
                     _currentChannel.getMode(out MODE mode);
+                    // Manually handle stopping if not looping
                     if ((mode & MODE.LOOP_NORMAL) == 0 && _currentTotalLengthMs > 0 && currentPos >= _currentTotalLengthMs)
                     {
                         playing = false;
                     }
                 }
             }
+            // Check Event (Studio Event)
             else if (_currentEvent.isValid())
             {
                 _currentEvent.getPlaybackState(out PLAYBACK_STATE state);
@@ -820,18 +865,20 @@ namespace FSB_BANK_Extractor_CS_GUI
                 }
             }
 
+            // Sync Stop State
             if (_isPlaying && !playing) StopAudio();
 
+            // Update Button Text
             if (_isPlaying != playing)
             {
                 _isPlaying = playing;
                 btnPlay.Text = _isPlaying ? "Pause (||)" : "Play (▶)";
             }
 
+            // Update UI Counters and Seekbar
             if (playing && _currentTotalLengthMs > 0)
             {
                 lblTime.Text = $"{TimeSpan.FromMilliseconds(currentPos):mm\\:ss\\.fff} / {TimeSpan.FromMilliseconds(_currentTotalLengthMs):mm\\:ss\\.fff}";
-
                 if (!_isDraggingSeek)
                 {
                     int newVal = (int)((float)currentPos / _currentTotalLengthMs * 1000);
@@ -847,6 +894,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         {
             bool playing = false, paused = false;
 
+            // Check State
             if (_currentChannel.hasHandle())
             {
                 _currentChannel.isPlaying(out playing);
@@ -859,6 +907,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                 _currentEvent.getPaused(out paused);
             }
 
+            // Toggle Logic
             if (playing && !paused)
             {
                 if (_currentChannel.hasHandle()) _currentChannel.setPaused(true);
@@ -882,6 +931,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             try
             {
+                // Play Raw Audio
                 if (_currentSelection.Type == NodeType.AudioData)
                 {
                     AudioInfo info = _currentSelection.CachedAudio;
@@ -891,17 +941,14 @@ namespace FSB_BANK_Extractor_CS_GUI
                     {
                         CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
                         SafeRelease(ref _loadedSound);
-
                         CheckFmodResult(_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out _loadedSound));
 
                         Sound soundToPlay;
                         _loadedSound.getNumSubSounds(out int numSub);
-
                         if (info.Index < numSub) CheckFmodResult(_loadedSound.getSubSound(info.Index, out soundToPlay));
                         else soundToPlay = _loadedSound;
 
                         CheckFmodResult(_coreSystem.playSound(soundToPlay, new ChannelGroup(IntPtr.Zero), false, out _currentChannel));
-
                         if (_currentChannel.hasHandle())
                         {
                             _currentChannel.setMode(chkLoop.Checked ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
@@ -909,6 +956,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                         }
                     }
                 }
+                // Play Event
                 else if (_currentSelection.Type == NodeType.Event)
                 {
                     EventDescription evt = (EventDescription)_currentSelection.Data;
@@ -916,7 +964,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                     {
                         evt.getLength(out int len);
                         _currentTotalLengthMs = (uint)len;
-
                         evt.createInstance(out _currentEvent);
                         _currentEvent.setVolume(trackVol.Value / 100.0f);
                         _currentEvent.start();
@@ -988,6 +1035,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private void txtSearch_TextChanged(object sender, EventArgs e)
         {
+            // Reset timer on keystroke (Debounce)
             _searchDebounceTimer.Stop();
             _searchDebounceTimer.Start();
         }
@@ -1003,33 +1051,35 @@ namespace FSB_BANK_Extractor_CS_GUI
             string lowerQuery = query.ToLower();
             if (string.IsNullOrWhiteSpace(lowerQuery))
             {
+                // Restore TreeView if search is empty
                 lvSearchResults.Visible = false;
                 treeViewInfo.Visible = true;
                 return;
             }
 
-            // Prepare UI
+            // Switch to List View
             treeViewInfo.Visible = false;
             lvSearchResults.Visible = true;
             lvSearchResults.Items.Clear();
-            lvSearchResults.Clear();
+            lvSearchResults.Clear(); // Clears items AND columns
 
-            // Setup Columns
-            lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center); // Checkbox
+            lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
             lvSearchResults.Columns.Add("Name", 220);
             lvSearchResults.Columns.Add("Type", 80);
             lvSearchResults.Columns.Add("Path", 300);
 
             if (_originalNodes.Count > 0)
             {
-                // Run search in background
-                SetUiState(false); // Temporarily lock
+                SetUiState(false);
+
+                // Perform search on background thread
                 List<ListViewItem> results = await Task.Run(() =>
                 {
                     List<ListViewItem> items = new List<ListViewItem>();
                     SearchNodesRecursiveToList(_originalNodes, lowerQuery, items);
                     return items;
                 });
+
                 SetUiState(true);
 
                 lvSearchResults.BeginUpdate();
@@ -1047,20 +1097,14 @@ namespace FSB_BANK_Extractor_CS_GUI
                     ListViewItem item = new ListViewItem("");
                     item.Checked = node.Checked;
                     item.SubItems.Add(node.Text);
-
                     string type = "Unknown";
                     if (node.Tag is NodeData data) type = data.Type.ToString();
                     item.SubItems.Add(type);
-
                     item.SubItems.Add(node.FullPath);
                     item.Tag = node.Tag;
                     results.Add(item);
                 }
-
-                if (node.Nodes.Count > 0)
-                {
-                    SearchNodesRecursiveToList(node.Nodes.Cast<TreeNode>(), query, results);
-                }
+                if (node.Nodes.Count > 0) SearchNodesRecursiveToList(node.Nodes.Cast<TreeNode>(), query, results);
             }
         }
 
@@ -1098,7 +1142,6 @@ namespace FSB_BANK_Extractor_CS_GUI
         {
             bool isAudio = (data.Type == NodeType.AudioData);
             bool hasGuid = (data.Type == NodeType.Event || data.Type == NodeType.Bank);
-
             extractContextMenuItem.Enabled = isAudio;
             copyGuidContextMenuItem.Enabled = hasGuid;
         }
@@ -1111,7 +1154,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             UpdateDetailsView();
         }
 
-        // Required by Designer.cs event binding
         private void treeViewInfo_NodeMouseDoubleClick(object sender, TreeNodeMouseClickEventArgs e) => PlaySelection();
 
         private void LvSearchResults_SelectedIndexChanged(object sender, EventArgs e)
@@ -1145,15 +1187,15 @@ namespace FSB_BANK_Extractor_CS_GUI
             if (e.Column == 0) CheckAllInCurrentView();
         }
 
+        /// <summary>
+        /// Selects all items in the currently visible view (Tree or List).
+        /// </summary>
         private void CheckAllInCurrentView()
         {
             if (lvSearchResults.Visible)
             {
                 bool anyUnchecked = false;
-                foreach (ListViewItem item in lvSearchResults.Items)
-                {
-                    if (!item.Checked) { anyUnchecked = true; break; }
-                }
+                foreach (ListViewItem item in lvSearchResults.Items) if (!item.Checked) { anyUnchecked = true; break; }
 
                 lvSearchResults.BeginUpdate();
                 foreach (ListViewItem item in lvSearchResults.Items) item.Checked = anyUnchecked;
@@ -1163,19 +1205,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 treeViewInfo.BeginUpdate();
                 _isUpdatingChecks = true;
-
                 bool anyUnchecked = false;
-                foreach (TreeNode node in treeViewInfo.Nodes)
-                {
-                    if (!node.Checked) { anyUnchecked = true; break; }
-                }
+                foreach (TreeNode node in treeViewInfo.Nodes) if (!node.Checked) { anyUnchecked = true; break; }
 
                 foreach (TreeNode node in treeViewInfo.Nodes)
                 {
                     node.Checked = anyUnchecked;
                     CheckAllChildren(node, anyUnchecked);
                 }
-
                 _isUpdatingChecks = false;
                 treeViewInfo.EndUpdate();
             }
@@ -1212,6 +1249,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             listViewDetails.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
             listViewDetails.EndUpdate();
 
+            // Calculate duration for display
             uint len = 0;
             if (_currentSelection.Type == NodeType.AudioData)
             {
@@ -1236,7 +1274,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 grp = new ListViewGroup(groupName, groupName);
                 listViewDetails.Groups.Add(grp);
             }
-
             var item = new ListViewItem(new[] { groupName, propName, value }) { Group = grp };
             listViewDetails.Items.Add(item);
         }
@@ -1246,14 +1283,11 @@ namespace FSB_BANK_Extractor_CS_GUI
             AddDetailItem("Audio Info", "Name", info.Name);
             AddDetailItem("Audio Info", "Source File", Path.GetFileName(info.SourcePath));
             AddDetailItem("Audio Info", "Sub-Sound Index", info.Index.ToString());
-
             AddDetailItem("Format", "Encoding", info.Type.ToString());
             AddDetailItem("Format", "Container", info.Format.ToString());
             AddDetailItem("Format", "Channels", info.Channels.ToString());
             AddDetailItem("Format", "Bits", info.Bits.ToString());
-
             AddDetailItem("Time", "Duration (ms)", info.LengthMs.ToString());
-
             bool hasLoop = (info.Mode & MODE.LOOP_NORMAL) != 0 || (info.LoopStart != 0 || info.LoopEnd != 0);
             AddDetailItem("Looping", "Has Loop Points", hasLoop.ToString());
             AddDetailItem("Looping", "Loop Range (ms)", $"{info.LoopStart} - {info.LoopEnd}");
@@ -1287,6 +1321,9 @@ namespace FSB_BANK_Extractor_CS_GUI
         private void extractAllToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: false);
         private void exitToolStripMenuItem_Click(object sender, EventArgs e) => Close();
 
+        /// <summary>
+        /// Exports the current tree structure to a CSV file.
+        /// </summary>
         private void ExportToCsv()
         {
             if (treeViewInfo.Nodes.Count == 0)
@@ -1295,7 +1332,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 return;
             }
 
-            // Preserved exact filename format
             string defaultName = $"FmodExport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.csv";
             SaveFileDialog sfd = new SaveFileDialog { Filter = "CSV|*.csv", FileName = defaultName };
 
@@ -1304,7 +1340,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 try
                 {
                     StringBuilder sb = new StringBuilder();
-                    // Preserved exact header
                     sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,LoopStart,LoopEnd,Mode,GUID");
                     ExportNodesRecursive(treeViewInfo.Nodes, sb, "");
                     File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
@@ -1361,7 +1396,6 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                     sb.AppendLine($"{type},{treePath},{name},{duration},{source},{index},{encoding},{container},{channels},{bits},{loopStart},{loopEnd},{mode},{guid}");
                 }
-
                 if (node.Nodes.Count > 0) ExportNodesRecursive(node.Nodes, sb, currentPath);
             }
         }
@@ -1372,11 +1406,15 @@ namespace FSB_BANK_Extractor_CS_GUI
             return s.Contains(",") ? $"\"{s}\"" : s;
         }
 
+        /// <summary>
+        /// Orchestrates the bulk extraction of audio files.
+        /// </summary>
         private async void PerformExtraction(bool onlyChecked)
         {
             int count = 0;
             List<NodeData> extractList = new List<NodeData>();
 
+            // Calculate scope
             if (lvSearchResults.Visible)
             {
                 foreach (ListViewItem item in lvSearchResults.CheckedItems)
@@ -1404,10 +1442,25 @@ namespace FSB_BANK_Extractor_CS_GUI
                 StopAudio();
                 SetUiState(false);
 
+                // --- Init Logger (TSV/CSV Optimized) ---
+                if (chkVerboseLog.Checked)
+                {
+                    string logFile = Path.Combine(target, $"ExtractionLog_{DateTime.Now:yyyyMMdd_HHmmss}.log");
+                    _logger = new LogWriter(logFile);
+                    _logger.WriteRaw("[INFO] === Extraction Session Started ===");
+                    _logger.WriteRaw($"[INFO] App Version: 2.0.0 | FMOD Version: 2.03.06");
+                    _logger.WriteRaw($"[INFO] Target Directory: {target}");
+                    _logger.WriteRaw($"[INFO] Total Files Queue: {count}");
+                    _logger.WriteRaw("");
+                    // TSV Header
+                    _logger.WriteRaw("Timestamp\tLevel\tSourceFile\tEventName\tResult\tFormat\tDuration(ms)\tOutputPath\tTimeTaken(ms)");
+                }
+
                 _isScanning = true;
                 _processedFilesCount = 0;
                 _totalFilesToScan = count;
                 int failedCount = 0;
+                long totalExtractedBytes = 0;
 
                 _scanStopwatch.Restart();
 
@@ -1415,22 +1468,39 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     if (lvSearchResults.Visible)
                     {
+                        // Flat List Extraction
                         foreach (var d in extractList)
                         {
-                            string p = Path.Combine(target, SanitizeFileName(d.CachedAudio.Name) + ".wav");
-                            bool success = ExtractSingleWav(d.CachedAudio, p);
-                            if (!success) Interlocked.Increment(ref failedCount);
+                            string sourceName = Path.GetFileName(d.CachedAudio.SourcePath);
+                            string safeSourceName = SanitizeFileName(sourceName);
+                            string subDir = Path.Combine(target, safeSourceName);
+                            Directory.CreateDirectory(subDir);
+
+                            ExtractItemWithLog(d, subDir, ref failedCount, ref totalExtractedBytes);
                             Interlocked.Increment(ref _processedFilesCount);
                         }
                     }
                     else
                     {
-                        ExtractNodesToWavRecursive(treeViewInfo.Nodes, target, onlyChecked, ref failedCount);
+                        // Tree Recursive Extraction
+                        ExtractNodesToWavRecursive(treeViewInfo.Nodes, target, onlyChecked, ref failedCount, ref totalExtractedBytes);
                     }
                 });
 
+                // Cleanup and Reporting
                 _isScanning = false;
                 _scanStopwatch.Stop();
+
+                if (_logger != null)
+                {
+                    _logger.WriteRaw("");
+                    _logger.WriteRaw("[INFO] === Extraction Session Finished ===");
+                    _logger.WriteRaw($"[INFO] Total: {_totalFilesToScan} | Success: {_totalFilesToScan - failedCount} | Failed: {failedCount}");
+                    _logger.WriteRaw($"[INFO] Total Output Size: {totalExtractedBytes / 1024.0 / 1024.0:F2} MB");
+                    _logger.WriteRaw($"[INFO] Total Elapsed Time: {_scanStopwatch.Elapsed.TotalSeconds:F2} seconds");
+                    _logger.Dispose();
+                    _logger = null;
+                }
 
                 progressBar.Value = 100;
                 SetUiState(true);
@@ -1439,7 +1509,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
                 Application.DoEvents();
 
-                // Preserved detailed report message
                 string reportMessage = $"Process Complete!\n\n" +
                                        $"Total Processed: {_totalFilesToScan}\n" +
                                        $"Success: {_totalFilesToScan - failedCount}\n" +
@@ -1455,6 +1524,32 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
+        private void ExtractItemWithLog(NodeData data, string outputDir, ref int failedCount, ref long totalBytes)
+        {
+            string p = Path.Combine(outputDir, SanitizeFileName(data.CachedAudio.Name) + ".wav");
+            Stopwatch sw = Stopwatch.StartNew();
+
+            // Return file size if success, -1 if failed
+            long writtenBytes = ExtractSingleWav(data.CachedAudio, p);
+            sw.Stop();
+
+            if (writtenBytes >= 0)
+            {
+                Interlocked.Add(ref totalBytes, writtenBytes);
+
+                string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
+                string formatInfo = $"{data.CachedAudio.Format}/{data.CachedAudio.Channels}ch/{data.CachedAudio.Bits}bit";
+
+                _logger?.LogTSV(LogLevel.INFO, sourceName, data.CachedAudio.Name, "OK", formatInfo, data.CachedAudio.LengthMs.ToString(), p, sw.ElapsedMilliseconds.ToString());
+            }
+            else
+            {
+                Interlocked.Increment(ref failedCount);
+                string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
+                _logger?.LogTSV(LogLevel.ERROR, sourceName, data.CachedAudio.Name, "FAIL", "-", "-", "Error Code Logged", sw.ElapsedMilliseconds.ToString());
+            }
+        }
+
         private int CountAudioNodes(TreeNodeCollection nodes, bool check)
         {
             int c = 0;
@@ -1466,11 +1561,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             return c;
         }
 
-        private void ExtractNodesToWavRecursive(TreeNodeCollection nodes, string path, bool check, ref int failedCount)
+        private void ExtractNodesToWavRecursive(TreeNodeCollection nodes, string path, bool check, ref int failedCount, ref long totalBytes)
         {
             foreach (TreeNode n in nodes)
             {
                 string next = path;
+                // If not audio data (folder/bank), append to path
                 if (!(n.Tag is NodeData d && d.Type == NodeType.AudioData))
                 {
                     next = Path.Combine(path, SanitizeFileName(n.Text));
@@ -1480,20 +1576,41 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     Directory.CreateDirectory(next);
                     string p = Path.Combine(next, SanitizeFileName(n.Text) + ".wav");
-                    bool success = ExtractSingleWav(data.CachedAudio, p);
-                    if (!success) Interlocked.Increment(ref failedCount);
+
+                    Stopwatch sw = Stopwatch.StartNew();
+                    long writtenBytes = ExtractSingleWav(data.CachedAudio, p);
+                    sw.Stop();
+
+                    if (writtenBytes >= 0)
+                    {
+                        Interlocked.Add(ref totalBytes, writtenBytes);
+                        string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
+                        string formatInfo = $"{data.CachedAudio.Format}/{data.CachedAudio.Channels}ch/{data.CachedAudio.Bits}bit";
+                        _logger?.LogTSV(LogLevel.INFO, sourceName, data.CachedAudio.Name, "OK", formatInfo, data.CachedAudio.LengthMs.ToString(), p, sw.ElapsedMilliseconds.ToString());
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref failedCount);
+                        string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
+                        _logger?.LogTSV(LogLevel.ERROR, sourceName, data.CachedAudio.Name, "FAIL", "-", "-", "See Error Above", sw.ElapsedMilliseconds.ToString());
+                    }
+
                     Interlocked.Increment(ref _processedFilesCount);
                 }
 
-                if (n.Nodes.Count > 0) ExtractNodesToWavRecursive(n.Nodes, next, check, ref failedCount);
+                if (n.Nodes.Count > 0) ExtractNodesToWavRecursive(n.Nodes, next, check, ref failedCount, ref totalBytes);
             }
         }
 
-        private bool ExtractSingleWav(AudioInfo info, string outputPath)
+        /// <summary>
+        /// Reads audio data from FMOD and writes a valid WAV file.
+        /// Returns bytes written or -1 on failure.
+        /// </summary>
+        private long ExtractSingleWav(AudioInfo info, string outputPath)
         {
             Sound s = new Sound();
             Sound sub = new Sound();
-            bool success = false;
+            long bytesWritten = -1;
 
             try
             {
@@ -1501,12 +1618,17 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
 
-                    if (_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out s) != RESULT.OK) return false;
+                    if (_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out s) != RESULT.OK)
+                    {
+                        _logger?.WriteRaw($"[ERROR] FMOD createSound failed for {info.SourcePath}");
+                        return -1;
+                    }
 
                     s.getNumSubSounds(out int num);
                     if (info.Index < num) s.getSubSound(info.Index, out sub);
                     else sub = s;
 
+                    // Get Raw Data info
                     sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                     sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                     sub.getDefaults(out float rate, out _);
@@ -1514,8 +1636,10 @@ namespace FSB_BANK_Extractor_CS_GUI
                     using (FileStream fs = new FileStream(outputPath, FileMode.Create))
                     using (BinaryWriter bw = new BinaryWriter(fs))
                     {
+                        // Write WAV Header
                         WriteWavHeader(bw, (int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
 
+                        // Decode and Write Data
                         sub.seekData(0);
                         byte[] buf = new byte[4096];
                         uint totalRead = 0;
@@ -1527,17 +1651,22 @@ namespace FSB_BANK_Extractor_CS_GUI
                             bw.Write(buf, 0, (int)read);
                             totalRead += read;
                         }
+                        bytesWritten = fs.Length;
                     }
-                    success = true;
                 }
             }
-            catch { success = false; }
+            catch (Exception ex)
+            {
+                _logger?.WriteRaw($"[ERROR] Exception in ExtractSingleWav: {ex.Message} | File: {info.Name}");
+                bytesWritten = -1;
+            }
             finally
             {
+                // Release sub-sound handle if distinct
                 if (sub.hasHandle() && sub.handle != s.handle) sub.release();
                 SafeRelease(ref s);
             }
-            return success;
+            return bytesWritten;
         }
 
         private void WriteWavHeader(BinaryWriter bw, int length, int rate, int channels, int bits, bool isFloat)
@@ -1586,10 +1715,9 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private List<string> PrepareDragData(TreeNode node)
         {
-            // Preserved temp path logic
+            // Create a temp directory for this drag operation
             string tempDirectoryPath = Path.Combine(Path.GetTempPath(), "FmodAnalyzer_Drag_" + Guid.NewGuid());
             Directory.CreateDirectory(tempDirectoryPath);
-
             _tempDirectories.Add(tempDirectoryPath);
 
             var fileList = new List<string>();
@@ -1644,7 +1772,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             if (treeViewInfo.SelectedNode != null) Clipboard.SetText(treeViewInfo.SelectedNode.Text);
         }
 
-        // Required by Designer.cs event binding
         private void copyPathContextMenuItem_Click(object sender, EventArgs e)
         {
             if (treeViewInfo.SelectedNode != null) Clipboard.SetText(treeViewInfo.SelectedNode.FullPath);
@@ -1669,7 +1796,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                 SaveFileDialog sfd = new SaveFileDialog { Filter = "WAV|*.wav", FileName = SanitizeFileName(treeViewInfo.SelectedNode.Text) + ".wav" };
                 if (sfd.ShowDialog() == DialogResult.OK)
                 {
-                    bool success = await Task.Run(() => ExtractSingleWav(data.CachedAudio, sfd.FileName));
+                    bool success = await Task.Run(() => ExtractSingleWav(data.CachedAudio, sfd.FileName) >= 0);
                     if (!success)
                     {
                         MessageBox.Show("Failed to extract audio file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1678,23 +1805,17 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
-        /// <summary>
-        /// Displays the Help window.
-        /// </summary>
         private void ShowHelpForm()
         {
             HelpForm helpForm = new HelpForm();
             helpForm.Show();
         }
 
-        /// <summary>
-        /// Displays the About dialog with version information.
-        /// </summary>
         private void ShowAboutDialog()
         {
             MessageBox.Show("FSB/BANK Extractor GUI\n" +
                             "Version: 2.0.0\n" +
-                            "Update: 2025-11-23\n\n" +
+                            "Update: 2025-11-25\n\n" +
                             "Developer: (GitHub) IZH318\n" +
                             "Website: https://github.com/IZH318\n\n" +
                             "Using FMOD Studio API version 2.03.06\n" +
@@ -1706,19 +1827,13 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #region 13. Helper Methods & Classes
 
-        /// <summary>
-        /// Checks FMOD result and throws an exception if an error occurred.
-        /// </summary>
         private void CheckFmodResult(RESULT result)
         {
-            if (result != RESULT.OK)
-            {
-                throw new Exception($"FMOD Error [{result}]: {FMOD.Error.String(result)}");
-            }
+            if (result != RESULT.OK) throw new Exception($"FMOD Error [{result}]: {FMOD.Error.String(result)}");
         }
 
         /// <summary>
-        /// Safely releases an FMOD Sound handle.
+        /// Safely releases an FMOD Sound handle to prevent memory leaks.
         /// </summary>
         private void SafeRelease(ref Sound sound)
         {
@@ -1731,7 +1846,6 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private string GuidToString(GUID g) => $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{g.Data4:X8}";
 
-        // Count subsounds in an FSB
         private int CountSubSounds(string path, uint offset)
         {
             int numSub = 0;
@@ -1751,7 +1865,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             return numSub;
         }
 
-        // Get internal name of sound
         private string GetFsbInternalName(string path, uint offset)
         {
             string name = "";
@@ -1771,7 +1884,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             return name;
         }
 
-        // Extract audio info struct from sound
         private static AudioInfo GetAudioInfo(Sound sub, int index, string path, long offset)
         {
             AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = offset };
@@ -1787,18 +1899,18 @@ namespace FSB_BANK_Extractor_CS_GUI
         // --- Data Structures ---
 
         /// <summary>
-        /// Holds metadata associated with a TreeView node.
+        /// Represents the data attached to a TreeView Node or ListView Item.
         /// </summary>
         private class NodeData
         {
             public NodeType Type { get; set; }
-            public object Data { get; set; }         // FMOD Objects (EventDescription, Bank, etc.)
-            public string ExtraInfo { get; set; }    // File paths or identifiers
-            public AudioInfo CachedAudio { get; set; } // Extracted audio metadata
+            public object Data { get; set; } // Can be Bank, EventDescription, or Bus
+            public string ExtraInfo { get; set; } // Used for paths
+            public AudioInfo CachedAudio { get; set; } // Used if Type is AudioData
         }
 
         /// <summary>
-        /// Lightweight struct to cache audio properties.
+        /// Snapshot of audio properties to avoid calling FMOD continuously.
         /// </summary>
         public struct AudioInfo
         {
@@ -1812,13 +1924,63 @@ namespace FSB_BANK_Extractor_CS_GUI
             public uint LoopStart;
             public uint LoopEnd;
             public MODE Mode;
-            public int Index;          // SubSound index within the container
-            public string SourcePath;  // Path to the .bank or .fsb file
-            public long FileOffset;    // Byte offset within the file
+            public int Index;
+            public string SourcePath;
+            public long FileOffset;
         }
 
-        // Types of nodes in the TreeView
         private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
+
+        // --- Enhanced Logging Helper Class ---
+        public enum LogLevel { INFO, WARNING, ERROR }
+
+        public class LogWriter : IDisposable
+        {
+            private StreamWriter _writer;
+            private object _lock = new object();
+
+            public LogWriter(string path)
+            {
+                try
+                {
+                    _writer = new StreamWriter(path, false, Encoding.UTF8) { AutoFlush = true };
+                }
+                catch { /* Logging Init Failed */ }
+            }
+
+            // Standard Message Log
+            public void WriteRaw(string message)
+            {
+                if (_writer == null) return;
+                try
+                {
+                    lock (_lock) { _writer.WriteLine(message); }
+                }
+                catch { }
+            }
+
+            // TSV Structured Log for Spreadsheet Import
+            public void LogTSV(LogLevel level, string sourceFile, string eventName, string result, string format, string duration, string output, string timeTaken)
+            {
+                if (_writer == null) return;
+                try
+                {
+                    string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    string line = $"{timestamp}\t{level}\t{sourceFile}\t{eventName}\t{result}\t{format}\t{duration}\t{output}\t{timeTaken}";
+                    lock (_lock) { _writer.WriteLine(line); }
+                }
+                catch { }
+            }
+
+            public void Dispose()
+            {
+                if (_writer != null)
+                {
+                    try { _writer.Close(); _writer.Dispose(); } catch { }
+                    _writer = null;
+                }
+            }
+        }
 
         #endregion
     }

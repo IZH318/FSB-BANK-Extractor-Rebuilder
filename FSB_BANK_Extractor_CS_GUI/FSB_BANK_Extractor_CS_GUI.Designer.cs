@@ -604,7 +604,7 @@
             this.MinimumSize = new System.Drawing.Size(640, 480);
             this.Name = "FSB_BANK_Extractor_CS_GUI";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "FMOD Advanced Analyzer v2.0.0";
+            this.Text = "FSB/BANK Extractor GUI";
             this.KeyDown += new System.Windows.Forms.KeyEventHandler(this.MainForm_KeyDown);
             this.menuStrip1.ResumeLayout(false);
             this.menuStrip1.PerformLayout();
