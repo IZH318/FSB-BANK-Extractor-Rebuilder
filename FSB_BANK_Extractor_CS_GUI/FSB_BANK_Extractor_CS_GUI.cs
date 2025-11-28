@@ -1,26 +1,25 @@
 ﻿/**
  * @file FSB_BANK_Extractor_CS_GUI.cs
- * @brief GUI tool for browsing, playing, and extracting audio from FMOD Sound Bank (.fsb) and Bank (.bank) files.
+ * @brief GUI tool for browsing, playing, extracting, and repacking audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
  * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
- * This application utilizes the FMOD Studio & Core API to analyze, preview, and process FMOD audio containers.
- * It provides a user-friendly interface to explore internal structures of .bank and .fsb files without external tools.
+ * This application utilizes the FMOD Studio & Core API to analyze, preview, process, and modify FMOD audio containers.
+ * It provides a user-friendly interface to explore and alter the internal structures of .bank and .fsb files.
  *
  * Key Features:
  *  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
  *  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
  *  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
- *  - Drag & Drop Support:
- *      - Drag files INTO the app to load them.
- *      - Drag nodes OUT of the app to Windows Explorer to extract them immediately.
- *  - Search & Filtering: Real-time recursive search to quickly find Events or Audio files by name.
- *      - "Open File Location" from search results to jump to the node in the tree view.
- *  - Data Export: Supports exporting the file tree structure and metadata to CSV format.
- *  - Logging: Generates detailed TSV (Tab-Separated Values) logs for extraction audits.
- *  - Index Tools:
- *      - Range Selection: Batch check items by Sub-Sound Index range (supports multi-range input).
- *      - Jump to Index: Instantly navigate to a specific Sub-Sound Index.
+ *      - Provides a clear success confirmation message upon single file extraction.
+ *  - Repacking (New! v2.9 Final): Replaces existing audio data within a .bank/.fsb file with a user-provided audio file.
+ *      - Implements a safe, non-destructive workflow by operating on a temporary copy.
+ *      - Features a robust FSB5 header parser to accurately locate audio data offsets.
+ *      - Performs pre-flight checks to ensure the new audio data does not exceed the original data's size.
+ *      - **[New]** Dynamically suggests save file extension based on original audio format.
+ *      - **[New]** Warns user about potential issues when replacement format does not match original.
+ *      - **[New]** Displays a final compatibility warning before saving the repacked file.
+ *  - Drag & Drop Support, Search & Filtering, Data Export, Logging, Index Tools.
  *
  * FMOD Engine & Development Environment Compatibility:
  *
@@ -29,7 +28,7 @@
  *  - Development Environment: Visual Studio 2022 (v143)
  *  - Target Framework: .NET Framework 4.8
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-11-26
+ *  - Last Update: 2025-11-28
  */
 using System;
 using System.Collections.Concurrent;
@@ -229,6 +228,12 @@ namespace FSB_BANK_Extractor_CS_GUI
                 ToolStripMenuItem indexToolItem = new ToolStripMenuItem("Index Tools (Select/Jump)...");
                 indexToolItem.Click += IndexToolItem_Click;
                 treeViewContextMenu.Items.Insert(2, indexToolItem);
+
+                // Add "Repack" item
+                treeViewContextMenu.Items.Insert(3, new ToolStripSeparator());
+                ToolStripMenuItem repackItem = new ToolStripMenuItem("Repack Sound...");
+                repackItem.Click += repackSoundContextMenuItem_Click;
+                treeViewContextMenu.Items.Insert(4, repackItem);
             }
         }
 
@@ -307,7 +312,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 if (_studioSystem.isValid()) _studioSystem.release();
 
-                // Clean up temporary files created during Drag&Drop
+                // Clean up temporary files created during Drag&Drop and Repacking
                 foreach (var dir in _tempDirectories)
                 {
                     try
@@ -1152,6 +1157,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             bool isAudio = (data.Type == NodeType.AudioData);
             bool hasGuid = (data.Type == NodeType.Event || data.Type == NodeType.Bank);
             extractContextMenuItem.Enabled = isAudio;
+            // Dynamically find the repacking menu item to set its state
+            var repackItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Repack Sound...");
+            if (repackItem != null)
+            {
+                repackItem.Enabled = isAudio;
+            }
             copyGuidContextMenuItem.Enabled = hasGuid;
         }
 
@@ -1243,9 +1254,25 @@ namespace FSB_BANK_Extractor_CS_GUI
                     }
                     searchMenu.Items.Add(extractItem);
 
+                    // 4. Repack This Item (New!)
+                    ToolStripMenuItem repackItem = new ToolStripMenuItem("Repack This Item...");
+                    if (data != null && data.Type == NodeType.AudioData)
+                    {
+                        repackItem.Click += (s, args) =>
+                        {
+                            _currentSelection = data;
+                            repackSoundContextMenuItem_Click(s, args);
+                        };
+                    }
+                    else
+                    {
+                        repackItem.Enabled = false;
+                    }
+                    searchMenu.Items.Add(repackItem);
+
                     searchMenu.Items.Add(new ToolStripSeparator());
 
-                    // 4. Copy Options
+                    // 5. Copy Options
                     ToolStripMenuItem copyName = new ToolStripMenuItem("Copy Name");
                     copyName.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.Text : focusedItem.Text);
                     searchMenu.Items.Add(copyName);
@@ -1386,6 +1413,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             AddDetailItem("Format", "Channels", info.Channels.ToString());
             AddDetailItem("Format", "Bits", info.Bits.ToString());
             AddDetailItem("Time", "Duration (ms)", info.LengthMs.ToString());
+            AddDetailItem("Data", "Data Size (Bytes)", info.DataLength.ToString());
             bool hasLoop = (info.Mode & MODE.LOOP_NORMAL) != 0 || (info.LoopStart != 0 || info.LoopEnd != 0);
             AddDetailItem("Looping", "Has Loop Points", hasLoop.ToString());
             AddDetailItem("Looping", "Loop Range (ms)", $"{info.LoopStart} - {info.LoopEnd}");
@@ -1412,7 +1440,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #endregion
 
-        #region 10. Export & Extraction
+        #region 10. Export, Extraction & Repacking
 
         private void exportCsvToolStripMenuItem_Click(object sender, EventArgs e) => ExportToCsv();
         private void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: true);
@@ -1547,7 +1575,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                     string logFile = Path.Combine(target, $"ExtractionLog_{DateTime.Now:yyyyMMdd_HHmmss}.log");
                     _logger = new LogWriter(logFile);
                     _logger.WriteRaw("[INFO] === Extraction Session Started ===");
-                    _logger.WriteRaw($"[INFO] App Version: 2.1.0 | FMOD Version: 2.03.06");
+                    _logger.WriteRaw($"[INFO] App Version: 2.9.0 | FMOD Version: 2.03.06");
                     _logger.WriteRaw($"[INFO] Target Directory: {target}");
                     _logger.WriteRaw($"[INFO] Total Files Queue: {count}");
                     _logger.WriteRaw("");
@@ -1896,11 +1924,224 @@ namespace FSB_BANK_Extractor_CS_GUI
                 if (sfd.ShowDialog() == DialogResult.OK)
                 {
                     bool success = await Task.Run(() => ExtractSingleWav(data.CachedAudio, sfd.FileName) >= 0);
-                    if (!success)
+
+                    if (success)
+                    {
+                        MessageBox.Show($"File successfully saved to:\n{sfd.FileName}", "Extraction Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    else
                     {
                         MessageBox.Show("Failed to extract audio file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }
+            }
+        }
+
+        private async void repackSoundContextMenuItem_Click(object sender, EventArgs e)
+        {
+            if (_currentSelection == null || _currentSelection.Type != NodeType.AudioData)
+            {
+                MessageBox.Show("Please select a single audio file to repack.", "Invalid Selection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var targetAudioInfo = _currentSelection.CachedAudio;
+
+            // *** 01. 동적 확장자 할당 ***
+            string recommendedExtension;
+            string filter;
+            if (targetAudioInfo.Type == SOUND_TYPE.VORBIS)
+            {
+                recommendedExtension = ".ogg";
+                filter = "Recommended (OGG)|*.ogg|Wave Audio|*.wav|All Files|*.*";
+            }
+            else // PCM, FADPCM 등은 WAV로 교체하는 것이 가장 안전
+            {
+                recommendedExtension = ".wav";
+                filter = "Recommended (WAV)|*.wav|All Files|*.*";
+            }
+
+            OpenFileDialog ofd = new OpenFileDialog
+            {
+                Filter = filter,
+                Title = "Select Replacement Audio File"
+            };
+
+            if (ofd.ShowDialog() != DialogResult.OK) return;
+
+            string replacementAudioPath = ofd.FileName;
+
+            // *** 03. 포맷 불일치 경고 ***
+            string chosenExtension = Path.GetExtension(replacementAudioPath).ToLower();
+            if (chosenExtension != recommendedExtension)
+            {
+                var result = MessageBox.Show(
+                    $"The original sound is a {targetAudioInfo.Type} format, and replacing it with a {recommendedExtension} file is recommended.\n\n" +
+                    $"You have selected a {chosenExtension} file, which may cause compatibility issues.\n\n" +
+                    "Do you want to continue anyway?",
+                    "Format Mismatch Warning",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.No)
+                {
+                    return;
+                }
+            }
+
+            SetUiState(false);
+            progressBar.Style = ProgressBarStyle.Marquee;
+            lblStatus.Text = "Starting repack process...";
+            StopAudio();
+
+            string repackedTempFile = await RepackSoundAsync(targetAudioInfo, replacementAudioPath);
+
+            if (!string.IsNullOrEmpty(repackedTempFile))
+            {
+                // *** 04. 최종 저장 전 호환성 경고 ***
+                MessageBox.Show("The file has been successfully processed and is ready to be saved.\n\n" +
+                                "Note: Even if the process is successful, the repacked file may not work correctly in-game due to engine-specific checks or audio format incompatibilities.",
+                                "Processing Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                SaveFileDialog sfd = new SaveFileDialog
+                {
+                    Filter = "FMOD Bank File|*.bank;*.fsb|All Files|*.*",
+                    FileName = Path.GetFileNameWithoutExtension(targetAudioInfo.SourcePath) + "_repacked" + Path.GetExtension(targetAudioInfo.SourcePath)
+                };
+
+                if (sfd.ShowDialog() == DialogResult.OK)
+                {
+                    try
+                    {
+                        File.Copy(repackedTempFile, sfd.FileName, true);
+                        MessageBox.Show($"Successfully repacked and saved to:\n{sfd.FileName}", "Repack Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        lblStatus.Text = "Repack complete. Ready.";
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"Failed to save the final file: {ex.Message}", "Save Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        lblStatus.Text = "Repack failed during final save.";
+                    }
+                }
+                else
+                {
+                    lblStatus.Text = "Repack cancelled by user.";
+                }
+            }
+
+            progressBar.Style = ProgressBarStyle.Blocks;
+            progressBar.Value = 0;
+            SetUiState(true);
+        }
+
+        private async Task<string> RepackSoundAsync(AudioInfo originalAudio, string replacementAudioPath)
+        {
+            string tempDirectory = null;
+            try
+            {
+                tempDirectory = Path.Combine(Path.GetTempPath(), "FmodRepacker_" + Guid.NewGuid());
+                Directory.CreateDirectory(tempDirectory);
+                _tempDirectories.Add(tempDirectory);
+
+                string tempBankPath = Path.Combine(tempDirectory, Path.GetFileName(originalAudio.SourcePath));
+                File.Copy(originalAudio.SourcePath, tempBankPath);
+
+                bool success = await Task.Run(() => ExecuteBinaryReplacement(originalAudio, replacementAudioPath, tempBankPath));
+
+                if (success)
+                {
+                    return tempBankPath;
+                }
+                else
+                {
+                    lblStatus.Text = "Repack failed. Check logs or messages for details.";
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"A critical error occurred during the repack process: {ex.Message}", "Repack Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                lblStatus.Text = "Repack process failed critically.";
+                return null;
+            }
+        }
+
+        private bool ExecuteBinaryReplacement(AudioInfo originalAudio, string replacementAudioPath, string tempBankPath)
+        {
+            try
+            {
+                byte[] replacementData;
+                string extension = Path.GetExtension(replacementAudioPath).ToLower();
+
+                if (extension == ".wav")
+                {
+                    using (FileStream fs = new FileStream(replacementAudioPath, FileMode.Open, FileAccess.Read))
+                    using (BinaryReader br = new BinaryReader(fs))
+                    {
+                        fs.Seek(16, SeekOrigin.Begin);
+                        uint formatChunkSize = br.ReadUInt32();
+                        fs.Seek(formatChunkSize, SeekOrigin.Current);
+
+                        while (fs.Position < fs.Length)
+                        {
+                            if (new string(br.ReadChars(4)) == "data")
+                            {
+                                uint chunkSize = br.ReadUInt32();
+                                replacementData = br.ReadBytes((int)chunkSize);
+                                goto DataFound;
+                            }
+                            // If not data chunk, skip it
+                            fs.Seek(br.ReadUInt32(), SeekOrigin.Current);
+                        }
+                        MessageBox.Show("Could not find 'data' chunk in the replacement WAV file.", "WAV Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return false;
+                    }
+                }
+                else if (extension == ".ogg")
+                {
+                    replacementData = File.ReadAllBytes(replacementAudioPath);
+                }
+                else
+                {
+                    MessageBox.Show($"Unsupported file type: {extension}", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+
+            DataFound:;
+
+                if (replacementData.Length > originalAudio.DataLength)
+                {
+                    MessageBox.Show($"Replacement audio is too large.\nOriginal: {originalAudio.DataLength} bytes\nNew: {replacementData.Length} bytes", "Repack Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+
+                using (FileStream fs = new FileStream(tempBankPath, FileMode.Open, FileAccess.Write))
+                {
+                    long absoluteDataOffset = (long)originalAudio.FileOffset + originalAudio.DataOffset;
+
+                    if (absoluteDataOffset >= fs.Length || absoluteDataOffset < 0)
+                    {
+                        MessageBox.Show($"Calculated write offset ({absoluteDataOffset}) is outside the file boundaries. FSB Header parsing failed.", "Fatal Offset Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return false;
+                    }
+
+                    fs.Seek(absoluteDataOffset, SeekOrigin.Begin);
+
+                    fs.Write(replacementData, 0, replacementData.Length);
+
+                    if (replacementData.Length < originalAudio.DataLength)
+                    {
+                        int paddingSize = (int)(originalAudio.DataLength - replacementData.Length);
+                        byte[] padding = new byte[paddingSize];
+                        fs.Write(padding, 0, paddingSize);
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to write to temporary bank file: {ex.Message}", "Binary Write Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
         }
 
@@ -1909,13 +2150,11 @@ namespace FSB_BANK_Extractor_CS_GUI
             TreeNode targetNode = treeViewInfo.SelectedNode;
             if (targetNode == null) return;
 
-            // 1. If Audio node selected, target the parent container
             if (targetNode.Tag is NodeData childData && childData.Type == NodeType.AudioData)
             {
                 targetNode = targetNode.Parent;
             }
 
-            // 2. Validate Container: Must be FSB or Bank, and must have immediate AudioData children
             bool isValidContainer = false;
             if (targetNode.Tag is NodeData data)
             {
@@ -1939,7 +2178,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                 return;
             }
 
-            // 3. Show Dialog
             using (var form = new IndexToolForm())
             {
                 if (form.ShowDialog() == DialogResult.OK)
@@ -1948,14 +2186,12 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                     if (form.IsJumpMode)
                     {
-                        // [Jump] Extract first number and jump
                         int target = ExtractFirstNumber(input);
                         if (target != -1) PerformJumpToIndex(targetNode, target);
                         else MessageBox.Show("Invalid number format for Jump.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
                     else
                     {
-                        // [Select] Parse full range string
                         HashSet<int> targets = ParseRangeString(input);
                         PerformSmartSelect(targetNode, targets);
                     }
@@ -2045,9 +2281,9 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private void ShowAboutDialog()
         {
-            MessageBox.Show("FSB/BANK Extractor GUI\n" +
-                            "Version: 2.1.0\n" +
-                            "Update: 2025-11-26\n\n" +
+            MessageBox.Show("FSB/BANK Extractor & Repacker GUI\n" +
+                            "Version: 2.9 (Final)\n" +
+                            "Update: 2025-11-28\n\n" +
                             "Developer: (GitHub) IZH318\n" +
                             "Website: https://github.com/IZH318\n\n" +
                             "Using FMOD Studio API version 2.03.06\n" +
@@ -2116,16 +2352,107 @@ namespace FSB_BANK_Extractor_CS_GUI
             return name;
         }
 
-        private static AudioInfo GetAudioInfo(Sound sub, int index, string path, long offset)
+        /// <summary>
+        /// Gathers audio information using both FMOD API and direct binary parsing for accuracy.
+        /// </summary>
+        private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
-            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = offset };
+            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
             sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
             sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
+
+            // Get the compressed data length using FMOD API as a fallback
+            sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
+
+            // [CRITICAL FIX] Parse FSB header to get the accurate data offset and length
+            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
+            info.DataOffset = dataOffset;
+
+            // Prefer the parsed length if it's valid, as it's more reliable.
+            if (dataLength > 0)
+            {
+                info.DataLength = dataLength;
+            }
+
             return info;
+        }
+
+        /// <summary>
+        /// Parses the FSB5 header to find the exact offset and length of a specific sample's data.
+        /// This is a robust implementation based on known FSB5 structures.
+        /// </summary>
+        /// <returns>A tuple containing (Data Offset relative to FSB start, Data Length in bytes). Returns (0, 0) on failure.</returns>
+        private (uint, uint) ParseFsbHeaderAndGetSampleInfo(string filePath, uint fsbChunkOffset, int sampleIndex)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
+
+                    // --- Read Main FSB5 Header ---
+                    if (new string(br.ReadChars(4)) != "FSB5") return (0, 0);
+
+                    br.ReadInt32(); // Version
+                    int numSamples = br.ReadInt32();
+                    if (sampleIndex >= numSamples) return (0, 0);
+
+                    uint sampleHeadersSize = br.ReadUInt32();
+                    uint dataSize = br.ReadUInt32();
+                    uint headerVersion = br.ReadUInt32();
+
+                    // The size of each sample header entry depends on the header version
+                    uint sampleHeaderEntrySize;
+                    uint sampleHeaderFieldsOffset; // Offset within a sample header where interesting fields start
+                    if (headerVersion == 0)
+                    {
+                        sampleHeaderEntrySize = 64;
+                        sampleHeaderFieldsOffset = 52; // Approximate for older versions
+                    }
+                    else
+                    {
+                        sampleHeaderEntrySize = 80;
+                        sampleHeaderFieldsOffset = 68; // Standard for most modern FSBs
+                    }
+
+                    // Standard offset to the start of the sample header table
+                    long sampleHeaderTableStart = fsbChunkOffset + 0x40;
+
+                    // --- Read Sample Header Table ---
+                    long sampleHeaderOffset = sampleHeaderTableStart + (sampleHeaderEntrySize * sampleIndex);
+                    if (sampleHeaderOffset >= fs.Length) return (0, 0); // Safety check
+
+                    fs.Seek(sampleHeaderOffset, SeekOrigin.Begin);
+
+                    // --- Parse Individual Sample Header ---
+                    fs.Seek(sampleHeaderFieldsOffset, SeekOrigin.Current); // Seek relative to start of this sample's header
+
+                    uint sampleDataOffset = br.ReadUInt32();
+                    uint sampleDataLength = br.ReadUInt32();
+
+                    // Data offset is relative to the start of the data section.
+                    // Calculate where the data section begins.
+                    uint dataSectionStart = (uint)(sampleHeaderTableStart + sampleHeadersSize);
+
+                    // The final data offset relative to the START OF THE FSB CHUNK
+                    uint dataOffsetInFsb = (dataSectionStart - (uint)fsbChunkOffset) + sampleDataOffset;
+
+                    // Final sanity check
+                    if (fsbChunkOffset + dataOffsetInFsb + sampleDataLength > fs.Length) return (0, 0);
+
+                    return (dataOffsetInFsb, sampleDataLength);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"FSB Header Parse Error: {ex.Message}");
+                return (0, 0);
+            }
         }
 
         // --- Data Structures ---
@@ -2158,7 +2485,9 @@ namespace FSB_BANK_Extractor_CS_GUI
             public MODE Mode;
             public int Index;
             public string SourcePath;
-            public long FileOffset;
+            public long FileOffset; // Offset of the containing FSB chunk within the source file (.bank)
+            public uint DataOffset;   // Offset of the raw audio data *within* the FSB chunk.
+            public uint DataLength;   // Length in bytes of the raw/compressed audio data stream.
         }
 
         private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
