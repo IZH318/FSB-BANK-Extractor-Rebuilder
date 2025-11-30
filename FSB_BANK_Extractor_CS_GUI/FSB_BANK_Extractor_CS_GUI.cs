@@ -1,35 +1,35 @@
 ﻿/**
- * @file FSB_BANK_Extractor_CS_GUI.cs
- * @brief GUI tool for browsing, playing, extracting, and repacking audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This application utilizes the FMOD Studio & Core API to analyze, preview, process, and modify FMOD audio containers.
- * It provides a user-friendly interface to explore and alter the internal structures of .bank and .fsb files.
- *
- * Key Features:
- *  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
- *  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
- *  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
- *      - Provides a clear success confirmation message upon single file extraction.
- *  - Repacking (New! v2.9 Final): Replaces existing audio data within a .bank/.fsb file with a user-provided audio file.
- *      - Implements a safe, non-destructive workflow by operating on a temporary copy.
- *      - Features a robust FSB5 header parser to accurately locate audio data offsets.
- *      - Performs pre-flight checks to ensure the new audio data does not exceed the original data's size.
- *      - **[New]** Dynamically suggests save file extension based on original audio format.
- *      - **[New]** Warns user about potential issues when replacement format does not match original.
- *      - **[New]** Displays a final compatibility warning before saving the repacked file.
- *  - Drag & Drop Support, Search & Filtering, Data Export, Logging, Index Tools.
- *
- * FMOD Engine & Development Environment Compatibility:
- *
- * Tested Environment:
- *  - FMOD Engine Version: v2.03.06 (Studio API minor release, build 149358)
- *  - Development Environment: Visual Studio 2022 (v143)
- *  - Target Framework: .NET Framework 4.8
- *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-11-28
- */
+* @file FSB_BANK_Extractor_CS_GUI.cs
+* @brief GUI tool for browsing, playing, extracting, and repacking audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This application utilizes the FMOD Studio & Core API to analyze, preview, process, and modify FMOD audio containers.
+* It provides a user-friendly interface to explore and alter the internal structures of .bank and .fsb files.
+*
+* Key Features:
+*  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
+*  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
+*  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
+*      - Provides a clear success confirmation message upon single file extraction.
+*  - Repacking (New! v2.9 Final): Replaces existing audio data within a .bank/.fsb file with a user-provided audio file.
+*      - Implements a safe, non-destructive workflow by operating on a temporary copy.
+*      - Features a robust FSB5 header parser to accurately locate audio data offsets.
+*      - Performs pre-flight checks to ensure the new audio data does not exceed the original data's size.
+*      - **[New]** Dynamically suggests save file extension based on original audio format.
+*      - **[New]** Warns user about potential issues when replacement format does not match original.
+*      - **[New]** Displays a final compatibility warning before saving the repacked file.
+*  - Drag & Drop Support, Search & Filtering, Data Export, Logging, Index Tools.
+*
+* FMOD Engine & Development Environment Compatibility:
+*
+* Tested Environment:
+*  - FMOD Engine Version: v2.03.06 (Studio API minor release, build 149358)
+*  - Development Environment: Visual Studio 2022 (v143)
+*  - Target Framework: .NET Framework 4.8
+*  - Primary Test Platform: Windows 10 64-bit
+*  - Last Update: 2025-11-28
+*/
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -116,6 +116,17 @@ namespace FSB_BANK_Extractor_CS_GUI
         // Logging Utility
         private LogWriter _logger;
 
+        // --- Fields for Custom File System Callbacks ---
+        private static FILE_OPEN_CALLBACK _customOpenCallback;
+        private static FILE_CLOSE_CALLBACK _customCloseCallback;
+        private static FILE_READ_CALLBACK _customReadCallback;
+        private static FILE_SEEK_CALLBACK _customSeekCallback;
+        private static readonly object _callbackLock = new object();
+        private static bool _isSpying = false;
+        private static uint _spiedDataOffset = 0;
+        private static Dictionary<IntPtr, FileStream> _fileHandles = new Dictionary<IntPtr, FileStream>();
+        private static IntPtr _nextHandle = (IntPtr)1;
+
         #endregion
 
         #region 3. Initialization & Cleanup
@@ -123,6 +134,13 @@ namespace FSB_BANK_Extractor_CS_GUI
         public FSB_BANK_Extractor_CS_GUI()
         {
             InitializeComponent();
+
+            // Initialize static callbacks once
+            _customOpenCallback = new FILE_OPEN_CALLBACK(CustomFileOpen);
+            _customCloseCallback = new FILE_CLOSE_CALLBACK(CustomFileClose);
+            _customReadCallback = new FILE_READ_CALLBACK(CustomFileRead);
+            _customSeekCallback = new FILE_SEEK_CALLBACK(CustomFileSeek);
+
 
             // Unlink ContextMenu set in Designer to allow dynamic menu generation
             lvSearchResults.ContextMenuStrip = null;
@@ -297,6 +315,10 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             _uiTimer.Stop();
             StopAudio();
+
+            // Revert FMOD file system
+            _coreSystem.setFileSystem(null, null, null, null, null, null, -1);
+
 
             // Dispose Logger
             _logger?.Dispose();
@@ -2119,9 +2141,9 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     long absoluteDataOffset = (long)originalAudio.FileOffset + originalAudio.DataOffset;
 
-                    if (absoluteDataOffset >= fs.Length || absoluteDataOffset < 0)
+                    if (absoluteDataOffset >= fs.Length || absoluteDataOffset < 0 || originalAudio.DataOffset == 0)
                     {
-                        MessageBox.Show($"Calculated write offset ({absoluteDataOffset}) is outside the file boundaries. FSB Header parsing failed.", "Fatal Offset Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show($"Calculated write offset ({absoluteDataOffset}) is invalid or points to the start of the FSB chunk. Header parsing likely failed.", "Fatal Offset Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return false;
                     }
 
@@ -2353,11 +2375,14 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         /// <summary>
-        /// Gathers audio information using both FMOD API and direct binary parsing for accuracy.
+        /// Gathers audio information using the FMOD API, prioritizing its internal values for maximum accuracy.
+        /// This approach avoids manual binary parsing, relying on FMOD's own understanding of the file structure.
         /// </summary>
         private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
             AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
+
+            // --- Collect basic info via FMOD API ---
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
             sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
@@ -2365,95 +2390,163 @@ namespace FSB_BANK_Extractor_CS_GUI
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
 
-            // Get the compressed data length using FMOD API as a fallback
-            sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
+            // --- Extract the most critical data: offset and length ---
+            // This method uses FMOD's own file system to spy on where it reads the audio data from.
 
-            // [CRITICAL FIX] Parse FSB header to get the accurate data offset and length
-            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
-            info.DataOffset = dataOffset;
+            _coreSystem.setFileSystem(_customOpenCallback, _customCloseCallback, _customReadCallback, _customSeekCallback, null, null, 2048);
 
-            // Prefer the parsed length if it's valid, as it's more reliable.
-            if (dataLength > 0)
+            lock (_callbackLock)
             {
-                info.DataLength = dataLength;
+                _isSpying = true;
+                _spiedDataOffset = 0;
             }
+
+            // Create a temporary sound of just this subsound. FMOD will trigger our custom file read callback.
+            Sound tempSound = new Sound();
+            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO();
+            exinfo.cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO));
+            exinfo.initialsubsound = index;
+            exinfo.numsubsounds = 1;
+
+            _coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out tempSound);
+
+            // The first read operation on the stream will give us the data offset.
+            // We need to trigger a read. `getLength` is a good way to do this without playing.
+            tempSound.getLength(out uint _, TIMEUNIT.RAWBYTES);
+
+            // Revert FMOD file system to default immediately.
+            _coreSystem.setFileSystem(null, null, null, null, null, null, -1);
+
+            SafeRelease(ref tempSound);
+
+            lock (_callbackLock)
+            {
+                info.DataOffset = _spiedDataOffset - (uint)fsbChunkOffset;
+                _isSpying = false;
+            }
+
+            // FMOD API's TIMEUNIT.RAWBYTES returns the pure length of the compressed audio data.
+            sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
 
             return info;
         }
 
-        /// <summary>
-        /// Parses the FSB5 header to find the exact offset and length of a specific sample's data.
-        /// This is a robust implementation based on known FSB5 structures.
-        /// </summary>
-        /// <returns>A tuple containing (Data Offset relative to FSB start, Data Length in bytes). Returns (0, 0) on failure.</returns>
-        private (uint, uint) ParseFsbHeaderAndGetSampleInfo(string filePath, uint fsbChunkOffset, int sampleIndex)
+        #endregion
+
+        #region 14. Custom FMOD File System for Spying
+
+        private static RESULT CustomFileOpen(IntPtr name, ref uint filesize, ref IntPtr handle, IntPtr userdata)
         {
             try
             {
-                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (BinaryReader br = new BinaryReader(fs))
+                string path;
+                using (StringHelper.ThreadSafeEncoding encoder = StringHelper.GetFreeHelper())
                 {
-                    fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
-
-                    // --- Read Main FSB5 Header ---
-                    if (new string(br.ReadChars(4)) != "FSB5") return (0, 0);
-
-                    br.ReadInt32(); // Version
-                    int numSamples = br.ReadInt32();
-                    if (sampleIndex >= numSamples) return (0, 0);
-
-                    uint sampleHeadersSize = br.ReadUInt32();
-                    uint dataSize = br.ReadUInt32();
-                    uint headerVersion = br.ReadUInt32();
-
-                    // The size of each sample header entry depends on the header version
-                    uint sampleHeaderEntrySize;
-                    uint sampleHeaderFieldsOffset; // Offset within a sample header where interesting fields start
-                    if (headerVersion == 0)
-                    {
-                        sampleHeaderEntrySize = 64;
-                        sampleHeaderFieldsOffset = 52; // Approximate for older versions
-                    }
-                    else
-                    {
-                        sampleHeaderEntrySize = 80;
-                        sampleHeaderFieldsOffset = 68; // Standard for most modern FSBs
-                    }
-
-                    // Standard offset to the start of the sample header table
-                    long sampleHeaderTableStart = fsbChunkOffset + 0x40;
-
-                    // --- Read Sample Header Table ---
-                    long sampleHeaderOffset = sampleHeaderTableStart + (sampleHeaderEntrySize * sampleIndex);
-                    if (sampleHeaderOffset >= fs.Length) return (0, 0); // Safety check
-
-                    fs.Seek(sampleHeaderOffset, SeekOrigin.Begin);
-
-                    // --- Parse Individual Sample Header ---
-                    fs.Seek(sampleHeaderFieldsOffset, SeekOrigin.Current); // Seek relative to start of this sample's header
-
-                    uint sampleDataOffset = br.ReadUInt32();
-                    uint sampleDataLength = br.ReadUInt32();
-
-                    // Data offset is relative to the start of the data section.
-                    // Calculate where the data section begins.
-                    uint dataSectionStart = (uint)(sampleHeaderTableStart + sampleHeadersSize);
-
-                    // The final data offset relative to the START OF THE FSB CHUNK
-                    uint dataOffsetInFsb = (dataSectionStart - (uint)fsbChunkOffset) + sampleDataOffset;
-
-                    // Final sanity check
-                    if (fsbChunkOffset + dataOffsetInFsb + sampleDataLength > fs.Length) return (0, 0);
-
-                    return (dataOffsetInFsb, sampleDataLength);
+                    path = encoder.stringFromNative(name);
                 }
+                if (!File.Exists(path))
+                {
+                    return RESULT.ERR_FILE_NOTFOUND;
+                }
+
+                FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                filesize = (uint)fs.Length;
+
+                lock (_callbackLock)
+                {
+                    IntPtr newHandle = _nextHandle;
+                    _fileHandles[newHandle] = fs;
+                    handle = newHandle;
+                    _nextHandle = (IntPtr)(_nextHandle.ToInt64() + 1);
+                }
+
+                return RESULT.OK;
             }
-            catch (Exception ex)
+            catch
             {
-                System.Diagnostics.Debug.WriteLine($"FSB Header Parse Error: {ex.Message}");
-                return (0, 0);
+                return RESULT.ERR_FILE_BAD;
             }
         }
+
+        private static RESULT CustomFileClose(IntPtr handle, IntPtr userdata)
+        {
+            try
+            {
+                lock (_callbackLock)
+                {
+                    if (_fileHandles.ContainsKey(handle))
+                    {
+                        _fileHandles[handle].Close();
+                        _fileHandles.Remove(handle);
+                    }
+                }
+                return RESULT.OK;
+            }
+            catch
+            {
+                return RESULT.ERR_FILE_BAD;
+            }
+        }
+
+        private static RESULT CustomFileRead(IntPtr handle, IntPtr buffer, uint sizebytes, ref uint bytesread, IntPtr userdata)
+        {
+            try
+            {
+                FileStream fs;
+                lock (_callbackLock)
+                {
+                    if (!_fileHandles.TryGetValue(handle, out fs))
+                    {
+                        return RESULT.ERR_INVALID_HANDLE;
+                    }
+                }
+
+                // --- THIS IS THE SPYING LOGIC ---
+                lock (_callbackLock)
+                {
+                    if (_isSpying && _spiedDataOffset == 0)
+                    {
+                        _spiedDataOffset = (uint)fs.Position;
+                    }
+                }
+
+                byte[] readBuffer = new byte[sizebytes];
+                bytesread = (uint)fs.Read(readBuffer, 0, (int)sizebytes);
+                Marshal.Copy(readBuffer, 0, buffer, (int)bytesread);
+
+                return RESULT.OK;
+            }
+            catch
+            {
+                return RESULT.ERR_FILE_BAD;
+            }
+        }
+
+        private static RESULT CustomFileSeek(IntPtr handle, uint pos, IntPtr userdata)
+        {
+            try
+            {
+                FileStream fs;
+                lock (_callbackLock)
+                {
+                    if (!_fileHandles.TryGetValue(handle, out fs))
+                    {
+                        return RESULT.ERR_INVALID_HANDLE;
+                    }
+                }
+
+                fs.Seek(pos, SeekOrigin.Begin);
+                return RESULT.OK;
+            }
+            catch
+            {
+                return RESULT.ERR_FILE_BAD;
+            }
+        }
+
+        #endregion
+
+        #region 15. Data Structures & Helper Classes (Moved from 13)
 
         // --- Data Structures ---
 
