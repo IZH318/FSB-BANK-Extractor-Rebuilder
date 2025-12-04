@@ -652,28 +652,39 @@ namespace FSB_BANK_Extractor_CS_GUI
                 var fsbOffsets = new List<uint>();
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (fs.Length < 4) return;
+                    if (fs.Length < 64) return; // 유효한 FSB 헤더의 최소 길이보다 작으면 스캔 의미 없음
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
                     long position = 0;
 
-                    // Naive scan for "FSB5" header in binary
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         for (int i = 0; i < bytesRead - 3; i++)
                         {
+                            // 1. "FSB5" 시그니처 확인
                             if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B' && buffer[i + 3] == '5')
                             {
-                                fsbOffsets.Add((uint)(position + i));
+                                long currentOffset = position + i;
+
+                                // 2. 헤더 유효성 검사 (Header Validation)
+                                if (IsValidFsbHeader(fs, currentOffset))
+                                {
+                                    fsbOffsets.Add((uint)currentOffset);
+                                }
                             }
                         }
-                        // Overlap handling
+                        // 오버랩 스캔을 위해 버퍼 끝에서 64바이트 이전으로 이동 (헤더 최소 크기)
                         if (fs.Position < fs.Length)
                         {
-                            fs.Seek(-3, SeekOrigin.Current);
+                            long seekPos = fs.Position - 64;
+                            if (seekPos < 0) seekPos = 0;
+                            fs.Seek(seekPos, SeekOrigin.Begin);
                             position = fs.Position;
                         }
-                        else position += bytesRead;
+                        else
+                        {
+                            position += bytesRead;
+                        }
                     }
                 }
 
@@ -714,7 +725,6 @@ namespace FSB_BANK_Extractor_CS_GUI
                         fallbackIndex++;
 
                         TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
-                        // Store FSB chunk offset for later rebuilding
                         fsbNode.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path, FsbChunkOffset = offset };
                         root.Nodes.Add(fsbNode);
                         ParseFsbFromSource(path, offset, fsbNode);
@@ -722,6 +732,60 @@ namespace FSB_BANK_Extractor_CS_GUI
                 }
             }
             catch { /* File read error */ }
+        }
+
+        /// <summary>
+        /// 지정된 오프셋의 데이터가 유효한 FSB5 헤더인지 검사합니다.
+        /// </summary>
+        private bool IsValidFsbHeader(FileStream fs, long offset)
+        {
+            long originalPosition = fs.Position; // 현재 위치 저장
+            try
+            {
+                // 헤더를 읽을 만큼 충분한 데이터가 있는지 확인
+                if (offset + 64 > fs.Length)
+                {
+                    return false;
+                }
+
+                fs.Seek(offset, SeekOrigin.Begin);
+                using (var br = new BinaryReader(fs, Encoding.ASCII, true)) // 스트림을 닫지 않도록 설정
+                {
+                    // 시그니처 재확인 (필수는 아님)
+                    if (new string(br.ReadChars(4)) != "FSB5") return false;
+
+                    int version = br.ReadInt32();
+                    int numSamples = br.ReadInt32();
+                    uint sampleHeadersSize = br.ReadUInt32();
+                    uint dataSize = br.ReadUInt32();
+
+                    // 간단한 논리 검사
+                    // 1. 샘플 개수가 비정상적으로 많거나 적은가? (0개일 수는 있음)
+                    if (numSamples < 0 || numSamples > 10000) return false;
+
+                    // 2. 헤더/데이터 크기가 파일 전체 크기를 초과하는가?
+                    if (offset + sampleHeadersSize + dataSize > fs.Length + 1024) // 약간의 오차 허용
+                    {
+                        return false;
+                    }
+
+                    // 3. 크기 정보가 0이 아닌 합리적인 값을 가지는가? (모두 0이면 가짜일 가능성 높음)
+                    if (numSamples > 0 && sampleHeadersSize == 0 && dataSize == 0)
+                    {
+                        return false;
+                    }
+                }
+                // 이 모든 검사를 통과하면 실제 헤더일 가능성이 매우 높음
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                fs.Seek(originalPosition, SeekOrigin.Begin); // 원래 위치로 복원
+            }
         }
 
         private void AnalyzeFsbFile(string path, TreeNode root)
@@ -1966,13 +2030,24 @@ namespace FSB_BANK_Extractor_CS_GUI
             if (ofd.ShowDialog() != DialogResult.OK) return;
             string replacementAudioPath = ofd.FileName;
 
+            // 1.5 Get Rebuild Options from User
+            RebuildOptions rebuildOptions;
+            using (var optionsForm = new RebuildOptionsForm(audioInfo, replacementAudioPath))
+            {
+                if (optionsForm.ShowDialog(this) != DialogResult.OK)
+                {
+                    return; // User cancelled
+                }
+                rebuildOptions = optionsForm.Options;
+            }
+
             // 2. Get final save path
             SaveFileDialog sfd = new SaveFileDialog
             {
                 Filter = "FMOD Files|*.bank;*.fsb",
                 FileName = Path.GetFileName(audioInfo.SourcePath)
             };
-            if (sfd.ShowDialog() != DialogResult.OK) return;
+            if (sfd.ShowDialog(this) != DialogResult.OK) return;
             string finalSavePath = sfd.FileName;
 
             // 3. Start process
@@ -1985,15 +2060,28 @@ namespace FSB_BANK_Extractor_CS_GUI
             string workspacePath = null;
             try
             {
-                success = await PerformRebuildAndRepackAsync(nodeData, replacementAudioPath, finalSavePath, (status) =>
+                // *** 수정된 부분: 람다 식으로 updateStatus 액션 전달 ***
+                success = await PerformRebuildAndRepackAsync(nodeData, replacementAudioPath, finalSavePath, rebuildOptions, (status) =>
                 {
+                    // UI 스레드가 아닌 다른 스레드에서 호출될 수 있으므로 Invoke 사용
                     if (InvokeRequired)
                     {
-                        Invoke(new Action(() => lblStatus.Text = status));
+                        Invoke(new Action(() => {
+                            lblStatus.Text = status;
+                            // 상태 메시지에 따라 workspacePath를 로컬 변수에 저장
+                            if (status.StartsWith("Workspace created at:"))
+                            {
+                                workspacePath = status.Substring("Workspace created at:".Length).Trim();
+                            }
+                        }));
                     }
                     else
                     {
                         lblStatus.Text = status;
+                        if (status.StartsWith("Workspace created at:"))
+                        {
+                            workspacePath = status.Substring("Workspace created at:".Length).Trim();
+                        }
                     }
                 });
             }
@@ -2026,26 +2114,33 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
-        private async Task<bool> PerformRebuildAndRepackAsync(NodeData targetNode, string replacementAudioPath, string finalSavePath, Action<string> updateStatus)
+        private async Task<bool> PerformRebuildAndRepackAsync(NodeData targetNode, string replacementAudioPath, string finalSavePath, RebuildOptions options, Action<string> updateStatus)
         {
             string workspacePath = null;
             try
             {
-                // 1. Setup Workspace
+                // 1. Setup Workspace (내부에 AudioSource 폴더 생성 포함)
                 updateStatus("Preparing workspace...");
                 workspacePath = await SetupWorkspaceAsync(targetNode, updateStatus);
+                // 생성된 workspace 경로를 호출자에게 알려주어 finally 블록에서 정리할 수 있도록 함
+                updateStatus($"Workspace created at: {workspacePath}");
                 _tempDirectories.Add(workspacePath);
 
-                // 2. Replace Audio in Workspace
+                // 2. Replace Audio in Workspace & Update Manifest with new options
                 updateStatus("Replacing audio file...");
-                await ReplaceAudioInWorkspaceAsync(workspacePath, targetNode.CachedAudio.Index, replacementAudioPath);
+                await ReplaceAudioInWorkspaceAsync(workspacePath, targetNode.CachedAudio.Index, replacementAudioPath, options);
 
                 // 3. Rebuild FSB using fsbankcl.exe
                 updateStatus("Rebuilding FSB with fsbankcl.exe...");
                 string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
-                bool buildSuccess = await RunFsBankClAsync(workspacePath, rebuiltFsbPath);
+
+                // *** 수정된 부분: fsbankcl.exe가 스캔할 경로를 'AudioSource' 하위 폴더로 지정합니다. ***
+                string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
+                bool buildSuccess = await RunFsBankClAsync(audioSourcePath, rebuiltFsbPath, options);
+
                 if (!buildSuccess)
                 {
+                    updateStatus("fsbankcl.exe failed!");
                     MessageBox.Show("fsbankcl.exe failed to build the FSB. Check the console output for errors.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return false;
                 }
@@ -2056,9 +2151,11 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 return true;
             }
-            finally
+            catch (Exception ex)
             {
-                // Cleanup handled in the calling method to ensure it runs even on early exit.
+                updateStatus($"Error: {ex.Message}");
+                // 여기서 MessageBox를 호출하면 UI 스레드 문제가 발생할 수 있으므로, 상위 호출자에서 처리하도록 예외를 다시 던지거나 메시지만 업데이트
+                throw; // 예외를 다시 던져 상위 try-catch에서 처리하도록 함
             }
         }
 
@@ -2076,6 +2173,10 @@ namespace FSB_BANK_Extractor_CS_GUI
                 Directory.Delete(workspacePath, true);
             }
             Directory.CreateDirectory(workspacePath);
+
+            // *** 추가된 부분: 오디오 파일만 격리하여 fsbankcl이 불필요한 파일을 스캔하지 않도록 전용 폴더 생성 ***
+            string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
+            Directory.CreateDirectory(audioSourcePath);
 
             // Get the raw FSB data
             byte[] fsbData;
@@ -2120,7 +2221,8 @@ namespace FSB_BANK_Extractor_CS_GUI
                 }
 
                 string wavName = SanitizeFileName($"{i:D3}_{subInfo.Name}.wav");
-                string wavPath = Path.Combine(workspacePath, wavName);
+                // *** 수정된 부분: 추출 경로를 'AudioSource' 하위 폴더로 변경 ***
+                string wavPath = Path.Combine(audioSourcePath, wavName);
                 ExtractSingleWav(subInfo, wavPath);
 
                 subSoundInfos.Add(new SubSoundManifestInfo
@@ -2144,7 +2246,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             return workspacePath;
         }
 
-        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, int targetIndex, string newAudioPath)
+        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, int targetIndex, string newAudioPath, RebuildOptions options)
         {
             string manifestPath = Path.Combine(workspacePath, "manifest.json");
             var manifest = JsonConvert.DeserializeObject<FsbManifest>(File.ReadAllText(manifestPath));
@@ -2155,37 +2257,44 @@ namespace FSB_BANK_Extractor_CS_GUI
                 throw new Exception($"Could not find sub-sound with index {targetIndex} in manifest.");
             }
 
-            string targetWavPath = Path.Combine(workspacePath, targetSubSound.OriginalFileName);
+            // *** 수정된 부분: 교체할 WAV 파일의 경로를 'AudioSource' 하위 폴더 기준으로 설정 ***
+            string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
+            string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
 
             // Convert new audio to a temporary WAV using FMOD to ensure compatibility
             Sound newSound;
             CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-            CheckFmodResult(_coreSystem.createSound(newAudioPath, MODE.CREATESTREAM, ref exinfo, out newSound));
+
+            lock (_coreSystemLock)
+            {
+                CheckFmodResult(_coreSystem.createSound(newAudioPath, MODE.CREATESTREAM, ref exinfo, out newSound));
+            }
 
             // This is a simplified extraction; we create a dummy AudioInfo to use the existing function.
-            // A more robust solution might handle resampling here if needed.
             var tempInfo = GetAudioInfo(newSound, 0, newAudioPath, 0);
             ExtractSingleWav(tempInfo, targetWavPath);
-            newSound.release();
 
-            // Update manifest to set loop for the new sound
-            targetSubSound.Looping = true; // Default to full loop as per design
-            targetSubSound.LoopStart = 0;
-            targetSubSound.LoopEnd = tempInfo.LengthMs;
+            lock (_coreSystemLock)
+            {
+                newSound.release();
+            }
 
-            File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented));
+            // Update manifest with user options
+            // BuildFormat만 사용자가 선택한 값으로 업데이트합니다.
+            // 루프 관련 정보는 수정하지 않으므로 원본 사운드의 루프 설정이 그대로 유지됩니다.
+            manifest.BuildFormat = options.EncodingFormat;
+
+            // 비동기 파일 쓰기
+            await Task.Run(() => File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented)));
         }
 
-        private Task<bool> RunFsBankClAsync(string workspacePath, string outputPath)
+        private Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options)
         {
             return Task.Run(() =>
             {
-                string manifestPath = Path.Combine(workspacePath, "manifest.json");
-                var manifest = JsonConvert.DeserializeObject<FsbManifest>(File.ReadAllText(manifestPath));
-
                 // Basic format mapping. This could be expanded.
                 string formatArg;
-                switch (manifest.BuildFormat)
+                switch (options.EncodingFormat)
                 {
                     case SOUND_TYPE.VORBIS:
                         formatArg = "vorbis";
@@ -2193,25 +2302,35 @@ namespace FSB_BANK_Extractor_CS_GUI
                     case SOUND_TYPE.FADPCM:
                         formatArg = "fadpcm";
                         break;
+                    case SOUND_TYPE.OPUS:
+                        formatArg = "opus";
+                        break;
+                    case SOUND_TYPE.USER: // "PCM"으로 표시된 항목
                     default:
                         formatArg = "pcm"; // Default to uncompressed PCM
                         break;
                 }
 
+                string qualityArg = "";
+                if (options.EncodingFormat == SOUND_TYPE.VORBIS || options.EncodingFormat == SOUND_TYPE.OPUS)
+                {
+                    qualityArg = $"-q {options.Quality}";
+                }
+
                 var processStartInfo = new ProcessStartInfo
                 {
                     FileName = FsBankClExecutable,
-                    Arguments = $"-o \"{outputPath}\" -format {formatArg} \"{workspacePath}\"",
-                    RedirectStandardOutput = false, // false로 변경
-                    RedirectStandardError = false,  // false로 변경
+                    // *** 수정된 부분: 마지막 인자로 sourceAudioPath (예: .../AudioSource/) 를 전달 ***
+                    Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"",
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
                     UseShellExecute = false,
-                    CreateNoWindow = false,         // false로 변경하여 창을 표시
+                    CreateNoWindow = false,
                     WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
                 };
 
                 using (var process = Process.Start(processStartInfo))
                 {
-                    // 이제 콘솔 창이 뜨고, 작업이 끝날 때까지 여기서 대기합니다.
                     process.WaitForExit();
                     return process.ExitCode == 0;
                 }
