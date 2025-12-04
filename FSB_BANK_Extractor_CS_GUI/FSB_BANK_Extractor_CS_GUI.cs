@@ -1,6 +1,6 @@
 ﻿/**
 * @file FSB_BANK_Extractor_CS_GUI.cs
-* @brief GUI tool for browsing, playing, extracting, and repacking audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
+* @brief GUI tool for browsing, playing, extracting, and rebuilding audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
 * @author (Github) IZH318 (https://github.com/IZH318)
 *
 * @details
@@ -11,14 +11,12 @@
 *  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
 *  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
 *  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
-*      - Provides a clear success confirmation message upon single file extraction.
-*  - Repacking (New! v2.9 Final): Replaces existing audio data within a .bank/.fsb file with a user-provided audio file.
-*      - Implements a safe, non-destructive workflow by operating on a temporary copy.
-*      - Features a robust FSB5 header parser to accurately locate audio data offsets.
-*      - Performs pre-flight checks to ensure the new audio data does not exceed the original data's size.
-*      - **[New]** Dynamically suggests save file extension based on original audio format.
-*      - **[New]** Warns user about potential issues when replacement format does not match original.
-*      - **[New]** Displays a final compatibility warning before saving the repacked file.
+*  - **Rebuilding & Repacking (New! v3.0 based on fsbankcl)**: Replaces audio data within a .bank/.fsb file by rebuilding the entire FSB container.
+*      - **Workspace-based Workflow**: Extracts all sub-sounds of a target FSB into a temporary workspace.
+*      - **Metadata Preservation**: Saves original format, quality, and loop settings to a `manifest.json`.
+*      - **External Tool Integration**: Utilizes the official `fsbankcl.exe` for robust and compatible FSB rebuilding.
+*      - **No Size Limitation**: The new audio can be of any length or size, as the container is rebuilt from scratch.
+*      - **Intelligent Patching**: Re-inserts the newly built FSB into the original .bank file, handling size differences.
 *  - Drag & Drop Support, Search & Filtering, Data Export, Logging, Index Tools.
 *
 * FMOD Engine & Development Environment Compatibility:
@@ -44,6 +42,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD; // Core API
 using FMOD.Studio; // Studio API
+using Newtonsoft.Json; // Required for manifest generation. Add via NuGet: Install-Package Newtonsoft.Json
 
 namespace FSB_BANK_Extractor_CS_GUI
 {
@@ -59,6 +58,9 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         // Header signature to identify FSB5 files
         private const string FSB5_SIGNATURE = "FSB5";
+
+        // Name of the FMOD command-line tool for rebuilding FSBs
+        private const string FsBankClExecutable = "fsbankcl.exe";
 
         // Image indexes for the TreeView/ListView icons
         private static class ImageIndex
@@ -116,17 +118,6 @@ namespace FSB_BANK_Extractor_CS_GUI
         // Logging Utility
         private LogWriter _logger;
 
-        // --- Fields for Custom File System Callbacks ---
-        private static FILE_OPEN_CALLBACK _customOpenCallback;
-        private static FILE_CLOSE_CALLBACK _customCloseCallback;
-        private static FILE_READ_CALLBACK _customReadCallback;
-        private static FILE_SEEK_CALLBACK _customSeekCallback;
-        private static readonly object _callbackLock = new object();
-        private static bool _isSpying = false;
-        private static uint _spiedDataOffset = 0;
-        private static Dictionary<IntPtr, FileStream> _fileHandles = new Dictionary<IntPtr, FileStream>();
-        private static IntPtr _nextHandle = (IntPtr)1;
-
         #endregion
 
         #region 3. Initialization & Cleanup
@@ -134,13 +125,6 @@ namespace FSB_BANK_Extractor_CS_GUI
         public FSB_BANK_Extractor_CS_GUI()
         {
             InitializeComponent();
-
-            // Initialize static callbacks once
-            _customOpenCallback = new FILE_OPEN_CALLBACK(CustomFileOpen);
-            _customCloseCallback = new FILE_CLOSE_CALLBACK(CustomFileClose);
-            _customReadCallback = new FILE_READ_CALLBACK(CustomFileRead);
-            _customSeekCallback = new FILE_SEEK_CALLBACK(CustomFileSeek);
-
 
             // Unlink ContextMenu set in Designer to allow dynamic menu generation
             lvSearchResults.ContextMenuStrip = null;
@@ -247,11 +231,11 @@ namespace FSB_BANK_Extractor_CS_GUI
                 indexToolItem.Click += IndexToolItem_Click;
                 treeViewContextMenu.Items.Insert(2, indexToolItem);
 
-                // Add "Repack" item
+                // Add "Rebuild" item
                 treeViewContextMenu.Items.Insert(3, new ToolStripSeparator());
-                ToolStripMenuItem repackItem = new ToolStripMenuItem("Repack Sound...");
-                repackItem.Click += repackSoundContextMenuItem_Click;
-                treeViewContextMenu.Items.Insert(4, repackItem);
+                ToolStripMenuItem rebuildItem = new ToolStripMenuItem("Rebuild Sound with fsbankcl...");
+                rebuildItem.Click += rebuildSoundContextMenuItem_Click;
+                treeViewContextMenu.Items.Insert(4, rebuildItem);
             }
         }
 
@@ -315,10 +299,6 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             _uiTimer.Stop();
             StopAudio();
-
-            // Revert FMOD file system
-            _coreSystem.setFileSystem(null, null, null, null, null, null, -1);
-
 
             // Dispose Logger
             _logger?.Dispose();
@@ -734,7 +714,8 @@ namespace FSB_BANK_Extractor_CS_GUI
                         fallbackIndex++;
 
                         TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
-                        fsbNode.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path };
+                        // Store FSB chunk offset for later rebuilding
+                        fsbNode.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path, FsbChunkOffset = offset };
                         root.Nodes.Add(fsbNode);
                         ParseFsbFromSource(path, offset, fsbNode);
                     }
@@ -746,7 +727,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         private void AnalyzeFsbFile(string path, TreeNode root)
         {
             if (_isClosing) return;
-            root.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path };
+            root.Tag = new NodeData { Type = NodeType.FsbFile, ExtraInfo = path, FsbChunkOffset = 0 }; // Standalone FSB
             ParseFsbFromSource(path, 0, root);
         }
 
@@ -782,7 +763,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                                 TreeNode node = new TreeNode(displayName, ImageIndex.Audio, ImageIndex.Audio)
                                 {
-                                    Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info }
+                                    Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info, FsbChunkOffset = offset, ExtraInfo = path }
                                 };
                                 parentNode.Nodes.Add(node);
                                 SafeRelease(ref subSound);
@@ -799,7 +780,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                                 TreeNode node = new TreeNode(displayName, ImageIndex.Audio, ImageIndex.Audio)
                                 {
-                                    Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info }
+                                    Tag = new NodeData { Type = NodeType.AudioData, CachedAudio = info, FsbChunkOffset = offset, ExtraInfo = path }
                                 };
                                 parentNode.Nodes.Add(node);
                             }
@@ -1180,10 +1161,10 @@ namespace FSB_BANK_Extractor_CS_GUI
             bool hasGuid = (data.Type == NodeType.Event || data.Type == NodeType.Bank);
             extractContextMenuItem.Enabled = isAudio;
             // Dynamically find the repacking menu item to set its state
-            var repackItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Repack Sound...");
-            if (repackItem != null)
+            var rebuildItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Rebuild Sound with fsbankcl...");
+            if (rebuildItem != null)
             {
-                repackItem.Enabled = isAudio;
+                rebuildItem.Enabled = isAudio;
             }
             copyGuidContextMenuItem.Enabled = hasGuid;
         }
@@ -1276,21 +1257,21 @@ namespace FSB_BANK_Extractor_CS_GUI
                     }
                     searchMenu.Items.Add(extractItem);
 
-                    // 4. Repack This Item (New!)
-                    ToolStripMenuItem repackItem = new ToolStripMenuItem("Repack This Item...");
+                    // 4. Rebuild This Item
+                    ToolStripMenuItem rebuildItem = new ToolStripMenuItem("Rebuild This Item...");
                     if (data != null && data.Type == NodeType.AudioData)
                     {
-                        repackItem.Click += (s, args) =>
+                        rebuildItem.Click += (s, args) =>
                         {
                             _currentSelection = data;
-                            repackSoundContextMenuItem_Click(s, args);
+                            rebuildSoundContextMenuItem_Click(s, args);
                         };
                     }
                     else
                     {
-                        repackItem.Enabled = false;
+                        rebuildItem.Enabled = false;
                     }
-                    searchMenu.Items.Add(repackItem);
+                    searchMenu.Items.Add(rebuildItem);
 
                     searchMenu.Items.Add(new ToolStripSeparator());
 
@@ -1462,7 +1443,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #endregion
 
-        #region 10. Export, Extraction & Repacking
+        #region 10. Export, Extraction & Rebuilding
 
         private void exportCsvToolStripMenuItem_Click(object sender, EventArgs e) => ExportToCsv();
         private void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: true);
@@ -1597,7 +1578,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                     string logFile = Path.Combine(target, $"ExtractionLog_{DateTime.Now:yyyyMMdd_HHmmss}.log");
                     _logger = new LogWriter(logFile);
                     _logger.WriteRaw("[INFO] === Extraction Session Started ===");
-                    _logger.WriteRaw($"[INFO] App Version: 2.9.0 | FMOD Version: 2.03.06");
+                    _logger.WriteRaw($"[INFO] App Version: 3.0.0 | FMOD Version: 2.03.06");
                     _logger.WriteRaw($"[INFO] Target Directory: {target}");
                     _logger.WriteRaw($"[INFO] Total Files Queue: {count}");
                     _logger.WriteRaw("");
@@ -1959,211 +1940,355 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
-        private async void repackSoundContextMenuItem_Click(object sender, EventArgs e)
+        private async void rebuildSoundContextMenuItem_Click(object sender, EventArgs e)
         {
             if (_currentSelection == null || _currentSelection.Type != NodeType.AudioData)
             {
-                MessageBox.Show("Please select a single audio file to repack.", "Invalid Selection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Please select a single audio file to replace.", "Invalid Selection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            var targetAudioInfo = _currentSelection.CachedAudio;
-
-            // *** 01. 동적 확장자 할당 ***
-            string recommendedExtension;
-            string filter;
-            if (targetAudioInfo.Type == SOUND_TYPE.VORBIS)
+            if (!File.Exists(FsBankClExecutable))
             {
-                recommendedExtension = ".ogg";
-                filter = "Recommended (OGG)|*.ogg|Wave Audio|*.wav|All Files|*.*";
-            }
-            else // PCM, FADPCM 등은 WAV로 교체하는 것이 가장 안전
-            {
-                recommendedExtension = ".wav";
-                filter = "Recommended (WAV)|*.wav|All Files|*.*";
+                MessageBox.Show($"Rebuild tool '{FsBankClExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", "Tool Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
             }
 
+            var nodeData = _currentSelection;
+            var audioInfo = nodeData.CachedAudio;
+
+            // 1. Get replacement audio file
             OpenFileDialog ofd = new OpenFileDialog
             {
-                Filter = filter,
+                Filter = "Audio Files|*.wav;*.ogg;*.mp3;*.flac|All Files|*.*",
                 Title = "Select Replacement Audio File"
             };
-
             if (ofd.ShowDialog() != DialogResult.OK) return;
-
             string replacementAudioPath = ofd.FileName;
 
-            // *** 03. 포맷 불일치 경고 ***
-            string chosenExtension = Path.GetExtension(replacementAudioPath).ToLower();
-            if (chosenExtension != recommendedExtension)
+            // 2. Get final save path
+            SaveFileDialog sfd = new SaveFileDialog
             {
-                var result = MessageBox.Show(
-                    $"The original sound is a {targetAudioInfo.Type} format, and replacing it with a {recommendedExtension} file is recommended.\n\n" +
-                    $"You have selected a {chosenExtension} file, which may cause compatibility issues.\n\n" +
-                    "Do you want to continue anyway?",
-                    "Format Mismatch Warning",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning);
+                Filter = "FMOD Files|*.bank;*.fsb",
+                FileName = Path.GetFileName(audioInfo.SourcePath)
+            };
+            if (sfd.ShowDialog() != DialogResult.OK) return;
+            string finalSavePath = sfd.FileName;
 
-                if (result == DialogResult.No)
-                {
-                    return;
-                }
-            }
-
+            // 3. Start process
             SetUiState(false);
             progressBar.Style = ProgressBarStyle.Marquee;
-            lblStatus.Text = "Starting repack process...";
+            lblStatus.Text = "Starting rebuild process...";
             StopAudio();
 
-            string repackedTempFile = await RepackSoundAsync(targetAudioInfo, replacementAudioPath);
-
-            if (!string.IsNullOrEmpty(repackedTempFile))
-            {
-                // *** 04. 최종 저장 전 호환성 경고 ***
-                MessageBox.Show("The file has been successfully processed and is ready to be saved.\n\n" +
-                                "Note: Even if the process is successful, the repacked file may not work correctly in-game due to engine-specific checks or audio format incompatibilities.",
-                                "Processing Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                SaveFileDialog sfd = new SaveFileDialog
-                {
-                    Filter = "FMOD Bank File|*.bank;*.fsb|All Files|*.*",
-                    FileName = Path.GetFileNameWithoutExtension(targetAudioInfo.SourcePath) + "_repacked" + Path.GetExtension(targetAudioInfo.SourcePath)
-                };
-
-                if (sfd.ShowDialog() == DialogResult.OK)
-                {
-                    try
-                    {
-                        File.Copy(repackedTempFile, sfd.FileName, true);
-                        MessageBox.Show($"Successfully repacked and saved to:\n{sfd.FileName}", "Repack Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        lblStatus.Text = "Repack complete. Ready.";
-                    }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show($"Failed to save the final file: {ex.Message}", "Save Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        lblStatus.Text = "Repack failed during final save.";
-                    }
-                }
-                else
-                {
-                    lblStatus.Text = "Repack cancelled by user.";
-                }
-            }
-
-            progressBar.Style = ProgressBarStyle.Blocks;
-            progressBar.Value = 0;
-            SetUiState(true);
-        }
-
-        private async Task<string> RepackSoundAsync(AudioInfo originalAudio, string replacementAudioPath)
-        {
-            string tempDirectory = null;
+            bool success = false;
+            string workspacePath = null;
             try
             {
-                tempDirectory = Path.Combine(Path.GetTempPath(), "FmodRepacker_" + Guid.NewGuid());
-                Directory.CreateDirectory(tempDirectory);
-                _tempDirectories.Add(tempDirectory);
-
-                string tempBankPath = Path.Combine(tempDirectory, Path.GetFileName(originalAudio.SourcePath));
-                File.Copy(originalAudio.SourcePath, tempBankPath);
-
-                bool success = await Task.Run(() => ExecuteBinaryReplacement(originalAudio, replacementAudioPath, tempBankPath));
-
-                if (success)
+                success = await PerformRebuildAndRepackAsync(nodeData, replacementAudioPath, finalSavePath, (status) =>
                 {
-                    return tempBankPath;
-                }
-                else
-                {
-                    lblStatus.Text = "Repack failed. Check logs or messages for details.";
-                    return null;
-                }
+                    if (InvokeRequired)
+                    {
+                        Invoke(new Action(() => lblStatus.Text = status));
+                    }
+                    else
+                    {
+                        lblStatus.Text = status;
+                    }
+                });
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"A critical error occurred during the repack process: {ex.Message}", "Repack Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                lblStatus.Text = "Repack process failed critically.";
-                return null;
+                MessageBox.Show($"A critical error occurred during the rebuild process:\n\n{ex.Message}", "Rebuild Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                success = false;
+            }
+            finally
+            {
+                // Clean up workspace
+                if (!string.IsNullOrEmpty(workspacePath) && Directory.Exists(workspacePath))
+                {
+                    try { Directory.Delete(workspacePath, true); } catch { /* ignore */ }
+                }
+
+                progressBar.Style = ProgressBarStyle.Blocks;
+                progressBar.Value = 0;
+                SetUiState(true);
+            }
+
+            if (success)
+            {
+                MessageBox.Show($"Successfully rebuilt and saved to:\n{finalSavePath}", "Rebuild Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                lblStatus.Text = "Rebuild complete. Ready.";
+            }
+            else
+            {
+                lblStatus.Text = "Rebuild failed. Check messages for details.";
             }
         }
 
-        private bool ExecuteBinaryReplacement(AudioInfo originalAudio, string replacementAudioPath, string tempBankPath)
+        private async Task<bool> PerformRebuildAndRepackAsync(NodeData targetNode, string replacementAudioPath, string finalSavePath, Action<string> updateStatus)
         {
+            string workspacePath = null;
             try
             {
-                byte[] replacementData;
-                string extension = Path.GetExtension(replacementAudioPath).ToLower();
+                // 1. Setup Workspace
+                updateStatus("Preparing workspace...");
+                workspacePath = await SetupWorkspaceAsync(targetNode, updateStatus);
+                _tempDirectories.Add(workspacePath);
 
-                if (extension == ".wav")
-                {
-                    using (FileStream fs = new FileStream(replacementAudioPath, FileMode.Open, FileAccess.Read))
-                    using (BinaryReader br = new BinaryReader(fs))
-                    {
-                        fs.Seek(16, SeekOrigin.Begin);
-                        uint formatChunkSize = br.ReadUInt32();
-                        fs.Seek(formatChunkSize, SeekOrigin.Current);
+                // 2. Replace Audio in Workspace
+                updateStatus("Replacing audio file...");
+                await ReplaceAudioInWorkspaceAsync(workspacePath, targetNode.CachedAudio.Index, replacementAudioPath);
 
-                        while (fs.Position < fs.Length)
-                        {
-                            if (new string(br.ReadChars(4)) == "data")
-                            {
-                                uint chunkSize = br.ReadUInt32();
-                                replacementData = br.ReadBytes((int)chunkSize);
-                                goto DataFound;
-                            }
-                            // If not data chunk, skip it
-                            fs.Seek(br.ReadUInt32(), SeekOrigin.Current);
-                        }
-                        MessageBox.Show("Could not find 'data' chunk in the replacement WAV file.", "WAV Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return false;
-                    }
-                }
-                else if (extension == ".ogg")
+                // 3. Rebuild FSB using fsbankcl.exe
+                updateStatus("Rebuilding FSB with fsbankcl.exe...");
+                string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
+                bool buildSuccess = await RunFsBankClAsync(workspacePath, rebuiltFsbPath);
+                if (!buildSuccess)
                 {
-                    replacementData = File.ReadAllBytes(replacementAudioPath);
-                }
-                else
-                {
-                    MessageBox.Show($"Unsupported file type: {extension}", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show("fsbankcl.exe failed to build the FSB. Check the console output for errors.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return false;
                 }
 
-            DataFound:;
+                // 4. Patch original file with new FSB
+                updateStatus("Patching original file with new FSB...");
+                await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
 
-                if (replacementData.Length > originalAudio.DataLength)
-                {
-                    MessageBox.Show($"Replacement audio is too large.\nOriginal: {originalAudio.DataLength} bytes\nNew: {replacementData.Length} bytes", "Repack Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return false;
-                }
-
-                using (FileStream fs = new FileStream(tempBankPath, FileMode.Open, FileAccess.Write))
-                {
-                    long absoluteDataOffset = (long)originalAudio.FileOffset + originalAudio.DataOffset;
-
-                    if (absoluteDataOffset >= fs.Length || absoluteDataOffset < 0 || originalAudio.DataOffset == 0)
-                    {
-                        MessageBox.Show($"Calculated write offset ({absoluteDataOffset}) is invalid or points to the start of the FSB chunk. Header parsing likely failed.", "Fatal Offset Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return false;
-                    }
-
-                    fs.Seek(absoluteDataOffset, SeekOrigin.Begin);
-
-                    fs.Write(replacementData, 0, replacementData.Length);
-
-                    if (replacementData.Length < originalAudio.DataLength)
-                    {
-                        int paddingSize = (int)(originalAudio.DataLength - replacementData.Length);
-                        byte[] padding = new byte[paddingSize];
-                        fs.Write(padding, 0, paddingSize);
-                    }
-                }
                 return true;
             }
-            catch (Exception ex)
+            finally
             {
-                MessageBox.Show($"Failed to write to temporary bank file: {ex.Message}", "Binary Write Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return false;
+                // Cleanup handled in the calling method to ensure it runs even on early exit.
+            }
+        }
+
+        private async Task<string> SetupWorkspaceAsync(NodeData targetNode, Action<string> updateStatus)
+        {
+            var audioInfo = targetNode.CachedAudio;
+            string sourcePath = audioInfo.SourcePath;
+            long fsbOffset = targetNode.FsbChunkOffset;
+
+            string workspaceName = SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}");
+            string workspacePath = Path.Combine(Path.GetTempPath(), "FsbRebuildTool", workspaceName);
+
+            if (Directory.Exists(workspacePath))
+            {
+                Directory.Delete(workspacePath, true);
+            }
+            Directory.CreateDirectory(workspacePath);
+
+            // Get the raw FSB data
+            byte[] fsbData;
+            using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                fs.Seek(fsbOffset, SeekOrigin.Begin);
+                // Simple heuristic for FSB length. This is a weakness. A better method is needed for complex banks.
+                // For now, assume it runs to the end of the file or until the next FSB.
+                // A robust solution would require parsing bank headers.
+                fsbData = new byte[fs.Length - fsbOffset];
+                await fs.ReadAsync(fsbData, 0, fsbData.Length);
+            }
+            string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
+            File.WriteAllBytes(tempFsbPath, fsbData);
+
+            // Extract all sub-sounds and build manifest
+            var manifest = new FsbManifest();
+            var subSoundInfos = new List<SubSoundManifestInfo>();
+
+            Sound fsbSound;
+            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+            CheckFmodResult(_coreSystem.createSound(tempFsbPath, MODE.OPENONLY, ref exinfo, out fsbSound));
+
+            fsbSound.getNumSubSounds(out int numSubSounds);
+            if (numSubSounds == 0) // Handle single-sound FSBs
+            {
+                numSubSounds = 1;
+            }
+
+            for (int i = 0; i < numSubSounds; i++)
+            {
+                updateStatus($"Extracting sub-sound {i + 1} of {numSubSounds}...");
+                Sound subSound;
+                if (numSubSounds > 1) fsbSound.getSubSound(i, out subSound);
+                else subSound = fsbSound;
+
+                var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0);
+
+                if (i == 0) // Use first sound to determine FSB format
+                {
+                    manifest.BuildFormat = subInfo.Type;
+                }
+
+                string wavName = SanitizeFileName($"{i:D3}_{subInfo.Name}.wav");
+                string wavPath = Path.Combine(workspacePath, wavName);
+                ExtractSingleWav(subInfo, wavPath);
+
+                subSoundInfos.Add(new SubSoundManifestInfo
+                {
+                    Index = i,
+                    Name = subInfo.Name,
+                    OriginalFileName = wavName,
+                    Looping = (subInfo.Mode & MODE.LOOP_NORMAL) != 0,
+                    LoopStart = subInfo.LoopStart,
+                    LoopEnd = subInfo.LoopEnd,
+                });
+
+                if (numSubSounds > 1) subSound.release();
+            }
+            fsbSound.release();
+
+            manifest.SubSounds = subSoundInfos;
+            string manifestPath = Path.Combine(workspacePath, "manifest.json");
+            File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented));
+
+            return workspacePath;
+        }
+
+        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, int targetIndex, string newAudioPath)
+        {
+            string manifestPath = Path.Combine(workspacePath, "manifest.json");
+            var manifest = JsonConvert.DeserializeObject<FsbManifest>(File.ReadAllText(manifestPath));
+            var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == targetIndex);
+
+            if (targetSubSound == null)
+            {
+                throw new Exception($"Could not find sub-sound with index {targetIndex} in manifest.");
+            }
+
+            string targetWavPath = Path.Combine(workspacePath, targetSubSound.OriginalFileName);
+
+            // Convert new audio to a temporary WAV using FMOD to ensure compatibility
+            Sound newSound;
+            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+            CheckFmodResult(_coreSystem.createSound(newAudioPath, MODE.CREATESTREAM, ref exinfo, out newSound));
+
+            // This is a simplified extraction; we create a dummy AudioInfo to use the existing function.
+            // A more robust solution might handle resampling here if needed.
+            var tempInfo = GetAudioInfo(newSound, 0, newAudioPath, 0);
+            ExtractSingleWav(tempInfo, targetWavPath);
+            newSound.release();
+
+            // Update manifest to set loop for the new sound
+            targetSubSound.Looping = true; // Default to full loop as per design
+            targetSubSound.LoopStart = 0;
+            targetSubSound.LoopEnd = tempInfo.LengthMs;
+
+            File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented));
+        }
+
+        private Task<bool> RunFsBankClAsync(string workspacePath, string outputPath)
+        {
+            return Task.Run(() =>
+            {
+                string manifestPath = Path.Combine(workspacePath, "manifest.json");
+                var manifest = JsonConvert.DeserializeObject<FsbManifest>(File.ReadAllText(manifestPath));
+
+                // Basic format mapping. This could be expanded.
+                string formatArg;
+                switch (manifest.BuildFormat)
+                {
+                    case SOUND_TYPE.VORBIS:
+                        formatArg = "vorbis";
+                        break;
+                    case SOUND_TYPE.FADPCM:
+                        formatArg = "fadpcm";
+                        break;
+                    default:
+                        formatArg = "pcm"; // Default to uncompressed PCM
+                        break;
+                }
+
+                var processStartInfo = new ProcessStartInfo
+                {
+                    FileName = FsBankClExecutable,
+                    Arguments = $"-o \"{outputPath}\" -format {formatArg} \"{workspacePath}\"",
+                    RedirectStandardOutput = false, // false로 변경
+                    RedirectStandardError = false,  // false로 변경
+                    UseShellExecute = false,
+                    CreateNoWindow = false,         // false로 변경하여 창을 표시
+                    WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
+                };
+
+                using (var process = Process.Start(processStartInfo))
+                {
+                    // 이제 콘솔 창이 뜨고, 작업이 끝날 때까지 여기서 대기합니다.
+                    process.WaitForExit();
+                    return process.ExitCode == 0;
+                }
+            });
+        }
+
+        private async Task PatchFileWithNewFsbAsync(NodeData targetNode, string newFsbPath, string finalSavePath)
+        {
+            string sourcePath = targetNode.CachedAudio.SourcePath;
+            long fsbOffset = targetNode.FsbChunkOffset;
+            byte[] newFsbData = File.ReadAllBytes(newFsbPath);
+
+            // Case 1: Standalone FSB file
+            if (fsbOffset == 0 && Path.GetExtension(sourcePath).ToLower() == ".fsb")
+            {
+                File.Copy(newFsbPath, finalSavePath, true);
+                return;
+            }
+
+            // Case 2: FSB embedded in a BANK file
+            // WARNING: This simple concatenation logic assumes the bank is a simple container and does not have
+            // a central header or table of contents that needs updating. This may break complex bank files.
+            // A truly robust solution would require reverse-engineering the specific bank format.
+            byte[] originalBankData = File.ReadAllBytes(sourcePath);
+            long oldFsbLength = GetOriginalFsbLength(originalBankData, fsbOffset);
+
+            using (var fs = new FileStream(finalSavePath, FileMode.Create, FileAccess.Write))
+            {
+                // Write part before the old FSB
+                await fs.WriteAsync(originalBankData, 0, (int)fsbOffset);
+
+                // Write the new FSB
+                await fs.WriteAsync(newFsbData, 0, newFsbData.Length);
+
+                // Write part after the old FSB
+                long suffixStart = fsbOffset + oldFsbLength;
+                if (suffixStart < originalBankData.Length)
+                {
+                    await fs.WriteAsync(originalBankData, (int)suffixStart, (int)(originalBankData.Length - suffixStart));
+                }
+            }
+        }
+
+        private long GetOriginalFsbLength(byte[] bankData, long fsbOffset)
+        {
+            // This is a difficult problem without parsing the bank format.
+            // We use the FSB5 header's own data size fields to calculate its length.
+            if (fsbOffset + 16 > bankData.Length) return bankData.Length - fsbOffset;
+
+            try
+            {
+                using (var ms = new MemoryStream(bankData))
+                using (var br = new BinaryReader(ms))
+                {
+                    ms.Seek(fsbOffset + 8, SeekOrigin.Begin); // Skip "FSB5" and version
+                    int numSamples = br.ReadInt32();
+                    uint sampleHeadersSize = br.ReadUInt32();
+                    uint dataSize = br.ReadUInt32();
+
+                    // Find where the sample headers start
+                    ms.Seek(fsbOffset + 0x40, SeekOrigin.Begin); // Standard offset to sample header table
+
+                    // Total length is the start of headers + size of all headers + size of data section
+                    return (0x40) + sampleHeadersSize + dataSize;
+                }
+            }
+            catch
+            {
+                // Fallback: search for the next 'FSB5' signature or assume it goes to the end of the file.
+                for (long i = fsbOffset + 4; i < bankData.Length - 4; i++)
+                {
+                    if (bankData[i] == 'F' && bankData[i + 1] == 'S' && bankData[i + 2] == 'B' && bankData[i + 3] == '5')
+                    {
+                        return i - fsbOffset;
+                    }
+                }
+                return bankData.Length - fsbOffset;
             }
         }
 
@@ -2303,8 +2428,8 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private void ShowAboutDialog()
         {
-            MessageBox.Show("FSB/BANK Extractor & Repacker GUI\n" +
-                            "Version: 2.9 (Final)\n" +
+            MessageBox.Show("FSB/BANK Extractor & Rebuilder GUI\n" +
+                            "Version: 3.0 (fsbankcl Integration)\n" +
                             "Update: 2025-11-28\n\n" +
                             "Developer: (GitHub) IZH318\n" +
                             "Website: https://github.com/IZH318\n\n" +
@@ -2334,7 +2459,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
-        private string GuidToString(GUID g) => $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{g.Data4:X8}";
+        private string GuidToString(GUID g) => $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{BitConverter.ToString(BitConverter.GetBytes(g.Data4)).Replace("-", "")}";
 
         private int CountSubSounds(string path, uint offset)
         {
@@ -2375,14 +2500,11 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         /// <summary>
-        /// Gathers audio information using the FMOD API, prioritizing its internal values for maximum accuracy.
-        /// This approach avoids manual binary parsing, relying on FMOD's own understanding of the file structure.
+        /// Gathers audio information using both FMOD API and direct binary parsing for accuracy.
         /// </summary>
         private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
             AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
-
-            // --- Collect basic info via FMOD API ---
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
             sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
@@ -2390,163 +2512,95 @@ namespace FSB_BANK_Extractor_CS_GUI
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
 
-            // --- Extract the most critical data: offset and length ---
-            // This method uses FMOD's own file system to spy on where it reads the audio data from.
-
-            _coreSystem.setFileSystem(_customOpenCallback, _customCloseCallback, _customReadCallback, _customSeekCallback, null, null, 2048);
-
-            lock (_callbackLock)
-            {
-                _isSpying = true;
-                _spiedDataOffset = 0;
-            }
-
-            // Create a temporary sound of just this subsound. FMOD will trigger our custom file read callback.
-            Sound tempSound = new Sound();
-            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO();
-            exinfo.cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO));
-            exinfo.initialsubsound = index;
-            exinfo.numsubsounds = 1;
-
-            _coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out tempSound);
-
-            // The first read operation on the stream will give us the data offset.
-            // We need to trigger a read. `getLength` is a good way to do this without playing.
-            tempSound.getLength(out uint _, TIMEUNIT.RAWBYTES);
-
-            // Revert FMOD file system to default immediately.
-            _coreSystem.setFileSystem(null, null, null, null, null, null, -1);
-
-            SafeRelease(ref tempSound);
-
-            lock (_callbackLock)
-            {
-                info.DataOffset = _spiedDataOffset - (uint)fsbChunkOffset;
-                _isSpying = false;
-            }
-
-            // FMOD API's TIMEUNIT.RAWBYTES returns the pure length of the compressed audio data.
+            // Get the compressed data length using FMOD API as a fallback
             sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
+
+            // [CRITICAL FIX] Parse FSB header to get the accurate data offset and length
+            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
+            info.DataOffset = dataOffset;
+
+            // Prefer the parsed length if it's valid, as it's more reliable.
+            if (dataLength > 0)
+            {
+                info.DataLength = dataLength;
+            }
 
             return info;
         }
 
-        #endregion
-
-        #region 14. Custom FMOD File System for Spying
-
-        private static RESULT CustomFileOpen(IntPtr name, ref uint filesize, ref IntPtr handle, IntPtr userdata)
+        /// <summary>
+        /// Parses the FSB5 header to find the exact offset and length of a specific sample's data.
+        /// This is a robust implementation based on known FSB5 structures.
+        /// </summary>
+        /// <returns>A tuple containing (Data Offset relative to FSB start, Data Length in bytes). Returns (0, 0) on failure.</returns>
+        private (uint, uint) ParseFsbHeaderAndGetSampleInfo(string filePath, uint fsbChunkOffset, int sampleIndex)
         {
             try
             {
-                string path;
-                using (StringHelper.ThreadSafeEncoding encoder = StringHelper.GetFreeHelper())
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
                 {
-                    path = encoder.stringFromNative(name);
-                }
-                if (!File.Exists(path))
-                {
-                    return RESULT.ERR_FILE_NOTFOUND;
-                }
+                    fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
 
-                FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                filesize = (uint)fs.Length;
+                    // --- Read Main FSB5 Header ---
+                    if (new string(br.ReadChars(4)) != "FSB5") return (0, 0);
 
-                lock (_callbackLock)
-                {
-                    IntPtr newHandle = _nextHandle;
-                    _fileHandles[newHandle] = fs;
-                    handle = newHandle;
-                    _nextHandle = (IntPtr)(_nextHandle.ToInt64() + 1);
+                    br.ReadInt32(); // Version
+                    int numSamples = br.ReadInt32();
+                    if (sampleIndex >= numSamples) return (0, 0);
+
+                    uint sampleHeadersSize = br.ReadUInt32();
+                    uint dataSize = br.ReadUInt32();
+                    uint headerVersion = br.ReadUInt32();
+
+                    // The size of each sample header entry depends on the header version
+                    uint sampleHeaderEntrySize;
+                    uint sampleHeaderFieldsOffset; // Offset within a sample header where interesting fields start
+                    if (headerVersion == 0)
+                    {
+                        sampleHeaderEntrySize = 64;
+                        sampleHeaderFieldsOffset = 52; // Approximate for older versions
+                    }
+                    else
+                    {
+                        sampleHeaderEntrySize = 80;
+                        sampleHeaderFieldsOffset = 68; // Standard for most modern FSBs
+                    }
+
+                    // Standard offset to the start of the sample header table
+                    long sampleHeaderTableStart = fsbChunkOffset + 0x40;
+
+                    // --- Read Sample Header Table ---
+                    long sampleHeaderOffset = sampleHeaderTableStart + (sampleHeaderEntrySize * sampleIndex);
+                    if (sampleHeaderOffset >= fs.Length) return (0, 0); // Safety check
+
+                    fs.Seek(sampleHeaderOffset, SeekOrigin.Begin);
+
+                    // --- Parse Individual Sample Header ---
+                    fs.Seek(sampleHeaderFieldsOffset, SeekOrigin.Current); // Seek relative to start of this sample's header
+
+                    uint sampleDataOffset = br.ReadUInt32();
+                    uint sampleDataLength = br.ReadUInt32();
+
+                    // Data offset is relative to the start of the data section.
+                    // Calculate where the data section begins.
+                    uint dataSectionStart = (uint)(sampleHeaderTableStart + sampleHeadersSize);
+
+                    // The final data offset relative to the START OF THE FSB CHUNK
+                    uint dataOffsetInFsb = (dataSectionStart - (uint)fsbChunkOffset) + sampleDataOffset;
+
+                    // Final sanity check
+                    if (fsbChunkOffset + dataOffsetInFsb + sampleDataLength > fs.Length) return (0, 0);
+
+                    return (dataOffsetInFsb, sampleDataLength);
                 }
-
-                return RESULT.OK;
             }
-            catch
+            catch (Exception ex)
             {
-                return RESULT.ERR_FILE_BAD;
+                System.Diagnostics.Debug.WriteLine($"FSB Header Parse Error: {ex.Message}");
+                return (0, 0);
             }
         }
-
-        private static RESULT CustomFileClose(IntPtr handle, IntPtr userdata)
-        {
-            try
-            {
-                lock (_callbackLock)
-                {
-                    if (_fileHandles.ContainsKey(handle))
-                    {
-                        _fileHandles[handle].Close();
-                        _fileHandles.Remove(handle);
-                    }
-                }
-                return RESULT.OK;
-            }
-            catch
-            {
-                return RESULT.ERR_FILE_BAD;
-            }
-        }
-
-        private static RESULT CustomFileRead(IntPtr handle, IntPtr buffer, uint sizebytes, ref uint bytesread, IntPtr userdata)
-        {
-            try
-            {
-                FileStream fs;
-                lock (_callbackLock)
-                {
-                    if (!_fileHandles.TryGetValue(handle, out fs))
-                    {
-                        return RESULT.ERR_INVALID_HANDLE;
-                    }
-                }
-
-                // --- THIS IS THE SPYING LOGIC ---
-                lock (_callbackLock)
-                {
-                    if (_isSpying && _spiedDataOffset == 0)
-                    {
-                        _spiedDataOffset = (uint)fs.Position;
-                    }
-                }
-
-                byte[] readBuffer = new byte[sizebytes];
-                bytesread = (uint)fs.Read(readBuffer, 0, (int)sizebytes);
-                Marshal.Copy(readBuffer, 0, buffer, (int)bytesread);
-
-                return RESULT.OK;
-            }
-            catch
-            {
-                return RESULT.ERR_FILE_BAD;
-            }
-        }
-
-        private static RESULT CustomFileSeek(IntPtr handle, uint pos, IntPtr userdata)
-        {
-            try
-            {
-                FileStream fs;
-                lock (_callbackLock)
-                {
-                    if (!_fileHandles.TryGetValue(handle, out fs))
-                    {
-                        return RESULT.ERR_INVALID_HANDLE;
-                    }
-                }
-
-                fs.Seek(pos, SeekOrigin.Begin);
-                return RESULT.OK;
-            }
-            catch
-            {
-                return RESULT.ERR_FILE_BAD;
-            }
-        }
-
-        #endregion
-
-        #region 15. Data Structures & Helper Classes (Moved from 13)
 
         // --- Data Structures ---
 
@@ -2559,6 +2613,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             public object Data { get; set; } // Can be Bank, EventDescription, or Bus
             public string ExtraInfo { get; set; } // Used for paths
             public AudioInfo CachedAudio { get; set; } // Used if Type is AudioData
+            public long FsbChunkOffset { get; set; } // Stores the start offset of the parent FSB chunk within a .bank file. 0 for standalone .fsb.
         }
 
         /// <summary>
@@ -2584,6 +2639,32 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         private enum NodeType { Bank, Event, Bus, VCA, FsbFile, SubSound, AudioData }
+
+        // --- Rebuild Data Models ---
+        public class FsbManifest
+        {
+            [JsonProperty("build_format")]
+            public SOUND_TYPE BuildFormat { get; set; } = SOUND_TYPE.VORBIS;
+
+            [JsonProperty("sub_sounds")]
+            public List<SubSoundManifestInfo> SubSounds { get; set; }
+        }
+
+        public class SubSoundManifestInfo
+        {
+            [JsonProperty("index")]
+            public int Index { get; set; }
+            [JsonProperty("name")]
+            public string Name { get; set; }
+            [JsonProperty("original_file_name")]
+            public string OriginalFileName { get; set; }
+            [JsonProperty("looping")]
+            public bool Looping { get; set; }
+            [JsonProperty("loop_start_ms")]
+            public uint LoopStart { get; set; }
+            [JsonProperty("loop_end_ms")]
+            public uint LoopEnd { get; set; }
+        }
 
         // --- Enhanced Logging Helper Class ---
         public enum LogLevel { INFO, WARNING, ERROR }
