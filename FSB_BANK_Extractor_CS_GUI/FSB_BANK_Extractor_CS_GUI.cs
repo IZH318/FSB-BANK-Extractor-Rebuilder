@@ -101,12 +101,14 @@ namespace FSB_BANK_Extractor_CS_GUI
         private List<string> _tempDirectories = new List<string>();   // Track temp folders for cleanup
 
         // Timers & Utils
-        private readonly System.Windows.Forms.Timer _uiTimer;             // Updates UI (ProgressBar, Time)
+        private readonly System.Windows.Forms.Timer _uiTimer;             // For FMOD updates and non-critical UI
+        private readonly System.Threading.Timer _progressTimer;           // High-priority timer for progress bar and elapsed time
         private readonly System.Windows.Forms.Timer _searchDebounceTimer; // Delays search to prevent lag
         private readonly Stopwatch _scanStopwatch = new Stopwatch();      // Measures operation time
 
         // Process Flags
-        private volatile bool _isScanning = false;
+        private volatile bool _isWorking = false; // General flag for any long-running operation
+        private volatile bool _isScanning = false; // Specific flag for file scanning progress
         private volatile bool _isClosing = false;
         private bool _isUpdatingChecks = false; // Prevents recursive check events
 
@@ -139,10 +141,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             // 3. Setup Event Listeners
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
-            // 4. Start UI Refresh Timer (30ms interval ~ 33fps)
+            // 4. Start UI Refresh Timers
             _uiTimer = new System.Windows.Forms.Timer { Interval = 30 };
             _uiTimer.Tick += UiTimer_Tick;
             _uiTimer.Start();
+
+            _progressTimer = new System.Threading.Timer(ProgressTimer_Callback, null, Timeout.Infinite, Timeout.Infinite);
 
             // 5. Setup Search Timer (500ms delay)
             _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -298,6 +302,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             _isClosing = true;
 
             _uiTimer.Stop();
+            _progressTimer.Dispose();
             StopAudio();
 
             // Dispose Logger
@@ -310,7 +315,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             Application.DoEvents();
 
             // Run cleanup on a background task to prevent UI freeze
-            Task.Run(() =>
+            Task.Run(async () =>
             {
                 if (_studioSystem.isValid()) _studioSystem.release();
 
@@ -319,7 +324,10 @@ namespace FSB_BANK_Extractor_CS_GUI
                 {
                     try
                     {
-                        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                        if (Directory.Exists(dir))
+                        {
+                            await Task.Run(() => Directory.Delete(dir, true));
+                        }
                     }
                     catch { /* Ignore cleanup errors */ }
                 }
@@ -364,31 +372,54 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         /// <summary>
-        /// Main UI Loop: Updates status bar, progress, and FMOD engine.
+        /// High-priority timer callback running on a background thread.
+        /// Safely updates the progress bar and elapsed time label.
+        /// </summary>
+        private void ProgressTimer_Callback(object state)
+        {
+            if (!_isWorking || _isClosing || this.IsDisposed || !this.IsHandleCreated)
+            {
+                return;
+            }
+
+            try
+            {
+                // Use BeginInvoke for non-blocking UI update requests
+                this.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (_isClosing || this.IsDisposed) return;
+
+                    TimeSpan ts = _scanStopwatch.Elapsed;
+                    lblElapsedTime.Text = $"Elapsed: {ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
+
+                    if (_isScanning && _totalFilesToScan > 0)
+                    {
+                        int pct = (int)((float)Volatile.Read(ref _processedFilesCount) / _totalFilesToScan * 100);
+                        if (progressBar.Value != pct) progressBar.Value = Math.Min(pct, 100);
+                    }
+                });
+            }
+            catch (Exception)
+            {
+                // Ignore exceptions during form closing.
+            }
+        }
+
+        /// <summary>
+        /// Standard UI Loop: Updates FMOD and non-critical UI elements.
         /// </summary>
         private void UiTimer_Tick(object sender, EventArgs e)
         {
             if (_isClosing) return;
 
-            // 1. Update Scanning Status
-            if (_isScanning)
-            {
-                TimeSpan ts = _scanStopwatch.Elapsed;
-                lblElapsedTime.Text = $"Elapsed: {ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
-                lblStatus.Text = $"Processing... [{_processedFilesCount}/{_totalFilesToScan}] {_currentProcessingFile}";
+            // Status text is now updated directly by the worker methods for better accuracy.
+            // This timer is now only responsible for FMOD and Playback UI.
 
-                if (_totalFilesToScan > 0)
-                {
-                    int pct = (int)((float)_processedFilesCount / _totalFilesToScan * 100);
-                    progressBar.Value = Math.Min(pct, 100);
-                }
-            }
-
-            // 2. Update FMOD Engine
+            // Update FMOD Engine
             if (_studioSystem.isValid()) _studioSystem.update();
             if (_coreSystem.hasHandle()) _coreSystem.update();
 
-            // 3. Update Playback GUI (Seekbar, Time)
+            // Update Playback GUI (Seekbar, Time)
             UpdatePlaybackStatus();
         }
 
@@ -426,12 +457,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             SetUiState(false);
             txtSearch.Text = "";
 
+            _isWorking = true;
             _isScanning = true;
+            progressBar.Style = ProgressBarStyle.Blocks;
             _processedFilesCount = 0;
             _totalFilesToScan = 0;
             _currentProcessingFile = "Initializing...";
             _scanStopwatch.Restart();
-            lblElapsedTime.Text = "Elapsed: 00:00.00";
+            _progressTimer.Change(0, 50);
 
             // Clear UI views
             treeViewInfo.BeginUpdate();
@@ -445,10 +478,10 @@ namespace FSB_BANK_Extractor_CS_GUI
             // Unload previous FMOD banks
             if (_studioSystem.isValid()) _studioSystem.unloadAll();
 
+            List<string> allStringsBanks = new List<string>();
             try
             {
                 // --- Discovery Phase (Threaded) ---
-                List<string> allStringsBanks = new List<string>();
                 List<string> allContentFiles = new List<string>();
 
                 await Task.Run(() =>
@@ -509,6 +542,12 @@ namespace FSB_BANK_Extractor_CS_GUI
                             string fileName = Path.GetFileName(filePath);
                             _currentProcessingFile = fileName;
 
+                            // Update status text during analysis
+                            int currentCount = Volatile.Read(ref _processedFilesCount) + 1;
+                            int percent = (_totalFilesToScan > 0) ? (currentCount * 100 / _totalFilesToScan) : 0;
+                            string statusText = $"[ANALYZING] [{currentCount}/{_totalFilesToScan}] ({percent}%) | {fileName}";
+                            this.BeginInvoke((MethodInvoker)delegate { lblStatus.Text = statusText; });
+
                             TreeNode rootNode = new TreeNode(fileName, ImageIndex.File, ImageIndex.File);
                             string ext = Path.GetExtension(filePath).ToLower();
 
@@ -545,26 +584,27 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 // Cache nodes for search
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
-
-                // --- Finalization ---
-                _scanStopwatch.Stop();
-                _isScanning = false;
-                lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
-                lblStatus.Text = $"Ready. Processed {_totalFilesToScan} files. (Strings Banks: {allStringsBanks.Count})";
-                progressBar.Value = 0;
             }
             catch (Exception ex)
             {
                 if (!_isClosing)
                 {
-                    _isScanning = false;
                     MessageBox.Show($"Error processing files: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally
             {
+                // --- Finalization ---
+                _scanStopwatch.Stop();
+                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                _isWorking = false;
+                _isScanning = false;
+
                 if (!_isClosing)
                 {
+                    lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+                    lblStatus.Text = $"[READY] -> {_totalFilesToScan} files loaded successfully.";
+                    progressBar.Value = 0;
                     treeViewInfo.EndUpdate();
                     SetUiState(true);
                 }
@@ -652,7 +692,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                 var fsbOffsets = new List<uint>();
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (fs.Length < 64) return; // 유효한 FSB 헤더의 최소 길이보다 작으면 스캔 의미 없음
+                    if (fs.Length < 64) return; // Not worth scanning if smaller than min FSB header size
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
                     long position = 0;
@@ -661,19 +701,19 @@ namespace FSB_BANK_Extractor_CS_GUI
                     {
                         for (int i = 0; i < bytesRead - 3; i++)
                         {
-                            // 1. "FSB5" 시그니처 확인
+                            // 1. Check for "FSB5" signature
                             if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B' && buffer[i + 3] == '5')
                             {
                                 long currentOffset = position + i;
 
-                                // 2. 헤더 유효성 검사 (Header Validation)
+                                // 2. Validate Header
                                 if (IsValidFsbHeader(fs, currentOffset))
                                 {
                                     fsbOffsets.Add((uint)currentOffset);
                                 }
                             }
                         }
-                        // 오버랩 스캔을 위해 버퍼 끝에서 64바이트 이전으로 이동 (헤더 최소 크기)
+                        // Move back 64 bytes (min header size) to handle signatures spanning buffer boundaries
                         if (fs.Position < fs.Length)
                         {
                             long seekPos = fs.Position - 64;
@@ -735,23 +775,23 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         /// <summary>
-        /// 지정된 오프셋의 데이터가 유효한 FSB5 헤더인지 검사합니다.
+        /// Checks if the data at a given offset is a valid FSB5 header.
         /// </summary>
         private bool IsValidFsbHeader(FileStream fs, long offset)
         {
-            long originalPosition = fs.Position; // 현재 위치 저장
+            long originalPosition = fs.Position; // Save current position
             try
             {
-                // 헤더를 읽을 만큼 충분한 데이터가 있는지 확인
+                // Ensure there is enough data to read a header
                 if (offset + 64 > fs.Length)
                 {
                     return false;
                 }
 
                 fs.Seek(offset, SeekOrigin.Begin);
-                using (var br = new BinaryReader(fs, Encoding.ASCII, true)) // 스트림을 닫지 않도록 설정
+                using (var br = new BinaryReader(fs, Encoding.ASCII, true)) // Set leaveOpen to true
                 {
-                    // 시그니처 재확인 (필수는 아님)
+                    // Re-verify signature (optional but safe)
                     if (new string(br.ReadChars(4)) != "FSB5") return false;
 
                     int version = br.ReadInt32();
@@ -759,23 +799,23 @@ namespace FSB_BANK_Extractor_CS_GUI
                     uint sampleHeadersSize = br.ReadUInt32();
                     uint dataSize = br.ReadUInt32();
 
-                    // 간단한 논리 검사
-                    // 1. 샘플 개수가 비정상적으로 많거나 적은가? (0개일 수는 있음)
+                    // Simple sanity checks
+                    // 1. Is the sample count abnormally high or low? (can be 0)
                     if (numSamples < 0 || numSamples > 10000) return false;
 
-                    // 2. 헤더/데이터 크기가 파일 전체 크기를 초과하는가?
-                    if (offset + sampleHeadersSize + dataSize > fs.Length + 1024) // 약간의 오차 허용
+                    // 2. Do the header/data sizes exceed the total file size?
+                    if (offset + sampleHeadersSize + dataSize > fs.Length + 1024) // Allow a small margin of error
                     {
                         return false;
                     }
 
-                    // 3. 크기 정보가 0이 아닌 합리적인 값을 가지는가? (모두 0이면 가짜일 가능성 높음)
+                    // 3. Do sizes have reasonable non-zero values? (all zero is suspicious)
                     if (numSamples > 0 && sampleHeadersSize == 0 && dataSize == 0)
                     {
                         return false;
                     }
                 }
-                // 이 모든 검사를 통과하면 실제 헤더일 가능성이 매우 높음
+                // If all checks pass, it is very likely a real header
                 return true;
             }
             catch
@@ -784,7 +824,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
             finally
             {
-                fs.Seek(originalPosition, SeekOrigin.Begin); // 원래 위치로 복원
+                fs.Seek(originalPosition, SeekOrigin.Begin); // Restore original position
             }
         }
 
@@ -1509,7 +1549,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #region 10. Export, Extraction & Rebuilding
 
-        private void exportCsvToolStripMenuItem_Click(object sender, EventArgs e) => ExportToCsv();
+        private async void exportCsvToolStripMenuItem_Click(object sender, EventArgs e) => await ExportToCsvAsync();
         private void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: true);
         private void extractAllToolStripMenuItem_Click(object sender, EventArgs e) => PerformExtraction(onlyChecked: false);
         private void exitToolStripMenuItem_Click(object sender, EventArgs e) => Close();
@@ -1517,7 +1557,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         /// <summary>
         /// Exports the current tree structure to a CSV file.
         /// </summary>
-        private void ExportToCsv()
+        private async Task ExportToCsvAsync()
         {
             if (treeViewInfo.Nodes.Count == 0)
             {
@@ -1535,7 +1575,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                     StringBuilder sb = new StringBuilder();
                     sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,LoopStart,LoopEnd,Mode,GUID");
                     ExportNodesRecursive(treeViewInfo.Nodes, sb, "");
-                    File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
+                    await WriteAllTextAsync(sfd.FileName, sb.ToString());
                     MessageBox.Show("Export Completed Successfully.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 catch (Exception ex)
@@ -1612,7 +1652,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 foreach (ListViewItem item in lvSearchResults.CheckedItems)
                 {
-                    // Access NodeData via the saved TreeNode
                     if (item.Tag is TreeNode node && node.Tag is NodeData d && d.Type == NodeType.AudioData) extractList.Add(d);
                 }
                 count = extractList.Count;
@@ -1636,6 +1675,17 @@ namespace FSB_BANK_Extractor_CS_GUI
                 StopAudio();
                 SetUiState(false);
 
+                _isWorking = true;
+                _isScanning = true;
+                progressBar.Style = ProgressBarStyle.Blocks;
+                _processedFilesCount = 0;
+                _totalFilesToScan = count;
+                int failedCount = 0;
+                long totalExtractedBytes = 0;
+
+                _scanStopwatch.Restart();
+                _progressTimer.Change(0, 50);
+
                 // --- Init Logger (TSV/CSV Optimized) ---
                 if (chkVerboseLog.Checked)
                 {
@@ -1646,44 +1696,49 @@ namespace FSB_BANK_Extractor_CS_GUI
                     _logger.WriteRaw($"[INFO] Target Directory: {target}");
                     _logger.WriteRaw($"[INFO] Total Files Queue: {count}");
                     _logger.WriteRaw("");
-                    // TSV Header
                     _logger.WriteRaw("Timestamp\tLevel\tSourceFile\tEventName\tResult\tFormat\tDuration(ms)\tOutputPath\tTimeTaken(ms)");
                 }
 
-                _isScanning = true;
-                _processedFilesCount = 0;
-                _totalFilesToScan = count;
-                int failedCount = 0;
-                long totalExtractedBytes = 0;
-
-                _scanStopwatch.Restart();
-
-                await Task.Run(() =>
+                if (lvSearchResults.Visible)
                 {
-                    if (lvSearchResults.Visible)
+                    await Task.Run(async () =>
                     {
-                        // Flat List Extraction
-                        foreach (var d in extractList)
+                        for (int i = 0; i < extractList.Count; i++)
                         {
+                            var d = extractList[i];
+
+                            // Update status text before starting the extraction for this item
+                            int currentCount = Volatile.Read(ref _processedFilesCount) + 1;
+                            int percent = (_totalFilesToScan > 0) ? (currentCount * 100 / _totalFilesToScan) : 0;
+                            string containerName = Path.GetFileName(d.CachedAudio.SourcePath);
+                            string itemName = d.CachedAudio.Name;
+                            string statusText = $"[EXTRACTING] [{currentCount}/{_totalFilesToScan}] ({percent}%) | {containerName} -> {itemName}";
+                            this.BeginInvoke((MethodInvoker)delegate { lblStatus.Text = statusText; });
+
                             string sourceName = Path.GetFileName(d.CachedAudio.SourcePath);
                             string safeSourceName = SanitizeFileName(sourceName);
                             string subDir = Path.Combine(target, safeSourceName);
                             Directory.CreateDirectory(subDir);
 
-                            ExtractItemWithLog(d, subDir, ref failedCount, ref totalExtractedBytes);
+                            var (success, bytesWritten) = await ExtractItemWithLogAsync(d, subDir);
+                            if (!success) Interlocked.Increment(ref failedCount);
+                            Interlocked.Add(ref totalExtractedBytes, bytesWritten);
+
                             Interlocked.Increment(ref _processedFilesCount);
                         }
-                    }
-                    else
-                    {
-                        // Tree Recursive Extraction
-                        ExtractNodesToWavRecursive(treeViewInfo.Nodes, target, onlyChecked, ref failedCount, ref totalExtractedBytes);
-                    }
-                });
+                    });
+                }
+                else
+                {
+                    var result = await ExtractNodesToWavRecursiveAsync(treeViewInfo.Nodes, target, onlyChecked);
+                    failedCount = result.failedCount;
+                    totalExtractedBytes = result.totalBytes;
+                }
 
-                // Cleanup and Reporting
+                _isWorking = false;
                 _isScanning = false;
                 _scanStopwatch.Stop();
+                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
 
                 if (_logger != null)
                 {
@@ -1697,11 +1752,11 @@ namespace FSB_BANK_Extractor_CS_GUI
                 }
 
                 progressBar.Value = 100;
-                SetUiState(true);
 
-                lblStatus.Text = $"Processing... [{_totalFilesToScan}/{_totalFilesToScan}] Finished.";
+                lblStatus.Text = $"[COMPLETE] -> Extraction finished. Success: {_totalFilesToScan - failedCount}, Failed: {failedCount}";
                 lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
                 Application.DoEvents();
+                SetUiState(true);
 
                 string reportMessage = $"Process Complete!\n\n" +
                                        $"Total Processed: {_totalFilesToScan}\n" +
@@ -1713,34 +1768,30 @@ namespace FSB_BANK_Extractor_CS_GUI
                 MessageBox.Show(reportMessage, "Extraction Report", MessageBoxButtons.OK, icon);
 
                 progressBar.Value = 0;
-                lblStatus.Text = "Ready.";
-                lblElapsedTime.Text = "Elapsed: 00:00.00";
+                lblStatus.Text = "[READY] -> Waiting for next operation.";
             }
         }
 
-        private void ExtractItemWithLog(NodeData data, string outputDir, ref int failedCount, ref long totalBytes)
+        private async Task<(bool success, long bytesWritten)> ExtractItemWithLogAsync(NodeData data, string outputDir)
         {
             string p = Path.Combine(outputDir, SanitizeFileName(data.CachedAudio.Name) + ".wav");
             Stopwatch sw = Stopwatch.StartNew();
 
-            // Return file size if success, -1 if failed
-            long writtenBytes = ExtractSingleWav(data.CachedAudio, p);
+            long writtenBytes = await ExtractSingleWavAsync(data.CachedAudio, p);
             sw.Stop();
 
             if (writtenBytes >= 0)
             {
-                Interlocked.Add(ref totalBytes, writtenBytes);
-
                 string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
                 string formatInfo = $"{data.CachedAudio.Format}/{data.CachedAudio.Channels}ch/{data.CachedAudio.Bits}bit";
-
                 _logger?.LogTSV(LogLevel.INFO, sourceName, data.CachedAudio.Name, "OK", formatInfo, data.CachedAudio.LengthMs.ToString(), p, sw.ElapsedMilliseconds.ToString());
+                return (true, writtenBytes);
             }
             else
             {
-                Interlocked.Increment(ref failedCount);
                 string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
                 _logger?.LogTSV(LogLevel.ERROR, sourceName, data.CachedAudio.Name, "FAIL", "-", "-", "Error Code Logged", sw.ElapsedMilliseconds.ToString());
+                return (false, 0);
             }
         }
 
@@ -1755,12 +1806,15 @@ namespace FSB_BANK_Extractor_CS_GUI
             return c;
         }
 
-        private void ExtractNodesToWavRecursive(TreeNodeCollection nodes, string path, bool check, ref int failedCount, ref long totalBytes)
+        private async Task<(int failedCount, long totalBytes, int processedCount)> ExtractNodesToWavRecursiveAsync(TreeNodeCollection nodes, string path, bool check)
         {
+            int currentFailures = 0;
+            long currentBytes = 0;
+            int totalProcessed = 0;
+
             foreach (TreeNode n in nodes)
             {
                 string next = path;
-                // If not audio data (folder/bank), append to path
                 if (!(n.Tag is NodeData d && d.Type == NodeType.AudioData))
                 {
                     next = Path.Combine(path, SanitizeFileName(n.Text));
@@ -1768,39 +1822,43 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 if (n.Tag is NodeData data && data.Type == NodeType.AudioData && (!check || n.Checked))
                 {
+                    // Update status text before starting the extraction for this item
+                    int currentCount = Volatile.Read(ref _processedFilesCount) + 1;
+                    int percent = (_totalFilesToScan > 0) ? (currentCount * 100 / _totalFilesToScan) : 0;
+                    string containerName = Path.GetFileName(data.CachedAudio.SourcePath);
+                    string itemName = data.CachedAudio.Name;
+                    string statusText = $"[EXTRACTING] [{currentCount}/{_totalFilesToScan}] ({percent}%) | {containerName} -> {itemName}";
+                    this.BeginInvoke((MethodInvoker)delegate { lblStatus.Text = statusText; });
+
                     Directory.CreateDirectory(next);
-                    string p = Path.Combine(next, SanitizeFileName(n.Text) + ".wav");
 
-                    Stopwatch sw = Stopwatch.StartNew();
-                    long writtenBytes = ExtractSingleWav(data.CachedAudio, p);
-                    sw.Stop();
-
-                    if (writtenBytes >= 0)
+                    var (success, bytesWritten) = await ExtractItemWithLogAsync(data, next);
+                    if (!success)
                     {
-                        Interlocked.Add(ref totalBytes, writtenBytes);
-                        string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
-                        string formatInfo = $"{data.CachedAudio.Format}/{data.CachedAudio.Channels}ch/{data.CachedAudio.Bits}bit";
-                        _logger?.LogTSV(LogLevel.INFO, sourceName, data.CachedAudio.Name, "OK", formatInfo, data.CachedAudio.LengthMs.ToString(), p, sw.ElapsedMilliseconds.ToString());
+                        currentFailures++;
                     }
-                    else
-                    {
-                        Interlocked.Increment(ref failedCount);
-                        string sourceName = Path.GetFileName(data.CachedAudio.SourcePath);
-                        _logger?.LogTSV(LogLevel.ERROR, sourceName, data.CachedAudio.Name, "FAIL", "-", "-", "See Error Above", sw.ElapsedMilliseconds.ToString());
-                    }
+                    currentBytes += bytesWritten;
 
+                    totalProcessed++;
                     Interlocked.Increment(ref _processedFilesCount);
                 }
 
-                if (n.Nodes.Count > 0) ExtractNodesToWavRecursive(n.Nodes, next, check, ref failedCount, ref totalBytes);
+                if (n.Nodes.Count > 0)
+                {
+                    var childResult = await ExtractNodesToWavRecursiveAsync(n.Nodes, next, check);
+                    currentFailures += childResult.failedCount;
+                    currentBytes += childResult.totalBytes;
+                    totalProcessed += childResult.processedCount;
+                }
             }
+            return (currentFailures, currentBytes, totalProcessed);
         }
 
         /// <summary>
-        /// Reads audio data from FMOD and writes a valid WAV file.
+        /// Reads audio data from FMOD and writes a valid WAV file asynchronously.
         /// Returns bytes written or -1 on failure.
         /// </summary>
-        private long ExtractSingleWav(AudioInfo info, string outputPath)
+        private async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath)
         {
             Sound s = new Sound();
             Sound sub = new Sound();
@@ -1808,32 +1866,33 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             try
             {
-                lock (_coreSystemLock)
+                await Task.Run(async () => // Move FMOD's blocking operations off the UI thread
                 {
-                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
-
-                    if (_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out s) != RESULT.OK)
+                    lock (_coreSystemLock)
                     {
-                        _logger?.WriteRaw($"[ERROR] FMOD createSound failed for {info.SourcePath}");
-                        return -1;
-                    }
+                        CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
 
-                    s.getNumSubSounds(out int num);
-                    if (info.Index < num) s.getSubSound(info.Index, out sub);
-                    else sub = s;
+                        if (_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out s) != RESULT.OK)
+                        {
+                            _logger?.WriteRaw($"[ERROR] FMOD createSound failed for {info.SourcePath}");
+                            return; // Exit Task
+                        }
+
+                        s.getNumSubSounds(out int num);
+                        if (info.Index < num) s.getSubSound(info.Index, out sub);
+                        else sub = s;
+                    }
 
                     // Get Raw Data info
                     sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                     sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                     sub.getDefaults(out float rate, out _);
 
-                    using (FileStream fs = new FileStream(outputPath, FileMode.Create))
-                    using (BinaryWriter bw = new BinaryWriter(fs))
+                    using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
                     {
-                        // Write WAV Header
-                        WriteWavHeader(bw, (int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                        byte[] header = CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                        await fs.WriteAsync(header, 0, header.Length);
 
-                        // Decode and Write Data
                         sub.seekData(0);
                         byte[] buf = new byte[4096];
                         uint totalRead = 0;
@@ -1842,42 +1901,49 @@ namespace FSB_BANK_Extractor_CS_GUI
                         {
                             sub.readData(buf, out uint read);
                             if (read == 0) break;
-                            bw.Write(buf, 0, (int)read);
+                            await fs.WriteAsync(buf, 0, (int)read);
                             totalRead += read;
                         }
                         bytesWritten = fs.Length;
                     }
-                }
+                });
             }
             catch (Exception ex)
             {
-                _logger?.WriteRaw($"[ERROR] Exception in ExtractSingleWav: {ex.Message} | File: {info.Name}");
+                _logger?.WriteRaw($"[ERROR] Exception in ExtractSingleWavAsync: {ex.Message} | File: {info.Name}");
                 bytesWritten = -1;
             }
             finally
             {
-                // Release sub-sound handle if distinct
-                if (sub.hasHandle() && sub.handle != s.handle) sub.release();
-                SafeRelease(ref s);
+                lock (_coreSystemLock)
+                {
+                    if (sub.hasHandle() && sub.handle != s.handle) sub.release();
+                    SafeRelease(ref s);
+                }
             }
             return bytesWritten;
         }
 
-        private void WriteWavHeader(BinaryWriter bw, int length, int rate, int channels, int bits, bool isFloat)
+        private byte[] CreateWavHeader(int length, int rate, int channels, int bits, bool isFloat)
         {
-            bw.Write(Encoding.ASCII.GetBytes("RIFF"));
-            bw.Write(36 + length);
-            bw.Write(Encoding.ASCII.GetBytes("WAVE"));
-            bw.Write(Encoding.ASCII.GetBytes("fmt "));
-            bw.Write(16);
-            bw.Write((ushort)(isFloat ? 3 : 1));
-            bw.Write((short)channels);
-            bw.Write(rate);
-            bw.Write(rate * channels * bits / 8);
-            bw.Write((short)(channels * bits / 8));
-            bw.Write((short)bits);
-            bw.Write(Encoding.ASCII.GetBytes("data"));
-            bw.Write(length);
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write(36 + length);
+                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+                bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                bw.Write(16);
+                bw.Write((ushort)(isFloat ? 3 : 1));
+                bw.Write((short)channels);
+                bw.Write(rate);
+                bw.Write(rate * channels * bits / 8);
+                bw.Write((short)(channels * bits / 8));
+                bw.Write((short)bits);
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(length);
+                return ms.ToArray();
+            }
         }
 
         private string SanitizeFileName(string name)
@@ -1909,7 +1975,6 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private List<string> PrepareDragData(TreeNode node)
         {
-            // Create a temp directory for this drag operation
             string tempDirectoryPath = Path.Combine(Path.GetTempPath(), "FmodAnalyzer_Drag_" + Guid.NewGuid());
             Directory.CreateDirectory(tempDirectoryPath);
             _tempDirectories.Add(tempDirectoryPath);
@@ -1920,7 +1985,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 string fileName = SanitizeFileName(node.Text) + ".wav";
                 string tempFilePath = Path.Combine(tempDirectoryPath, fileName);
-                ExtractSingleWav(data.CachedAudio, tempFilePath);
+                ExtractSingleWavAsync(data.CachedAudio, tempFilePath).GetAwaiter().GetResult();
                 fileList.Add(tempFilePath);
             }
             else
@@ -1939,7 +2004,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                         {
                             string fileName = SanitizeFileName(audioNode.Text) + ".wav";
                             string tempFilePath = Path.Combine(targetFolder, fileName);
-                            ExtractSingleWav(audioData.CachedAudio, tempFilePath);
+                            ExtractSingleWavAsync(audioData.CachedAudio, tempFilePath).GetAwaiter().GetResult();
                         }
                     }
                     fileList.Add(targetFolder);
@@ -1990,7 +2055,7 @@ namespace FSB_BANK_Extractor_CS_GUI
                 SaveFileDialog sfd = new SaveFileDialog { Filter = "WAV|*.wav", FileName = SanitizeFileName(treeViewInfo.SelectedNode.Text) + ".wav" };
                 if (sfd.ShowDialog() == DialogResult.OK)
                 {
-                    bool success = await Task.Run(() => ExtractSingleWav(data.CachedAudio, sfd.FileName) >= 0);
+                    bool success = await ExtractSingleWavAsync(data.CachedAudio, sfd.FileName) >= 0;
 
                     if (success)
                     {
@@ -2138,9 +2203,14 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             // 8. Start the actual rebuild process
             SetUiState(false);
+            _isWorking = true;
+            _isScanning = false;
             progressBar.Style = ProgressBarStyle.Marquee;
             lblStatus.Text = "Starting rebuild process...";
             StopAudio();
+
+            _scanStopwatch.Restart();
+            _progressTimer.Change(0, 50);
 
             bool success = false;
             string workspacePath = null;
@@ -2148,23 +2218,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             {
                 success = await PerformRebuildAndRepackAsync(nodeData, replacementAudioPath, finalSavePath, rebuildOptions, (status) =>
                 {
+                    // This callback now only updates the status text.
                     if (InvokeRequired)
                     {
-                        Invoke(new Action(() => {
-                            lblStatus.Text = status;
-                            if (status.StartsWith("Workspace created at:"))
-                            {
-                                workspacePath = status.Substring("Workspace created at:".Length).Trim();
-                            }
-                        }));
+                        BeginInvoke(new Action(() => { lblStatus.Text = status; }));
                     }
                     else
                     {
                         lblStatus.Text = status;
-                        if (status.StartsWith("Workspace created at:"))
-                        {
-                            workspacePath = status.Substring("Workspace created at:".Length).Trim();
-                        }
                     }
                 });
             }
@@ -2175,77 +2236,189 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
             finally
             {
-                if (!string.IsNullOrEmpty(workspacePath) && Directory.Exists(workspacePath))
+                _isWorking = false;
+                _scanStopwatch.Stop();
+                _progressTimer.Change(Timeout.Infinite, Timeout.Infinite);
+
+                if (workspacePath != null && Directory.Exists(workspacePath))
                 {
-                    try { Directory.Delete(workspacePath, true); } catch { /* ignore */ }
+                    try { await Task.Run(() => Directory.Delete(workspacePath, true)); } catch { /* ignore */ }
                 }
 
                 progressBar.Style = ProgressBarStyle.Blocks;
                 progressBar.Value = 0;
                 SetUiState(true);
+                lblStatus.Text = success ? "[COMPLETE] -> Rebuild successful." : "[ERROR] -> Rebuild failed.";
+                lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
             }
 
             if (success)
             {
                 MessageBox.Show($"Successfully rebuilt and saved to:\n{finalSavePath}", "Rebuild Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                lblStatus.Text = "Rebuild complete. Ready.";
+            }
+        }
+
+        #region Rebuild Helpers (Binary Search Implementation)
+
+        /// <summary>
+        /// Builds an FSB with the specified quality and returns its size on success. Returns -1 on failure.
+        /// </summary>
+        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, Action<string> updateStatus)
+        {
+            var tempOptions = new RebuildOptions
+            {
+                EncodingFormat = options.EncodingFormat,
+                Quality = quality
+            };
+
+            updateStatus($"[REBUILDING] (Step 2 of 4) | Finding Quality -> Trial with {quality}%...");
+
+            bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions);
+
+            if (success && File.Exists(outputPath))
+            {
+                long size = new FileInfo(outputPath).Length;
+                updateStatus($"[REBUILDING] (Step 2 of 4) | Finding Quality -> {quality}% = {size} bytes");
+                return size;
             }
             else
             {
-                lblStatus.Text = "Rebuild failed. Check messages for details.";
+                updateStatus($"[REBUILDING] (Step 2 of 4) | Finding Quality -> Build failed at {quality}%");
+                return -1;
             }
         }
+
+
+        /// <summary>
+        /// Uses a binary search to find the optimal quality to build an FSB that fits a target size.
+        /// </summary>
+        private async Task<bool> RunFsBankClWithSizeModeAsync_BinarySearch(string sourceAudioPath, string outputPath, RebuildOptions options, long targetSize, Action<string> updateStatus)
+        {
+            bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS || options.EncodingFormat == SOUND_TYPE.OPUS;
+            if (!canAdjustQuality)
+            {
+                updateStatus($"[REBUILDING] (Step 2 of 4) | Building with fixed format ({options.EncodingFormat})...");
+                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, (s) => { });
+
+                if (newSize == -1 || newSize > targetSize)
+                {
+                    updateStatus($"[ERROR] -> Build failed or exceeded target size. Built: {newSize}, Target: {targetSize}");
+                    return false;
+                }
+
+                if (newSize < targetSize)
+                {
+                    updateStatus($"[REBUILDING] (Step 3 of 4) | Padding FSB with {targetSize - newSize} bytes...");
+                    using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                    {
+                        fs.SetLength(targetSize);
+                    }
+                }
+                return true;
+            }
+
+            int minQuality = 0;
+            int maxQuality = 100;
+            int bestKnownQuality = -1;
+
+            updateStatus("[REBUILDING] (Step 2 of 4) | Starting binary search for optimal quality...");
+
+            while (minQuality <= maxQuality)
+            {
+                int midQuality = minQuality + (maxQuality - minQuality) / 2;
+
+                string tempBuildPath = outputPath + ".tmp";
+                long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, updateStatus);
+
+                if (File.Exists(tempBuildPath))
+                {
+                    try { File.Delete(tempBuildPath); } catch { }
+                }
+
+                if (currentSize != -1 && currentSize <= targetSize)
+                {
+                    bestKnownQuality = midQuality;
+                    minQuality = midQuality + 1;
+                }
+                else
+                {
+                    maxQuality = midQuality - 1;
+                }
+            }
+
+            if (bestKnownQuality == -1)
+            {
+                updateStatus($"[ERROR] -> Could not find any quality that fits within {targetSize} bytes.");
+                return false;
+            }
+
+            updateStatus($"[REBUILDING] (Step 3 of 4) | Optimal quality found: {bestKnownQuality}%. Performing final build...");
+
+            long finalSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, bestKnownQuality, (s) => { });
+
+            if (finalSize == -1 || finalSize > targetSize)
+            {
+                updateStatus($"[ERROR] -> Final build with quality {bestKnownQuality}% failed or exceeded size.");
+                return false;
+            }
+
+            if (finalSize < targetSize)
+            {
+                updateStatus($"[REBUILDING] (Step 3 of 4) | Padding final FSB with {targetSize - finalSize} bytes...");
+                using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                {
+                    fs.SetLength(targetSize);
+                }
+            }
+
+            return true;
+        }
+
+        #endregion
 
         private async Task<bool> PerformRebuildAndRepackAsync(NodeData targetNode, string replacementAudioPath, string finalSavePath, RebuildOptions options, Action<string> updateStatus)
         {
             string workspacePath = null;
             try
             {
-                // 1. 워크스페이스 준비
-                updateStatus("Preparing workspace...");
+                updateStatus("[REBUILDING] (Step 1 of 4) | Preparing workspace...");
                 workspacePath = await SetupWorkspaceAsync(targetNode, updateStatus);
-                updateStatus($"Workspace created at: {workspacePath}");
                 _tempDirectories.Add(workspacePath);
 
-                // 2. 오디오 파일 교체
-                updateStatus("Replacing audio file...");
+                updateStatus("[REBUILDING] (Step 1 of 4) | Replacing audio file...");
                 await ReplaceAudioInWorkspaceAsync(workspacePath, targetNode.CachedAudio.Index, replacementAudioPath, options);
 
-                // 3. FSB 재빌드 (핵심 수정 부분)
-                updateStatus("Rebuilding FSB with fsbankcl.exe...");
                 string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
                 string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
 
-                // 3-1. 원본 FSB의 정확한 크기를 가져옵니다.
-                long originalFsbSize = GetOriginalFsbLength(File.ReadAllBytes(targetNode.CachedAudio.SourcePath), targetNode.FsbChunkOffset);
+                byte[] originalBankData = await ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
+                long originalFsbSize = GetOriginalFsbLength(originalBankData, targetNode.FsbChunkOffset);
                 if (originalFsbSize <= 0)
                 {
-                    updateStatus("Error: Could not determine original FSB size.");
-                    MessageBox.Show("Failed to determine the size of the original sound data. Cannot proceed with a safe rebuild.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    updateStatus("[ERROR] -> Could not determine original FSB size.");
+                    MessageBox.Show("Failed to determine the size of the original sound data. Cannot proceed.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return false;
                 }
 
-                updateStatus($"Target size: {originalFsbSize} bytes. Finding optimal quality...");
+                updateStatus($"[REBUILDING] (Step 2 of 4) | Target size: {originalFsbSize} bytes. Finding optimal quality...");
 
-                // 3-2. 크기를 맞추는 새로운 헬퍼 메서드를 호출합니다.
-                bool buildSuccess = await RunFsBankClWithSizeModeAsync(audioSourcePath, rebuiltFsbPath, options, originalFsbSize, updateStatus);
+                bool buildSuccess = await RunFsBankClWithSizeModeAsync_BinarySearch(audioSourcePath, rebuiltFsbPath, options, originalFsbSize, updateStatus);
 
                 if (!buildSuccess)
                 {
-                    updateStatus("fsbankcl.exe failed to meet size constraints!");
-                    MessageBox.Show("Failed to build the FSB within the size constraints.\nThe replacement audio might be too long or complex to compress into the available space, even at the lowest quality.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    updateStatus("[ERROR] -> fsbankcl.exe failed to meet size constraints!");
+                    MessageBox.Show("Failed to build the FSB within the size constraints.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return false;
                 }
 
-                // 4. 파일 패치
-                updateStatus("Patching original file with new FSB...");
-                await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
+                updateStatus("[REBUILDING] (Step 4 of 4) | Patching original file with new FSB...");
+                await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath, originalBankData);
 
                 return true;
             }
             catch (Exception ex)
             {
-                updateStatus($"Error: {ex.Message}");
+                updateStatus($"[ERROR] -> {ex.Message}");
                 throw;
             }
         }
@@ -2261,78 +2434,95 @@ namespace FSB_BANK_Extractor_CS_GUI
 
             if (Directory.Exists(workspacePath))
             {
-                Directory.Delete(workspacePath, true);
+                await Task.Run(() => Directory.Delete(workspacePath, true));
             }
             Directory.CreateDirectory(workspacePath);
 
-            // *** 추가된 부분: 오디오 파일만 격리하여 fsbankcl이 불필요한 파일을 스캔하지 않도록 전용 폴더 생성 ***
             string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
             Directory.CreateDirectory(audioSourcePath);
 
-            // Get the raw FSB data
             byte[] fsbData;
-            using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
             {
                 fs.Seek(fsbOffset, SeekOrigin.Begin);
-                // Simple heuristic for FSB length. This is a weakness. A better method is needed for complex banks.
-                // For now, assume it runs to the end of the file or until the next FSB.
-                // A robust solution would require parsing bank headers.
                 fsbData = new byte[fs.Length - fsbOffset];
                 await fs.ReadAsync(fsbData, 0, fsbData.Length);
             }
             string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
-            File.WriteAllBytes(tempFsbPath, fsbData);
+            await WriteAllBytesAsync(tempFsbPath, fsbData);
 
-            // Extract all sub-sounds and build manifest
-            var manifest = new FsbManifest();
-            var subSoundInfos = new List<SubSoundManifestInfo>();
-
-            Sound fsbSound;
-            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-            CheckFmodResult(_coreSystem.createSound(tempFsbPath, MODE.OPENONLY, ref exinfo, out fsbSound));
-
-            fsbSound.getNumSubSounds(out int numSubSounds);
-            if (numSubSounds == 0) // Handle single-sound FSBs
+            var manifest = await Task.Run(async () =>
             {
-                numSubSounds = 1;
-            }
+                var localManifest = new FsbManifest();
+                var subSoundInfos = new List<SubSoundManifestInfo>();
+                Sound fsbSound = new Sound();
 
-            for (int i = 0; i < numSubSounds; i++)
-            {
-                updateStatus($"Extracting sub-sound {i + 1} of {numSubSounds}...");
-                Sound subSound;
-                if (numSubSounds > 1) fsbSound.getSubSound(i, out subSound);
-                else subSound = fsbSound;
-
-                var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0);
-
-                if (i == 0) // Use first sound to determine FSB format
+                try
                 {
-                    manifest.BuildFormat = subInfo.Type;
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                    CheckFmodResult(_coreSystem.createSound(tempFsbPath, MODE.OPENONLY, ref exinfo, out fsbSound));
+
+                    fsbSound.getNumSubSounds(out int numSubSounds);
+                    if (numSubSounds == 0)
+                    {
+                        numSubSounds = 1;
+                    }
+
+                    for (int i = 0; i < numSubSounds; i++)
+                    {
+                        // updateStatus is called on UI thread, so we need to marshal it
+                        this.BeginInvoke((MethodInvoker)delegate { updateStatus($"[REBUILDING] (Step 1 of 4) | Extracting sub-sound {i + 1} of {numSubSounds}..."); });
+
+                        Sound subSound = new Sound();
+                        try
+                        {
+                            if (numSubSounds > 1) fsbSound.getSubSound(i, out subSound);
+                            else subSound = fsbSound;
+
+                            var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0);
+
+                            if (i == 0)
+                            {
+                                localManifest.BuildFormat = subInfo.Type;
+                            }
+
+                            string wavName = SanitizeFileName($"{i:D3}_{subInfo.Name}.wav");
+                            string wavPath = Path.Combine(audioSourcePath, wavName);
+
+                            await ExtractSingleWavAsync(subInfo, wavPath);
+
+                            subSoundInfos.Add(new SubSoundManifestInfo
+                            {
+                                Index = i,
+                                Name = subInfo.Name,
+                                OriginalFileName = wavName,
+                                Looping = (subInfo.Mode & MODE.LOOP_NORMAL) != 0,
+                                LoopStart = subInfo.LoopStart,
+                                LoopEnd = subInfo.LoopEnd,
+                            });
+                        }
+                        finally
+                        {
+                            if (subSound.hasHandle() && subSound.handle != fsbSound.handle)
+                            {
+                                subSound.release();
+                            }
+                        }
+                    }
+                    localManifest.SubSounds = subSoundInfos;
+                    return localManifest;
                 }
-
-                string wavName = SanitizeFileName($"{i:D3}_{subInfo.Name}.wav");
-                // *** 수정된 부분: 추출 경로를 'AudioSource' 하위 폴더로 변경 ***
-                string wavPath = Path.Combine(audioSourcePath, wavName);
-                ExtractSingleWav(subInfo, wavPath);
-
-                subSoundInfos.Add(new SubSoundManifestInfo
+                finally
                 {
-                    Index = i,
-                    Name = subInfo.Name,
-                    OriginalFileName = wavName,
-                    Looping = (subInfo.Mode & MODE.LOOP_NORMAL) != 0,
-                    LoopStart = subInfo.LoopStart,
-                    LoopEnd = subInfo.LoopEnd,
-                });
+                    if (fsbSound.hasHandle())
+                    {
+                        fsbSound.release();
+                    }
+                }
+            });
 
-                if (numSubSounds > 1) subSound.release();
-            }
-            fsbSound.release();
-
-            manifest.SubSounds = subSoundInfos;
             string manifestPath = Path.Combine(workspacePath, "manifest.json");
-            File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented));
+            await WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
 
             return workspacePath;
         }
@@ -2340,7 +2530,8 @@ namespace FSB_BANK_Extractor_CS_GUI
         private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, int targetIndex, string newAudioPath, RebuildOptions options)
         {
             string manifestPath = Path.Combine(workspacePath, "manifest.json");
-            var manifest = JsonConvert.DeserializeObject<FsbManifest>(File.ReadAllText(manifestPath));
+            var manifestText = await ReadAllTextAsync(manifestPath);
+            var manifest = JsonConvert.DeserializeObject<FsbManifest>(manifestText);
             var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == targetIndex);
 
             if (targetSubSound == null)
@@ -2348,11 +2539,9 @@ namespace FSB_BANK_Extractor_CS_GUI
                 throw new Exception($"Could not find sub-sound with index {targetIndex} in manifest.");
             }
 
-            // *** 수정된 부분: 교체할 WAV 파일의 경로를 'AudioSource' 하위 폴더 기준으로 설정 ***
             string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
             string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
 
-            // Convert new audio to a temporary WAV using FMOD to ensure compatibility
             Sound newSound;
             CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
 
@@ -2361,117 +2550,21 @@ namespace FSB_BANK_Extractor_CS_GUI
                 CheckFmodResult(_coreSystem.createSound(newAudioPath, MODE.CREATESTREAM, ref exinfo, out newSound));
             }
 
-            // This is a simplified extraction; we create a dummy AudioInfo to use the existing function.
             var tempInfo = GetAudioInfo(newSound, 0, newAudioPath, 0);
-            ExtractSingleWav(tempInfo, targetWavPath);
+            await ExtractSingleWavAsync(tempInfo, targetWavPath);
 
             lock (_coreSystemLock)
             {
                 newSound.release();
             }
 
-            // Update manifest with user options
-            // BuildFormat만 사용자가 선택한 값으로 업데이트합니다.
-            // 루프 관련 정보는 수정하지 않으므로 원본 사운드의 루프 설정이 그대로 유지됩니다.
             manifest.BuildFormat = options.EncodingFormat;
 
-            // 비동기 파일 쓰기
-            await Task.Run(() => File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented)));
-        }
-
-        /// <summary>
-        /// 크기 맞춤 모드로 fsbankcl을 실행합니다. 품질을 1씩 반복적으로 낮추며 목표 크기 이하로 맞춥니다.
-        /// </summary>
-        private async Task<bool> RunFsBankClWithSizeModeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, long targetSize, Action<string> updateStatus)
-        {
-            // Vorbis 같은 손실 압축 포맷만 품질 조절이 의미 있음
-            bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
-
-            // 품질 조절이 불가능한 포맷 (PCM, FADPCM 등)에 대한 처리
-            if (!canAdjustQuality)
-            {
-                updateStatus($"Building with fixed format ({options.EncodingFormat})...");
-
-                // *** 여기에 await 추가 ***
-                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, options);
-
-                if (!success) return false;
-
-                long newSize = new FileInfo(outputPath).Length;
-                updateStatus($"Built FSB size: {newSize} bytes (Target: <= {targetSize})");
-
-                if (newSize > targetSize)
-                {
-                    // 한 번의 시도로 크기를 넘으면 바로 실패
-                    return false;
-                }
-
-                // 크기가 작거나 같으면 패딩 후 성공
-                if (newSize < targetSize)
-                {
-                    updateStatus($"Padding FSB with {targetSize - newSize} bytes...");
-                    using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
-                    {
-                        fs.SetLength(targetSize);
-                    }
-                }
-                return true;
-            }
-
-            // 품질 조절이 가능한 포맷 (VORBIS 등)에 대한 처리
-            // 사용자가 지정한 품질부터 1씩 낮추며 시도 (최소 0까지)
-            for (int quality = options.Quality; quality >= 0; quality--)
-            {
-                var tempOptions = new RebuildOptions
-                {
-                    EncodingFormat = options.EncodingFormat,
-                    Quality = quality
-                };
-
-                updateStatus($"Attempting build with quality {quality}%...");
-
-                // *** 여기에 await 추가 ***
-                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions);
-
-                // 빌드 자체가 실패하면 루프를 계속할 이유가 없음
-                if (!success)
-                {
-                    updateStatus($"Build failed at quality {quality}%. Check fsbankcl compatibility or input files.");
-                    return false;
-                }
-
-                long newSize = new FileInfo(outputPath).Length;
-
-                // UI 업데이트를 너무 자주 하지 않도록 5의 배수 품질 또는 성공 시에만 로그
-                if (quality % 5 == 0 || newSize <= targetSize)
-                {
-                    updateStatus($"Quality {quality}% -> Built FSB size: {newSize} bytes (Target: <= {targetSize})");
-                }
-
-                if (newSize <= targetSize)
-                {
-                    // 성공! 크기가 작으면 패딩으로 채웁니다.
-                    if (newSize < targetSize)
-                    {
-                        updateStatus($"Padding FSB with {targetSize - newSize} bytes...");
-                        using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
-                        {
-                            fs.SetLength(targetSize);
-                        }
-                    }
-                    updateStatus($"Success! Optimal quality found: {quality}%");
-                    return true; // 최종 성공
-                }
-            }
-
-            // 모든 품질을 시도했음에도 크기를 맞추지 못함
-            updateStatus($"Failed to build FSB within {targetSize} bytes even at lowest quality.");
-            return false;
+            await WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
 
         private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options)
         {
-            // Basic format mapping.
             string formatArg;
             switch (options.EncodingFormat)
             {
@@ -2488,97 +2581,69 @@ namespace FSB_BANK_Extractor_CS_GUI
                 qualityArg = $"-q {options.Quality}";
             }
 
-            // Task.Run을 사용하여 별도의 스레드에서 프로세스를 실행하고 기다립니다.
-            // 이렇게 하면 UI 스레드가 차단되지 않습니다.
-            return await Task.Run(() =>
+            try
             {
-                try
+                using (var process = new Process())
                 {
-                    using (var process = new Process())
+                    process.StartInfo.FileName = FsBankClExecutable;
+                    process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
+                    process.StartInfo.RedirectStandardOutput = true;
+                    process.StartInfo.RedirectStandardError = true;
+                    process.StartInfo.UseShellExecute = false;
+                    process.StartInfo.CreateNoWindow = true;
+                    process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+
+                    process.Start();
+
+                    // Asynchronously read streams to prevent deadlocks
+                    var outputTask = process.StandardOutput.ReadToEndAsync();
+                    var errorTask = process.StandardError.ReadToEndAsync();
+
+                    // Asynchronously wait for the process to exit
+                    await Task.Run(() => process.WaitForExit());
+
+                    // Wait for the stream reading to complete
+                    await Task.WhenAll(outputTask, errorTask);
+
+                    string error = await errorTask;
+                    if (process.ExitCode != 0)
                     {
-                        process.StartInfo.FileName = FsBankClExecutable;
-                        process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
-
-                        // 표준 출력과 에러를 리디렉션하여 교착 상태를 방지합니다.
-                        process.StartInfo.RedirectStandardOutput = true;
-                        process.StartInfo.RedirectStandardError = true;
-                        process.StartInfo.UseShellExecute = false;
-                        process.StartInfo.CreateNoWindow = true; // 콘솔 창을 숨깁니다.
-                        process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
-
-                        // 출력과 에러를 비동기적으로 읽기 위한 준비
-                        var outputBuilder = new System.Text.StringBuilder();
-                        var errorBuilder = new System.Text.StringBuilder();
-
-                        process.OutputDataReceived += (sender, e) => { if (e.Data != null) outputBuilder.AppendLine(e.Data); };
-                        process.ErrorDataReceived += (sender, e) => { if (e.Data != null) errorBuilder.AppendLine(e.Data); };
-
-                        // 프로세스 시작
-                        process.Start();
-
-                        // 비동기 출력/에러 읽기 시작
-                        process.BeginOutputReadLine();
-                        process.BeginErrorReadLine();
-
-                        // 프로세스가 끝날 때까지 동기적으로 기다립니다.
-                        // Task.Run 내부이므로 UI 스레드를 막지 않습니다.
-                        bool exited = process.WaitForExit(30000); // 최대 30초 타임아웃
-
-                        if (!exited)
+                        System.Diagnostics.Debug.WriteLine($"fsbankcl.exe exited with code {process.ExitCode}.");
+                        if (!string.IsNullOrWhiteSpace(error))
                         {
-                            // 타임아웃 발생 시 프로세스 강제 종료
-                            try { process.Kill(); } catch { }
-                            System.Diagnostics.Debug.WriteLine("fsbankcl.exe timed out and was killed.");
-                            return false;
+                            System.Diagnostics.Debug.WriteLine($"Error Output: {error}");
                         }
-
-                        // 디버그용으로 출력/에러 로그를 남깁니다.
-                        if (process.ExitCode != 0)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"fsbankcl.exe exited with code {process.ExitCode}.");
-                            System.Diagnostics.Debug.WriteLine($"Error Output: {errorBuilder.ToString()}");
-                        }
-
-                        return process.ExitCode == 0;
                     }
+
+                    return process.ExitCode == 0;
                 }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"An exception occurred while running fsbankcl.exe: {ex.Message}");
-                    return false;
-                }
-            });
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"An exception occurred while running fsbankcl.exe: {ex.Message}");
+                return false;
+            }
         }
 
-        private async Task PatchFileWithNewFsbAsync(NodeData targetNode, string newFsbPath, string finalSavePath)
+        private async Task PatchFileWithNewFsbAsync(NodeData targetNode, string newFsbPath, string finalSavePath, byte[] originalBankData)
         {
             string sourcePath = targetNode.CachedAudio.SourcePath;
             long fsbOffset = targetNode.FsbChunkOffset;
-            byte[] newFsbData = File.ReadAllBytes(newFsbPath);
+            byte[] newFsbData = await ReadAllBytesAsync(newFsbPath);
 
-            // Case 1: Standalone FSB file
             if (fsbOffset == 0 && Path.GetExtension(sourcePath).ToLower() == ".fsb")
             {
-                File.Copy(newFsbPath, finalSavePath, true);
+                await WriteAllBytesAsync(finalSavePath, newFsbData);
                 return;
             }
 
-            // Case 2: FSB embedded in a BANK file
-            // WARNING: This simple concatenation logic assumes the bank is a simple container and does not have
-            // a central header or table of contents that needs updating. This may break complex bank files.
-            // A truly robust solution would require reverse-engineering the specific bank format.
-            byte[] originalBankData = File.ReadAllBytes(sourcePath);
             long oldFsbLength = GetOriginalFsbLength(originalBankData, fsbOffset);
 
-            using (var fs = new FileStream(finalSavePath, FileMode.Create, FileAccess.Write))
+            using (var fs = new FileStream(finalSavePath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
             {
-                // Write part before the old FSB
                 await fs.WriteAsync(originalBankData, 0, (int)fsbOffset);
-
-                // Write the new FSB
                 await fs.WriteAsync(newFsbData, 0, newFsbData.Length);
 
-                // Write part after the old FSB
                 long suffixStart = fsbOffset + oldFsbLength;
                 if (suffixStart < originalBankData.Length)
                 {
@@ -2589,57 +2654,39 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private long GetOriginalFsbLength(byte[] bankData, long fsbOffset)
         {
-            // FSB5 헤더의 알려진 필드 오프셋
-            const int fileSizeOffset = 0x08; // FSB5 시그니처(4) + 버전(4) 바로 뒤
+            const int fileSizeOffset = 0x08;
             const int sampleHeadersSizeOffset = 0x0C;
             const int dataSizeOffset = 0x10;
 
-            // 최소 헤더 크기 확인
             if (fsbOffset + 0x14 > bankData.Length)
             {
-                // 헤더를 읽기에 데이터가 충분하지 않으면 폴백 로직으로 바로 이동
                 return FallbackGetFsbLength(bankData, fsbOffset);
             }
 
             try
             {
-                // 헤더에서 직접 파일 크기 필드를 읽어봅니다.
-                // 이 필드는 FMOD Studio 툴이 생성할 때 기록하는 전체 FSB 청크 크기입니다.
                 uint totalChunkSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + fileSizeOffset));
 
-                // 읽어온 크기가 유효한지 간단히 검증합니다.
-                // 1. 0보다 커야 합니다.
-                // 2. 뱅크 파일의 남은 크기를 초과해서는 안 됩니다.
                 if (totalChunkSize > 0 && fsbOffset + totalChunkSize <= bankData.Length)
                 {
-                    // 헤더에서 읽은 크기를 신뢰할 수 있다면, 해당 값을 반환합니다.
-
-                    // 추가 검증: 헤더의 다른 필드와 비교하여 일관성이 있는지 확인
                     uint sampleHeadersSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + sampleHeadersSizeOffset));
                     uint dataSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + dataSizeOffset));
 
-                    // 대략적인 최소 크기는 (기본 헤더 + 샘플 헤더 + 데이터) 크기보다 커야 합니다.
                     if (totalChunkSize >= 64 + sampleHeadersSize + dataSize)
                     {
                         return totalChunkSize;
                     }
                 }
             }
-            catch
-            {
-                // BitConverter 등에서 예외가 발생하면 무시하고 폴백 로직으로 넘어갑니다.
-            }
+            catch { }
 
-            // try 블록의 계산이 실패했거나 유효하지 않으면, 원래의 안정적인 폴백 로직을 실행합니다.
             return FallbackGetFsbLength(bankData, fsbOffset);
         }
 
-        // 원래 코드의 catch 블록 로직을 별도 메서드로 분리
         private long FallbackGetFsbLength(byte[] bankData, long fsbOffset)
         {
             byte[] signature = { 0x46, 0x53, 0x42, 0x35 }; // "FSB5"
 
-            // 현재 FSB 시그니처 바로 다음 위치부터 검색 시작
             for (long i = fsbOffset + signature.Length; i <= bankData.Length - signature.Length; i++)
             {
                 bool found = true;
@@ -2654,12 +2701,10 @@ namespace FSB_BANK_Extractor_CS_GUI
 
                 if (found)
                 {
-                    // 다음 FSB 시그니처를 찾음
                     return i - fsbOffset;
                 }
             }
 
-            // 다음 FSB 시그니처를 찾지 못함 (파일 끝까지)
             return bankData.Length - fsbOffset;
         }
 
@@ -2812,6 +2857,56 @@ namespace FSB_BANK_Extractor_CS_GUI
         #endregion
 
         #region 13. Helper Methods & Classes
+
+        /// <summary>
+        /// Asynchronously reads the entire content of a file into a byte array.
+        /// This is a replacement for File.ReadAllBytes to prevent UI thread blocking.
+        /// </summary>
+        private async Task<byte[]> ReadAllBytesAsync(string path)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true))
+            {
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    await fs.CopyToAsync(ms);
+                    return ms.ToArray();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Asynchronously reads the entire content of a text file.
+        /// </summary>
+        private async Task<string> ReadAllTextAsync(string path)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true))
+            {
+                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    return await sr.ReadToEndAsync();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Asynchronously writes a string to a file.
+        /// </summary>
+        private Task WriteAllTextAsync(string path, string contents)
+        {
+            byte[] encodedText = Encoding.UTF8.GetBytes(contents);
+            return WriteAllBytesAsync(path, encodedText);
+        }
+
+        /// <summary>
+        /// Asynchronously writes a byte array to a file.
+        /// </summary>
+        private async Task WriteAllBytesAsync(string path, byte[] data)
+        {
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
+            {
+                await fs.WriteAsync(data, 0, data.Length);
+            }
+        }
 
         private void CheckFmodResult(RESULT result)
         {

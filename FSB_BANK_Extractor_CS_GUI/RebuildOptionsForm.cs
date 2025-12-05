@@ -1,13 +1,29 @@
-﻿using System;
+﻿/**
+* @file RebuildOptionsForm.cs
+* @brief A modal dialog for configuring FMOD sound rebuild options.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This form is presented to the user during the sound rebuilding process.
+* Its primary role is to gather the desired encoding format for the new audio data.
+* It separates the UI logic from the data by using the 'RebuildOptions' class.
+*
+* Key Features:
+*  - Displays original and replacement sound names for context.
+*  - Allows selection of the target FMOD encoding format (Vorbis, FADPCM, PCM).
+*  - Provides a user-friendly display for technical enum values (e.g., SOUND_TYPE.USER is shown as "PCM").
+*  - Passes the selected options back to the main form via a dedicated data class.
+*/
+using System;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
-using FMOD; // FMOD 네임스페이스 추가
+using FMOD; // Add FMOD namespace
 
 namespace FSB_BANK_Extractor_CS_GUI
 {
     /// <summary>
-    /// FMOD 사운드 재빌드 옵션을 설정하기 위한 GUI 폼입니다.
+    /// GUI form for setting FMOD sound rebuild options.
     /// </summary>
     public partial class RebuildOptionsForm : Form
     {
@@ -21,25 +37,31 @@ namespace FSB_BANK_Extractor_CS_GUI
             _replacementAudioPath = replacementAudioPath;
             Options = new RebuildOptions();
 
-            // 이 메서드는 RebuildOptionsForm.Designer.cs 파일에 정의되어 있으며,
-            // 폼의 모든 컨트롤을 초기화합니다.
+            // This method is defined in the RebuildOptionsForm.Designer.cs file and
+            // initializes all controls on the form.
             InitializeComponent();
 
             PopulateControls();
         }
 
+        /// <summary>
+        /// Initializes the form's controls with relevant data.
+        /// </summary>
         private void PopulateControls()
         {
-            // 컨트롤 초기화
+            // --- Context Information ---
+            // Display file names to ensure the user knows what they are modifying.
             lblOriginalSoundName.Text = $"Original Sound: {_originalAudio.Name}";
             lblReplacementSoundName.Text = $"Replacement Sound: {Path.GetFileName(_replacementAudioPath)}";
 
-            // 인코딩 포맷 - 순서 및 기본값 조정
-            comboFormat.Items.Add(SOUND_TYPE.VORBIS); // 가장 일반적인 선택지, 기본값
-            comboFormat.Items.Add(SOUND_TYPE.FADPCM);
-            comboFormat.Items.Add(SOUND_TYPE.USER);   // "PCM"을 대표하는 항목
+            // --- Encoding Format Setup ---
+            // Add the most relevant encoding options for the user to choose from.
+            comboFormat.Items.Add(SOUND_TYPE.VORBIS); // Most common and flexible choice, set as default.
+            comboFormat.Items.Add(SOUND_TYPE.FADPCM); // A common, low-cost ADPCM format.
+            comboFormat.Items.Add(SOUND_TYPE.USER);   // This enum value is used to represent uncompressed PCM data.
 
-            // ComboBox에 표시될 이름을 변경하기 위해 DrawItem 이벤트를 사용합니다.
+            // To improve user experience, we'll custom-draw the ComboBox items.
+            // This allows us to display "PCM" instead of the less intuitive "USER".
             comboFormat.DrawMode = DrawMode.OwnerDrawFixed;
             comboFormat.DrawItem += (sender, e) =>
             {
@@ -50,49 +72,39 @@ namespace FSB_BANK_Extractor_CS_GUI
                     string text = type.ToString();
                     if (type == SOUND_TYPE.USER)
                     {
-                        text = "PCM"; // SOUND_TYPE.USER를 "PCM"으로 표시
+                        text = "PCM"; // Display SOUND_TYPE.USER as "PCM".
                     }
                     e.Graphics.DrawString(text, e.Font, new SolidBrush(e.ForeColor), e.Bounds);
                 }
                 e.DrawFocusRectangle();
             };
 
-            // 기본 선택값을 VORBIS로 설정
+            // Set the default selection to VORBIS for user convenience.
             comboFormat.SelectedItem = SOUND_TYPE.VORBIS;
-
-            // 품질 슬라이더
-            trackQuality.Value = 80; // 기본 품질
-            lblQualityValue.Text = $"{trackQuality.Value}%";
-            comboFormat_SelectedIndexChanged(null, null); // 초기 상태 업데이트
         }
 
-        private void comboFormat_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            if (comboFormat.SelectedItem == null) return;
-            SOUND_TYPE selectedFormat = (SOUND_TYPE)comboFormat.SelectedItem;
-
-            // Vorbis 같은 손실 압축 포맷일 때만 품질 슬라이더 활성화
-            bool isLossy = selectedFormat == SOUND_TYPE.VORBIS;
-            trackQuality.Enabled = isLossy;
-            lblQualityValue.Enabled = isLossy;
-            lblQuality.Enabled = isLossy;
-        }
-
-        private void trackQuality_Scroll(object sender, EventArgs e)
-        {
-            lblQualityValue.Text = $"{trackQuality.Value}%";
-        }
-
+        /// <summary>
+        /// Handles the click event for the Rebuild button.
+        /// </summary>
         private void btnRebuild_Click(object sender, EventArgs e)
         {
-            // 옵션 객체에 값 저장
+            // --- Finalize Options ---
+            // Save the user's selection into the public Options object.
             Options.EncodingFormat = (SOUND_TYPE)comboFormat.SelectedItem;
-            Options.Quality = trackQuality.Value;
+
+            // The actual Quality value for lossy formats is determined later by a binary search algorithm
+            // in the main form to match the original file size.
+            // However, for formats without quality scaling (like PCM), we need a default.
+            // Setting it to 100 serves as a safe default for those cases.
+            Options.Quality = 100;
 
             this.DialogResult = DialogResult.OK;
             this.Close();
         }
 
+        /// <summary>
+        /// Handles the click event for the Cancel button.
+        /// </summary>
         private void btnCancel_Click(object sender, EventArgs e)
         {
             this.DialogResult = DialogResult.Cancel;
@@ -101,11 +113,11 @@ namespace FSB_BANK_Extractor_CS_GUI
     }
 
     /// <summary>
-    /// 재빌드 옵션을 담는 데이터 클래스입니다.
+    /// A simple data class to hold the user's selected rebuild options.
     /// </summary>
     public class RebuildOptions
     {
         public SOUND_TYPE EncodingFormat { get; set; }
-        public int Quality { get; set; } // 1-100
+        public int Quality { get; set; } // Represents quality from 1-100.
     }
 }
