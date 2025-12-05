@@ -2030,7 +2030,53 @@ namespace FSB_BANK_Extractor_CS_GUI
             if (ofd.ShowDialog() != DialogResult.OK) return;
             string replacementAudioPath = ofd.FileName;
 
-            // 1.5 Get Rebuild Options from User
+            // 2. Get new audio's duration for comparison
+            uint newDurationMs = 0;
+            Sound newSound = new Sound();
+            try
+            {
+                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                lock (_coreSystemLock)
+                {
+                    CheckFmodResult(_coreSystem.createSound(replacementAudioPath, MODE.OPENONLY, ref exinfo, out newSound));
+                }
+                if (newSound.hasHandle())
+                {
+                    newSound.getLength(out newDurationMs, TIMEUNIT.MS);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error reading replacement audio file properties: {ex.Message}", "File Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            finally
+            {
+                SafeRelease(ref newSound);
+            }
+
+            if (newDurationMs == 0)
+            {
+                MessageBox.Show("Could not determine the duration of the replacement audio file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            // 3. Check if the new audio is longer than the original
+            if (newDurationMs > audioInfo.LengthMs)
+            {
+                var errorBuilder = new System.Text.StringBuilder();
+                errorBuilder.AppendLine("Rebuild Canceled: Replacement audio is too long.");
+                errorBuilder.AppendLine();
+                errorBuilder.AppendLine($"  • Original Duration: {TimeSpan.FromMilliseconds(audioInfo.LengthMs):mm\\:ss\\.fff}");
+                errorBuilder.AppendLine($"  • Replacement Duration: {TimeSpan.FromMilliseconds(newDurationMs):mm\\:ss\\.fff}");
+                errorBuilder.AppendLine();
+                errorBuilder.AppendLine("To ensure stability, the replacement audio cannot be longer than the original.");
+
+                MessageBox.Show(this, errorBuilder.ToString(), "Length Exceeded", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return; // Stop the process here
+            }
+
+            // 4. Get Rebuild Options from User
             RebuildOptions rebuildOptions;
             using (var optionsForm = new RebuildOptionsForm(audioInfo, replacementAudioPath))
             {
@@ -2041,16 +2087,56 @@ namespace FSB_BANK_Extractor_CS_GUI
                 rebuildOptions = optionsForm.Options;
             }
 
-            // 2. Get final save path
+            // 5. Build the dynamic confirmation message
+            var messageBuilder = new System.Text.StringBuilder();
+            messageBuilder.AppendLine("Please review the following information before rebuilding:");
+            messageBuilder.AppendLine();
+            messageBuilder.AppendLine($"  • Original Duration: {TimeSpan.FromMilliseconds(audioInfo.LengthMs):mm\\:ss\\.fff}");
+            messageBuilder.AppendLine($"  • Replacement Duration: {TimeSpan.FromMilliseconds(newDurationMs):mm\\:ss\\.fff}");
+            messageBuilder.AppendLine();
+
+            if (newDurationMs < audioInfo.LengthMs)
+            {
+                messageBuilder.AppendLine("NOTE: The new audio is SHORTER than the original.");
+                messageBuilder.AppendLine("   The remaining time will be filled with SILENCE.");
+            }
+
+            if (audioInfo.LoopEnd > 0 || audioInfo.Mode.HasFlag(MODE.LOOP_NORMAL))
+            {
+                messageBuilder.AppendLine();
+                messageBuilder.AppendLine("LOOPING WARNING: This sound has loop points.");
+                messageBuilder.AppendLine("   Loop points are NOT automatically adjusted and are based on the original duration.");
+                messageBuilder.AppendLine("   The loop may behave unexpectedly (e.g., loop in a silent section).");
+            }
+
+            messageBuilder.AppendLine();
+            messageBuilder.AppendLine("The tool will automatically adjust encoding quality to match the original file size for maximum compatibility.");
+            messageBuilder.AppendLine();
+            messageBuilder.AppendLine("Do you want to proceed with the rebuild?");
+
+            // 6. Show the message box and check user's choice
+            DialogResult confirmResult = MessageBox.Show(this, messageBuilder.ToString(), "Confirm Rebuild", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+
+            if (confirmResult != DialogResult.Yes)
+            {
+                lblStatus.Text = "Rebuild cancelled by user.";
+                return;
+            }
+
+            // 7. If user clicked "Yes", NOW ask for the save path
             SaveFileDialog sfd = new SaveFileDialog
             {
                 Filter = "FMOD Files|*.bank;*.fsb",
                 FileName = Path.GetFileName(audioInfo.SourcePath)
             };
-            if (sfd.ShowDialog(this) != DialogResult.OK) return;
+            if (sfd.ShowDialog(this) != DialogResult.OK)
+            {
+                lblStatus.Text = "Rebuild cancelled by user.";
+                return;
+            }
             string finalSavePath = sfd.FileName;
 
-            // 3. Start process
+            // 8. Start the actual rebuild process
             SetUiState(false);
             progressBar.Style = ProgressBarStyle.Marquee;
             lblStatus.Text = "Starting rebuild process...";
@@ -2060,15 +2146,12 @@ namespace FSB_BANK_Extractor_CS_GUI
             string workspacePath = null;
             try
             {
-                // *** 수정된 부분: 람다 식으로 updateStatus 액션 전달 ***
                 success = await PerformRebuildAndRepackAsync(nodeData, replacementAudioPath, finalSavePath, rebuildOptions, (status) =>
                 {
-                    // UI 스레드가 아닌 다른 스레드에서 호출될 수 있으므로 Invoke 사용
                     if (InvokeRequired)
                     {
                         Invoke(new Action(() => {
                             lblStatus.Text = status;
-                            // 상태 메시지에 따라 workspacePath를 로컬 변수에 저장
                             if (status.StartsWith("Workspace created at:"))
                             {
                                 workspacePath = status.Substring("Workspace created at:".Length).Trim();
@@ -2092,7 +2175,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
             finally
             {
-                // Clean up workspace
                 if (!string.IsNullOrEmpty(workspacePath) && Directory.Exists(workspacePath))
                 {
                     try { Directory.Delete(workspacePath, true); } catch { /* ignore */ }
@@ -2119,33 +2201,43 @@ namespace FSB_BANK_Extractor_CS_GUI
             string workspacePath = null;
             try
             {
-                // 1. Setup Workspace (내부에 AudioSource 폴더 생성 포함)
+                // 1. 워크스페이스 준비
                 updateStatus("Preparing workspace...");
                 workspacePath = await SetupWorkspaceAsync(targetNode, updateStatus);
-                // 생성된 workspace 경로를 호출자에게 알려주어 finally 블록에서 정리할 수 있도록 함
                 updateStatus($"Workspace created at: {workspacePath}");
                 _tempDirectories.Add(workspacePath);
 
-                // 2. Replace Audio in Workspace & Update Manifest with new options
+                // 2. 오디오 파일 교체
                 updateStatus("Replacing audio file...");
                 await ReplaceAudioInWorkspaceAsync(workspacePath, targetNode.CachedAudio.Index, replacementAudioPath, options);
 
-                // 3. Rebuild FSB using fsbankcl.exe
+                // 3. FSB 재빌드 (핵심 수정 부분)
                 updateStatus("Rebuilding FSB with fsbankcl.exe...");
                 string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
-
-                // *** 수정된 부분: fsbankcl.exe가 스캔할 경로를 'AudioSource' 하위 폴더로 지정합니다. ***
                 string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
-                bool buildSuccess = await RunFsBankClAsync(audioSourcePath, rebuiltFsbPath, options);
 
-                if (!buildSuccess)
+                // 3-1. 원본 FSB의 정확한 크기를 가져옵니다.
+                long originalFsbSize = GetOriginalFsbLength(File.ReadAllBytes(targetNode.CachedAudio.SourcePath), targetNode.FsbChunkOffset);
+                if (originalFsbSize <= 0)
                 {
-                    updateStatus("fsbankcl.exe failed!");
-                    MessageBox.Show("fsbankcl.exe failed to build the FSB. Check the console output for errors.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    updateStatus("Error: Could not determine original FSB size.");
+                    MessageBox.Show("Failed to determine the size of the original sound data. Cannot proceed with a safe rebuild.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return false;
                 }
 
-                // 4. Patch original file with new FSB
+                updateStatus($"Target size: {originalFsbSize} bytes. Finding optimal quality...");
+
+                // 3-2. 크기를 맞추는 새로운 헬퍼 메서드를 호출합니다.
+                bool buildSuccess = await RunFsBankClWithSizeModeAsync(audioSourcePath, rebuiltFsbPath, options, originalFsbSize, updateStatus);
+
+                if (!buildSuccess)
+                {
+                    updateStatus("fsbankcl.exe failed to meet size constraints!");
+                    MessageBox.Show("Failed to build the FSB within the size constraints.\nThe replacement audio might be too long or complex to compress into the available space, even at the lowest quality.", "Build Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+
+                // 4. 파일 패치
                 updateStatus("Patching original file with new FSB...");
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
 
@@ -2154,8 +2246,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             catch (Exception ex)
             {
                 updateStatus($"Error: {ex.Message}");
-                // 여기서 MessageBox를 호출하면 UI 스레드 문제가 발생할 수 있으므로, 상위 호출자에서 처리하도록 예외를 다시 던지거나 메시지만 업데이트
-                throw; // 예외를 다시 던져 상위 try-catch에서 처리하도록 함
+                throw;
             }
         }
 
@@ -2288,51 +2379,173 @@ namespace FSB_BANK_Extractor_CS_GUI
             await Task.Run(() => File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, Newtonsoft.Json.Formatting.Indented)));
         }
 
-        private Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options)
+        /// <summary>
+        /// 크기 맞춤 모드로 fsbankcl을 실행합니다. 품질을 1씩 반복적으로 낮추며 목표 크기 이하로 맞춥니다.
+        /// </summary>
+        private async Task<bool> RunFsBankClWithSizeModeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, long targetSize, Action<string> updateStatus)
         {
-            return Task.Run(() =>
+            // Vorbis 같은 손실 압축 포맷만 품질 조절이 의미 있음
+            bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
+
+            // 품질 조절이 불가능한 포맷 (PCM, FADPCM 등)에 대한 처리
+            if (!canAdjustQuality)
             {
-                // Basic format mapping. This could be expanded.
-                string formatArg;
-                switch (options.EncodingFormat)
+                updateStatus($"Building with fixed format ({options.EncodingFormat})...");
+
+                // *** 여기에 await 추가 ***
+                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, options);
+
+                if (!success) return false;
+
+                long newSize = new FileInfo(outputPath).Length;
+                updateStatus($"Built FSB size: {newSize} bytes (Target: <= {targetSize})");
+
+                if (newSize > targetSize)
                 {
-                    case SOUND_TYPE.VORBIS:
-                        formatArg = "vorbis";
-                        break;
-                    case SOUND_TYPE.FADPCM:
-                        formatArg = "fadpcm";
-                        break;
-                    case SOUND_TYPE.OPUS:
-                        formatArg = "opus";
-                        break;
-                    case SOUND_TYPE.USER: // "PCM"으로 표시된 항목
-                    default:
-                        formatArg = "pcm"; // Default to uncompressed PCM
-                        break;
+                    // 한 번의 시도로 크기를 넘으면 바로 실패
+                    return false;
                 }
 
-                string qualityArg = "";
-                if (options.EncodingFormat == SOUND_TYPE.VORBIS || options.EncodingFormat == SOUND_TYPE.OPUS)
+                // 크기가 작거나 같으면 패딩 후 성공
+                if (newSize < targetSize)
                 {
-                    qualityArg = $"-q {options.Quality}";
+                    updateStatus($"Padding FSB with {targetSize - newSize} bytes...");
+                    using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                    {
+                        fs.SetLength(targetSize);
+                    }
                 }
+                return true;
+            }
 
-                var processStartInfo = new ProcessStartInfo
+            // 품질 조절이 가능한 포맷 (VORBIS 등)에 대한 처리
+            // 사용자가 지정한 품질부터 1씩 낮추며 시도 (최소 0까지)
+            for (int quality = options.Quality; quality >= 0; quality--)
+            {
+                var tempOptions = new RebuildOptions
                 {
-                    FileName = FsBankClExecutable,
-                    // *** 수정된 부분: 마지막 인자로 sourceAudioPath (예: .../AudioSource/) 를 전달 ***
-                    Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"",
-                    RedirectStandardOutput = false,
-                    RedirectStandardError = false,
-                    UseShellExecute = false,
-                    CreateNoWindow = false,
-                    WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
+                    EncodingFormat = options.EncodingFormat,
+                    Quality = quality
                 };
 
-                using (var process = Process.Start(processStartInfo))
+                updateStatus($"Attempting build with quality {quality}%...");
+
+                // *** 여기에 await 추가 ***
+                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions);
+
+                // 빌드 자체가 실패하면 루프를 계속할 이유가 없음
+                if (!success)
                 {
-                    process.WaitForExit();
-                    return process.ExitCode == 0;
+                    updateStatus($"Build failed at quality {quality}%. Check fsbankcl compatibility or input files.");
+                    return false;
+                }
+
+                long newSize = new FileInfo(outputPath).Length;
+
+                // UI 업데이트를 너무 자주 하지 않도록 5의 배수 품질 또는 성공 시에만 로그
+                if (quality % 5 == 0 || newSize <= targetSize)
+                {
+                    updateStatus($"Quality {quality}% -> Built FSB size: {newSize} bytes (Target: <= {targetSize})");
+                }
+
+                if (newSize <= targetSize)
+                {
+                    // 성공! 크기가 작으면 패딩으로 채웁니다.
+                    if (newSize < targetSize)
+                    {
+                        updateStatus($"Padding FSB with {targetSize - newSize} bytes...");
+                        using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                        {
+                            fs.SetLength(targetSize);
+                        }
+                    }
+                    updateStatus($"Success! Optimal quality found: {quality}%");
+                    return true; // 최종 성공
+                }
+            }
+
+            // 모든 품질을 시도했음에도 크기를 맞추지 못함
+            updateStatus($"Failed to build FSB within {targetSize} bytes even at lowest quality.");
+            return false;
+        }
+
+        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options)
+        {
+            // Basic format mapping.
+            string formatArg;
+            switch (options.EncodingFormat)
+            {
+                case SOUND_TYPE.VORBIS: formatArg = "vorbis"; break;
+                case SOUND_TYPE.FADPCM: formatArg = "fadpcm"; break;
+                case SOUND_TYPE.OPUS: formatArg = "opus"; break;
+                case SOUND_TYPE.USER:
+                default: formatArg = "pcm"; break;
+            }
+
+            string qualityArg = "";
+            if (options.EncodingFormat == SOUND_TYPE.VORBIS || options.EncodingFormat == SOUND_TYPE.OPUS)
+            {
+                qualityArg = $"-q {options.Quality}";
+            }
+
+            // Task.Run을 사용하여 별도의 스레드에서 프로세스를 실행하고 기다립니다.
+            // 이렇게 하면 UI 스레드가 차단되지 않습니다.
+            return await Task.Run(() =>
+            {
+                try
+                {
+                    using (var process = new Process())
+                    {
+                        process.StartInfo.FileName = FsBankClExecutable;
+                        process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
+
+                        // 표준 출력과 에러를 리디렉션하여 교착 상태를 방지합니다.
+                        process.StartInfo.RedirectStandardOutput = true;
+                        process.StartInfo.RedirectStandardError = true;
+                        process.StartInfo.UseShellExecute = false;
+                        process.StartInfo.CreateNoWindow = true; // 콘솔 창을 숨깁니다.
+                        process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+
+                        // 출력과 에러를 비동기적으로 읽기 위한 준비
+                        var outputBuilder = new System.Text.StringBuilder();
+                        var errorBuilder = new System.Text.StringBuilder();
+
+                        process.OutputDataReceived += (sender, e) => { if (e.Data != null) outputBuilder.AppendLine(e.Data); };
+                        process.ErrorDataReceived += (sender, e) => { if (e.Data != null) errorBuilder.AppendLine(e.Data); };
+
+                        // 프로세스 시작
+                        process.Start();
+
+                        // 비동기 출력/에러 읽기 시작
+                        process.BeginOutputReadLine();
+                        process.BeginErrorReadLine();
+
+                        // 프로세스가 끝날 때까지 동기적으로 기다립니다.
+                        // Task.Run 내부이므로 UI 스레드를 막지 않습니다.
+                        bool exited = process.WaitForExit(30000); // 최대 30초 타임아웃
+
+                        if (!exited)
+                        {
+                            // 타임아웃 발생 시 프로세스 강제 종료
+                            try { process.Kill(); } catch { }
+                            System.Diagnostics.Debug.WriteLine("fsbankcl.exe timed out and was killed.");
+                            return false;
+                        }
+
+                        // 디버그용으로 출력/에러 로그를 남깁니다.
+                        if (process.ExitCode != 0)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"fsbankcl.exe exited with code {process.ExitCode}.");
+                            System.Diagnostics.Debug.WriteLine($"Error Output: {errorBuilder.ToString()}");
+                        }
+
+                        return process.ExitCode == 0;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"An exception occurred while running fsbankcl.exe: {ex.Message}");
+                    return false;
                 }
             });
         }
@@ -2376,39 +2589,78 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         private long GetOriginalFsbLength(byte[] bankData, long fsbOffset)
         {
-            // This is a difficult problem without parsing the bank format.
-            // We use the FSB5 header's own data size fields to calculate its length.
-            if (fsbOffset + 16 > bankData.Length) return bankData.Length - fsbOffset;
+            // FSB5 헤더의 알려진 필드 오프셋
+            const int fileSizeOffset = 0x08; // FSB5 시그니처(4) + 버전(4) 바로 뒤
+            const int sampleHeadersSizeOffset = 0x0C;
+            const int dataSizeOffset = 0x10;
+
+            // 최소 헤더 크기 확인
+            if (fsbOffset + 0x14 > bankData.Length)
+            {
+                // 헤더를 읽기에 데이터가 충분하지 않으면 폴백 로직으로 바로 이동
+                return FallbackGetFsbLength(bankData, fsbOffset);
+            }
 
             try
             {
-                using (var ms = new MemoryStream(bankData))
-                using (var br = new BinaryReader(ms))
+                // 헤더에서 직접 파일 크기 필드를 읽어봅니다.
+                // 이 필드는 FMOD Studio 툴이 생성할 때 기록하는 전체 FSB 청크 크기입니다.
+                uint totalChunkSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + fileSizeOffset));
+
+                // 읽어온 크기가 유효한지 간단히 검증합니다.
+                // 1. 0보다 커야 합니다.
+                // 2. 뱅크 파일의 남은 크기를 초과해서는 안 됩니다.
+                if (totalChunkSize > 0 && fsbOffset + totalChunkSize <= bankData.Length)
                 {
-                    ms.Seek(fsbOffset + 8, SeekOrigin.Begin); // Skip "FSB5" and version
-                    int numSamples = br.ReadInt32();
-                    uint sampleHeadersSize = br.ReadUInt32();
-                    uint dataSize = br.ReadUInt32();
+                    // 헤더에서 읽은 크기를 신뢰할 수 있다면, 해당 값을 반환합니다.
 
-                    // Find where the sample headers start
-                    ms.Seek(fsbOffset + 0x40, SeekOrigin.Begin); // Standard offset to sample header table
+                    // 추가 검증: 헤더의 다른 필드와 비교하여 일관성이 있는지 확인
+                    uint sampleHeadersSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + sampleHeadersSizeOffset));
+                    uint dataSize = BitConverter.ToUInt32(bankData, (int)(fsbOffset + dataSizeOffset));
 
-                    // Total length is the start of headers + size of all headers + size of data section
-                    return (0x40) + sampleHeadersSize + dataSize;
+                    // 대략적인 최소 크기는 (기본 헤더 + 샘플 헤더 + 데이터) 크기보다 커야 합니다.
+                    if (totalChunkSize >= 64 + sampleHeadersSize + dataSize)
+                    {
+                        return totalChunkSize;
+                    }
                 }
             }
             catch
             {
-                // Fallback: search for the next 'FSB5' signature or assume it goes to the end of the file.
-                for (long i = fsbOffset + 4; i < bankData.Length - 4; i++)
+                // BitConverter 등에서 예외가 발생하면 무시하고 폴백 로직으로 넘어갑니다.
+            }
+
+            // try 블록의 계산이 실패했거나 유효하지 않으면, 원래의 안정적인 폴백 로직을 실행합니다.
+            return FallbackGetFsbLength(bankData, fsbOffset);
+        }
+
+        // 원래 코드의 catch 블록 로직을 별도 메서드로 분리
+        private long FallbackGetFsbLength(byte[] bankData, long fsbOffset)
+        {
+            byte[] signature = { 0x46, 0x53, 0x42, 0x35 }; // "FSB5"
+
+            // 현재 FSB 시그니처 바로 다음 위치부터 검색 시작
+            for (long i = fsbOffset + signature.Length; i <= bankData.Length - signature.Length; i++)
+            {
+                bool found = true;
+                for (int j = 0; j < signature.Length; j++)
                 {
-                    if (bankData[i] == 'F' && bankData[i + 1] == 'S' && bankData[i + 2] == 'B' && bankData[i + 3] == '5')
+                    if (bankData[i + j] != signature[j])
                     {
-                        return i - fsbOffset;
+                        found = false;
+                        break;
                     }
                 }
-                return bankData.Length - fsbOffset;
+
+                if (found)
+                {
+                    // 다음 FSB 시그니처를 찾음
+                    return i - fsbOffset;
+                }
             }
+
+            // 다음 FSB 시그니처를 찾지 못함 (파일 끝까지)
+            return bankData.Length - fsbOffset;
         }
 
         private void IndexToolItem_Click(object sender, EventArgs e)
