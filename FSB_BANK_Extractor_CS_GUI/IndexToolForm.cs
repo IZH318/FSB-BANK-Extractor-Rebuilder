@@ -1,4 +1,19 @@
-﻿using System;
+﻿/**
+ * @file IndexToolForm.cs
+ * @brief Provides a dialog for users to jump to or select audio files by their index.
+ * @author (Github) IZH3-8 (https://github.com/IZH318)
+ *
+ * @details
+ * This form allows users to input a single index number to jump to a specific sub-sound
+ * or a range/list of indices (e.g., "10-20, 35") to select multiple items at once.
+ * The form's logic dynamically adjusts UI options based on the input format.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Last Update: 2025-12-07
+ */
+
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -12,32 +27,45 @@ namespace FSB_BANK_Extractor_CS_GUI
 {
     public partial class IndexToolForm : Form
     {
-        // 외부에 전달할 속성들
+        // Public properties to pass data back to the main form.
         public string InputString { get; private set; }
         public bool IsJumpMode { get; private set; }
 
+        /// <summary>
+        /// Initializes a new instance of the IndexToolForm class.
+        /// </summary>
         public IndexToolForm()
         {
             InitializeComponent();
         }
 
+        /// <summary>
+        /// Handles the Load event of the IndexToolForm control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void IndexToolForm_Load(object sender, EventArgs e)
         {
-            // 폼이 로드될 때 텍스트 박스에 포커스를 줍니다.
+            // Set focus to the input text box when the form loads.
             txtInput.Focus();
         }
 
+        /// <summary>
+        /// Handles the TextChanged event of the txtInput control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void txtInput_TextChanged(object sender, EventArgs e)
         {
             string text = txtInput.Text;
 
-            // 쉼표(,)나 하이픈(-)이 포함되면 다중 범위 입력으로 간주합니다.
+            // Determine if the input contains multi-range characters (comma or hyphen).
             bool isMultiRange = text.Contains(",") || text.Contains("-");
 
             if (isMultiRange)
             {
-                // 다중 범위 입력 시 'Jump to Index' 라디오 버튼을 비활성화하고,
-                // 'Select Range'를 자동으로 선택하도록 강제합니다.
+                // If the input is a multi-range, disable the 'Jump to Index' option.
+                // Force the selection to 'Select Range'.
                 if (rdoJump.Enabled)
                 {
                     rdoJump.Enabled = false;
@@ -46,7 +74,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
             else
             {
-                // 단일 값 입력 상태로 돌아오면 'Jump to Index'를 다시 활성화합니다.
+                // If the input is a single value, re-enable the 'Jump to Index' option.
                 if (!rdoJump.Enabled)
                 {
                     rdoJump.Enabled = true;
@@ -54,24 +82,29 @@ namespace FSB_BANK_Extractor_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Handles the Click event of the btnOk control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void btnOk_Click(object sender, EventArgs e)
         {
-            // 입력값이 비어 있는지 확인합니다.
+            // Validate that the input text box is not empty.
             if (string.IsNullOrWhiteSpace(txtInput.Text))
             {
                 MessageBox.Show("Please enter a value.", "Empty Input", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return; // 입력값이 없으면 함수를 종료합니다.
+                return; // Exit the function if input is missing.
             }
 
-            // 사용자가 입력한 값과 선택한 모드를 공개 속성에 저장합니다.
+            // Store the user's input and selected mode in public properties.
             InputString = txtInput.Text;
             IsJumpMode = rdoJump.Checked;
 
-            // 폼이 성공적으로 완료되었음을 알리기 위해 DialogResult를 OK로 설정합니다.
-            // 이 값은 메인 폼에서 ShowDialog()의 반환값으로 사용됩니다.
+            // Set the dialog result to OK to indicate successful completion.
+            // This value is returned by the ShowDialog() method in the main form.
             this.DialogResult = DialogResult.OK;
 
-            // 폼을 닫습니다.
+            // Close the form.
             this.Close();
         }
     }

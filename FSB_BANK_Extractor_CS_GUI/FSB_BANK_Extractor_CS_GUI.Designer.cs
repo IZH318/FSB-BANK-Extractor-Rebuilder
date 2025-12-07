@@ -485,16 +485,16 @@
             this.cmbExtractLocation.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.cmbExtractLocation.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cmbExtractLocation.FormattingEnabled = true;
-            this.cmbExtractLocation.Location = new System.Drawing.Point(582, 50);
+            this.cmbExtractLocation.Location = new System.Drawing.Point(622, 50);
             this.cmbExtractLocation.Name = "cmbExtractLocation";
-            this.cmbExtractLocation.Size = new System.Drawing.Size(190, 20);
+            this.cmbExtractLocation.Size = new System.Drawing.Size(150, 20);
             this.cmbExtractLocation.TabIndex = 11;
             // 
             // lblExtractLocation
             // 
             this.lblExtractLocation.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.lblExtractLocation.AutoSize = true;
-            this.lblExtractLocation.Location = new System.Drawing.Point(508, 54);
+            this.lblExtractLocation.Location = new System.Drawing.Point(549, 54);
             this.lblExtractLocation.Name = "lblExtractLocation";
             this.lblExtractLocation.Size = new System.Drawing.Size(67, 12);
             this.lblExtractLocation.TabIndex = 10;
