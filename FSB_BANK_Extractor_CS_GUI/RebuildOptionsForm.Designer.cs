@@ -28,6 +28,7 @@
         /// </summary>
         private void InitializeComponent()
         {
+            System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(RebuildOptionsForm));
             this.lblOriginalSoundName = new System.Windows.Forms.Label();
             this.lblReplacementSoundName = new System.Windows.Forms.Label();
             this.grpEncodingOptions = new System.Windows.Forms.GroupBox();
@@ -41,7 +42,7 @@
             // 
             // lblOriginalSoundName
             // 
-            this.lblOriginalSoundName.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            this.lblOriginalSoundName.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.lblOriginalSoundName.AutoEllipsis = true;
             this.lblOriginalSoundName.Location = new System.Drawing.Point(12, 13);
@@ -52,7 +53,7 @@
             // 
             // lblReplacementSoundName
             // 
-            this.lblReplacementSoundName.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            this.lblReplacementSoundName.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.lblReplacementSoundName.AutoEllipsis = true;
             this.lblReplacementSoundName.Location = new System.Drawing.Point(12, 35);
@@ -63,7 +64,7 @@
             // 
             // grpEncodingOptions
             // 
-            this.grpEncodingOptions.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            this.grpEncodingOptions.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.grpEncodingOptions.Controls.Add(this.comboFormat);
             this.grpEncodingOptions.Controls.Add(this.lblFormat);
@@ -117,15 +118,16 @@
             // 
             // lblInfo
             // 
-            this.lblInfo.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom)
-            | System.Windows.Forms.AnchorStyles.Left)
+            this.lblInfo.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
+            | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.lblInfo.ForeColor = System.Drawing.SystemColors.ControlDarkDark;
             this.lblInfo.Location = new System.Drawing.Point(12, 136);
             this.lblInfo.Name = "lblInfo";
             this.lblInfo.Size = new System.Drawing.Size(360, 40);
             this.lblInfo.TabIndex = 5;
-            this.lblInfo.Text = "The tool will automatically find the best possible quality that fits within the original sound\'s file size.";
+            this.lblInfo.Text = "The tool will automatically find the best possible quality that fits within the o" +
+    "riginal sound\'s file size.";
             // 
             // RebuildOptionsForm
             // 
@@ -140,6 +142,7 @@
             this.Controls.Add(this.grpEncodingOptions);
             this.Controls.Add(this.lblReplacementSoundName);
             this.Controls.Add(this.lblOriginalSoundName);
+            this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.MinimumSize = new System.Drawing.Size(400, 260);

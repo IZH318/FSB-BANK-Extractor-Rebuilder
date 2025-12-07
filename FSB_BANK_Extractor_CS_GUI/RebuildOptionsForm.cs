@@ -16,7 +16,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-07
+ *  - Last Update: 2025-12-08
  */
 using System;
 using System.Drawing;
