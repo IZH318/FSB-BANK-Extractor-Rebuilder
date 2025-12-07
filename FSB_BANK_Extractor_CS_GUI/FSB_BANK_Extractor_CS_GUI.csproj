@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -10,6 +10,7 @@
     <AssemblyName>FSB_BANK_Extractor_CS_GUI</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
+    <LangVersion>latest</LangVersion>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
@@ -52,6 +53,12 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="AudioAnalyzerForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="AudioAnalyzerForm.Designer.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="fmod.cs" />
     <Compile Include="fmod_dsp.cs" />
     <Compile Include="fmod_errors.cs" />
@@ -82,6 +89,9 @@
     <Compile Include="RebuildOptionsForm.Designer.cs">
       <DependentUpon>RebuildOptionsForm.cs</DependentUpon>
     </Compile>
+    <EmbeddedResource Include="AudioAnalyzerForm.resx">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </EmbeddedResource>
     <EmbeddedResource Include="FSB_BANK_Extractor_CS_GUI.resx">
       <DependentUpon>FSB_BANK_Extractor_CS_GUI.cs</DependentUpon>
     </EmbeddedResource>

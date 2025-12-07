@@ -86,7 +86,7 @@ namespace FSB_BANK_Extractor_CS_GUI
 
         #endregion
 
-        #region 2. Fields: FMOD Engine & State
+        #region 2. Fields: FMOD & State
 
         // FMOD System Objects.
         private FMOD.Studio.System _studioSystem;
@@ -109,6 +109,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         private NodeData _currentSelection = null;
         private List<TreeNode> _originalNodes = new List<TreeNode>(); // Backup for search filtering.
         private List<string> _tempDirectories = new List<string>(); // Track temp folders for cleanup.
+        private AudioAnalyzerForm _audioAnalyzer; // Instance of the audio analysis tool.
 
         // Timers & Utils.
         private readonly System.Windows.Forms.Timer _uiTimer; // For FMOD updates and non-critical UI.
@@ -133,7 +134,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         // Extraction Path Management.
         private string _customExtractPath = string.Empty;
 
-        #endregion
+        #endregion        
 
         #region 3. Initialization & Cleanup
 
@@ -239,6 +240,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             SetupAdditionalContextMenu();
             SetupManualBankLoader();
             SetupHelpMenu();
+            SetupAnalyzerMenu();
         }
 
         /// <summary>
@@ -324,6 +326,56 @@ namespace FSB_BANK_Extractor_CS_GUI
         }
 
         /// <summary>
+        /// Adds a menu item for opening the Audio Analyzer tool.
+        /// </summary>
+        private void SetupAnalyzerMenu()
+        {
+            // Check if a 'Tools' menu already exists.
+            ToolStripMenuItem toolsMenu = null;
+            foreach (ToolStripItem item in menuStrip1.Items)
+            {
+                if (item.Text == "Tools")
+                {
+                    toolsMenu = (ToolStripMenuItem)item;
+                    break;
+                }
+            }
+
+            // Create 'Tools' menu if it doesn't exist.
+            if (toolsMenu == null)
+            {
+                toolsMenu = new ToolStripMenuItem("Tools");
+                menuStrip1.Items.Insert(1, toolsMenu); // Insert after 'File'.
+            }
+
+            ToolStripMenuItem analyzerItem = new ToolStripMenuItem("Audio Analyzer...");
+            analyzerItem.Click += (s, e) => ShowAudioAnalyzer();
+            toolsMenu.DropDownItems.Add(analyzerItem);
+        }
+
+        /// <summary>
+        /// Displays the Audio Analyzer form or brings it to the front if already open.
+        /// </summary>
+        private void ShowAudioAnalyzer()
+        {
+            if (_audioAnalyzer == null || _audioAnalyzer.IsDisposed)
+            {
+                _audioAnalyzer = new AudioAnalyzerForm();
+                _audioAnalyzer.Show();
+
+                // If audio is currently playing, attach the analyzer immediately.
+                if (_isPlaying && _currentChannel.hasHandle() && _loadedSound.hasHandle())
+                {
+                    _audioAnalyzer.AttachToAudio(_coreSystem, _currentChannel, _loadedSound);
+                }
+            }
+            else
+            {
+                _audioAnalyzer.BringToFront();
+            }
+        }
+
+        /// <summary>
         /// Releases all resources when the form is closing.
         /// </summary>
         /// <param name="e">A <see cref="FormClosingEventArgs"/> that contains the event data.</param>
@@ -340,18 +392,31 @@ namespace FSB_BANK_Extractor_CS_GUI
             _isClosing = true;
 
             // Stop all timers and audio playback.
-            _uiTimer.Stop();
-            _progressTimer.Dispose();
+            if (_uiTimer != null) _uiTimer.Stop();
+            if (_progressTimer != null) _progressTimer.Dispose();
             StopAudio();
 
+            // Close the analyzer form if it exists and is open.
+            if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+            {
+                _audioAnalyzer.Close();
+            }
+
             // Dispose the logger.
-            _logger?.Dispose();
+            if (_logger != null)
+            {
+                _logger.Dispose();
+                _logger = null;
+            }
 
             // Update the UI to indicate that the application is closing.
             this.Enabled = false;
-            lblStatus.Text = "Closing application... Cleaning up resources...";
-            progressBar.Style = ProgressBarStyle.Marquee;
-            progressBar.Visible = true;
+            if (lblStatus != null) lblStatus.Text = "Closing application... Cleaning up resources...";
+            if (progressBar != null)
+            {
+                progressBar.Style = ProgressBarStyle.Marquee;
+                progressBar.Visible = true;
+            }
             Application.DoEvents();
 
             // Run final cleanup on a background task to avoid freezing the UI.
@@ -361,16 +426,19 @@ namespace FSB_BANK_Extractor_CS_GUI
                 if (_studioSystem.isValid()) _studioSystem.release();
 
                 // Clean up all temporary directories created during the session.
-                foreach (var dir in _tempDirectories)
+                if (_tempDirectories != null)
                 {
-                    try
+                    foreach (var dir in _tempDirectories)
                     {
-                        if (Directory.Exists(dir))
+                        try
                         {
-                            await Task.Run(() => Directory.Delete(dir, true));
+                            if (Directory.Exists(dir))
+                            {
+                                await Task.Run(() => Directory.Delete(dir, true));
+                            }
                         }
+                        catch { /* Ignore cleanup errors. */ }
                     }
-                    catch { /* Ignore cleanup errors. */ }
                 }
 
                 // Forcefully exit the application.
@@ -1217,6 +1285,12 @@ namespace FSB_BANK_Extractor_CS_GUI
                         {
                             _currentChannel.setMode(chkLoop.Checked ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
                             _currentChannel.setVolume(trackVol.Value / 100.0f);
+
+                            // Attach the analyzer if it is open.
+                            if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                            {
+                                _audioAnalyzer.AttachToAudio(_coreSystem, _currentChannel, soundToPlay);
+                            }
                         }
                     }
                 }
