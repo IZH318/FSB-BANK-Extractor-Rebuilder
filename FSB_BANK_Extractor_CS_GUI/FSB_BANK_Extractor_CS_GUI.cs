@@ -19,7 +19,7 @@
 *  - User Convenience: Supports Drag & Drop (Import/Export), Keyword Search, and Index-based selection tools.
 *
 * Technical Environment:
-*  - FMOD Engine Version: v2.03.06 (Studio API minor release, build 149358)
+*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 149358)
 *  - Target Framework: .NET Framework 4.8
 *  - Key Dependencies: Newtonsoft.Json (Required for manifest generation)
 *  - Primary Test Platform: Windows 10 64-bit
@@ -78,7 +78,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         private const string AppWebsite = "https://github.com/IZH318";
 
         // FMOD Engine Constants.
-        private const string FmodApiVersion = "v2.03.06";
+        private const string FmodApiVersion = "v2.03.11";
         private const string FmodBuildNumber = "149358";
 
         // Helper property for the full FMOD version string.
@@ -1776,16 +1776,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             listViewDetails.Groups.Clear();
             listViewDetails.BeginUpdate();
 
-            // 다형성을 활용: _currentSelection이 어떤 타입의 NodeData이든
-            // 각자 구현한 GetDetails() 메서드를 호출하여 세부 정보를 가져옵니다.
-            // 거대한 switch 문이 더 이상 필요 없습니다.
+            // Retrieve details by invoking the implemented GetDetails method, utilizing polymorphism to avoid large switch statements.
             List<KeyValuePair<string, string>> details = _currentSelection.GetDetails();
 
             foreach (var detail in details)
             {
                 string groupName = detail.Key;
 
-                // "Property: Value" 형식의 문자열을 분리합니다.
+                // Split the string into property name and value based on the colon delimiter.
                 string[] parts = detail.Value.Split(new[] { ':' }, 2);
                 string propName = parts[0].Trim();
                 string propValue = parts.Length > 1 ? parts[1].Trim() : "";

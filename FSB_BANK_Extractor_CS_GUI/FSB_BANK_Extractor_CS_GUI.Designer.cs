@@ -1,4 +1,18 @@
-﻿namespace FSB_BANK_Extractor_CS_GUI
+﻿/**
+ * @file FSB_BANK_Extractor_CS_GUI.Designer.cs
+ * @brief Auto-generated code for the main GUI form layout and component initialization.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This file contains the automated setup for Windows Forms controls.
+ * It is managed by the Visual Studio Form Designer.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Last Update: 2025-12-08
+ */
+
+namespace FSB_BANK_Extractor_CS_GUI
 {
     partial class FSB_BANK_Extractor_CS_GUI
     {

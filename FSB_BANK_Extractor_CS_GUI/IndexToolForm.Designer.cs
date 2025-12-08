@@ -1,4 +1,18 @@
-﻿namespace FSB_BANK_Extractor_CS_GUI
+﻿/**
+ * @file IndexToolForm.Designer.cs
+ * @brief Auto-generated code for the Index Tool form layout and component initialization.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This file contains the automated setup for Windows Forms controls (TextBox, RadioButton, etc.).
+ * It is managed by the Visual Studio Form Designer.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Last Update: 2025-12-08
+ */
+
+namespace FSB_BANK_Extractor_CS_GUI
 {
     partial class IndexToolForm
     {
