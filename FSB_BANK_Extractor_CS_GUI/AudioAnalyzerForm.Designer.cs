@@ -32,10 +32,8 @@ namespace FSB_BANK_Extractor_CS_GUI
                 components.Dispose();
             }
             // Clean up visualization resources
-            if (_staticWaveformBitmap != null)
-            {
-                _staticWaveformBitmap.Dispose();
-            }
+            if (_staticWaveformBitmap != null) _staticWaveformBitmap.Dispose();
+            _spectrogramBitmap?.Dispose();
             base.Dispose(disposing);
         }
 
@@ -57,9 +55,16 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.trackSmoothing = new System.Windows.Forms.TrackBar();
             this.comboBoxStandards = new System.Windows.Forms.ComboBox();
             this.btnResetLoudness = new System.Windows.Forms.Button();
+            this.cmbView1 = new System.Windows.Forms.ComboBox();
+            this.cmbView2 = new System.Windows.Forms.ComboBox();
+            this.trackViewSplit = new System.Windows.Forms.TrackBar();
+            this.lblSplitLeft = new System.Windows.Forms.Label();
+            this.lblSplitRight = new System.Windows.Forms.Label();
+            this.panelDrawingSurface = new System.Windows.Forms.Panel();
             this.panelSettings.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackSmoothing)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.trackViewSplit)).BeginInit();
             this.SuspendLayout();
             // 
             // renderTimer
@@ -134,7 +139,7 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.comboBoxStandards.Location = new System.Drawing.Point(525, 300);
             this.comboBoxStandards.Name = "comboBoxStandards";
             this.comboBoxStandards.Size = new System.Drawing.Size(150, 20);
-            this.comboBoxStandards.TabIndex = 1;
+            this.comboBoxStandards.TabIndex = 4;
             this.comboBoxStandards.Visible = false;
             // 
             // btnResetLoudness
@@ -146,11 +151,81 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.btnResetLoudness.Location = new System.Drawing.Point(525, 420);
             this.btnResetLoudness.Name = "btnResetLoudness";
             this.btnResetLoudness.Size = new System.Drawing.Size(150, 23);
-            this.btnResetLoudness.TabIndex = 2;
+            this.btnResetLoudness.TabIndex = 5;
             this.btnResetLoudness.Text = "Reset";
             this.btnResetLoudness.UseVisualStyleBackColor = false;
             this.btnResetLoudness.Visible = false;
             this.btnResetLoudness.Click += new System.EventHandler(this.btnResetLoudness_Click);
+            // 
+            // cmbView1
+            // 
+            this.cmbView1.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(32)))), ((int)(((byte)(32)))), ((int)(((byte)(35)))));
+            this.cmbView1.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbView1.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.cmbView1.ForeColor = System.Drawing.Color.White;
+            this.cmbView1.FormattingEnabled = true;
+            this.cmbView1.Location = new System.Drawing.Point(228, 140);
+            this.cmbView1.Name = "cmbView1";
+            this.cmbView1.Size = new System.Drawing.Size(121, 20);
+            this.cmbView1.TabIndex = 1;
+            this.cmbView1.Visible = false;
+            // 
+            // cmbView2
+            // 
+            this.cmbView2.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(32)))), ((int)(((byte)(32)))), ((int)(((byte)(35)))));
+            this.cmbView2.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbView2.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.cmbView2.ForeColor = System.Drawing.Color.White;
+            this.cmbView2.FormattingEnabled = true;
+            this.cmbView2.Location = new System.Drawing.Point(355, 140);
+            this.cmbView2.Name = "cmbView2";
+            this.cmbView2.Size = new System.Drawing.Size(121, 20);
+            this.cmbView2.TabIndex = 2;
+            this.cmbView2.Visible = false;
+            // 
+            // trackViewSplit
+            // 
+            this.trackViewSplit.AutoSize = false;
+            this.trackViewSplit.Location = new System.Drawing.Point(228, 280);
+            this.trackViewSplit.Maximum = 100;
+            this.trackViewSplit.Name = "trackViewSplit";
+            this.trackViewSplit.Size = new System.Drawing.Size(334, 24);
+            this.trackViewSplit.TabIndex = 6;
+            this.trackViewSplit.TickFrequency = 10;
+            this.trackViewSplit.Value = 50;
+            this.trackViewSplit.Visible = false;
+            this.trackViewSplit.Scroll += new System.EventHandler(this.trackViewSplit_Scroll);
+            // 
+            // lblSplitLeft
+            // 
+            this.lblSplitLeft.AutoSize = true;
+            this.lblSplitLeft.ForeColor = System.Drawing.Color.LightGray;
+            this.lblSplitLeft.Location = new System.Drawing.Point(228, 244);
+            this.lblSplitLeft.Name = "lblSplitLeft";
+            this.lblSplitLeft.Size = new System.Drawing.Size(29, 12);
+            this.lblSplitLeft.TabIndex = 7;
+            this.lblSplitLeft.Text = "50%";
+            this.lblSplitLeft.Visible = false;
+            // 
+            // lblSplitRight
+            // 
+            this.lblSplitRight.AutoSize = true;
+            this.lblSplitRight.ForeColor = System.Drawing.Color.LightGray;
+            this.lblSplitRight.Location = new System.Drawing.Point(533, 244);
+            this.lblSplitRight.Name = "lblSplitRight";
+            this.lblSplitRight.Size = new System.Drawing.Size(29, 12);
+            this.lblSplitRight.TabIndex = 8;
+            this.lblSplitRight.Text = "50%";
+            this.lblSplitRight.Visible = false;
+            // 
+            // panelDrawingSurface
+            // 
+            this.panelDrawingSurface.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.panelDrawingSurface.Location = new System.Drawing.Point(0, 40);
+            this.panelDrawingSurface.Name = "panelDrawingSurface";
+            this.panelDrawingSurface.Size = new System.Drawing.Size(704, 441);
+            this.panelDrawingSurface.TabIndex = 9;
+            this.panelDrawingSurface.Paint += new System.Windows.Forms.PaintEventHandler(this.panelDrawingSurface_Paint);
             // 
             // AudioAnalyzerForm
             // 
@@ -158,8 +233,14 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(30)))), ((int)(((byte)(30)))), ((int)(((byte)(30)))));
             this.ClientSize = new System.Drawing.Size(704, 481);
+            this.Controls.Add(this.lblSplitRight);
+            this.Controls.Add(this.lblSplitLeft);
+            this.Controls.Add(this.trackViewSplit);
+            this.Controls.Add(this.cmbView2);
+            this.Controls.Add(this.cmbView1);
             this.Controls.Add(this.btnResetLoudness);
             this.Controls.Add(this.comboBoxStandards);
+            this.Controls.Add(this.panelDrawingSurface);
             this.Controls.Add(this.panelSettings);
             this.DoubleBuffered = true;
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
@@ -174,7 +255,9 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.panelSettings.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackSmoothing)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.trackViewSplit)).EndInit();
             this.ResumeLayout(false);
+            this.PerformLayout();
 
         }
 
@@ -188,5 +271,11 @@ namespace FSB_BANK_Extractor_CS_GUI
         private System.Windows.Forms.TrackBar trackPeakHold;
         private System.Windows.Forms.ComboBox comboBoxStandards;
         private System.Windows.Forms.Button btnResetLoudness;
+        private System.Windows.Forms.ComboBox cmbView1;
+        private System.Windows.Forms.ComboBox cmbView2;
+        private System.Windows.Forms.TrackBar trackViewSplit;
+        private System.Windows.Forms.Label lblSplitLeft;
+        private System.Windows.Forms.Label lblSplitRight;
+        private System.Windows.Forms.Panel panelDrawingSurface;
     }
 }
