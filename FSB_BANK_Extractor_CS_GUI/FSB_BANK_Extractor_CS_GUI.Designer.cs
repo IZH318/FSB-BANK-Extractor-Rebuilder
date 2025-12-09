@@ -1,18 +1,4 @@
-﻿/**
- * @file FSB_BANK_Extractor_CS_GUI.Designer.cs
- * @brief Auto-generated code for the main GUI form layout and component initialization.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This file contains the automated setup for Windows Forms controls.
- * It is managed by the Visual Studio Form Designer.
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-08
- */
-
-namespace FSB_BANK_Extractor_CS_GUI
+﻿namespace FSB_BANK_Extractor_CS_GUI
 {
     partial class FSB_BANK_Extractor_CS_GUI
     {
@@ -73,8 +59,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.colProperty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colValue = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.panelPlayback = new System.Windows.Forms.Panel();
-            this.cmbExtractLocation = new System.Windows.Forms.ComboBox();
-            this.lblExtractLocation = new System.Windows.Forms.Label();
             this.btnPlay = new System.Windows.Forms.Button();
             this.btnStop = new System.Windows.Forms.Button();
             this.trackSeek = new System.Windows.Forms.TrackBar();
@@ -476,8 +460,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             // panelPlayback
             // 
             this.panelPlayback.BackColor = System.Drawing.Color.WhiteSmoke;
-            this.panelPlayback.Controls.Add(this.cmbExtractLocation);
-            this.panelPlayback.Controls.Add(this.lblExtractLocation);
             this.panelPlayback.Controls.Add(this.btnPlay);
             this.panelPlayback.Controls.Add(this.btnStop);
             this.panelPlayback.Controls.Add(this.trackSeek);
@@ -493,27 +475,6 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.panelPlayback.Name = "panelPlayback";
             this.panelPlayback.Size = new System.Drawing.Size(784, 80);
             this.panelPlayback.TabIndex = 3;
-            // 
-            // cmbExtractLocation
-            // 
-            this.cmbExtractLocation.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.cmbExtractLocation.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbExtractLocation.FormattingEnabled = true;
-            this.cmbExtractLocation.Location = new System.Drawing.Point(622, 50);
-            this.cmbExtractLocation.Name = "cmbExtractLocation";
-            this.cmbExtractLocation.Size = new System.Drawing.Size(150, 20);
-            this.cmbExtractLocation.TabIndex = 11;
-            // 
-            // lblExtractLocation
-            // 
-            this.lblExtractLocation.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.lblExtractLocation.AutoSize = true;
-            this.lblExtractLocation.Location = new System.Drawing.Point(549, 54);
-            this.lblExtractLocation.Name = "lblExtractLocation";
-            this.lblExtractLocation.Size = new System.Drawing.Size(67, 12);
-            this.lblExtractLocation.TabIndex = 10;
-            this.lblExtractLocation.Text = "Extract To:";
-            this.lblExtractLocation.TextAlign = System.Drawing.ContentAlignment.TopRight;
             // 
             // btnPlay
             // 
@@ -640,10 +601,11 @@ namespace FSB_BANK_Extractor_CS_GUI
             this.Controls.Add(this.menuStrip1);
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.MainMenuStrip = this.menuStrip1;
-            this.MinimumSize = new System.Drawing.Size(750, 480);
+            this.MinimumSize = new System.Drawing.Size(640, 480);
             this.Name = "FSB_BANK_Extractor_CS_GUI";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "FSB/BANK Extractor GUI";
+            this.KeyDown += new System.Windows.Forms.KeyEventHandler(this.MainForm_KeyDown);
             this.menuStrip1.ResumeLayout(false);
             this.menuStrip1.PerformLayout();
             this.statusStrip1.ResumeLayout(false);
@@ -721,7 +683,5 @@ namespace FSB_BANK_Extractor_CS_GUI
         private System.Windows.Forms.ToolStripMenuItem copyPathContextMenuItem;
         private System.Windows.Forms.ToolStripMenuItem copyGuidContextMenuItem;
         private System.Windows.Forms.Label labelOptions;
-        private System.Windows.Forms.ComboBox cmbExtractLocation;
-        private System.Windows.Forms.Label lblExtractLocation;
     }
 }
