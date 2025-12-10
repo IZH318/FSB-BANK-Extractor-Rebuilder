@@ -5,11 +5,11 @@ using System.Runtime.InteropServices;
 // 어셈블리에 대한 일반 정보는 다음 특성 집합을 통해 
 // 제어됩니다. 어셈블리와 관련된 정보를 수정하려면
 // 이러한 특성 값을 변경하세요.
-[assembly: AssemblyTitle("FSB/BANK to WAV Audio Extractor")]
-[assembly: AssemblyDescription("FSB/BANK to WAV Audio Extractor")]
+[assembly: AssemblyTitle("FSB/BANK Extractor & Rebuilder (GUI)")]
+[assembly: AssemblyDescription("FSB/BANK Extractor & Rebuilder (GUI)")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("(Github) IZH318")]
-[assembly: AssemblyProduct("FSB/BANK Extractor CS (GUI)")]
+[assembly: AssemblyProduct("FSB/BANK Extractor & Rebuilder (GUI)")]
 [assembly: AssemblyCopyright("Copyright (C) 2025 (Github) IZH318")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
@@ -29,5 +29,5 @@ using System.Runtime.InteropServices;
 //      빌드 번호
 //      수정 버전
 //
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]

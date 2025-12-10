@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -6,10 +6,11 @@
     <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
     <ProjectGuid>{C28131C0-E9F3-4E80-86A5-DAB621C28F73}</ProjectGuid>
     <OutputType>WinExe</OutputType>
-    <RootNamespace>FSB_BANK_Extractor_CS_GUI</RootNamespace>
-    <AssemblyName>FSB_BANK_Extractor_CS_GUI</AssemblyName>
+    <RootNamespace>FSB_BANK_Extractor_Rebuilder_CS_GUI</RootNamespace>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
+    <LangVersion>latest</LangVersion>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
@@ -36,6 +37,9 @@
     <ApplicationIcon>unboxing_Edit.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
+      <HintPath>..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll</HintPath>
+    </Reference>
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Xml.Linq" />
@@ -49,15 +53,21 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="AudioAnalyzerForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="AudioAnalyzerForm.Designer.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="fmod.cs" />
     <Compile Include="fmod_dsp.cs" />
     <Compile Include="fmod_errors.cs" />
     <Compile Include="fmod_studio.cs" />
-    <Compile Include="FSB_BANK_Extractor_CS_GUI.cs">
+    <Compile Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="FSB_BANK_Extractor_CS_GUI.Designer.cs">
-      <DependentUpon>FSB_BANK_Extractor_CS_GUI.cs</DependentUpon>
+    <Compile Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.Designer.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
     <Compile Include="HelpForm.cs">
       <SubType>Form</SubType>
@@ -65,13 +75,31 @@
     <Compile Include="HelpForm.Designer.cs">
       <DependentUpon>HelpForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="IndexToolForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="IndexToolForm.Designer.cs">
+      <DependentUpon>IndexToolForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <EmbeddedResource Include="FSB_BANK_Extractor_CS_GUI.resx">
-      <DependentUpon>FSB_BANK_Extractor_CS_GUI.cs</DependentUpon>
+    <Compile Include="RebuildOptionsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="RebuildOptionsForm.Designer.cs">
+      <DependentUpon>RebuildOptionsForm.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="AudioAnalyzerForm.resx">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.resx">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="HelpForm.resx">
       <DependentUpon>HelpForm.cs</DependentUpon>
+    </EmbeddedResource>
+    <EmbeddedResource Include="IndexToolForm.resx">
+      <DependentUpon>IndexToolForm.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>
@@ -81,7 +109,12 @@
     <Compile Include="Properties\Resources.Designer.cs">
       <AutoGen>True</AutoGen>
       <DependentUpon>Resources.resx</DependentUpon>
+      <DesignTime>True</DesignTime>
     </Compile>
+    <EmbeddedResource Include="RebuildOptionsForm.resx">
+      <DependentUpon>RebuildOptionsForm.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="packages.config" />
     <None Include="Properties\Settings.settings">
       <Generator>SettingsSingleFileGenerator</Generator>
       <LastGenOutput>Settings.Designer.cs</LastGenOutput>
@@ -100,6 +133,33 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="fmodstudio.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="FMOD_LICENSE.TXT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="fsbankcl.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="libfsbvorbis64.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="opus.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Qt6Core.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Qt6Gui.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Qt6Network.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Qt6Widgets.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="README.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="unboxing_Edit.ico" />

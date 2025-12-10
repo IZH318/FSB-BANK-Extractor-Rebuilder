@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace FSB_BANK_Extractor_CS_GUI
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     internal static class Program
     {
@@ -16,7 +16,7 @@ namespace FSB_BANK_Extractor_CS_GUI
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new FSB_BANK_Extractor_CS_GUI());
+            Application.Run(new FSB_BANK_Extractor_Rebuilder_CS_GUI());
         }
     }
 }
