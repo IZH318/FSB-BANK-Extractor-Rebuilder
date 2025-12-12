@@ -9,7 +9,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-12
+ *  - Last Update: 2025-12-13
  */
 
 using System.Windows.Forms;
