@@ -70,6 +70,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int Audio = 6;
         }
 
+        private enum FsbVersion { Unknown, FSB1, FSB2, FSB3, FSB4, FSB5 }
+
         private enum ExtractLocationMode { SameAsSource, CustomPath, AskEveryTime }
 
         // Application Metadata & Versioning Constants.
@@ -928,42 +930,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void AnalyzeBankFile(string path, TreeNode root, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
-            // Use the modern NodeData structure.
             root.Tag = new BankNode(path);
 
-            var fsbOffsets = new List<uint>();
+            var foundFsbs = new List<(uint offset, FsbVersion version)>();
 
-            // Report the start of the scanning sub-task.
             progressReporter("Scanning for embedded FSB chunks...", 10);
 
             try
             {
-                // Adopt the memory-efficient streaming method.
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     if (fs.Length < 64) return;
 
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
+                    long lastFoundOffset = -1;
 
-                    // Scan the file chunk by chunk.
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         long bufferStartOffset = fs.Position - bytesRead;
 
                         for (int i = 0; i < bytesRead - 3; i++)
                         {
-                            if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B' && buffer[i + 3] == '5')
+                            long currentOffset = bufferStartOffset + i;
+                            if (currentOffset <= lastFoundOffset) continue;
+
+                            if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B')
                             {
-                                // Validate using the buffer to prevent stream position conflicts.
-                                if (IsValidFsbHeader(buffer, i))
+                                var (isValid, version) = FindAndValidateFsbHeader(path, (uint)currentOffset);
+                                if (isValid)
                                 {
-                                    fsbOffsets.Add((uint)(bufferStartOffset + i));
+                                    foundFsbs.Add(((uint)currentOffset, version));
+                                    lastFoundOffset = currentOffset;
                                 }
                             }
                         }
-
-                        // Seek back to handle signatures that might span across buffer boundaries.
                         if (fs.Position < fs.Length)
                         {
                             fs.Seek(-60, SeekOrigin.Current);
@@ -971,31 +972,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            catch (IOException) { return; } // Handle file access errors.
+            catch (IOException) { return; }
 
-            // Report the result of the scanning sub-task.
-            progressReporter($"Found {fsbOffsets.Count} potential FSB chunk(s).", 30);
+            progressReporter($"Found {foundFsbs.Count} potential FSB chunk(s).", 30);
 
-            if (fsbOffsets.Count == 0) return;
+            if (foundFsbs.Count == 0) return;
 
-            // Use the new code's structure for creating nodes.
             HashSet<string> usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int fallbackIndex = 1;
             int fsbCounter = 0;
 
-            foreach (var offset in fsbOffsets)
+            foreach (var (offset, version) in foundFsbs)
             {
                 fsbCounter++;
-                int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
-                progressReporter($"Parsing FSB chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
+                int subProgress = 30 + (int)(((float)fsbCounter / foundFsbs.Count) * 60);
+                progressReporter($"Parsing FSB chunk {fsbCounter}/{foundFsbs.Count}...", subProgress);
 
                 string rawName = GetFsbInternalName(path, offset);
 
-                // If GetFsbInternalName returns null, it means the chunk is empty or invalid.
-                if (rawName == null)
-                {
-                    continue;
-                }
+                if (rawName == null) continue;
 
                 string baseName = !string.IsNullOrEmpty(rawName) ?
                     Path.GetFileNameWithoutExtension(rawName) :
@@ -1003,28 +998,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (string.IsNullOrEmpty(rawName))
                 {
-                    if (fallbackIndex > 1) baseName += $"_{fallbackIndex}";
-                    // Increment fallback index only if we are actually adding the node
-                    fallbackIndex++;
+                    baseName += $"_{fallbackIndex++}";
                 }
 
                 string finalName = baseName + ".fsb";
                 int dupeCounter = 1;
 
-                // Resolve any potential name collisions.
                 while (usedNames.Contains(finalName))
                 {
                     finalName = $"{baseName}_{dupeCounter++}.fsb";
                 }
-
                 usedNames.Add(finalName);
 
-                // Create nodes using the specific NodeData-derived classes.
                 TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
-                fsbNode.Tag = new FsbFileNode(path, offset);
+                fsbNode.Tag = new FsbFileNode(path, offset, (int)version);
                 root.Nodes.Add(fsbNode);
 
-                // Pass the progress reporter down to the next level of analysis.
                 ParseFsbFromSource(path, offset, fsbNode, progressReporter);
             }
         }
@@ -1064,6 +1053,69 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// 지정된 오프셋에서 유효한 FSB 헤더를 찾고 버전을 식별합니다.
+        /// FMOD API를 사용하여 직접 사운드를 열어보는 방식으로 안정적인 유효성 검사를 수행합니다.
+        /// </summary>
+        /// <param name="filePath">검사할 파일 경로</param>
+        /// <param name="offset">FSB 시작으로 추정되는 오프셋</param>
+        /// <returns>유효성 여부와 감지된 FSB 버전을 담은 튜플</returns>
+        private (bool IsValid, FsbVersion Version) FindAndValidateFsbHeader(string filePath, uint offset)
+        {
+            Sound sound = new Sound();
+            try
+            {
+                lock (_coreSystemLock)
+                {
+                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+
+                    // MODE.OPENONLY 플래그는 실제 오디오 데이터를 로드하지 않고 헤더 정보만 읽어오므로 매우 빠릅니다.
+                    if (_coreSystem.createSound(filePath, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        sound.getFormat(out SOUND_TYPE type, out _, out _, out _);
+
+                        // FSB 파일은 FMOD 내부적으로 SOUND_TYPE.FSB로 인식됩니다.
+                        if (type == SOUND_TYPE.FSB)
+                        {
+                            // FSB 버전 정보를 직접 가져오는 API는 없으므로, 파일 헤더에서 버전을 읽습니다.
+                            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            {
+                                fs.Seek(offset + 3, SeekOrigin.Begin); // 'FSB' 다음 바이트
+                                char versionChar = (char)fs.ReadByte();
+
+                                FsbVersion version = FsbVersion.Unknown;
+                                switch (versionChar)
+                                {
+                                    case ' ': version = FsbVersion.FSB1; break;
+                                    case '2': version = FsbVersion.FSB2; break;
+                                    case '3': version = FsbVersion.FSB3; break;
+                                    case '4': version = FsbVersion.FSB4; break;
+                                    case '5': version = FsbVersion.FSB5; break;
+                                }
+
+                                if (version == FsbVersion.Unknown)
+                                {
+                                    return (false, FsbVersion.Unknown);
+                                }
+
+                                // 유효한 사운드가 있는지 한번 더 확인하여 빈 FSB 컨테이너를 걸러냅니다.
+                                sound.getNumSubSounds(out int numSub);
+                                if (numSub > 0) return (true, version);
+
+                                sound.getLength(out uint length, TIMEUNIT.MS);
+                                if (length > 0) return (true, version);
+                            }
+                        }
+                    }
+                    return (false, FsbVersion.Unknown);
+                }
+            }
+            finally
+            {
+                SafeRelease(ref sound);
+            }
+        }
+
 
         /// <summary>
         /// Analyzes a standalone .fsb file and populates the given root node.
@@ -1074,7 +1126,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void AnalyzeFsbFile(string path, TreeNode root, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
-            root.Tag = new FsbFileNode(path, 0); // Standalone FSB has an offset of 0.
+
+            // 독립 실행형 FSB 파일의 버전을 직접 읽습니다.
+            FsbVersion version = FsbVersion.Unknown;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length >= 4)
+                    {
+                        fs.Seek(3, SeekOrigin.Begin); // 'FSB' 다음 바이트
+                        char versionChar = (char)fs.ReadByte();
+                        switch (versionChar)
+                        {
+                            case ' ': version = FsbVersion.FSB1; break;
+                            case '2': version = FsbVersion.FSB2; break;
+                            case '3': version = FsbVersion.FSB3; break;
+                            case '4': version = FsbVersion.FSB4; break;
+                            case '5': version = FsbVersion.FSB5; break;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // 파일을 읽을 수 없는 경우 기본값으로 진행합니다.
+                version = FsbVersion.FSB5;
+            }
+
+            // FsbFileNode 생성자에 버전 정보를 전달합니다.
+            root.Tag = new FsbFileNode(path, 0, (int)version);
             ParseFsbFromSource(path, 0, root, progressReporter);
         }
 
@@ -1089,6 +1170,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (_isClosing) return;
 
+            // 부모 노드로부터 FSB 버전 정보를 가져옵니다.
+            int fsbVersion = (parentNode.Tag as FsbFileNode)?.FsbVersion ?? (int)FsbVersion.FSB5;
+
             Sound sound = new Sound();
             Sound subSound = new Sound();
 
@@ -1096,7 +1180,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 lock (_coreSystemLock)
                 {
-                    // Open the sound data as a stream without playing it.
                     CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
                     if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
                     {
@@ -1108,12 +1191,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             {
                                 if (_isClosing) break;
 
-                                // Report progress for each sub-sound being processed.
                                 int subSoundProgress = (int)((float)(i + 1) / numSub * 100);
                                 progressReporter($"Processing sub-sound {i + 1}/{numSub}", subSoundProgress);
 
                                 sound.getSubSound(i, out subSound);
-                                AudioInfo info = GetAudioInfo(subSound, i, path, offset);
+                                // GetAudioInfo 호출 시 버전 정보를 전달합니다.
+                                AudioInfo info = GetAudioInfo(subSound, i, path, offset, fsbVersion);
 
                                 string displayName = string.IsNullOrEmpty(info.Name) ?
                                     $"{Path.GetFileNameWithoutExtension(path)}_{offset}_sub_{i}" : info.Name;
@@ -1128,9 +1211,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else
                         {
-                            // This case handles a single sound within the FSB file.
                             progressReporter("Processing single sound...", 50);
-                            AudioInfo info = GetAudioInfo(sound, 0, path, offset);
+                            // GetAudioInfo 호출 시 버전 정보를 전달합니다.
+                            AudioInfo info = GetAudioInfo(sound, 0, path, offset, fsbVersion);
                             if (info.LengthMs > 0)
                             {
                                 string displayName = string.IsNullOrEmpty(info.Name) ?
@@ -1616,7 +1699,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             extractContextMenuItem.Enabled = isAudio;
 
-            // Find an existing Rebuild Manager menu item or create a new one.
             var managerItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Rebuild Manager...");
             if (managerItem == null)
             {
@@ -1625,11 +1707,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 treeViewContextMenu.Items.Insert(4, managerItem);
             }
 
-            // Configure the visibility and enabled state of the menu item based on selection.
             managerItem.Visible = true;
-            managerItem.Enabled = (isContainer || isAudio);
 
-            // Hide the legacy rebuild menu item to avoid user confusion.
+            // 리빌드 가능 여부를 FSB 버전으로 판단합니다.
+            bool canRebuild = false;
+            if (data is FsbFileNode fsbNode && fsbNode.FsbVersion == (int)FsbVersion.FSB5)
+            {
+                canRebuild = true;
+            }
+            else if (data is AudioDataNode audioNode && audioNode.FsbVersion == (int)FsbVersion.FSB5)
+            {
+                canRebuild = true;
+            }
+            // BankNode는 그 자식 노드 중 FSB5가 있는지 확인해야 하지만,
+            // 간단하게는 컨테이너 자체 선택 시에는 활성화 후 실제 실행 시 체크하는 방법도 있습니다.
+            // 여기서는 명확하게 FSB5 컨테이너/오디오 선택 시에만 활성화합니다.
+            managerItem.Enabled = (isContainer || isAudio) && canRebuild;
+
+
             var legacyRebuildItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Rebuild Sound with fsbankcl...");
             if (legacyRebuildItem != null)
             {
@@ -2830,30 +2925,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             TreeNode selectedNode = treeViewInfo.SelectedNode;
             if (selectedNode == null) return;
 
+            // 리빌드 시작 전 최종적으로 FSB 버전을 확인합니다.
+            int version = 0;
+            if (selectedNode.Tag is AudioDataNode singleAudioCheck)
+            {
+                version = singleAudioCheck.FsbVersion;
+            }
+            else if (selectedNode.Tag is FsbFileNode fsbContainerCheck)
+            {
+                version = fsbContainerCheck.FsbVersion;
+            }
+
+            if (version != (int)FsbVersion.FSB5 && version != 0) // version 0은 BankNode같은 경우일 수 있으니 일단 통과
+            {
+                MessageBox.Show("Rebuilding is only supported for FSB5 format.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             if (!File.Exists(FsBankClExecutable))
             {
                 MessageBox.Show($"Rebuild tool '{FsBankClExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", "Tool Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
-            // Collect all audio items based on the user's selection (single audio or a container).
             List<AudioInfo> audioList = new List<AudioInfo>();
             AudioDataNode refNodeData = null;
 
             if (selectedNode.Tag is AudioDataNode singleAudio)
             {
-                // The user selected a single audio file.
+                if (singleAudio.FsbVersion != (int)FsbVersion.FSB5)
+                {
+                    MessageBox.Show("Rebuilding is only supported for FSB5 format.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 audioList.Add(singleAudio.CachedAudio);
                 refNodeData = singleAudio;
             }
             else if (selectedNode.Tag is NodeData)
             {
-                // The user selected a container, so collect all child audio nodes recursively.
                 void CollectAudio(TreeNode parent)
                 {
                     foreach (TreeNode child in parent.Nodes)
                     {
-                        if (child.Tag is AudioDataNode aNode)
+                        if (child.Tag is FsbFileNode childFsb && childFsb.FsbVersion != (int)FsbVersion.FSB5) continue; // FSB5가 아니면 건너뜀
+
+                        if (child.Tag is AudioDataNode aNode && aNode.FsbVersion == (int)FsbVersion.FSB5)
                         {
                             audioList.Add(aNode.CachedAudio);
                             if (refNodeData == null) refNodeData = aNode;
@@ -2866,15 +2982,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (audioList.Count == 0 || refNodeData == null)
             {
-                MessageBox.Show("No audio files found in selection to rebuild.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("No FSB5 audio files found in selection to rebuild.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            // Construct a display name for the target to show in the Rebuild Manager.
             string bankName = Path.GetFileName(refNodeData.CachedAudio.SourcePath);
             string fsbName = "";
 
-            // Find the parent FSB node to get the internal container name for a more detailed title.
             TreeNode parentNode = selectedNode;
             if (selectedNode.Tag is AudioDataNode) parentNode = selectedNode.Parent;
 
@@ -2889,18 +3003,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string displayTargetName = string.IsNullOrEmpty(fsbName) ? bankName : $"{bankName} / {fsbName}";
 
-            // Open the Rebuild Manager dialog with the collected audio items.
             using (var mgr = new RebuildManagerForm(displayTargetName, audioList))
             {
                 if (mgr.ShowDialog(this) == DialogResult.OK)
                 {
-                    // Retrieve the replacement batch and encoding options from the dialog.
                     var batchList = mgr.ResultBatchItems;
                     var options = mgr.ResultOptions;
 
                     if (batchList.Count == 0) return;
 
-                    // Prompt the user for a save location for the new file.
                     SaveFileDialog sfd = new SaveFileDialog
                     {
                         Filter = "FMOD Files|*.bank;*.fsb",
@@ -2908,7 +3019,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     };
                     if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
-                    // Execute the main rebuild and repack process.
                     ExecuteBatchRebuild(refNodeData, batchList, sfd.FileName, options);
                 }
             }
@@ -3306,29 +3416,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             progressReporter("Reading source FSB data...", 10);
 
-            // Read the raw FSB data from the source file safely.
             byte[] fsbData;
             using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
             {
-                // Seek to the start of the FSB chunk.
                 fs.Seek(fsbOffset, SeekOrigin.Begin);
 
-                // Read just enough of the header to determine the full size.
-                // 64 bytes is enough for the FSB5 header structure.
                 byte[] headerBuffer = new byte[64];
                 await fs.ReadAsync(headerBuffer, 0, headerBuffer.Length);
 
-                // Determine the length of the FSB chunk using the header.
-                long lengthToRead = GetOriginalFsbLength(headerBuffer, 0); // Offset is 0 because we're reading a header-only buffer.
+                long lengthToRead = GetOriginalFsbLength(headerBuffer, 0);
 
-                // If GetOriginalFsbLength falls back, it might need more context.
-                // A robust fallback would be to assume it's until the end of the file.
                 if (lengthToRead <= 64 || fsbOffset + lengthToRead > fs.Length)
                 {
                     lengthToRead = fs.Length - fsbOffset;
                 }
 
-                // Now, read the actual, full FSB chunk.
                 fsbData = new byte[lengthToRead];
                 fs.Seek(fsbOffset, SeekOrigin.Begin);
                 await fs.ReadAsync(fsbData, 0, fsbData.Length);
@@ -3354,7 +3456,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     for (int i = 0; i < numSubSounds; i++)
                     {
-                        // Update progress as each sub-sound is extracted.
                         int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
                         progressReporter($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress);
 
@@ -3364,7 +3465,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             if (numSubSounds > 1) fsbSound.getSubSound(i, out subSound);
                             else subSound = fsbSound;
 
-                            var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0);
+                            // 리빌드 컨텍스트이므로 항상 FSB5 버전을 전달합니다.
+                            var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0, (int)FsbVersion.FSB5);
                             if (i == 0) localManifest.BuildFormat = subInfo.Type;
 
                             string indexFolder = i.ToString("D3");
@@ -3374,7 +3476,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             string fileNameOnly = SanitizeFileName($"{subInfo.Name}.wav");
                             string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
-                            // Use the version of ExtractSingleWavAsync that does not report its own progress here.
                             await ExtractSingleWavAsync(subInfo, fullWavPath);
 
                             buildListPaths.Add(fullWavPath);
@@ -3405,11 +3506,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             });
 
             progressReporter("Generating build files...", 95);
-            // Generate the buildlist.txt file required by fsbankcl.exe.
             string buildListFile = Path.Combine(workspacePath, "buildlist.txt");
             await WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildListPaths));
 
-            // Generate the manifest.json file to store metadata.
             string manifestPath = Path.Combine(workspacePath, "manifest.json");
             await WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
 
@@ -3431,7 +3530,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
 
-            // Initialize a reusable FMOD Sound object for efficiency.
             Sound newSound = new Sound();
             CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
 
@@ -3439,22 +3537,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 foreach (var item in replacements)
                 {
-                    // Find the sub-sound in the manifest by its index.
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
 
-                    // Skip if the index doesn't exist in the extracted files.
                     if (targetSubSound == null) continue;
 
                     string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
 
-                    // Open the user's replacement file using FMOD to ensure format compatibility.
                     lock (_coreSystemLock)
                     {
                         CheckFmodResult(_coreSystem.createSound(item.NewFilePath, MODE.CREATESTREAM, ref exinfo, out newSound));
                     }
 
-                    // Extract the new audio as a standard WAV file, overwriting the original in the workspace.
-                    var tempInfo = GetAudioInfo(newSound, 0, item.NewFilePath, 0);
+                    // 교체할 새 파일의 정보를 읽는 것이므로, 버전은 중요하지 않지만
+                    // 메소드 시그니처를 맞추기 위해 임의의 값(e.g., 5)을 전달합니다.
+                    var tempInfo = GetAudioInfo(newSound, 0, item.NewFilePath, 0, (int)FsbVersion.FSB5);
                     await ExtractSingleWavAsync(tempInfo, targetWavPath);
 
                     lock (_coreSystemLock)
@@ -3468,7 +3564,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 SafeRelease(ref newSound);
             }
 
-            // Update the manifest with the new build format.
             manifest.BuildFormat = options.EncodingFormat;
             await WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
@@ -4051,9 +4146,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The path to the source file.</param>
         /// <param name="fsbChunkOffset">The offset of the parent FSB chunk.</param>
         /// <returns>An AudioInfo struct containing the sound's properties.</returns>
-        private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
+        private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset, int fsbVersion)
         {
-            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
+            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset, FsbVersion = fsbVersion };
 
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
@@ -4062,19 +4157,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
 
-            // Get the compressed data length using the FMOD API as a fallback.
             sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
 
-            // Parse the FSB header to get the most accurate data offset and length.
-            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
-
-            info.DataOffset = dataOffset;
-
-            // Prefer the parsed length if it is valid, as it is more reliable.
-            if (dataLength > 0)
+            // FSB5 포맷일 경우에만 상세 헤더 정보를 파싱하여 더 정확한 오프셋과 길이를 구합니다.
+            if (fsbVersion == (int)FsbVersion.FSB5)
             {
-                info.DataLength = dataLength;
+                var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
+
+                info.DataOffset = dataOffset;
+
+                if (dataLength > 0)
+                {
+                    info.DataLength = dataLength;
+                }
             }
+            // 구버전 FSB는 FMOD API가 제공하는 정보에 의존합니다. (추출 및 재생에 충분)
 
             return info;
         }
@@ -4213,12 +4310,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             public override NodeType Type => NodeType.AudioData;
             public AudioInfo CachedAudio { get; }
+            public int FsbVersion { get; }
 
             public AudioDataNode(AudioInfo audioInfo, long fsbOffset, string sourcePath)
             {
                 CachedAudio = audioInfo;
                 FsbChunkOffset = fsbOffset;
                 ExtraInfo = sourcePath;
+                FsbVersion = audioInfo.FsbVersion;
             }
 
             public override List<KeyValuePair<string, string>> GetDetails()
@@ -4229,6 +4328,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Name: {info.Name}"));
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Source File: {Path.GetFileName(info.SourcePath)}"));
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Sub-Sound Index: {info.Index}"));
+                details.Add(new KeyValuePair<string, string>("Source Info", $"FSB Version: {info.FsbVersion}"));
                 details.Add(new KeyValuePair<string, string>("Format", $"Encoding: {info.Type}"));
                 details.Add(new KeyValuePair<string, string>("Format", $"Container: {info.Format}"));
                 details.Add(new KeyValuePair<string, string>("Format", $"Channels: {info.Channels}"));
@@ -4338,11 +4438,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public class FsbFileNode : NodeData
         {
             public override NodeType Type => NodeType.FsbFile;
+            public int FsbVersion { get; set; }
 
-            public FsbFileNode(string sourcePath, long fsbOffset)
+            public FsbFileNode(string sourcePath, long fsbOffset, int version)
             {
                 ExtraInfo = sourcePath;
                 FsbChunkOffset = fsbOffset;
+                FsbVersion = version;
             }
 
             public override List<KeyValuePair<string, string>> GetDetails()
@@ -4350,6 +4452,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var details = new List<KeyValuePair<string, string>>();
                 details.Add(new KeyValuePair<string, string>("FSB Container", $"Source File: {Path.GetFileName(ExtraInfo)}"));
                 details.Add(new KeyValuePair<string, string>("FSB Container", $"File Offset: 0x{FsbChunkOffset:X}"));
+                details.Add(new KeyValuePair<string, string>("FSB Container", $"FSB Version: {((FsbVersion)FsbVersion).ToString().Replace("FSB", "")}"));
                 return details;
             }
         }
@@ -4374,6 +4477,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public long FileOffset; // Offset of the containing FSB chunk within the source file.
             public uint DataOffset; // Offset of the raw audio data within the FSB chunk.
             public uint DataLength; // Length in bytes of the raw audio data stream.
+            public int FsbVersion; // FSB 버전을 저장하기 위한 필드
         }
 
         /// <summary>
