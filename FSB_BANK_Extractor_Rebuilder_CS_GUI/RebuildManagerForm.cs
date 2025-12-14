@@ -80,7 +80,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="containerName">The name of the container being rebuilt.</param>
         /// <param name="audioItems">The list of original audio items to be managed.</param>
-        public RebuildManagerForm(string containerName, List<FSB_BANK_Extractor_Rebuilder_CS_GUI.AudioInfo> audioItems)
+        /// <param name="sharedCoreSystem">The shared FMOD Core System instance from the main form.</param>
+        public RebuildManagerForm(string containerName, List<FSB_BANK_Extractor_Rebuilder_CS_GUI.AudioInfo> audioItems, FMOD.System sharedCoreSystem)
         {
             _containerName = containerName;
             _sourceList = audioItems;
@@ -90,10 +91,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Initialize the cancellation token source.
             _cts = new CancellationTokenSource();
 
-            // Initialize a local FMOD system for performing duration checks.
-            Factory.System_Create(out _coreSystem);
-            // Use STREAM_FROM_UPDATE as we are only analyzing metadata, not playing audio.
-            _coreSystem.init(32, INITFLAGS.STREAM_FROM_UPDATE, IntPtr.Zero);
+            // Use the shared FMOD system instead of creating a new one.
+            _coreSystem = sharedCoreSystem;
 
             InitializeComponent();
 
@@ -144,16 +143,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _cts = null;
                 }
 
-                // Release the FMOD System resources.
-                lock (_fmodLock)
-                {
-                    if (_coreSystem.hasHandle())
-                    {
-                        _coreSystem.close();
-                        _coreSystem.release();
-                        _coreSystem.clearHandle();
-                    }
-                }
+                // Note: The shared FMOD system (_coreSystem) is NOT released here as it is managed by the main form.
 
                 // Dispose of the UI components.
                 if (components != null)
