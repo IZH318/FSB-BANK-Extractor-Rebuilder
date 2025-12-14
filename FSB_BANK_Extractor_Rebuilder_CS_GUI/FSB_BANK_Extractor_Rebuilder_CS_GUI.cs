@@ -70,8 +70,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int Audio = 6;
         }
 
-        private enum FsbVersion { Unknown, FSB1, FSB2, FSB3, FSB4, FSB5 }
-
         private enum ExtractLocationMode { SameAsSource, CustomPath, AskEveryTime }
 
         // Application Metadata & Versioning Constants.
@@ -113,6 +111,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private List<TreeNode> _originalNodes = new List<TreeNode>(); // Backup for search filtering.
         private List<string> _tempDirectories = new List<string>(); // Track temp folders for cleanup.
         private AudioAnalyzerForm _audioAnalyzer; // Instance of the audio analysis tool.
+
+        // Playback Cancellation Token
+        private CancellationTokenSource _playCts;
 
         // Timers & Utils.
         private readonly System.Windows.Forms.Timer _mainUpdateTimer; // For FMOD updates and all UI updates.
@@ -920,9 +921,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        // [FIXED] AnalyzeBankFile - 최종 검증 후 노드를 생성하여 유령 노드 발생 방지
         /// <summary>
-        /// Analyzes a .bank file to find and list embedded FSB5 audio containers.
-        /// It uses a memory-efficient streaming approach to handle large files.
+        /// Analyzes a .bank file to find and list embedded FSB audio containers.
+        /// Updated to perform a definitive FMOD validation before creating any tree nodes to prevent artifacts.
         /// </summary>
         /// <param name="path">The file path of the .bank file.</param>
         /// <param name="root">The root TreeNode to populate with results.</param>
@@ -932,187 +934,154 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_isClosing) return;
             root.Tag = new BankNode(path);
 
-            var foundFsbs = new List<(uint offset, FsbVersion version)>();
+            var fsbOffsets = new List<uint>();
 
             progressReporter("Scanning for embedded FSB chunks...", 10);
-
             try
             {
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     if (fs.Length < 64) return;
-
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
-                    long lastFoundOffset = -1;
 
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         long bufferStartOffset = fs.Position - bytesRead;
-
-                        for (int i = 0; i < bytesRead - 3; i++)
+                        for (int i = 0; i < bytesRead - 4; i++)
                         {
-                            long currentOffset = bufferStartOffset + i;
-                            if (currentOffset <= lastFoundOffset) continue;
-
                             if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B')
                             {
-                                var (isValid, version) = FindAndValidateFsbHeader(path, (uint)currentOffset);
-                                if (isValid)
+                                if (IsValidFsbHeader(buffer, i))
                                 {
-                                    foundFsbs.Add(((uint)currentOffset, version));
-                                    lastFoundOffset = currentOffset;
+                                    fsbOffsets.Add((uint)(bufferStartOffset + i));
                                 }
                             }
                         }
-                        if (fs.Position < fs.Length)
-                        {
-                            fs.Seek(-60, SeekOrigin.Current);
-                        }
+                        if (fs.Position < fs.Length) fs.Seek(-60, SeekOrigin.Current);
                     }
                 }
             }
             catch (IOException) { return; }
 
-            progressReporter($"Found {foundFsbs.Count} potential FSB chunk(s).", 30);
-
-            if (foundFsbs.Count == 0) return;
+            progressReporter($"Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
+            if (fsbOffsets.Count == 0) return;
 
             HashSet<string> usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int fallbackIndex = 1;
             int fsbCounter = 0;
 
-            foreach (var (offset, version) in foundFsbs)
+            foreach (var offset in fsbOffsets)
             {
                 fsbCounter++;
-                int subProgress = 30 + (int)(((float)fsbCounter / foundFsbs.Count) * 60);
-                progressReporter($"Parsing FSB chunk {fsbCounter}/{foundFsbs.Count}...", subProgress);
+                int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
+                progressReporter($"Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
 
+                // [KEY CHANGE] 1. FMOD를 통해 심층 검증을 먼저 수행합니다.
+                // GetFsbInternalName은 내부에 numSubSounds > 0, length > 0 등의 검증을 포함하므로
+                // 이 함수가 null이 아닌 문자열을 반환하면 '진짜' FSB임이 보장됩니다.
                 string rawName = GetFsbInternalName(path, offset);
 
-                if (rawName == null) continue;
-
-                string baseName = !string.IsNullOrEmpty(rawName) ?
-                    Path.GetFileNameWithoutExtension(rawName) :
-                    Path.GetFileNameWithoutExtension(path);
-
-                if (string.IsNullOrEmpty(rawName))
+                // [KEY CHANGE] 2. 검증에 성공한 경우에만 (rawName이 null이 아닌 경우) 노드를 생성합니다.
+                if (rawName != null)
                 {
-                    baseName += $"_{fallbackIndex++}";
+                    string baseName = !string.IsNullOrEmpty(rawName)
+                        ? Path.GetFileNameWithoutExtension(rawName)
+                        : $"{Path.GetFileNameWithoutExtension(path)}_{offset:X}";
+
+                    string finalName = baseName + ".fsb";
+                    int dupeCounter = 1;
+
+                    while (usedNames.Contains(finalName))
+                    {
+                        finalName = $"{baseName}_{dupeCounter++}.fsb";
+                    }
+                    usedNames.Add(finalName);
+
+                    // 검증이 끝났으므로 안심하고 노드를 생성합니다.
+                    TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
+                    fsbNode.Tag = new FsbFileNode(path, offset);
+                    root.Nodes.Add(fsbNode);
+
+                    // 실제 파싱을 진행합니다.
+                    ParseFsbFromSource(path, offset, fsbNode, progressReporter);
                 }
-
-                string finalName = baseName + ".fsb";
-                int dupeCounter = 1;
-
-                while (usedNames.Contains(finalName))
-                {
-                    finalName = $"{baseName}_{dupeCounter++}.fsb";
-                }
-                usedNames.Add(finalName);
-
-                TreeNode fsbNode = new TreeNode(finalName, ImageIndex.Folder, ImageIndex.Folder);
-                fsbNode.Tag = new FsbFileNode(path, offset, (int)version);
-                root.Nodes.Add(fsbNode);
-
-                ParseFsbFromSource(path, offset, fsbNode, progressReporter);
+                // else: GetFsbInternalName이 null을 반환하면 FADPCM 데이터 찌꺼기이므로 그냥 무시하고 넘어갑니다.
             }
         }
 
+        // [FIXED & REFINED] IsValidFsBHeader - numSamples 상한선 제거
         /// <summary>
-        /// Validates if the data at a given index within a buffer corresponds to a valid FSB5 header.
-        /// Filters out empty containers (0 samples) to avoid showing FADPCM artifacts.
+        /// Validates if the data at a given index within a buffer corresponds to a valid FSB header.
+        /// Updated to support FSB1 through FSB5 with stricter checks to prevent false positives.
         /// </summary>
         /// <param name="buffer">The byte array buffer containing the file chunk.</param>
         /// <param name="index">The starting index within the buffer where the potential header starts.</param>
-        /// <returns>true if the header is valid and has samples; otherwise, false.</returns>
+        /// <returns>true if the header is valid; otherwise, false.</returns>
         private bool IsValidFsbHeader(byte[] buffer, int index)
         {
             try
             {
-                // Ensure there is enough data remaining in the buffer to read key fields.
-                if (index + 24 > buffer.Length) // Minimum size needed to read key fields
+                // 최소 32바이트의 헤더 데이터를 읽을 수 있는지 확인합니다. (FSB4 기준)
+                if (index + 32 > buffer.Length)
                 {
                     return false;
                 }
 
-                // Header fields are read for logical validation.
-                int numSamples = BitConverter.ToInt32(buffer, index + 8);
-
-                // A negative or zero sample count indicates invalid or empty data (e.g., FADPCM padding chunks).
-                if (numSamples <= 0)
+                // 'FSB' 시그니처 확인
+                if (buffer[index] != 'F' || buffer[index + 1] != 'S' || buffer[index + 2] != 'B')
                 {
                     return false;
                 }
 
-                return true;
+                byte versionChar = buffer[index + 3];
+
+                if (versionChar == '5')
+                {
+                    // FSB5: 샘플 수는 양수여야 함
+                    int numSamples = BitConverter.ToInt32(buffer, index + 8);
+                    if (numSamples <= 0) return false;
+
+                    uint sampleHeadersSize = BitConverter.ToUInt32(buffer, index + 12);
+                    uint dataSize = BitConverter.ToUInt32(buffer, index + 16);
+
+                    // 헤더와 데이터 크기가 0이 아니어야 함 (FSB5 구조상 필수)
+                    if (sampleHeadersSize == 0 || dataSize == 0) return false;
+
+                    return true;
+                }
+                else if (versionChar >= '2' && versionChar <= '4') // FSB2, 3, 4
+                {
+                    // 레거시 FSB에 대한 최소한의 구조적 검증
+                    int numSamples = BitConverter.ToInt32(buffer, index + 4);
+                    int shdrSize = BitConverter.ToInt32(buffer, index + 8);
+                    int dataSize = BitConverter.ToInt32(buffer, index + 12);
+
+                    // 1. 샘플, 헤더, 데이터 크기는 모두 0보다 커야 합니다.
+                    if (numSamples <= 0 || shdrSize <= 0 || dataSize <= 0) return false;
+
+                    // 2. 헤더 크기는 샘플 수의 배수여야 하며, 각 헤더의 크기는 합리적인 범위 내에 있어야 합니다.
+                    //    (FSB3/4의 샘플 헤더는 보통 24-128 바이트 내외입니다)
+                    if (shdrSize % numSamples != 0) return false;
+                    int singleHeaderSize = shdrSize / numSamples;
+                    if (singleHeaderSize < 24 || singleHeaderSize > 128) return false;
+
+                    return true;
+                }
+                else if (versionChar == '1')
+                {
+                    // FSB1은 구조가 매우 단순하여 오탐 가능성이 높으므로,
+                    // 기본적인 샘플 수만 확인합니다.
+                    int numSamples = BitConverter.ToInt32(buffer, index + 4);
+                    if (numSamples <= 0) return false;
+                    return true;
+                }
+
+                return false;
             }
             catch
             {
-                // Any exception during reading indicates an invalid structure.
+                // 데이터 읽기 중 예외 발생은 유효하지 않은 구조임을 의미합니다.
                 return false;
-            }
-        }
-
-        /// <summary>
-        /// 지정된 오프셋에서 유효한 FSB 헤더를 찾고 버전을 식별합니다.
-        /// FMOD API를 사용하여 직접 사운드를 열어보는 방식으로 안정적인 유효성 검사를 수행합니다.
-        /// </summary>
-        /// <param name="filePath">검사할 파일 경로</param>
-        /// <param name="offset">FSB 시작으로 추정되는 오프셋</param>
-        /// <returns>유효성 여부와 감지된 FSB 버전을 담은 튜플</returns>
-        private (bool IsValid, FsbVersion Version) FindAndValidateFsbHeader(string filePath, uint offset)
-        {
-            Sound sound = new Sound();
-            try
-            {
-                lock (_coreSystemLock)
-                {
-                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-
-                    // MODE.OPENONLY 플래그는 실제 오디오 데이터를 로드하지 않고 헤더 정보만 읽어오므로 매우 빠릅니다.
-                    if (_coreSystem.createSound(filePath, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
-                    {
-                        sound.getFormat(out SOUND_TYPE type, out _, out _, out _);
-
-                        // FSB 파일은 FMOD 내부적으로 SOUND_TYPE.FSB로 인식됩니다.
-                        if (type == SOUND_TYPE.FSB)
-                        {
-                            // FSB 버전 정보를 직접 가져오는 API는 없으므로, 파일 헤더에서 버전을 읽습니다.
-                            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                            {
-                                fs.Seek(offset + 3, SeekOrigin.Begin); // 'FSB' 다음 바이트
-                                char versionChar = (char)fs.ReadByte();
-
-                                FsbVersion version = FsbVersion.Unknown;
-                                switch (versionChar)
-                                {
-                                    case ' ': version = FsbVersion.FSB1; break;
-                                    case '2': version = FsbVersion.FSB2; break;
-                                    case '3': version = FsbVersion.FSB3; break;
-                                    case '4': version = FsbVersion.FSB4; break;
-                                    case '5': version = FsbVersion.FSB5; break;
-                                }
-
-                                if (version == FsbVersion.Unknown)
-                                {
-                                    return (false, FsbVersion.Unknown);
-                                }
-
-                                // 유효한 사운드가 있는지 한번 더 확인하여 빈 FSB 컨테이너를 걸러냅니다.
-                                sound.getNumSubSounds(out int numSub);
-                                if (numSub > 0) return (true, version);
-
-                                sound.getLength(out uint length, TIMEUNIT.MS);
-                                if (length > 0) return (true, version);
-                            }
-                        }
-                    }
-                    return (false, FsbVersion.Unknown);
-                }
-            }
-            finally
-            {
-                SafeRelease(ref sound);
             }
         }
 
@@ -1126,41 +1095,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void AnalyzeFsbFile(string path, TreeNode root, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
-
-            // 독립 실행형 FSB 파일의 버전을 직접 읽습니다.
-            FsbVersion version = FsbVersion.Unknown;
-            try
-            {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    if (fs.Length >= 4)
-                    {
-                        fs.Seek(3, SeekOrigin.Begin); // 'FSB' 다음 바이트
-                        char versionChar = (char)fs.ReadByte();
-                        switch (versionChar)
-                        {
-                            case ' ': version = FsbVersion.FSB1; break;
-                            case '2': version = FsbVersion.FSB2; break;
-                            case '3': version = FsbVersion.FSB3; break;
-                            case '4': version = FsbVersion.FSB4; break;
-                            case '5': version = FsbVersion.FSB5; break;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // 파일을 읽을 수 없는 경우 기본값으로 진행합니다.
-                version = FsbVersion.FSB5;
-            }
-
-            // FsbFileNode 생성자에 버전 정보를 전달합니다.
-            root.Tag = new FsbFileNode(path, 0, (int)version);
+            root.Tag = new FsbFileNode(path, 0); // Standalone FSB has an offset of 0.
             ParseFsbFromSource(path, 0, root, progressReporter);
         }
 
         /// <summary>
-        /// Uses the FMOD Core API to open an FSB data stream and list its sub-sounds.
+        /// Parses the FSB container. 
+        /// Uses FMOD API for FSB5, and fallback manual parsing for FSB1-4.
         /// </summary>
         /// <param name="path">The path to the source file (.bank or .fsb).</param>
         /// <param name="offset">The offset of the FSB data within the source file.</param>
@@ -1170,9 +1111,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (_isClosing) return;
 
-            // 부모 노드로부터 FSB 버전 정보를 가져옵니다.
-            int fsbVersion = (parentNode.Tag as FsbFileNode)?.FsbVersion ?? (int)FsbVersion.FSB5;
+            // 1. Determine FSB Version first
+            char version = '0';
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fs.Seek(offset + 3, SeekOrigin.Begin);
+                    version = (char)fs.ReadByte();
+                }
+            }
+            catch { return; }
 
+            // 2. Dispatch based on version
+            // FMOD Studio API (v2.0+) is designed for FSB5. It often fails to load legacy FSB headers.
+            if (version == '5')
+            {
+                ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+            }
+            else
+            {
+                // Try manual parsing for Legacy versions (FSB 1, 2, 3, 4)
+                bool manualSuccess = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
+
+                // If manual parsing failed (or not fully supported), fall back to FMOD
+                // (Though FMOD usually fails here too, it's a safety net).
+                if (!manualSuccess)
+                {
+                    ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Existing logic moved to sub-method: Uses FMOD Core API to open stream and list sub-sounds.
+        /// </summary>
+        private void ParseFsbViaFmod(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        {
             Sound sound = new Sound();
             Sound subSound = new Sound();
 
@@ -1181,7 +1156,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 lock (_coreSystemLock)
                 {
                     CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
-                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
+
+                    // Added MODE.IGNORETAGS to prevent FMOD from trying to parse ID3 tags which can cause issues in raw streams
+                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM | MODE.IGNORETAGS, ref exinfo, out sound) == RESULT.OK)
                     {
                         sound.getNumSubSounds(out int numSub);
 
@@ -1190,17 +1167,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             for (int i = 0; i < numSub; i++)
                             {
                                 if (_isClosing) break;
-
                                 int subSoundProgress = (int)((float)(i + 1) / numSub * 100);
                                 progressReporter($"Processing sub-sound {i + 1}/{numSub}", subSoundProgress);
 
                                 sound.getSubSound(i, out subSound);
-                                // GetAudioInfo 호출 시 버전 정보를 전달합니다.
-                                AudioInfo info = GetAudioInfo(subSound, i, path, offset, fsbVersion);
+                                AudioInfo info = GetAudioInfo(subSound, i, path, offset);
 
-                                string displayName = string.IsNullOrEmpty(info.Name) ?
-                                    $"{Path.GetFileNameWithoutExtension(path)}_{offset}_sub_{i}" : info.Name;
-
+                                string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
                                 TreeNode node = new TreeNode(displayName, ImageIndex.Audio, ImageIndex.Audio)
                                 {
                                     Tag = new AudioDataNode(info, offset, path)
@@ -1211,25 +1184,160 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else
                         {
-                            progressReporter("Processing single sound...", 50);
-                            // GetAudioInfo 호출 시 버전 정보를 전달합니다.
-                            AudioInfo info = GetAudioInfo(sound, 0, path, offset, fsbVersion);
+                            // Single sound case
+                            AudioInfo info = GetAudioInfo(sound, 0, path, offset);
                             if (info.LengthMs > 0)
                             {
-                                string displayName = string.IsNullOrEmpty(info.Name) ?
-                                    Path.GetFileNameWithoutExtension(path) : info.Name;
+                                string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
                                 TreeNode node = new TreeNode(displayName, ImageIndex.Audio, ImageIndex.Audio)
                                 {
                                     Tag = new AudioDataNode(info, offset, path)
                                 };
                                 parentNode.Nodes.Add(node);
                             }
-                            progressReporter("Processing single sound...", 100);
                         }
                     }
                 }
             }
             finally { SafeRelease(ref sound); }
+        }
+
+        /// <summary>
+        /// Manually parses legacy FSB headers (FSB3, FSB4) to extract file info without relying on FMOD.
+        /// This enables support for MP3, IMA ADPCM, etc. in legacy containers where FMOD fails to load the header.
+        /// </summary>
+        /// <param name="path">The full path to the .bank/.fsb file.</param>
+        /// <param name="offset">The byte offset where the FSB container starts.</param>
+        /// <param name="parentNode">The TreeNode to attach found sounds to.</param>
+        /// <param name="version">The FSB version char ('1', '2', '3', '4').</param>
+        /// <param name="progressReporter">Callback for progress updates.</param>
+        /// <returns>True if parsing was successful, otherwise false.</returns>
+        private bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    fs.Seek(offset, SeekOrigin.Begin);
+
+                    int numSamples = 0;
+                    int shdrSize = 0;
+                    long sampleHeaderStart = 0;
+                    long dataStartOffset = 0;
+                    uint globalMode = 0;
+
+                    // --- 1. Main Header Parsing ---
+                    if (version == '4')
+                    {
+                        br.ReadBytes(4); // ID
+                        numSamples = br.ReadInt32();
+                        shdrSize = br.ReadInt32();
+                        br.ReadInt32(); // Data size
+                        br.ReadUInt32(); // Version
+                        globalMode = br.ReadUInt32();
+                        fs.Seek(24, SeekOrigin.Current); // Skip zero/hash
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + 48 + shdrSize;
+                    }
+                    else if (version == '3')
+                    {
+                        br.ReadBytes(4);
+                        numSamples = br.ReadInt32();
+                        shdrSize = br.ReadInt32();
+                        br.ReadInt32();
+                        br.ReadUInt32();
+                        globalMode = br.ReadUInt32();
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + 24 + shdrSize;
+                    }
+                    else
+                    {
+                        // FSB1/2 생략 (필요시 이전 코드 참조)
+                        return false;
+                    }
+
+                    long currentDataPointer = dataStartOffset;
+
+                    // --- 2. Sample Headers Parsing ---
+                    for (int i = 0; i < numSamples; i++)
+                    {
+                        // 헤더 위치로 정확히 이동
+                        fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
+
+                        ushort size = br.ReadUInt16(); // Header Size
+                        int nextHeaderOffset = (int)fs.Position - 2 + size; // 다음 헤더 위치 미리 계산
+
+                        byte[] nameBytes = br.ReadBytes(30);
+                        string name = System.Text.Encoding.ASCII.GetString(nameBytes).TrimEnd('\0');
+
+                        uint lengthSamples = br.ReadUInt32();
+                        uint lengthCompressedBytes = br.ReadUInt32();
+                        br.ReadUInt32(); // LoopStart
+                        br.ReadUInt32(); // LoopEnd
+                        uint mode = br.ReadUInt32();
+                        int defFreq = br.ReadInt32();
+                        ushort defVol = br.ReadUInt16();
+                        short defPan = br.ReadInt16();
+                        ushort defPri = br.ReadUInt16();
+                        ushort numChannels = br.ReadUInt16();
+
+                        // --- 3. Construct Info ---
+                        AudioInfo info = new AudioInfo
+                        {
+                            Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
+                            Index = i,
+                            SourcePath = path,
+                            FileOffset = offset,
+                            DataOffset = (uint)(currentDataPointer - offset),
+                            DataLength = lengthCompressedBytes,
+                            Channels = numChannels > 0 ? numChannels : 1, // 최소 1채널 보장
+                            LengthPcm = lengthSamples,
+                            Bits = 16,
+                            Frequency = defFreq > 0 ? defFreq : 44100, // 최소 44100 보장
+                            Type = SOUND_TYPE.RAW,
+                            Format = SOUND_FORMAT.NONE
+                        };
+
+                        // Mode Flags Parsing
+                        if ((mode & 0x00000008) != 0) info.Bits = 8;
+                        if ((mode & 0x00000020) != 0) info.Channels = 1;
+                        if ((mode & 0x00000040) != 0) info.Channels = 2;
+
+                        // Format Parsing
+                        if ((mode & 0x00200000) != 0 || (mode & 0x00020000) != 0)
+                        {
+                            info.Type = SOUND_TYPE.MPEG;
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
+                        else if ((mode & 0x00400000) != 0)
+                        {
+                            // IMA ADPCM은 RAW 컨테이너로 취급하되 포맷을 명시
+                            info.Type = SOUND_TYPE.RAW;
+                            info.Format = SOUND_FORMAT.BITSTREAM; // FMOD enum엔 없으므로 BITSTREAM 사용 후 별도 처리
+                            info.Mode = (MODE)0x00400000; // 나중에 식별하기 위해 Mode 플래그 저장
+                        }
+
+                        TreeNode node = new TreeNode(info.Name, ImageIndex.Audio, ImageIndex.Audio);
+                        node.Tag = new AudioDataNode(info, offset, path);
+                        parentNode.Nodes.Add(node);
+
+                        // --- 4. Advance Pointers ---
+                        sampleHeaderStart = nextHeaderOffset; // 정확히 계산된 다음 헤더 위치로 이동
+                        currentDataPointer += lengthCompressedBytes;
+
+                        // Alignment (FSB4 32byte align)
+                        if (version == '4' || (globalMode & 0x40) != 0)
+                        {
+                            if ((currentDataPointer % 32) != 0)
+                                currentDataPointer += 32 - (currentDataPointer % 32);
+                        }
+                    }
+                }
+                progressReporter($"Manually parsed FSB{version}.", 100);
+                return true;
+            }
+            catch { return false; }
         }
 
         /// <summary>
@@ -1402,65 +1510,122 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Plays the currently selected audio item or event.
+        /// Fixed: Captures UI values before Task.Run to prevent Cross-Thread Exceptions.
         /// </summary>
-        private void PlaySelection()
+        private async void PlaySelection()
         {
             if (_currentSelection == null || _isClosing) return;
+
+            // 1. Cancel previous operation
+            if (_playCts != null)
+            {
+                _playCts.Cancel();
+                _playCts.Dispose();
+            }
+            _playCts = new CancellationTokenSource();
+            CancellationToken token = _playCts.Token;
+
             StopAudio();
+
+            // [FIX] UI 컨트롤 값은 여기서 미리 읽어서 변수에 저장해야 합니다. (메인 스레드)
+            float targetVolume = trackVol.Value / 100.0f;
+            bool isLooping = chkLoop.Checked;
 
             try
             {
-                // Play raw audio data from an FSB.
                 if (_currentSelection is AudioDataNode audioNode)
                 {
                     AudioInfo info = audioNode.CachedAudio;
                     _currentTotalLengthMs = info.LengthMs;
 
-                    lock (_coreSystemLock)
+                    lblStatus.Text = $"Loading: {info.Name}...";
+
+                    await Task.Run(() =>
                     {
-                        CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
-                        SafeRelease(ref _loadedSound);
-
-                        CheckFmodResult(_coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out _loadedSound));
-
-                        Sound soundToPlay;
-                        _loadedSound.getNumSubSounds(out int numSub);
-                        if (info.Index < numSub) CheckFmodResult(_loadedSound.getSubSound(info.Index, out soundToPlay));
-                        else soundToPlay = _loadedSound;
-
-                        CheckFmodResult(_coreSystem.playSound(soundToPlay, new ChannelGroup(IntPtr.Zero), false, out _currentChannel));
-
-                        if (_currentChannel.hasHandle())
+                        lock (_coreSystemLock)
                         {
-                            _currentChannel.setMode(chkLoop.Checked ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
-                            _currentChannel.setVolume(trackVol.Value / 100.0f);
+                            if (token.IsCancellationRequested) return;
 
-                            // Attach the analyzer if it is open.
-                            if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
                             {
-                                _audioAnalyzer.AttachToAudio(_coreSystem, _currentChannel, soundToPlay);
+                                cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                                fileoffset = (uint)info.FileOffset
+                            };
+                            SafeRelease(ref _loadedSound);
+
+                            RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out _loadedSound);
+
+                            if (res != RESULT.OK)
+                            {
+                                if (token.IsCancellationRequested) return;
+
+                                byte[] wavData = GetDecodedWavBytes(info);
+
+                                if (token.IsCancellationRequested) return;
+
+                                if (wavData != null && wavData.Length > 0)
+                                {
+                                    CREATESOUNDEXINFO memEx = new CREATESOUNDEXINFO
+                                    {
+                                        cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                                        length = (uint)wavData.Length
+                                    };
+                                    res = _coreSystem.createSound(wavData, MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref memEx, out _loadedSound);
+
+                                    if (res == RESULT.OK)
+                                    {
+                                        _loadedSound.getLength(out uint newLen, TIMEUNIT.MS);
+                                        _currentTotalLengthMs = newLen;
+                                    }
+                                }
+                            }
+
+                            if (!token.IsCancellationRequested && res == RESULT.OK && _loadedSound.hasHandle())
+                            {
+                                Sound soundToPlay;
+                                _loadedSound.getNumSubSounds(out int numSub);
+
+                                if (numSub > 0 && info.Index < numSub)
+                                    CheckFmodResult(_loadedSound.getSubSound(info.Index, out soundToPlay));
+                                else
+                                    soundToPlay = _loadedSound;
+
+                                CheckFmodResult(_coreSystem.playSound(soundToPlay, new ChannelGroup(IntPtr.Zero), false, out _currentChannel));
+
+                                if (_currentChannel.hasHandle())
+                                {
+                                    // [FIX] UI 컨트롤(chkLoop, trackVol) 대신 미리 저장해둔 변수를 사용합니다.
+                                    _currentChannel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                                    _currentChannel.setVolume(targetVolume);
+
+                                    if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                                        _audioAnalyzer.AttachToAudio(_coreSystem, _currentChannel, soundToPlay);
+                                }
                             }
                         }
-                    }
+                    }, token);
+
+                    if (!token.IsCancellationRequested)
+                        lblStatus.Text = $"Playing: {info.Name}";
                 }
-                // Play a logical FMOD Studio event.
                 else if (_currentSelection is EventNode eventNode)
                 {
+                    // 이벤트 재생은 가벼워서 메인 스레드에서 돌아가므로 UI 컨트롤을 직접 써도 됩니다.
                     EventDescription evt = eventNode.EventObject;
                     if (evt.isValid())
                     {
                         evt.getLength(out int len);
                         _currentTotalLengthMs = (uint)len;
-
                         evt.createInstance(out _currentEvent);
-                        _currentEvent.setVolume(trackVol.Value / 100.0f);
+                        _currentEvent.setVolume(trackVol.Value / 100.0f); // 여기는 괜찮음
                         _currentEvent.start();
                     }
                 }
             }
             catch (Exception ex)
             {
-                lblStatus.Text = $"Playback Error: {ex.Message}";
+                if (!token.IsCancellationRequested)
+                    lblStatus.Text = $"Playback Error: {ex.Message}";
             }
         }
 
@@ -1699,6 +1864,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             extractContextMenuItem.Enabled = isAudio;
 
+            // Find an existing Rebuild Manager menu item or create a new one.
             var managerItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Rebuild Manager...");
             if (managerItem == null)
             {
@@ -1707,24 +1873,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 treeViewContextMenu.Items.Insert(4, managerItem);
             }
 
+            // Configure the visibility and enabled state of the menu item based on selection.
             managerItem.Visible = true;
+            managerItem.Enabled = (isContainer || isAudio);
 
-            // 리빌드 가능 여부를 FSB 버전으로 판단합니다.
-            bool canRebuild = false;
-            if (data is FsbFileNode fsbNode && fsbNode.FsbVersion == (int)FsbVersion.FSB5)
-            {
-                canRebuild = true;
-            }
-            else if (data is AudioDataNode audioNode && audioNode.FsbVersion == (int)FsbVersion.FSB5)
-            {
-                canRebuild = true;
-            }
-            // BankNode는 그 자식 노드 중 FSB5가 있는지 확인해야 하지만,
-            // 간단하게는 컨테이너 자체 선택 시에는 활성화 후 실제 실행 시 체크하는 방법도 있습니다.
-            // 여기서는 명확하게 FSB5 컨테이너/오디오 선택 시에만 활성화합니다.
-            managerItem.Enabled = (isContainer || isAudio) && canRebuild;
-
-
+            // Hide the legacy rebuild menu item to avoid user confusion.
             var legacyRebuildItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Rebuild Sound with fsbankcl...");
             if (legacyRebuildItem != null)
             {
@@ -2018,7 +2171,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
-                await ExportToCsvAsync();
+                if (treeViewInfo.Nodes.Count == 0)
+                {
+                    MessageBox.Show("Nothing to export.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string defaultName = $"FmodExport_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.csv";
+                SaveFileDialog sfd = new SaveFileDialog { Filter = "CSV|*.csv", FileName = defaultName };
+
+                if (sfd.ShowDialog() == DialogResult.OK)
+                {
+                    StringBuilder sb = new StringBuilder();
+                    // [FIX] CSV 헤더에 'Frequency(Hz)' 추가
+                    sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,Frequency(Hz),LoopStart,LoopEnd,Mode,GUID");
+
+                    ExportNodesRecursive(treeViewInfo.Nodes, sb, "");
+
+                    await WriteAllTextAsync(sfd.FileName, sb.ToString());
+                    MessageBox.Show("Export Completed Successfully.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
             catch (Exception ex)
             {
@@ -2170,22 +2342,52 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string type = data.Type.ToString();
                     string name = SanitizeCsvField(node.Text);
                     string treePath = SanitizeCsvField(currentPath);
+
+                    // 기본값 초기화
                     string duration = "", source = "", index = "", encoding = "", container = "";
-                    string channels = "", bits = "", loopStart = "", loopEnd = "", mode = "", guid = "";
+                    string channels = "", bits = "", loopStart = "", loopEnd = "", mode = "", guid = "", frequency = "";
 
                     if (data is AudioDataNode audioNode)
                     {
+                        // [KEY CHANGE] GetDetails()를 호출하여 변환된 상세 정보 가져오기
+                        var details = audioNode.GetDetails();
+
+                        // 헬퍼 함수를 이용해 필요한 값을 안전하게 추출
+                        string GetDetailValue(string group, string propName)
+                        {
+                            var item = details.FirstOrDefault(d =>
+                                d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) &&
+                                d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
+
+                            if (item.Value != null)
+                            {
+                                var parts = item.Value.Split(new[] { ':' }, 2);
+                                if (parts.Length > 1) return SanitizeCsvField(parts[1].Trim());
+                            }
+                            return ""; // CSV 필드는 비워둠
+                        }
+
+                        // 원본 AudioInfo에서 직접 가져오는 정보
                         AudioInfo info = audioNode.CachedAudio;
-                        duration = info.LengthMs.ToString();
                         source = SanitizeCsvField(Path.GetFileName(info.SourcePath));
                         index = info.Index.ToString();
-                        encoding = info.Type.ToString();
-                        container = info.Format.ToString();
-                        channels = info.Channels.ToString();
-                        bits = info.Bits.ToString();
-                        loopStart = info.LoopStart.ToString();
-                        loopEnd = info.LoopEnd.ToString();
                         mode = SanitizeCsvField(info.Mode.ToString());
+
+                        // GetDetails()에서 변환된 정보 가져오기
+                        encoding = GetDetailValue("Format", "Encoding");
+                        container = GetDetailValue("Format", "Container");
+                        channels = GetDetailValue("Format", "Channels");
+                        bits = GetDetailValue("Format", "Bits");
+                        frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", ""); // " Hz" 제거
+                        duration = GetDetailValue("Time", "Duration (ms)");
+
+                        var loopRange = GetDetailValue("Looping", "Loop Range (ms)");
+                        var loopParts = loopRange.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (loopParts.Length == 2)
+                        {
+                            loopStart = loopParts[0].Trim();
+                            loopEnd = loopParts[1].Trim();
+                        }
                     }
                     else if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {
@@ -2204,7 +2406,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         source = SanitizeCsvField(data.ExtraInfo);
                     }
 
-                    sb.AppendLine($"{type},{treePath},{name},{duration},{source},{index},{encoding},{container},{channels},{bits},{loopStart},{loopEnd},{mode},{guid}");
+                    sb.AppendLine($"{type},{treePath},{name},{duration},{source},{index},{encoding},{container},{channels},{bits},{frequency},{loopStart},{loopEnd},{mode},{guid}");
                 }
 
                 if (node.Nodes.Count > 0) ExportNodesRecursive(node.Nodes, sb, currentPath);
@@ -2384,7 +2586,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _logger.WriteRaw($"[QUEUE]   Total Files:     {_totalFilesToScan}");
                 _logger.WriteRaw("================================================================");
                 _logger.WriteRaw("");
-                _logger.WriteRaw("Timestamp\tLevel\tSourceFile\tEventName\tResult\tFormat\tLoopRange(ms)\tDataOffset\tDuration(ms)\tOutputPath\tTimeTaken(ms)");
+                _logger.WriteRaw("Timestamp\tLevel\tSourceFile\tSoundName\tResult\tEncoding\tContainer\tChannels\tBits\tFrequency(Hz)\tDuration(ms)\tLoopRange(ms)\tDataOffset\tOutputPath\tTimeTaken(ms)");
             }
 
             // Perform the extraction on a background thread.
@@ -2435,10 +2637,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // Log to verbose log if enabled.
                         if (writtenBytes >= 0)
                         {
-                            string formatInfo = $"{audioInfo.Format}/{audioInfo.Channels}ch/{audioInfo.Bits}bit";
-                            string loopInfo = $"{audioInfo.LoopStart}-{audioInfo.LoopEnd}";
+                            var details = audioNode.GetDetails();
+
+                            string GetDetailValue(string group, string propName)
+                            {
+                                var item = details.FirstOrDefault(d =>
+                                    d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) &&
+                                    d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
+
+                                if (item.Value != null)
+                                {
+                                    var parts = item.Value.Split(new[] { ':' }, 2);
+                                    if (parts.Length > 1) return parts[1].Trim();
+                                }
+                                return "N/A";
+                            }
+
+                            string encoding = GetDetailValue("Format", "Encoding");
+                            string container = GetDetailValue("Format", "Container");
+                            string channels = GetDetailValue("Format", "Channels");
+                            string bits = GetDetailValue("Format", "Bits");
+                            string frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", "");
+                            string duration = GetDetailValue("Time", "Duration (ms)");
+                            string loopInfo = GetDetailValue("Looping", "Loop Range (ms)");
                             string offsetInfo = $"0x{audioInfo.DataOffset:X}";
-                            _logger?.LogTSV(LogWriter.LogLevel.INFO, Path.GetFileName(audioInfo.SourcePath), audioInfo.Name, "OK", formatInfo, loopInfo, offsetInfo, audioInfo.LengthMs.ToString(), outputPath, sw.ElapsedMilliseconds.ToString());
+
+                            _logger?.LogTSV(LogWriter.LogLevel.INFO,
+                                Path.GetFileName(audioInfo.SourcePath),
+                                audioInfo.Name,
+                                "OK",
+                                encoding,
+                                container,
+                                channels,
+                                bits,
+                                frequency,
+                                duration,
+                                loopInfo,
+                                offsetInfo,
+                                outputPath,
+                                sw.ElapsedMilliseconds.ToString());
+
                             Interlocked.Add(ref totalExtractedBytes, writtenBytes);
                         }
                     }
@@ -2564,51 +2802,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Reads audio data from FMOD and writes it to a standard WAV file.
+        /// Fixed: Removes internal Task.Run to lower RAM usage and ensures FSB5 uses Streaming (Low RAM) mode.
         /// </summary>
-        /// <param name="info">The AudioInfo for the sound to be extracted.</param>
-        /// <param name="outputPath">The full path where the WAV file will be saved.</param>
-        /// <param name="progressReporter">A callback to report detailed progress updates.</param>
-        /// <returns>The number of bytes written to the file.</returns>
         private async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, Action<string, int> progressReporter = null)
         {
+            // [IMPORTANT] Do NOT use Task.Run here. 
+            // The caller (PerformExtraction or SetupWorkspace) is already running on a background thread.
+            // Keeping this synchronous to the caller ensures strictly sequential processing for Rebuild, preventing RAM spikes.
+
+            long bytesWritten = 0;
             Sound s = new Sound();
             Sound sub = new Sound();
-            long bytesWritten = -1;
+            bool streamSuccess = false;
 
+            // --- Attempt 1: Standard Streaming (OLD Code Logic) ---
+            // Best for FSB5, Vorbis, FADPCM. Uses minimal RAM (4KB buffer).
             try
             {
-                // Report the initial state of the extraction.
-                progressReporter?.Invoke("Preparing to extract...", 0);
-
-                // This method now throws exceptions on FMOD/IO errors.
-                // This allows the caller to catch and log them centrally.
-                await Task.Run(() =>
+                lock (_coreSystemLock)
                 {
-                    lock (_coreSystemLock)
+                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
+
+                    // MODE.CREATESTREAM is vital for low memory usage
+                    RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+
+                    if (res == RESULT.OK)
                     {
-                        CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
-
-                        RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY, ref ex, out s);
-                        if (res != RESULT.OK) throw new Exception($"FMOD createSound failed for {info.SourcePath} with error: {res}");
-
                         s.getNumSubSounds(out int num);
                         if (info.Index < num) s.getSubSound(info.Index, out sub);
                         else sub = s;
 
-                        // Get the raw data format information from FMOD.
                         sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                         sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                         sub.getDefaults(out float rate, out _);
 
-                        progressReporter?.Invoke("Writing WAV header...", 5);
+                        if (rate < 100) rate = info.Frequency;
 
-                        using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096))
+                        using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
                         {
                             byte[] header = CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                             fs.Write(header, 0, header.Length);
 
                             sub.seekData(0);
-                            byte[] buf = new byte[4096];
+                            byte[] buf = new byte[16384]; // 16KB small buffer
                             uint totalRead = 0;
 
                             while (totalRead < lenBytes)
@@ -2617,29 +2853,161 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (read == 0) break;
                                 fs.Write(buf, 0, (int)read);
                                 totalRead += read;
-
-                                // Report progress based on the amount of data written.
-                                if (lenBytes > 0)
-                                {
-                                    int subProgress = 5 + (int)(((float)totalRead / lenBytes) * 95);
-                                    string progressText = $"{totalRead / 1024.0:F1} KB / {lenBytes / 1024.0:F1} KB";
-                                    progressReporter?.Invoke(progressText, subProgress);
-                                }
                             }
                             bytesWritten = fs.Length;
                         }
+                        streamSuccess = true;
                     }
-                });
+                }
+            }
+            catch
+            {
+                streamSuccess = false;
+            }
+            finally
+            {
+                // Clean up FMOD handles immediately to free resources
+                lock (_coreSystemLock)
+                {
+                    if (sub.hasHandle() && sub.handle != s.handle) sub.release();
+                    SafeRelease(ref s);
+                }
+            }
 
-                // Report the final state.
-                progressReporter?.Invoke("Extraction complete.", 100);
+            // --- Attempt 2: RAM Decode (Legacy Fallback) ---
+            // Only runs if Streaming failed (e.g. Legacy FSB3/4, truncated headers).
+            // Uses High RAM but necessary for compatibility.
+            if (!streamSuccess)
+            {
+                // If streaming failed, we MUST assume it's a legacy format or tricky container.
+                // We delegate to the helper which handles GCHandle pinning and MemoryStream.
+                await Task.Run(() =>
+                {
+                    try
+                    {
+                        byte[] wavData = GetDecodedWavBytes(info); // This loads entire file to RAM
+                        if (wavData != null)
+                        {
+                            using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write))
+                            {
+                                fs.Write(wavData, 0, wavData.Length);
+                                bytesWritten = fs.Length;
+                            }
+                        }
+                    }
+                    catch { bytesWritten = -1; }
+                });
+            }
+
+            if (bytesWritten <= 0 && !streamSuccess)
+            {
+                // Log failure via exception if both methods fail
+                throw new Exception($"Failed to extract audio: {info.Name}");
+            }
+
+            return bytesWritten;
+        }
+
+        /// <summary>
+        /// Decodes the audio data to a WAV format in memory using FMOD.
+        /// Fixed: Uses GCHandle to pin memory, preventing AccessViolationException during rapid GC.
+        /// </summary>
+        private byte[] GetDecodedWavBytes(AudioInfo info)
+        {
+            Sound s = new Sound();
+            Sound sub = new Sound();
+            byte[] resultBytes = null;
+            byte[] rawAudioData = null;
+            GCHandle pinnedArray = default(GCHandle); // 메모리 고정 핸들
+
+            try
+            {
+                // 1. Read Raw Data
+                if (info.DataLength > 0)
+                {
+                    using (FileStream fs = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        fs.Seek(info.FileOffset + info.DataOffset, SeekOrigin.Begin);
+                        rawAudioData = new byte[info.DataLength];
+                        fs.Read(rawAudioData, 0, (int)info.DataLength);
+                    }
+                }
+                else return null;
+
+                // 2. Pre-process Data (Header check)
+                bool isImaAdpcm = ((uint)info.Mode & 0x00400000) != 0;
+                if (isImaAdpcm)
+                {
+                    rawAudioData = AddImaAdpcmHeader(rawAudioData, info.Channels, info.Frequency);
+                }
+
+                // [CRITICAL FIX] Pin the array in memory so GC doesn't move it while FMOD reads it.
+                pinnedArray = GCHandle.Alloc(rawAudioData, GCHandleType.Pinned);
+                IntPtr ptrRawData = pinnedArray.AddrOfPinnedObject();
+
+                lock (_coreSystemLock)
+                {
+                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                    {
+                        cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                        length = (uint)rawAudioData.Length
+                    };
+
+                    // 3. Open as Memory File
+                    // Use OPENMEMORY_POINT to force FMOD to use our pinned buffer directly (safer with pinning)
+                    RESULT res = _coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.IGNORETAGS, ref ex, out s);
+
+                    if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
+                    {
+                        res = _coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                    }
+
+                    if (res != RESULT.OK)
+                    {
+                        ex.defaultfrequency = info.Frequency;
+                        ex.numchannels = info.Channels;
+                        ex.format = SOUND_FORMAT.PCM16;
+                        res = _coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.OPENRAW | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref ex, out s);
+                    }
+
+                    if (res != RESULT.OK) return null; // Decoding failed
+
+                    // 4. Decode to PCM WAV
+                    s.getSubSound(0, out sub);
+                    if (!sub.hasHandle()) sub = s;
+
+                    sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                    sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                    sub.getDefaults(out float rate, out _);
+
+                    if (rate < 100) rate = info.Frequency;
+
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        byte[] header = CreateWavHeader((int)lenBytes, (int)rate, ch, 16, false);
+                        ms.Write(header, 0, header.Length);
+
+                        sub.seekData(0);
+                        byte[] buf = new byte[16384];
+                        uint totalRead = 0;
+                        int safety = 0;
+
+                        // Loop reading data
+                        while (totalRead < lenBytes && safety++ < 10000)
+                        {
+                            sub.readData(buf, out uint read);
+                            if (read == 0) break;
+                            ms.Write(buf, 0, (int)read);
+                            totalRead += read;
+                        }
+                        resultBytes = ms.ToArray();
+                    }
+                }
             }
             catch (Exception ex)
             {
-                // Report the error state.
-                progressReporter?.Invoke("Error occurred.", 100);
-                // Re-throw the exception to be caught by the calling method for central logging.
-                throw new Exception($"Failed to extract '{info.Name}': {ex.Message}", ex);
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes Error: {ex.Message}");
+                return null;
             }
             finally
             {
@@ -2648,9 +3016,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (sub.hasHandle() && sub.handle != s.handle) sub.release();
                     SafeRelease(ref s);
                 }
-            }
 
-            return bytesWritten;
+                // [CRITICAL FIX] Always unpin the memory when done
+                if (pinnedArray.IsAllocated) pinnedArray.Free();
+            }
+            return resultBytes;
+        }
+
+        /// <summary>
+        /// Wraps raw IMA ADPCM data with a valid RIFF WAV header (Xbox ADPCM style 0x0069).
+        /// This creates a valid .wav file in memory.
+        /// </summary>
+        private byte[] AddImaAdpcmHeader(byte[] rawData, int channels, int frequency)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter bw = new BinaryWriter(ms))
+            {
+                // 1. RIFF Chunk
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write(36 + rawData.Length); // File Size - 8
+                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+
+                // 2. fmt Chunk
+                bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                bw.Write(20); // Chunk Size (Extra size 포함)
+
+                // FormatTag: 0x0069 (Xbox ADPCM - most common in FSB), or 0x0011 (Standard IMA)
+                // FMOD usually handles 0x0069 well for legacy game audio.
+                bw.Write((ushort)0x0069);
+                bw.Write((ushort)channels);
+                bw.Write(frequency);
+
+                // BlockAlign calculation for Xbox ADPCM: 36 * channels
+                short blockAlign = (short)(36 * channels);
+                int byteRate = (frequency * blockAlign) / 64; // Approximation
+
+                bw.Write(byteRate);
+                bw.Write(blockAlign);
+                bw.Write((ushort)4); // BitsPerSample (ADPCM is 4-bit)
+                bw.Write((ushort)2); // Extra Size
+                bw.Write((ushort)0x0040); // SamplesPerBlock (64) for Xbox ADPCM
+
+                // 3. data Chunk
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(rawData.Length);
+                bw.Write(rawData);
+
+                return ms.ToArray();
+            }
         }
 
         /// <summary>
@@ -2925,51 +3338,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             TreeNode selectedNode = treeViewInfo.SelectedNode;
             if (selectedNode == null) return;
 
-            // 리빌드 시작 전 최종적으로 FSB 버전을 확인합니다.
-            int version = 0;
-            if (selectedNode.Tag is AudioDataNode singleAudioCheck)
-            {
-                version = singleAudioCheck.FsbVersion;
-            }
-            else if (selectedNode.Tag is FsbFileNode fsbContainerCheck)
-            {
-                version = fsbContainerCheck.FsbVersion;
-            }
-
-            if (version != (int)FsbVersion.FSB5 && version != 0) // version 0은 BankNode같은 경우일 수 있으니 일단 통과
-            {
-                MessageBox.Show("Rebuilding is only supported for FSB5 format.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
             if (!File.Exists(FsBankClExecutable))
             {
                 MessageBox.Show($"Rebuild tool '{FsBankClExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", "Tool Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
+            // Collect all audio items based on the user's selection (single audio or a container).
             List<AudioInfo> audioList = new List<AudioInfo>();
             AudioDataNode refNodeData = null;
 
             if (selectedNode.Tag is AudioDataNode singleAudio)
             {
-                if (singleAudio.FsbVersion != (int)FsbVersion.FSB5)
-                {
-                    MessageBox.Show("Rebuilding is only supported for FSB5 format.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
+                // The user selected a single audio file.
                 audioList.Add(singleAudio.CachedAudio);
                 refNodeData = singleAudio;
             }
             else if (selectedNode.Tag is NodeData)
             {
+                // The user selected a container, so collect all child audio nodes recursively.
                 void CollectAudio(TreeNode parent)
                 {
                     foreach (TreeNode child in parent.Nodes)
                     {
-                        if (child.Tag is FsbFileNode childFsb && childFsb.FsbVersion != (int)FsbVersion.FSB5) continue; // FSB5가 아니면 건너뜀
-
-                        if (child.Tag is AudioDataNode aNode && aNode.FsbVersion == (int)FsbVersion.FSB5)
+                        if (child.Tag is AudioDataNode aNode)
                         {
                             audioList.Add(aNode.CachedAudio);
                             if (refNodeData == null) refNodeData = aNode;
@@ -2982,13 +3374,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (audioList.Count == 0 || refNodeData == null)
             {
-                MessageBox.Show("No FSB5 audio files found in selection to rebuild.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("No audio files found in selection to rebuild.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
+            // Construct a display name for the target to show in the Rebuild Manager.
             string bankName = Path.GetFileName(refNodeData.CachedAudio.SourcePath);
             string fsbName = "";
 
+            // Find the parent FSB node to get the internal container name for a more detailed title.
             TreeNode parentNode = selectedNode;
             if (selectedNode.Tag is AudioDataNode) parentNode = selectedNode.Parent;
 
@@ -3003,15 +3397,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string displayTargetName = string.IsNullOrEmpty(fsbName) ? bankName : $"{bankName} / {fsbName}";
 
+            // Open the Rebuild Manager dialog with the collected audio items.
             using (var mgr = new RebuildManagerForm(displayTargetName, audioList))
             {
                 if (mgr.ShowDialog(this) == DialogResult.OK)
                 {
+                    // Retrieve the replacement batch and encoding options from the dialog.
                     var batchList = mgr.ResultBatchItems;
                     var options = mgr.ResultOptions;
 
                     if (batchList.Count == 0) return;
 
+                    // Prompt the user for a save location for the new file.
                     SaveFileDialog sfd = new SaveFileDialog
                     {
                         Filter = "FMOD Files|*.bank;*.fsb",
@@ -3019,6 +3416,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     };
                     if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
+                    // Execute the main rebuild and repack process.
                     ExecuteBatchRebuild(refNodeData, batchList, sfd.FileName, options);
                 }
             }
@@ -3391,10 +3789,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Sets up a temporary workspace by extracting all sub-sounds from the target FSB.
+        /// Fixed: Uses Stream-Copy to avoid loading full file to RAM.
+        /// Fixed: Opens/Closes FMOD Sound PER FILE to prevent internal Vorbis/FADPCM memory leaks (Restores OLD Code behavior).
         /// </summary>
-        /// <param name="targetNode">The node representing the target FSB container.</param>
-        /// <param name="progressReporter">A callback to report detailed progress updates.</param>
-        /// <returns>The path to the created workspace directory.</returns>
         private async Task<string> SetupWorkspaceAsync(AudioDataNode targetNode, Action<string, int> progressReporter)
         {
             var audioInfo = targetNode.CachedAudio;
@@ -3416,96 +3813,176 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             progressReporter("Reading source FSB data...", 10);
 
-            byte[] fsbData;
-            using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
+            // [FIX 1] Stream-based Copy (No huge byte[] allocation)
+            // This prevents the initial RAM spike when loading large banks.
+            string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
+            using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
+            using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
             {
-                fs.Seek(fsbOffset, SeekOrigin.Begin);
-
+                // Calculate size
+                sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
                 byte[] headerBuffer = new byte[64];
-                await fs.ReadAsync(headerBuffer, 0, headerBuffer.Length);
+                await sourceFs.ReadAsync(headerBuffer, 0, headerBuffer.Length);
 
                 long lengthToRead = GetOriginalFsbLength(headerBuffer, 0);
-
-                if (lengthToRead <= 64 || fsbOffset + lengthToRead > fs.Length)
+                if (lengthToRead <= 64 || fsbOffset + lengthToRead > sourceFs.Length)
                 {
-                    lengthToRead = fs.Length - fsbOffset;
+                    lengthToRead = sourceFs.Length - fsbOffset;
                 }
 
-                fsbData = new byte[lengthToRead];
-                fs.Seek(fsbOffset, SeekOrigin.Begin);
-                await fs.ReadAsync(fsbData, 0, fsbData.Length);
-            }
+                // Copy exact chunk
+                sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
 
-            string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
-            await WriteAllBytesAsync(tempFsbPath, fsbData);
+                // Copy in chunks (e.g., 80KB) instead of loading 1GB to RAM
+                byte[] buffer = new byte[81920];
+                long totalCopied = 0;
+                while (totalCopied < lengthToRead)
+                {
+                    int toRead = (int)Math.Min(buffer.Length, lengthToRead - totalCopied);
+                    int read = await sourceFs.ReadAsync(buffer, 0, toRead);
+                    if (read == 0) break;
+                    await destFs.WriteAsync(buffer, 0, read);
+                    totalCopied += read;
+                }
+            }
 
             List<string> buildListPaths = new List<string>();
 
+            // [FIX 2] Return to "One-Handle-Per-File" Logic (The "OLD Code" Way)
+            // We scan the structure first to get the count, then iterate.
+            // Inside the loop, we OPEN and CLOSE the file completely. This clears FMOD's internal Vorbis/FADPCM cache.
             var manifest = await Task.Run(async () =>
             {
                 var localManifest = new FsbManifest();
                 var subSoundInfos = new List<SubSoundManifestInfo>();
-                Sound fsbSound = new Sound();
-                try
+
+                // 1. Get total subsounds count first (Quick Open)
+                int numSubSounds = 0;
+                SOUND_TYPE buildType = SOUND_TYPE.UNKNOWN;
                 {
-                    CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-                    CheckFmodResult(_coreSystem.createSound(tempFsbPath, MODE.OPENONLY, ref exinfo, out fsbSound));
-
-                    fsbSound.getNumSubSounds(out int numSubSounds);
-                    if (numSubSounds == 0) numSubSounds = 1;
-
-                    for (int i = 0; i < numSubSounds; i++)
+                    Sound tempSound = new Sound();
+                    try
                     {
-                        int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
-                        progressReporter($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress);
-
-                        Sound subSound = new Sound();
-                        try
+                        lock (_coreSystemLock)
                         {
-                            if (numSubSounds > 1) fsbSound.getSubSound(i, out subSound);
-                            else subSound = fsbSound;
-
-                            // 리빌드 컨텍스트이므로 항상 FSB5 버전을 전달합니다.
-                            var subInfo = GetAudioInfo(subSound, i, tempFsbPath, 0, (int)FsbVersion.FSB5);
-                            if (i == 0) localManifest.BuildFormat = subInfo.Type;
-
-                            string indexFolder = i.ToString("D3");
-                            string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
-                            Directory.CreateDirectory(subDirectoryPath);
-
-                            string fileNameOnly = SanitizeFileName($"{subInfo.Name}.wav");
-                            string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
-
-                            await ExtractSingleWavAsync(subInfo, fullWavPath);
-
-                            buildListPaths.Add(fullWavPath);
-
-                            string relativePath = Path.Combine(indexFolder, fileNameOnly);
-                            subSoundInfos.Add(new SubSoundManifestInfo
+                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                            if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out tempSound) == RESULT.OK)
                             {
-                                Index = i,
-                                Name = subInfo.Name,
-                                OriginalFileName = relativePath,
-                                Looping = (subInfo.Mode & MODE.LOOP_NORMAL) != 0,
-                                LoopStart = subInfo.LoopStart,
-                                LoopEnd = subInfo.LoopEnd,
-                            });
-                        }
-                        finally
-                        {
-                            if (subSound.hasHandle() && subSound.handle != fsbSound.handle) subSound.release();
+                                tempSound.getNumSubSounds(out numSubSounds);
+                                if (numSubSounds == 0) numSubSounds = 1;
+
+                                // Get build format from first sub
+                                Sound firstSub = new Sound();
+                                if (numSubSounds > 1) tempSound.getSubSound(0, out firstSub);
+                                else firstSub = tempSound;
+
+                                firstSub.getFormat(out buildType, out _, out _, out _);
+
+                                // Clean up temp handles
+                                if (firstSub.hasHandle() && firstSub.handle != tempSound.handle) firstSub.release();
+                            }
                         }
                     }
-                    localManifest.SubSounds = subSoundInfos;
-                    return localManifest;
+                    finally { SafeRelease(ref tempSound); }
                 }
-                finally
+
+                localManifest.BuildFormat = buildType;
+
+                // 2. Loop and Extract (Fresh Handle Every Time)
+                for (int i = 0; i < numSubSounds; i++)
                 {
-                    if (fsbSound.hasHandle()) fsbSound.release();
+                    if (_isClosing) break;
+
+                    int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
+                    progressReporter($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress);
+
+                    Sound currentFsb = new Sound();
+                    Sound subSound = new Sound();
+
+                    try
+                    {
+                        lock (_coreSystemLock)
+                        {
+                            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+
+                            // Re-open the file fresh. This resets all FMOD internal decoders/caches.
+                            // This is the key to fixing the RAM leak.
+                            RESULT res = _coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out currentFsb);
+
+                            if (res == RESULT.OK)
+                            {
+                                if (numSubSounds > 1) currentFsb.getSubSound(i, out subSound);
+                                else subSound = currentFsb;
+
+                                // Fetch Info
+                                subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                                subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                                subSound.getDefaults(out float rate, out _);
+                                subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
+                                subSound.getMode(out MODE mode);
+                                subSound.getName(out string name, 256);
+
+                                if (rate < 100) rate = 44100; // Safety
+
+                                // Prepare paths
+                                string indexFolder = i.ToString("D3");
+                                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                                Directory.CreateDirectory(subDirectoryPath);
+
+                                string fileNameOnly = SanitizeFileName($"{name}.wav");
+                                string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+
+                                // Write WAV
+                                using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+                                {
+                                    byte[] header = CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                                    wavFs.Write(header, 0, header.Length);
+
+                                    subSound.seekData(0);
+                                    byte[] buf = new byte[16384];
+                                    uint totalRead = 0;
+
+                                    while (totalRead < lenBytes)
+                                    {
+                                        subSound.readData(buf, out uint read);
+                                        if (read == 0) break;
+                                        wavFs.Write(buf, 0, (int)read);
+                                        totalRead += read;
+                                    }
+                                }
+
+                                buildListPaths.Add(fullWavPath);
+
+                                string relativePath = Path.Combine(indexFolder, fileNameOnly);
+                                subSoundInfos.Add(new SubSoundManifestInfo
+                                {
+                                    Index = i,
+                                    Name = name,
+                                    OriginalFileName = relativePath,
+                                    Looping = (mode & MODE.LOOP_NORMAL) != 0,
+                                    LoopStart = loopStart,
+                                    LoopEnd = loopEnd,
+                                });
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        // Release EVERYTHING. This forces FMOD to dump all decode buffers.
+                        lock (_coreSystemLock)
+                        {
+                            if (subSound.hasHandle() && subSound.handle != currentFsb.handle) subSound.release();
+                            SafeRelease(ref currentFsb);
+                        }
+                    }
                 }
+
+                localManifest.SubSounds = subSoundInfos;
+                return localManifest;
             });
 
             progressReporter("Generating build files...", 95);
+
             string buildListFile = Path.Combine(workspacePath, "buildlist.txt");
             await WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildListPaths));
 
@@ -3530,6 +4007,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
 
+            // Initialize a reusable FMOD Sound object for efficiency.
             Sound newSound = new Sound();
             CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
 
@@ -3537,20 +4015,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 foreach (var item in replacements)
                 {
+                    // Find the sub-sound in the manifest by its index.
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
 
+                    // Skip if the index doesn't exist in the extracted files.
                     if (targetSubSound == null) continue;
 
                     string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
 
+                    // Open the user's replacement file using FMOD to ensure format compatibility.
                     lock (_coreSystemLock)
                     {
                         CheckFmodResult(_coreSystem.createSound(item.NewFilePath, MODE.CREATESTREAM, ref exinfo, out newSound));
                     }
 
-                    // 교체할 새 파일의 정보를 읽는 것이므로, 버전은 중요하지 않지만
-                    // 메소드 시그니처를 맞추기 위해 임의의 값(e.g., 5)을 전달합니다.
-                    var tempInfo = GetAudioInfo(newSound, 0, item.NewFilePath, 0, (int)FsbVersion.FSB5);
+                    // Extract the new audio as a standard WAV file, overwriting the original in the workspace.
+                    var tempInfo = GetAudioInfo(newSound, 0, item.NewFilePath, 0);
                     await ExtractSingleWavAsync(tempInfo, targetWavPath);
 
                     lock (_coreSystemLock)
@@ -3564,6 +4044,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 SafeRelease(ref newSound);
             }
 
+            // Update the manifest with the new build format.
             manifest.BuildFormat = options.EncodingFormat;
             await WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
@@ -4140,38 +4621,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Gathers detailed information about an audio sample from FMOD.
+        /// Fixed: Now correctly retrieves Frequency and prioritizes standard types over legacy flags.
         /// </summary>
-        /// <param name="sub">The FMOD.Sound object representing the audio sample.</param>
-        /// <param name="index">The index of the sub-sound.</param>
-        /// <param name="path">The path to the source file.</param>
-        /// <param name="fsbChunkOffset">The offset of the parent FSB chunk.</param>
-        /// <returns>An AudioInfo struct containing the sound's properties.</returns>
-        private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset, int fsbVersion)
+        private AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
-            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset, FsbVersion = fsbVersion };
+            AudioInfo info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
 
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
             sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
             sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
+
+            // [FIX] Retrieve default frequency from FMOD (Fixes 0Hz issue)
+            sub.getDefaults(out float frequency, out _);
+            info.Frequency = (int)frequency;
+
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
 
+            // Get the compressed data length using the FMOD API as a fallback.
             sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
 
-            // FSB5 포맷일 경우에만 상세 헤더 정보를 파싱하여 더 정확한 오프셋과 길이를 구합니다.
-            if (fsbVersion == (int)FsbVersion.FSB5)
+            // Parse the FSB header to get the most accurate data offset and length.
+            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
+
+            info.DataOffset = dataOffset;
+
+            // Prefer the parsed length if it is valid, as it is more reliable.
+            if (dataLength > 0)
             {
-                var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
-
-                info.DataOffset = dataOffset;
-
-                if (dataLength > 0)
-                {
-                    info.DataLength = dataLength;
-                }
+                info.DataLength = dataLength;
             }
-            // 구버전 FSB는 FMOD API가 제공하는 정보에 의존합니다. (추출 및 재생에 충분)
 
             return info;
         }
@@ -4305,19 +4785,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Represents data for a node that contains audio information.
+        /// Fixed: GetDetails now correctly handles flag collisions between IGNORETAGS and GCADPCM.
         /// </summary>
         public class AudioDataNode : NodeData
         {
             public override NodeType Type => NodeType.AudioData;
             public AudioInfo CachedAudio { get; }
-            public int FsbVersion { get; }
 
             public AudioDataNode(AudioInfo audioInfo, long fsbOffset, string sourcePath)
             {
                 CachedAudio = audioInfo;
                 FsbChunkOffset = fsbOffset;
                 ExtraInfo = sourcePath;
-                FsbVersion = audioInfo.FsbVersion;
             }
 
             public override List<KeyValuePair<string, string>> GetDetails()
@@ -4328,11 +4807,80 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Name: {info.Name}"));
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Source File: {Path.GetFileName(info.SourcePath)}"));
                 details.Add(new KeyValuePair<string, string>("Audio Info", $"Sub-Sound Index: {info.Index}"));
-                details.Add(new KeyValuePair<string, string>("Source Info", $"FSB Version: {info.FsbVersion}"));
-                details.Add(new KeyValuePair<string, string>("Format", $"Encoding: {info.Type}"));
-                details.Add(new KeyValuePair<string, string>("Format", $"Container: {info.Format}"));
+
+                // --- Format Name Conversion Logic ---
+                string encodingDisplay = info.Type.ToString();
+                string containerDisplay = info.Format.ToString();
+                uint modeFlags = (uint)info.Mode;
+
+                // [FIX] Priority Check: Standard FMOD Types (FSB5) should override Legacy Flag Checks.
+                // This prevents FMOD_MODE.IGNORETAGS (0x02000000) from being misinterpreted as GCADPCM.
+                if (info.Type == SOUND_TYPE.VORBIS)
+                {
+                    encodingDisplay = "Vorbis";
+                }
+                else if (info.Type == SOUND_TYPE.FADPCM)
+                {
+                    encodingDisplay = "FADPCM";
+                }
+                else if (info.Type == SOUND_TYPE.AT9)
+                {
+                    encodingDisplay = "ATRAC9";
+                }
+                else if (info.Type == SOUND_TYPE.XMA)
+                {
+                    encodingDisplay = "XMA";
+                }
+                else if (info.Type == SOUND_TYPE.MPEG)
+                {
+                    encodingDisplay = "MPEG (MP3)";
+                }
+                else
+                {
+                    // Only check legacy flags if it's NOT a standard modern type.
+                    // Legacy Flags (Manual Parsing Fallbacks)
+                    if ((modeFlags & 0x00400000) != 0) // FSOUND_IMAADPCM
+                    {
+                        encodingDisplay = "IMA ADPCM";
+                        containerDisplay = "FSB (Compressed)";
+                    }
+                    // Check for GCADPCM only if Type is RAW (prevents collision with IGNORETAGS)
+                    else if ((modeFlags & 0x02000000) != 0 && info.Type == SOUND_TYPE.RAW)
+                    {
+                        encodingDisplay = "GameCube ADPCM";
+                        containerDisplay = "FSB (Compressed)";
+                    }
+                    else if ((modeFlags & 0x01000000) != 0) // FSOUND_XMA (Legacy)
+                    {
+                        encodingDisplay = "XMA (Xbox)";
+                        containerDisplay = "FSB (Compressed)";
+                    }
+                    else if ((modeFlags & 0x00800000) != 0) // FSOUND_VAG
+                    {
+                        encodingDisplay = "VAG (PlayStation)";
+                        containerDisplay = "FSB (Compressed)";
+                    }
+                    // PCM Fallbacks
+                    else if (info.Format == SOUND_FORMAT.PCM16)
+                    {
+                        encodingDisplay = "PCM 16-bit";
+                    }
+                    else if (info.Format == SOUND_FORMAT.PCM8)
+                    {
+                        encodingDisplay = "PCM 8-bit";
+                    }
+                    else if (info.Format == SOUND_FORMAT.PCMFLOAT)
+                    {
+                        encodingDisplay = "PCM Float 32-bit";
+                    }
+                }
+
+                details.Add(new KeyValuePair<string, string>("Format", $"Encoding: {encodingDisplay}"));
+                details.Add(new KeyValuePair<string, string>("Format", $"Container: {containerDisplay}"));
                 details.Add(new KeyValuePair<string, string>("Format", $"Channels: {info.Channels}"));
+                details.Add(new KeyValuePair<string, string>("Format", $"Frequency: {info.Frequency} Hz"));
                 details.Add(new KeyValuePair<string, string>("Format", $"Bits: {info.Bits}"));
+
                 details.Add(new KeyValuePair<string, string>("Time", $"Duration (ms): {info.LengthMs}"));
                 details.Add(new KeyValuePair<string, string>("Data", $"Data Size (Bytes): {info.DataLength}"));
 
@@ -4438,13 +4986,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public class FsbFileNode : NodeData
         {
             public override NodeType Type => NodeType.FsbFile;
-            public int FsbVersion { get; set; }
 
-            public FsbFileNode(string sourcePath, long fsbOffset, int version)
+            public FsbFileNode(string sourcePath, long fsbOffset)
             {
                 ExtraInfo = sourcePath;
                 FsbChunkOffset = fsbOffset;
-                FsbVersion = version;
             }
 
             public override List<KeyValuePair<string, string>> GetDetails()
@@ -4452,7 +4998,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var details = new List<KeyValuePair<string, string>>();
                 details.Add(new KeyValuePair<string, string>("FSB Container", $"Source File: {Path.GetFileName(ExtraInfo)}"));
                 details.Add(new KeyValuePair<string, string>("FSB Container", $"File Offset: 0x{FsbChunkOffset:X}"));
-                details.Add(new KeyValuePair<string, string>("FSB Container", $"FSB Version: {((FsbVersion)FsbVersion).ToString().Replace("FSB", "")}"));
                 return details;
             }
         }
@@ -4469,6 +5014,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public SOUND_FORMAT Format;
             public int Channels;
             public int Bits;
+            public int Frequency;
             public uint LoopStart;
             public uint LoopEnd;
             public MODE Mode;
@@ -4477,7 +5023,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public long FileOffset; // Offset of the containing FSB chunk within the source file.
             public uint DataOffset; // Offset of the raw audio data within the FSB chunk.
             public uint DataLength; // Length in bytes of the raw audio data stream.
-            public int FsbVersion; // FSB 버전을 저장하기 위한 필드
         }
 
         /// <summary>
