@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-15
  */
 
 using System;
@@ -55,6 +55,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 2. Constants
 
+        /// <summary>
+        /// Defines the column indices for the DataGridView to ensure consistent access throughout the form.
+        /// </summary>
         private const int COL_IDX = 0;
         private const int COL_NAME = 1;
         private const int COL_INFO = 2;
@@ -63,10 +66,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int COL_STATE = 5;
         private const int COL_BTN_RESET = 6;
 
+        /// <summary>
+        /// Defines warning messages displayed when replacement audio affects game stability.
+        /// These explain the specific risks regarding timeline synchronization and looping behavior.
+        /// </summary>
         private const string MSG_LONG_BODY = "Proceeding may cause unexpected behavior with game event timelines or looping, as these often rely on the original audio's duration. Stability is not guaranteed.";
         private const string MSG_SHORT_BODY = "NOTE: The new audio is SHORTER. The remaining time might be filled with silence, which could affect looping behavior.";
         private const string MSG_LOOP_BODY = "This sound has loop points based on the original timeline.\nThe loop may behave unexpectedly if the new audio's length is different.";
 
+        /// <summary>
+        /// Defines status messages displayed when validation checks pass successfully.
+        /// </summary>
         private const string OK_MSG_LONG = "OK: No items exceed their original duration.";
         private const string OK_MSG_SHORT = "OK: No items are shorter than their original.";
         private const string OK_MSG_LOOP = "OK: No potential looping issues detected based on duration changes.";
@@ -156,15 +166,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Initializes the structure and columns of the DataGridView.
+        /// Configures visual properties like frozen columns for ID/Name to maintain context while scrolling.
         /// </summary>
         private void InitializeGrid()
         {
+            // Reset the grid configuration to a clean state.
             dgvItems.Columns.Clear();
+
+            // Configure identification columns (ID, Name, Info) as frozen and read-only.
+            // This ensures the user can always see which file they are modifying, even when horizontal scrolling occurs.
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "IDX", Width = 40, ReadOnly = true, Frozen = true });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Internal Name", Width = 150, ReadOnly = true, Frozen = true });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Original Info", Width = 130, ReadOnly = true, Frozen = true });
+
+            // Configure the path column to take up remaining space.
             var pathCol = new DataGridViewTextBoxColumn { HeaderText = "Replacement File (Path)", ReadOnly = true, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill };
             dgvItems.Columns.Add(pathCol);
+
+            // Add interactive button columns for selecting files and resetting state.
             var btnFind = new DataGridViewButtonColumn { HeaderText = "Edit", Text = "...", UseColumnTextForButtonValue = true, Width = 40 };
             dgvItems.Columns.Add(btnFind);
             var stateCol = new DataGridViewTextBoxColumn { HeaderText = "State", Width = 60, ReadOnly = true, DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter } };
@@ -231,11 +250,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Checks the duration of a new audio file against the original duration.
+        /// Checks the duration of a new audio file against the original duration using FMOD.
         /// </summary>
         /// <param name="path">The file path of the new audio file.</param>
         /// <param name="originalMs">The duration of the original audio in milliseconds.</param>
-        /// <returns>1 if longer, -1 if shorter, 0 if identical, -2 on error.</returns>
+        /// <returns>
+        /// An integer code representing the comparison result:
+        /// <list type="bullet">
+        /// <item><description>1: The new file is longer than the original.</description></item>
+        /// <item><description>-1: The new file is shorter than the original.</description></item>
+        /// <item><description>0: The durations are identical.</description></item>
+        /// <item><description>-2: An error occurred (file not found or invalid format).</description></item>
+        /// </list>
+        /// </returns>
         private int CheckDuration(string path, uint originalMs)
         {
             if (!File.Exists(path)) return -2;
@@ -398,8 +425,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Handles the Click event of the btnAutoMatch control.
-        /// Performs a two-step search (Exact Match & Smart Match) and asks the user for confirmation.
-        /// Updates the window title with progress percentage during scanning and applying.
+        /// Performs a two-step algorithm (Exact Match followed by Smart Match) to automatically associate 
+        /// local files with the internal audio list based on filenames.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
@@ -453,6 +480,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     this.Text = $"{originalTitle} - Scanning... ({percent}%)";
 
                     // Step 2-A: Check for Exact Match.
+                    // This looks for a file with the exact same name as the internal audio name.
                     foreach (var ext in exts)
                     {
                         string candidate = Path.Combine(folder, internalName + ext);
@@ -465,7 +493,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Step 2-B: Check for Smart Match (only if Exact Match failed).
-                    // Logic: If 'Sound_1' is missing, try finding 'Sound' (base name) to use as a fallback.
+                    // This logic attempts to map multiple indexed sounds (e.g., Sound_01, Sound_02) 
+                    // to a single base file (e.g., Sound.wav) if specific variations are missing.
                     if (!exactFound && suffixRegex.IsMatch(internalName))
                     {
                         string baseName = suffixRegex.Replace(internalName, ""); // Remove suffix ("_1" -> "")

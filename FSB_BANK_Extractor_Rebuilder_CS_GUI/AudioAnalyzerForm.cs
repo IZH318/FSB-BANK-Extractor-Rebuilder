@@ -13,13 +13,15 @@
  *  - Dynamically configurable analysis panel with a split-view mode.
  *  - Real-time FFT spectrum analysis, spectrogram, oscilloscope, and vectorscope.
  *  - Comprehensive loudness metering (Momentary, Short-Term, Integrated, True Peak).
+ *  - Configurable Metering Ballistics: Allows user adjustment of RMS smoothing and Peak hold time for tailored visual feedback.
+ *  - Measurement Integrity: Automatically resets loudness analysis when the source volume changes to prevent data corruption and ensure accurate readings.
  *  - Compliance checks against various broadcasting standards.
  *  - Detailed per-channel statistics including RMS, Peak, and Clip detection.
  *
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-15
  */
 
 using System;
@@ -37,15 +39,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region 1. Constants & Configuration
 
         /// <summary>
-        /// Contains constants related to audio analysis parameters.
+        /// Contains constants related to audio analysis parameters and visual thresholds.
         /// </summary>
         private static class AnalysisSettings
         {
+            /// <summary>
+            /// The size of the FFT window used for spectrum analysis. Higher values provide better frequency resolution but lower time resolution.
+            /// </summary>
             public const int FFT_WINDOW_SIZE = 4096;
+
+            /// <summary>
+            /// The threshold in decibels below which the signal is considered silent.
+            /// </summary>
             public const float SILENCE_THRESHOLD_DB = -90.0f;
+
+            /// <summary>
+            /// The minimum decibel value displayed on volume meters.
+            /// </summary>
             public const float METER_MIN_DB = -60.0f;
-            public const int SPECTRUM_HISTORY_COUNT = 512; // Width of the spectrogram in pixels.
+
+            /// <summary>
+            /// The number of historical spectrum snapshots to keep for rendering the spectrogram.
+            /// </summary>
+            public const int SPECTRUM_HISTORY_COUNT = 512;
+
+            /// <summary>
+            /// The minimum decibel value for the spectrum analyzer's Y-axis.
+            /// </summary>
             public const float SPECTRUM_MIN_DB = -72.0f;
+
+            /// <summary>
+            /// The maximum decibel value for the spectrum analyzer's Y-axis.
+            /// </summary>
             public const float SPECTRUM_MAX_DB = 6.0f;
         }
 
@@ -110,13 +135,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private enum AnalysisTool { Oscilloscope, Spectrum, Spectrogram }
 
         /// <summary>
-        /// Defines the properties of a loudness standard.
+        /// Defines the properties of a broadcasting loudness standard used for compliance checks.
         /// </summary>
         private struct LoudnessStandard
         {
+            /// <summary>
+            /// Gets or sets the display name of the standard (e.g., "EBU R 128").
+            /// </summary>
             public string Name { get; set; }
+
+            /// <summary>
+            /// Gets or sets the target integrated loudness in LUFS. Null indicates no specific target.
+            /// </summary>
             public float? TargetIntegratedLoudness { get; set; }
+
+            /// <summary>
+            /// Gets or sets the maximum allowable true peak in dBTP. Null indicates no specific limit.
+            /// </summary>
             public float? MaxTruePeak { get; set; }
+
+            /// <summary>
+            /// Returns the name of the standard.
+            /// </summary>
+            /// <returns>The string representation of the standard.</returns>
             public override string ToString() => Name;
         }
 
@@ -281,13 +322,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Attaches the analyzer to the currently playing audio stream.
+        /// Attaches the analyzer to the currently playing audio stream and initializes DSP units.
         /// </summary>
-        /// <param name="coreSystem">The FMOD Core system.</param>
-        /// <param name="channel">The active playback channel.</param>
-        /// <param name="sound">The sound being played.</param>
+        /// <param name="coreSystem">The FMOD Core system instance responsible for low-level audio processing.</param>
+        /// <param name="channel">The active playback channel to analyze.</param>
+        /// <param name="sound">The sound object currently being played on the channel.</param>
         public void AttachToAudio(FMOD.System coreSystem, FMOD.Channel channel, FMOD.Sound sound)
         {
+            // Clean up any previous analysis sessions and reset state variables.
             ResetAnalysis();
 
             _coreSystem = coreSystem;
@@ -296,11 +338,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (!_activeChannel.hasHandle()) return;
 
-            // Capture initial volume to prevent an immediate reset loop.
+            // Capture initial volume to prevent an immediate reset loop when volume monitoring starts.
             _activeChannel.getVolume(out _lastKnownVolume);
 
+            // Retrieve sample rate defaults to configure analysis parameters.
             sound.getDefaults(out _currentSampleRate, out _);
 
+            // Create and attach the Metering DSP to the channel head for RMS and Peak analysis.
             _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
             if (_meteringDsp.hasHandle())
             {
@@ -309,6 +353,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _meteringDsp.setMeteringEnabled(true, true);
             }
 
+            // Create and attach the FFT DSP for frequency spectrum analysis.
             _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
             if (_fftDsp.hasHandle())
             {
@@ -317,6 +362,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _fftDsp.setActive(true);
             }
 
+            // Create and attach the Loudness Meter DSP for EBU R 128/BS.1770 compliance checks.
             _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
             if (_loudnessDsp.hasHandle())
             {
@@ -324,6 +370,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _loudnessDsp.setActive(true);
             }
 
+            // Retrieve sound format details to display channel and bit depth information.
             _activeSound.getFormat(out _, out SOUND_FORMAT format, out int numChannels, out int bits);
             _lastChannelCount = numChannels;
 
@@ -339,6 +386,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             };
             _audioInfoString = $"{_currentSampleRate / 1000:F1} kHz, {bits}-bit{formatType}, {channelStr}";
 
+            // Initialize statistics arrays based on the channel count.
             int safeChannels = Math.Max(numChannels, 8);
             _statMaxPeak = new float[safeChannels];
             _statMaxRMS = new float[safeChannels];
@@ -350,11 +398,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Array.Clear(_statMinRMS, 0, safeChannels);
             Array.Clear(_statClipCount, 0, safeChannels);
 
+            // Pre-render the static waveform for the timeline view.
             GenerateStaticWaveform();
 
             _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
             _isInitialized = true;
 
+            // Enable UI controls associated with active analysis.
             cmbView1.Visible = true;
             cmbView2.Visible = true;
             trackViewSplit.Visible = true;
@@ -364,6 +414,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             btnResetLoudness.Visible = true;
             UpdateControlLayout();
 
+            // Start the rendering timer to begin real-time visualization.
             renderTimer.Start();
         }
 
@@ -637,13 +688,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Fetches the latest metering, FFT, and loudness data from FMOD.
+        /// Fetches the latest metering, FFT, and loudness data from FMOD DSPs.
         /// </summary>
         private void UpdateAnalysisData()
         {
             if (!_activeChannel.hasHandle()) return;
 
-            // Check for volume changes and reset loudness analysis if necessary.
+            // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
             float currentVolume;
             if (_activeChannel.getVolume(out currentVolume) == RESULT.OK)
             {
@@ -654,6 +705,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
             if (_meteringDsp.hasHandle())
             {
                 _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
@@ -666,19 +718,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     float rawPeak = _meteringOutput.peaklevel[i];
                     float rawRms = _meteringOutput.rmslevel[i];
 
+                    // Apply attack/decay smoothing logic for visual stability.
                     if (rawPeak >= _smoothedPeak[i]) _smoothedPeak[i] = rawPeak;
                     else _smoothedPeak[i] = _smoothedPeak[i] * _smoothingFactor + rawPeak * (1.0f - _smoothingFactor);
                     if (rawRms >= _smoothedRMS[i]) _smoothedRMS[i] = rawRms;
                     else _smoothedRMS[i] = _smoothedRMS[i] * _smoothingFactor + rawRms * (1.0f - _smoothingFactor);
 
+                    // Track maximum peak and RMS values for session statistics.
                     if (rawPeak > _statMaxPeak[i]) _statMaxPeak[i] = rawPeak;
                     if (rawRms > _statMaxRMS[i]) _statMaxRMS[i] = rawRms;
 
+                    // Update minimum RMS only if the signal is above the silence threshold.
                     if (20.0f * (float)Math.Log10(rawRms + 1e-5) > AnalysisSettings.SILENCE_THRESHOLD_DB)
                     {
                         if (_statMinRMS[i] == 0.0f || rawRms < _statMinRMS[i]) _statMinRMS[i] = rawRms;
                     }
 
+                    // Detect digital clipping (0dBFS) and set the clip hold timer.
                     if (rawPeak >= 1.0f)
                     {
                         _statClipCount[i]++;
@@ -687,6 +743,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
             if (_fftDsp.hasHandle())
             {
                 IntPtr dataPtr; uint length;
@@ -707,6 +764,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Retrieve and track integrated loudness and true peak data.
             if (_loudnessDsp.hasHandle())
             {
                 IntPtr dataPtr; uint length;
@@ -1231,10 +1289,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Draws the real-time vectorscope.
+        /// Draws the real-time vectorscope (Goniometer) to visualize stereo width and phase correlation.
         /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the vectorscope will be drawn.</param>
+        /// <param name="g">The <see cref="Graphics"/> object used for drawing the visual elements.</param>
+        /// <param name="bounds">The <see cref="Rectangle"/> defining the area within the panel where the vectorscope should be rendered.</param>
         private void DrawVectorscope(Graphics g, Rectangle bounds)
         {
             // Draw the panel's main background and border.
@@ -1278,7 +1336,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
             }
 
-            // Draw the real-time vectorscope data.
+            // Draw the real-time vectorscope data if stereo channels are available.
             if (_fftData.numchannels >= 2 && _spectrumHistory.Count > 0)
             {
                 float[] spectrumL = new float[_fftData.length];
@@ -1290,10 +1348,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 PointF[] points = new PointF[pointsToDraw];
                 float scale = radius * 4.0f;
 
+                // Transform L/R audio data into X/Y coordinates for the Lissajous figure.
+                // X-axis represents the stereo difference (Side), Y-axis represents the sum (Mid).
                 for (int i = 0; i < pointsToDraw; i++)
                 {
                     float l = spectrumL[i];
                     float r = spectrumR[i];
+
+                    // Rotate the coordinate system 45 degrees to standard goniometer orientation.
                     float x = (l - r) * scale;
                     float y = (l + r) * scale;
                     points[i] = new PointF(center.X + x, center.Y - y);

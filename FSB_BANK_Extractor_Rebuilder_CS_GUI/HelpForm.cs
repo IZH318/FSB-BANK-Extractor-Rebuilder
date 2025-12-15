@@ -1,16 +1,17 @@
-﻿/**
+﻿﻿/**
  * @file HelpForm.cs
  * @brief Provides a form to display help and license information for the application.
  * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * This form uses a TabControl to separate help content by language (Korean and English).
- * The content has been thoroughly revised and expanded based on a deep analysis of the application's
- * entire codebase to ensure accuracy and completeness, reflecting every feature and logic with user-friendly examples.
+ * The content has been thoroughly revised based on a deep analysis of the application's codebase.
+ * It now accurately reflects features like the Hybrid Parsing Engine, FSB5-exclusive rebuilding,
+ * and Smart Cleanup, ensuring users have precise technical information.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-15
  */
 
 using System.Windows.Forms;
@@ -36,21 +37,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Define the help content strings for each language based on precise code analysis.
             string helpTextKR =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) 사용 설명서 (KR) =====\n\n" +
-                "본 프로그램은 FMOD 오디오 엔진(v2.03.11)을 기반으로 .bank 및 .fsb 파일을 분석, 재생, 추출하고,\n" +
+                "본 프로그램은 FMOD 오디오 엔진(v2.03.11)과 자체 개발된 바이너리 파서를 결합하여 .bank 및 .fsb 파일을 정밀 분석하고,\n" +
                 "외부 FMOD 공식 툴('fsbankcl.exe')을 이용하여 오디오를 안전하게 교체(리빌드)하는 통합 솔루션입니다.\n\n\n" +
 
                 "● 1. 파일 불러오기 및 초기화\n" +
                 "  - 파일/폴더 열기: 'File' 메뉴를 이용하거나, 탐색기에서 파일/폴더를 프로그램 창으로 드래그 앤 드롭하여 불러옵니다.\n" +
                 "  - 재귀적 탐색: 폴더를 불러올 경우, 모든 하위 폴더를 포함하여 .bank와 .fsb 파일을 검색합니다.\n" +
                 "  - 다단계 진행률 표시: 로딩 시, [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING] 순서로 하단 상태 바에 현재 작업 단계가 표시됩니다.\n" +
-                "  - Strings Bank 자동 로드: 로딩 시, 같은 폴더 내의 *.strings.bank 파일을 자동으로 먼저 로드하여 이벤트, 버스 등의 실제 이름을 복원합니다.\n" +
+                "  - Strings Bank 자동 로드: 로딩 시, 같은 폴더 내의 *.strings.bank 파일을 자동으로 감지 및 로드하여 이벤트, 버스 등의 실제 이름을 복원합니다.\n" +
                 "    (이름이 GUID로 표시될 경우, 'File' -> 'Load Strings Bank (Manual)...' 메뉴로 수동 지정이 가능합니다.)\n" +
+                "  - 잔여 임시 파일 자동 삭제: 프로그램 시작 시, 이전 세션에서 비정상 종료 등으로 인해 남겨진 임시 작업 파일(Temporary Workspace)들을 자동으로 감지하여 정리합니다.\n" +
                 "  - 오류 로그: 파일 로딩, 추출, 리빌드 등 주요 작업 중 오류 발생 시, 프로그램 폴더에 상세 내용이 담긴 'ErrorLog_*.log' 파일을 생성합니다.\n\n" +
 
-                "● 2. 구조 탐색 및 스마트 검색\n" +
-                "  - 계층 뷰: Bank 파일 내부에 숨겨진 FSB5 데이터 청크를 식별하고, Audio/Event/Bus 등 모든 FMOD 객체를 계층 구조로 시각화합니다.\n" +
+                "● 2. 구조 탐색 및 하이브리드 파싱\n" +
+                "  - 계층 뷰: Bank 파일 내부에 숨겨진 FSB 데이터 청크를 식별하고, Audio/Event/Bus 등 모든 FMOD 객체를 계층 구조로 시각화합니다.\n" +
+                "  - 하이브리드 파싱 엔진 (Hybrid Parsing Engine):\n" +
+                "    * 최신 포맷(FSB5): FMOD 공식 API를 사용하여 완벽한 호환성을 보장합니다.\n" +
+                "    * 레거시 포맷(FSB3/4): 최신 FMOD 엔진이 읽지 못하는 구형 게임 파일도 자체 내장된 바이너리 파서를 통해 구조를 분석하고 정보를 표시합니다.\n" +
                 "  - 상세 정보: 우측 패널에서 선택된 항목의 상세 메타데이터(포맷, 채널, 비트 심도, 샘플레이트, 루프 구간, 데이터 오프셋 및 크기, GUID 등)를 실시간으로 표시합니다.\n" +
-                "    (예시: Format: VORBIS, Channels: 2, Loop: 500ms - 2500ms 등)\n" +
                 "  - 스마트 검색 (Ctrl+F): 검색어 입력 시, 500ms의 지연 처리 후 결과가 리스트 뷰로 전환됩니다.\n" +
                 "    * 결과 내 기능: 검색 결과 목록에서 직접 재생, 단일 추출, 리빌드, 데이터 복사 등 모든 주요 기능을 우클릭 메뉴로 사용할 수 있습니다.\n" +
                 "    * 원본 위치로 이동: 결과 항목 우클릭 -> 'Open File Location'을 선택하면, 트리 뷰의 원본 위치로 즉시 이동하고 해당 항목이 선택됩니다.\n" +
@@ -77,20 +81,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 'Verbose Log' 체크박스: 체크 시, 추출된 각 파일의 성공 여부, 포맷, 루프 정보, 소요 시간 등이 기록된 TSV(탭 구분 값) 로그 파일을 생성합니다.\n\n" +
 
                 "● 5. 리빌드 및 리패킹\n" +
-                "  * 필수 조건: 프로그램 실행 폴더에 FMOD 공식 빌드 툴인 'fsbankcl.exe' 파일이 반드시 존재해야 합니다.\n" +
+                "  * 필수 조건:\n" +
+                "    1. 도구: 프로그램 실행 폴더에 FMOD 공식 빌드 툴인 'fsbankcl.exe' 파일이 반드시 존재해야 합니다.\n" +
+                "    2. 지원 포맷: 리빌드 기능은 'FSB5' 포맷의 컨테이너만 지원합니다. (구형 FSB3/4 파일은 분석 및 추출만 가능하며 리빌드는 불가능합니다.)\n" +
                 "  - 리빌드 매니저: 'Rebuild Manager...' 메뉴 선택 시, 교체할 파일 목록을 관리하는 전용 창이 열립니다.\n" +
                 "    * 일괄/단일 관리: 여러 파일을 한 번에 교체하거나, 목록에서 특정 파일만 선택하여 교체할 수 있습니다.\n" +
                 "    * 자동 매칭 (Auto-Match from Folder): 지정한 폴더 내에서 교체할 파일을 자동으로 찾아주는 기능입니다.\n" +
                 "      - 1단계: 정확히 일치 (Exact Match)\n" +
                 "        - 원본 내부 이름과 파일 이름이 완전히 같은 경우를 우선적으로 찾습니다.\n" +
-                "        - 예시: 리빌드 목록에 'footstep_grass_01'이 있다면, 폴더에서 'footstep_grass_01.wav' 파일을 찾아 연결합니다.\n" +
                 "      - 2단계: 스마트 매칭 (Smart Match)\n" +
                 "        - 1단계에서 일치하는 파일을 찾지 못했을 경우, 원본 이름의 숫자 접미사('_01', '_02' 등)를 제외한 기본 이름으로 다시 검색합니다.\n" +
-                "        - 예시: 리빌드 목록에 'footstep_grass_01', 'footstep_grass_02'가 있고 폴더에 'footstep_grass.wav' 파일만 있을 경우, 두 항목 모두의 교체 대상으로 'footstep_grass.wav'를 제안합니다.\n" +
                 "        - 최종 확인: 검색이 끝나면, 정확히 일치한 항목과 스마트 매칭으로 찾은 항목의 수를 보여주며, 어떤 항목을 적용할지 사용자가 최종 선택할 수 있습니다.\n" +
                 "  - 다단계 진행률 표시: 리빌드 시, [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP] 순서로 하단 상태 바에 내부 프로세스 단계가 표시됩니다.\n" +
                 "  - 오디오 재생 길이(Duration) 검증: 리빌드 시작 전, 교체할 오디오의 재생 시간이 원본보다 길 경우 경고창을 표시합니다.\n" +
-                "    (예시: 5초 길이의 음성 대사를 7초짜리 파일로 교체할 경우, 게임 내 이벤트가 5초에 맞춰 종료되어 뒤쪽 2초가 잘릴 수 있습니다. 사용자가 위험을 인지하고 동의할 경우에만 계속 진행할 수 있습니다.)\n" +
                 "  - 데이터 크기(Size) 최적화 알고리즘:\n" +
                 "    교체되는 FSB 데이터는 반드시 원본 청크의 파일 크기와 정확히 일치해야 합니다. 이를 위해 아래와 같은 로직이 자동으로 작동합니다:\n" +
                 "    1. 품질 조절 가능 포맷 (Vorbis):\n" +
@@ -104,23 +107,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 'Index Tools...' 메뉴 (FSB 컨테이너 노드 우클릭): 많은 수의 오디오가 포함된 FSB 파일에서 특정 항목을 쉽게 찾고 선택할 수 있습니다.\n" +
                 "    * 'Jump to Index' 모드: 특정 인덱스 번호로 즉시 스크롤하고 선택합니다.\n" +
                 "    * 'Select Indices' 모드: '1-10, 15, 20-30'과 같은 형식으로 범위를 지정하여 여러 항목을 한 번에 체크합니다.\n" +
-                "  - CSV 내보내기 (Ctrl+Shift+C): 현재 트리 구조의 모든 메타데이터를 CSV 파일로 내보냅니다.\n" +
-                "    (활용: 게임에 포함된 모든 사운드 자산의 목록을 만들어 스프레드시트 프로그램에서 분석하거나 문서화할 때 유용합니다.)\n\n" +
+                "  - CSV 내보내기 (Ctrl+Shift+C): 이름, 인덱스, 경로, 인코딩(Format), 채널, 비트 심도, 주파수(Hz), 루프 구간, GUID 등 트리 뷰의 모든 상세 기술 정보를 CSV 파일로 내보냅니다.\n\n" +
 
                 "● 7. 오디오 분석기\n" +
                 "  - 실행: 'Tools' 메뉴 -> 'Audio Analyzer...'를 선택하여 실시간 분석 창을 엽니다. 오디오 재생 시 데이터가 자동으로 연동됩니다.\n" +
                 "  - 다중 뷰 및 분할 화면: 오실로스코프(Oscilloscope), 스펙트럼(Spectrum), 스펙트로그램(Spectrogram) 3개의 분석 도구를 2개의 패널에 자유롭게 배치하고, 슬라이더로 패널 크기를 조절할 수 있습니다.\n" +
                 "  - 시각화:\n" +
-                "    * 정적 파형(Static Waveform) & 벡터스코프(Vectorscope): 전체 오디오 파형과 스테레오 위상을 상단에 고정 표시하며, 재생 위치를 실시간으로 추적합니다.\n" +
-                "      (예시: 벡터스코프에서 파형이 수직선에 가까우면 모노 사운드, 넓게 퍼져 있으면 스테레오 이미지가 넓은 사운드임을 의미합니다.)\n" +
+                "    * 정적 파형(Static Waveform) & 벡터스코프(Vectorscope): 전체 파형 탐색과 함께, 좌우 채널의 위상 상관관계(Phase Correlation)를 리사주(Lissajous) 도형으로 시각화합니다.\n" +
+                "      (화면의 수직선은 완벽한 모노를 의미하며, 원형에 가까울수록 넓은 스테레오 이미지를 나타냅니다. 반면, 수평선은 위상 상쇄(Out of Phase) 위험을 경고합니다.)\n" +
                 "    * FFT 스펙트럼(Spectrum) & 스펙트로그램(Spectrogram): 오디오의 샘플레이트를 감지하여 나이퀴스트 주파수(Nyquist Frequency)까지의 대역폭을 자동으로 설정하여 주파수 분포를 시각화합니다.\n" +
                 "  - 채널 통계:\n" +
                 "    * 레벨 미터(Level Meter): 각 채널별 실시간 평균 음량(RMS) 및 최대 피크(Peak) 레벨을 제공하며, 0dBFS를 초과하는 디지털 클리핑 발생 시 붉은색 표시와 함께 횟수를 카운트합니다.\n" +
                 "    * 상세 통계: 샘플 피크(Sample Peak), 최대/최소 RMS, DC 오프셋(DC Offset) 등의 수치를 정밀하게 추적하여 표시합니다.\n" +
                 "  - 라우드니스(Loudness) 및 표준:\n" +
-                "    * 표준 규격: EBU R 128, ATSC A/85 등 주요 방송 표준을 선택하여 목표 레벨 준수 여부를 검사할 수 있습니다.\n" +
-                "      (예시: EBU R 128 표준 선택 시, Integrated LUFS 값이 목표치인 -23 LUFS에 근접하는지 확인할 수 있습니다.)\n" +
-                "    * 측정 항목: 전체 누적 음량(Integrated LUFS), 단기(Short-term LUFS), 순간(Momentary LUFS) 및 트루 피크(True Peak, dBTP)를 측정합니다.\n" +
+                "    * 표준 규격: EBU R 128 (목표: -23 LUFS), ATSC A/85 등 주요 방송 표준을 선택하여 라우드니스 규정 준수 여부를 검사할 수 있습니다.\n" +
+                "      (분석기는 선택한 표준의 목표치에 대한 편차를 실시간으로 표시하여 직관적인 모니터링을 돕습니다.)\n" +
+                "    * 측정 항목: 전체 누적 음량(Integrated LUFS), 단기(Short-term), 순간(Momentary) 라우드니스뿐만 아니라, 일반적인 디지털 미터가 놓칠 수 있는 샘플 간 피크(Inter-sample Peak)를 감지하는 트루 피크(True Peak, dBTP)를 정밀하게 측정합니다.\n" +
                 "    * 'Reset' 버튼: 누적 음량은 재생하는 동안 계속 누적되므로, 새로운 구간을 측정할 때는 'Reset' 버튼을 눌러 초기화해야 합니다.\n" +
                 "      (중요: 메인 폼의 볼륨 슬라이더를 조절하면 측정값 왜곡을 방지하기 위해 분석 데이터가 자동으로 리셋됩니다.)\n\n" +
 
@@ -134,7 +136,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - F1 : 도움말 창 열기\n\n" +
 
                 "● 9. 문제 해결\n" +
-                "  - 리빌드 실패: 'fsbankcl.exe' 파일이 없거나, 교체할 오디오 파일의 용량이 너무 커서 최저 압축 품질(0)로도 원본 데이터 청크 크기를 맞출 수 없는 경우 발생합니다.\n" +
+                "  - 리빌드 실패: 'fsbankcl.exe' 파일이 없거나, 교체할 오디오 파일의 용량이 너무 커서 최저 압축 품질(0)로도 원본 데이터 청크 크기를 맞출 수 없는 경우 발생합니다. 또한, 대상 파일이 FSB5 포맷인지 확인하십시오.\n" +
                 "  - 소리가 나지 않음: FMOD에서 지원하지 않는 코덱이거나 파일이 암호화된 경우일 수 있습니다.\n" +
                 "  - FMOD 초기화 실패: 호환되지 않는 FMOD 라이브러리(fmod.dll 등)가 시스템에 있거나 손상된 경우 발생할 수 있습니다.\n\n" +
 
@@ -148,7 +150,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string helpTextEN =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) User Manual (EN) =====\n\n" +
-                "This application utilizes the FMOD Engine (v2.03.11) to analyze, play, and extract .bank/.fsb files.\n" +
+                "This application utilizes the FMOD Engine (v2.03.11) combined with a custom binary parser to analyze, play, and extract .bank/.fsb files.\n" +
                 "It integrates with the official FMOD tool 'fsbankcl.exe' to provide a robust audio rebuilding/replacement feature.\n\n\n" +
 
                 "● 1. File Loading & Initialization\n" +
@@ -157,10 +159,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Multi-Stage Progress: During loading, the status bar indicates the current stage: [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING].\n" +
                 "  - Auto-Load Strings Bank: Automatically detects and loads *.strings.bank files to resolve asset names (Events, Buses, etc.).\n" +
                 "    (If names appear as GUIDs, use 'File' -> 'Load Strings Bank (Manual)...')\n" +
+                "  - Automatic Temp File Cleanup: Upon startup, the application automatically detects and removes orphaned temporary workspaces left by previous abnormal sessions, freeing up disk space.\n" +
                 "  - Error Logging: If an error occurs during a major operation (loading, extraction, rebuild), a detailed 'ErrorLog_*.log' file is created in the application's directory.\n\n" +
 
-                "● 2. Structure Explorer & Smart Search\n" +
-                "  - Tree View: Visualizes the hierarchy (Bank -> FSB -> Audio/Events) and identifies hidden FSB5 data chunks within .bank files.\n" +
+                "● 2. Structure Explorer & Hybrid Parsing\n" +
+                "  - Tree View: Visualizes the hierarchy (Bank -> FSB -> Audio/Events) and identifies hidden FSB data chunks within .bank files.\n" +
+                "  - Hybrid Parsing Engine:\n" +
+                "    * Modern (FSB5): Uses the official FMOD API for perfect compatibility.\n" +
+                "    * Legacy (FSB3/4): Uses a custom-built binary parser to analyze and display structures for older game files that the modern FMOD engine cannot read.\n" +
                 "  - Details Panel: Displays detailed metadata for the selected item.\n" +
                 "    (e.g., Format: VORBIS, Channels: 2, Loop: 500ms - 2500ms, etc.)\n" +
                 "  - Smart Search (Ctrl+F): Filters items into a list view after a 500ms debounce delay.\n" +
@@ -189,20 +195,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 'Verbose Log' Checkbox: Generates a detailed TSV log file with success status, format info, and timings for each extracted file.\n\n" +
 
                 "● 5. Rebuilding & Repacking\n" +
-                "  * Requirement: The official FMOD tool 'fsbankcl.exe' must be in the application's directory.\n" +
+                "  * Requirements:\n" +
+                "    1. Tool: The official FMOD tool 'fsbankcl.exe' must be in the application's directory.\n" +
+                "    2. Supported Format: Rebuilding is supported ONLY for 'FSB5' containers. (Legacy FSB3/4 files can be analyzed/extracted but NOT rebuilt.)\n" +
                 "  - Rebuild Manager: The 'Rebuild Manager...' menu opens a dedicated dialog for managing file replacements.\n" +
                 "    * Batch/Single Mode: Replace one or many files in a single operation.\n" +
                 "    * Auto-Match (from Folder): A feature to automatically find replacement files in a selected folder.\n" +
                 "      - Step 1: Exact Match\n" +
                 "        - It first looks for files with a name that is identical to the internal sound name.\n" +
-                "        - Example: If the rebuild list contains 'footstep_grass_01', it will find and link the 'footstep_grass_01.wav' file in the folder.\n" +
                 "      - Step 2: Smart Match\n" +
                 "        - If an exact match is not found, it performs a second search by removing numeric suffixes from the original name.\n" +
-                "        - Example: If the rebuild list has 'footstep_grass_01' and 'footstep_grass_02', and the folder only contains 'footstep_grass.wav', it will suggest 'footstep_grass.wav' as the replacement for both items.\n" +
                 "        - Final Confirmation: After scanning, it reports the number of exact and smart matches found, allowing you to choose which ones to apply.\n" +
                 "  - Multi-Stage Progress: The status bar shows the internal stages of the rebuild process: [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
                 "  - Audio Duration Validation: Before rebuilding, the tool warns if a replacement audio's duration is longer than the original.\n" +
-                "    (e.g., If a 5-second voice line is replaced with a 7-second one, the game event might still end at 5 seconds, cutting off the last 2 seconds. The process only continues if the user acknowledges the risk.)\n" +
                 "  - Data Size Optimization Algorithm:\n" +
                 "    The new data chunk must exactly match the original chunk's file size. The tool enforces this automatically:\n" +
                 "    1. Variable Quality Formats (Vorbis):\n" +
@@ -216,23 +221,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Index Tools (Right-click FSB container node): For easily navigating FSBs with hundreds of subsounds.\n" +
                 "    * 'Jump to Index' Mode: Immediately scroll to and select a specific index number.\n" +
                 "    * 'Select Indices' Mode: Batch-check items using syntax like '1-10, 15, 20-30'.\n" +
-                "  - CSV Export (Ctrl+Shift+C): Exports all tree metadata to a CSV file.\n" +
-                "    (Use Case: Useful for creating a complete inventory of all game audio assets for analysis in spreadsheet software like Excel.)\n\n" +
+                "  - CSV Export (Ctrl+Shift+C): Exports a comprehensive report including Name, Index, Path, Encoding, Channels, BitDepth, Frequency(Hz), Loop points, and GUID.\n\n" +
 
                 "● 7. Audio Analyzer\n" +
                 "  - Launch: Go to 'Tools' -> 'Audio Analyzer...' to open the real-time analysis window, which automatically links to any playing audio.\n" +
                 "  - Multi-View & Split Screen: Freely arrange Oscilloscope, Spectrum, and Spectrogram tools in two panels and adjust the panel size with a slider.\n" +
                 "  - Visualization:\n" +
-                "    * Static Waveform & Vectorscope: A static overview of the entire waveform and stereo phase is fixed at the top, tracking the playhead in real-time.\n" +
-                "      (e.g., In the Vectorscope, a vertical line indicates a mono sound, while a wide pattern suggests a broad stereo image.)\n" +
+                "    * Static Waveform & Vectorscope: Displays the full audio timeline and visualizes stereo phase correlation using a Lissajous figure (Goniometer).\n" +
+                "      (A vertical line indicates Mono, a wide shape implies a broad stereo image, and a horizontal line warns of potential out-of-phase issues.)\n" +
                 "    * FFT Spectrum & Spectrogram: Dynamically scales the frequency range up to the Nyquist Frequency (SampleRate / 2) based on the source audio.\n" +
                 "  - Channel Statistics:\n" +
                 "    * Meters: Monitors per-channel real-time Peak/RMS levels and detects 0dBFS digital clipping with red indicators and a clip counter.\n" +
                 "    * Detail Stats: Tracks precise values for Sample Peak, Max/Min RMS, and DC Offset.\n" +
                 "  - Loudness & Standards:\n" +
-                "    * Standards: Select broadcasting standards (EBU R 128, etc.) to verify compliance.\n" +
-                "      (e.g., When targeting EBU R 128, the analyzer shows if your Integrated LUFS is close to the -23 LUFS target.)\n" +
-                "    * Measurements: Monitors Integrated Loudness, Short-term, Momentary LUFS, and True Peak (dBTP).\n" +
+                "    * Standards: Select broadcasting standards like EBU R 128 (Target: -23 LUFS) to verify compliance.\n" +
+                "      (The analyzer highlights deviations from the target value to ensure your audio meets industry regulations.)\n" +
+                "    * Measurements: Tracks Integrated, Short-term, and Momentary LUFS, as well as True Peak (dBTP) to detect inter-sample peaks that standard sample meters might miss.\n" +
                 "    * 'Reset' Functionality: Use the 'Reset' button to clear cumulative Integrated Loudness stats for a fresh measurement.\n" +
                 "      (Note: Adjusting the volume slider in the main form automatically triggers a reset to ensure accuracy.)\n\n" +
 
@@ -246,7 +250,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - F1 : Open Help\n\n" +
 
                 "● 9. Troubleshooting\n" +
-                "  - Rebuild Failed: 'fsbankcl.exe' is missing, or the replacement audio file is too large to fit even at the lowest compression quality (0).\n" +
+                "  - Rebuild Failed: 'fsbankcl.exe' is missing, or the replacement audio file is too large to fit even at the lowest compression quality (0). Also, ensure the target is an FSB5 format container.\n" +
                 "  - No Sound: The codec might be unsupported by FMOD, or the file could be encrypted.\n" +
                 "  - FMOD Init Failed: May be caused by an incompatible or corrupted FMOD library (fmod.dll, etc.) in the system path.\n\n" +
 

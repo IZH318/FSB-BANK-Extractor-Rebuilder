@@ -9,6 +9,8 @@
  *
  * Key Features:
  *  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
+ *  - Hybrid Parsing Engine: Supports modern FSB5 via FMOD API and legacy formats (FSB3, FSB4) 
+ *    through a custom binary parser for broad compatibility.
  *  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
  *  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
  *  - Rebuilding & Repacking: Replaces audio data within a .bank/.fsb file by rebuilding the entire FSB container.
@@ -18,13 +20,22 @@
  *  - Intelligent Size Patching: Uses binary search to optimize compression quality, ensuring the rebuilt file fits within original limits.
  *  - User Convenience: Supports Drag & Drop (Import/Export), Keyword Search, and Index-based selection tools.
  *
+ * @acknowledgements
+ * This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
+ * The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5, 
+ * the excellent work of Luigi Auriemma.
+ *
+ *  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *    
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Architecture: Built as 'Any CPU' for native execution on both x86 and x64 platforms.
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: Newtonsoft.Json
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-15
  */
 
 using System;
@@ -50,7 +61,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Constants & Specifications
 
         /// <summary>
-        /// Defines constants for FSB file structure analysis and parsing.
+        /// Defines constants for parsing FSB file structures based on reverse-engineered specifications.
+        /// These values correspond to the binary offsets and header sizes defined in legacy C headers (fsb.h).
         /// </summary>
         private static class FsbSpecs
         {
@@ -60,6 +72,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string SignatureFSB3 = "FSB3";
 
             // FSB5 Header Offsets (in Bytes).
+            // Derived from FSOUND_FSB_HEADER_FSB5 structure.
             public const int Offset_Version = 0x04;
             public const int Offset_0x08 = 0x08; // Context dependent: NumSamples or FileSize.
             public const int Offset_0x0C = 0x0C; // SampleHeadersSize.
@@ -75,6 +88,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int SampleDataOffset_Ver1 = 68;
 
             // Legacy FSB4 Header Constants.
+            // Based on FSOUND_FSB_HEADER_FSB4 (48 bytes + 16 bytes hash/zero padding).
             public const int HeaderSize_FSB4 = 48;
             public const int Offset_FSB4_NumSamples = 0x04;
             public const int Offset_FSB4_SHdrSize = 0x08;
@@ -83,6 +97,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int Offset_FSB4_Mode = 0x14;
 
             // Legacy FSB3 Header Constants.
+            // Based on FSOUND_FSB_HEADER_FSB3 (24 bytes).
             public const int HeaderSize_FSB3 = 24;
             public const int Offset_FSB3_NumSamples = 0x04;
             public const int Offset_FSB3_SHdrSize = 0x08;
@@ -93,7 +108,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Legacy Sample Header Constraints.
             public const int MinSampleHeaderSize = 24;
             public const int MaxSampleHeaderSize = 128;
-            public const int NameFieldLength = 30;
+            public const int NameFieldLength = 30; // FSOUND_FSB_NAMELEN.
 
             // Legacy Alignment.
             public const int LegacyAlignment = 32;
@@ -101,6 +116,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Represents legacy FSB (3/4) mode flags as a bitmask.
+        /// These flags map directly to the FSOUND_* defines in the original FMOD C API.
         /// </summary>
         [Flags]
         private enum FsbModeFlags : uint
@@ -108,21 +124,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             None = 0x00000000,
 
             // Basic Flags.
-            LoopNormal = 0x00000002,
-            Bits8 = 0x00000008,      // 8-bit audio.
-            Mono = 0x00000020,       // 1 Channel.
-            Stereo = 0x00000040,     // 2 Channels.
+            LoopNormal = 0x00000002, // FSOUND_LOOP_NORMAL
+            Bits8 = 0x00000008,      // FSOUND_8BITS
+            Mono = 0x00000020,       // FSOUND_MONO
+            Stereo = 0x00000040,     // FSOUND_STEREO
 
             // Format Specific Flags (Legacy).
-            Mpeg = 0x00020000,       // MP2/MP3.
-            MpegPadded = 0x00200000, // MP2/MP3 with padding.
-            ImaAdpcm = 0x00400000,   // IMA ADPCM (Compressed).
-            Vag = 0x00800000,        // PlayStation VAG.
-            Xma = 0x01000000,        // Xbox XMA.
-            GcAdpcm = 0x02000000,    // GameCube ADPCM.
+            Mpeg = 0x00020000,       // FSOUND_MPEGACCURATE
+            MpegPadded = 0x00200000, // FSOUND_MPEGHALFRATE (Often reused for padding logic)
+            ImaAdpcm = 0x00400000,   // FSOUND_IMAADPCM
+            Vag = 0x00800000,        // FSOUND_VAG (PS2)
+            Xma = 0x01000000,        // FSOUND_XMA (Xbox)
+            GcAdpcm = 0x02000000,    // FSOUND_GCADPCM (GameCube)
 
             // Additional Flags used in analysis.
-            IgnoreTags = 0x02000000  // FMOD_IGNORETAGS (Can collide with GCADPCM in legacy check).
+            IgnoreTags = 0x02000000  // FSOUND_IGNORETAGS (Can collide with GCADPCM in legacy check).
         }
 
         #endregion
@@ -130,6 +146,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region 1. Configuration & Constants
 
         // Buffer size for file reading operations (64KB).
+        // This size (65536 bytes) is chosen to align with typical disk cluster sizes for optimal I/O performance.
         private const int FILE_READ_BUFFER_SIZE = 65536;
 
         // Maximum number of threads to use when scanning files in parallel.
@@ -153,8 +170,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private enum ExtractLocationMode { SameAsSource, CustomPath, AskEveryTime }
 
         // Application Metadata & Versioning Constants.
-        private const string AppVersion = "3.2.0";
-        private const string AppLastUpdate = "2025-12-13";
+        private const string AppVersion = "3.3.0";
+        private const string AppLastUpdate = "2025-12-15";
         private const string AppDeveloper = "(GitHub) IZH318";
         private const string AppWebsite = "https://github.com/IZH318";
 
@@ -819,6 +836,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (_isClosing) loopState.Stop();
 
                                 // Increment the file counter and get its current value for this thread.
+                                // Interlocked.Increment ensures thread safety when multiple tasks update the counter simultaneously.
                                 int currentFileIndex = Interlocked.Increment(ref _processedFilesCount);
                                 string fileName = Path.GetFileName(filePath);
 
@@ -833,6 +851,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                     string statusText = $"[ANALYZING] [{currentFileIndex}/{_totalFilesToScan}] {fileName} | {subStatus}";
 
+                                    // Marshal the UI update back to the main thread using BeginInvoke.
+                                    // This prevents cross-thread operation exceptions.
                                     this.BeginInvoke((MethodInvoker)delegate
                                     {
                                         lblStatus.Text = statusText;
@@ -1442,6 +1462,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         currentDataPointer += lengthCompressedBytes;
 
                         // Apply alignment for certain formats (FSB4 uses 32-byte alignment for data chunks).
+                        // Reference: Luigi Auriemma's fsbext logic for data alignment.
                         if (version == '4' || (globalMode & (uint)FsbModeFlags.Stereo) != 0)
                         {
                             if ((currentDataPointer % FsbSpecs.LegacyAlignment) != 0)
@@ -3530,6 +3551,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Handles the Click event of the RebuildManagerContextMenuItem control.
+        /// Verifies that the selected item is an FSB5 container before opening the Rebuild Manager.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
@@ -3575,6 +3597,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (audioList.Count == 0 || refNodeData == null)
             {
                 MessageBox.Show("No audio files found in selection to rebuild.", "Info", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // Verify that the target FSB is version 5 before proceeding.
+            char fsbVersion = GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
+            if (fsbVersion != '5')
+            {
+                MessageBox.Show($"Rebuilding is only supported for FSB5 format files.\nThe selected container appears to be FSB version '{fsbVersion}'.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -3638,6 +3668,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!File.Exists(FsBankClExecutable))
             {
                 MessageBox.Show($"Rebuild tool '{FsBankClExecutable}' not found.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            // Verify that the target FSB is version 5 before proceeding.
+            char fsbVersion = GetFsbVersion(audioNode.CachedAudio.SourcePath, audioNode.FsbChunkOffset);
+            if (fsbVersion != '5')
+            {
+                MessageBox.Show($"Rebuilding is only supported for FSB5 format files.\nThe selected audio is from an FSB version '{fsbVersion}' container.", "Unsupported Format", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -3753,7 +3791,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (success)
                 {
-                    MessageBox.Show($"Rebuild Complete!\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     lblStatus.Text = "[READY] -> Waiting for next operation.";
                     progressBar.Value = 0;
                 }
@@ -4862,6 +4900,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return info;
+        }
+
+        /// <summary>
+        /// Reads the version character of an FSB chunk from a file.
+        /// </summary>
+        /// <param name="path">The path to the file containing the FSB data.</param>
+        /// <param name="offset">The starting offset of the FSB chunk within the file.</param>
+        /// <returns>The FSB version character ('3', '4', '5', etc.), or '\0' if an error occurs.</returns>
+        private char GetFsbVersion(string path, long offset)
+        {
+            try
+            {
+                // Open the file for reading.
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    // Seek to the version byte (4th byte of the 'FSB' signature).
+                    fs.Seek(offset + 3, SeekOrigin.Begin);
+
+                    // Read the single version byte.
+                    int byteValue = fs.ReadByte();
+                    if (byteValue == -1)
+                    {
+                        return '\0'; // Return null character if end of file is reached.
+                    }
+
+                    return (char)byteValue;
+                }
+            }
+            catch (Exception)
+            {
+                // Return null character on any file I/O error.
+                return '\0';
+            }
         }
 
         /// <summary>
