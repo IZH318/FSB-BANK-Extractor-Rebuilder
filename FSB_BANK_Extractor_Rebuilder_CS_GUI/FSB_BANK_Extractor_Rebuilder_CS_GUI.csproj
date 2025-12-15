@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -63,8 +63,6 @@
     <Compile Include="AudioAnalyzerForm.Designer.cs">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>
-    <Compile Include="Core\FsbSpecs.cs" />
-    <Compile Include="Core\FsbParser.cs" />
     <Compile Include="fmod.cs" />
     <Compile Include="fmod_dsp.cs" />
     <Compile Include="fmod_errors.cs" />
@@ -87,8 +85,6 @@
     <Compile Include="IndexToolForm.Designer.cs">
       <DependentUpon>IndexToolForm.cs</DependentUpon>
     </Compile>
-    <Compile Include="Models\AudioInfo.cs" />
-    <Compile Include="Models\NodeData.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="RebuildManagerForm.cs">
@@ -97,6 +93,12 @@
     <Compile Include="RebuildManagerForm.Designer.cs">
       <DependentUpon>RebuildManagerForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="src\AssetLoader.cs" />
+    <Compile Include="src\DataModels.cs" />
+    <Compile Include="src\ExtractionService.cs" />
+    <Compile Include="src\FmodManager.cs" />
+    <Compile Include="src\RebuildService.cs" />
+    <Compile Include="src\Utilities.cs" />
     <EmbeddedResource Include="AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
       <SubType>Designer</SubType>
@@ -110,11 +112,6 @@
     <EmbeddedResource Include="IndexToolForm.resx">
       <DependentUpon>IndexToolForm.cs</DependentUpon>
     </EmbeddedResource>
-    <Compile Include="Services\FsbManifest.cs" />
-    <Compile Include="Services\AudioExporter.cs" />
-    <Compile Include="Services\FsbRebuilder.cs" />
-    <Compile Include="Utils\FileHelper.cs" />
-    <Compile Include="Utils\LogWriter.cs" />
     <EmbeddedResource Include="Properties\Resources.resx">
       <Generator>ResXFileCodeGenerator</Generator>
       <LastGenOutput>Resources.Designer.cs</LastGenOutput>
