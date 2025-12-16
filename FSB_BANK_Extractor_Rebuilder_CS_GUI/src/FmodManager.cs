@@ -1,10 +1,4 @@
-﻿/**
-* @file FmodManager.cs
-* @brief Manages the FMOD Engine lifecycle, audio playback, and state for the application.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*/
-
-using System;
+﻿using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -79,8 +73,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (PlayableSound.hasHandle() && PlayableSound.handle != LoadedSound.handle)
                 {
-                    // PlayableSound가 LoadedSound와 다른 SubSound인 경우에만 해제 시도
-                    // 이미 LoadedSound.release()가 모든 SubSound를 처리하므로 중복 해제 방지
                     PlayableSound.clearHandle();
                 }
             }
@@ -176,18 +168,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             if (token.IsCancellationRequested) return;
 
-                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                            // 1. 컨테이너 버전 확인 (Utilities 사용)
+                            char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
+                            bool isLegacyContainer = (fsbVersion != '5' && fsbVersion != '0');
+
+                            // 2. 포맷 플래그 확인 (FMOD 스트리밍 미지원 포맷)
+                            bool isLegacyFormat = info.Type == SOUND_TYPE.MPEG ||
+                                                  ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0 ||
+                                                  info.Format == SOUND_FORMAT.BITSTREAM ||
+                                                  info.Type == SOUND_TYPE.XMA;
+
+                            // 스트리밍 우회 여부 결정
+                            bool useInMemoryFallback = isLegacyContainer || isLegacyFormat;
+                            bool isStandaloneWav = false;
+
+                            RESULT res = RESULT.ERR_FORMAT;
+
+                            // A. [최신 포맷] FSB5이며 안전한 포맷인 경우에만 스트리밍 시도
+                            if (!useInMemoryFallback)
                             {
-                                cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
-                                fileoffset = (uint)info.FileOffset
-                            };
+                                CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                                {
+                                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                                    fileoffset = (uint)info.FileOffset
+                                };
+                                Utilities.SafeRelease(ref newSession.LoadedSound);
 
-                            RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out newSession.LoadedSound);
+                                res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out newSession.LoadedSound);
+                            }
 
-                            if (res != RESULT.OK)
+                            // B. [폴백] 레거시 포맷이거나 스트리밍 실패 시 -> 메모리 디코딩 (WAV)
+                            if (res != RESULT.OK || useInMemoryFallback)
                             {
                                 if (token.IsCancellationRequested) return;
+
                                 byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
+
                                 if (token.IsCancellationRequested) return;
 
                                 if (wavData != null && wavData.Length > 0)
@@ -198,24 +214,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         length = (uint)wavData.Length
                                     };
 
+                                    Utilities.SafeRelease(ref newSession.LoadedSound);
+
+                                    // 메모리 버퍼를 WAV 파일로 로드
                                     res = _coreSystem.createSound(wavData, MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref memEx, out newSession.LoadedSound);
 
                                     if (res == RESULT.OK)
                                     {
                                         newSession.LoadedSound.getLength(out uint newLen, TIMEUNIT.MS);
                                         newSession.TotalLengthMs = newLen;
+                                        isStandaloneWav = true; // 단일 WAV 모드
                                     }
                                 }
                             }
 
+                            // C. 재생 시작
                             if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
                             {
+                                Sound soundToPlay;
                                 newSession.LoadedSound.getNumSubSounds(out int numSub);
 
-                                if (numSub > 0 && info.Index < numSub)
-                                    Utilities.CheckFmodResult(newSession.LoadedSound.getSubSound(info.Index, out newSession.PlayableSound));
+                                // isStandaloneWav가 true면 추출된 파일은 1개(Index 0)뿐이므로 
+                                // 원본 info.Index 대신 로드된 사운드 자체를 사용해야 합니다.
+                                if (!isStandaloneWav && numSub > 0 && info.Index < numSub)
+                                {
+                                    Utilities.CheckFmodResult(newSession.LoadedSound.getSubSound(info.Index, out soundToPlay));
+                                }
                                 else
-                                    newSession.PlayableSound = newSession.LoadedSound;
+                                {
+                                    soundToPlay = newSession.LoadedSound;
+                                }
+
+                                newSession.PlayableSound = soundToPlay;
 
                                 Utilities.CheckFmodResult(_coreSystem.playSound(newSession.PlayableSound, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
 
@@ -258,18 +288,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else
                 {
-                    // If playback failed to start, ensure the session is disposed.
                     newSession?.Dispose();
                 }
             }
             catch (OperationCanceledException)
             {
-                // Task was cancelled, dispose the session.
                 newSession?.Dispose();
             }
             catch (Exception ex)
             {
-                // Any other exception, dispose the session and re-throw.
                 newSession?.Dispose();
                 Stop();
                 throw new Exception($"FMOD Playback Error: {ex.Message}", ex);

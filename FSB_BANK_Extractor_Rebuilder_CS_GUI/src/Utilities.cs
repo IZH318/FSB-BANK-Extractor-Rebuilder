@@ -1,6 +1,7 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Collections.Generic; // HashSet 사용을 위해 추가
 using System.IO;
+using System.Linq; // Enumerable 메서드 사용을 위해 추가
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -26,23 +27,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        /// <summary>
-        /// Converts an FMOD GUID to its string representation.
-        /// [Fixed] Handles cases where Data4 is not 8 bytes (e.g., int type) to prevent crashes.
-        /// </summary>
-        /// <param name="g">The FMOD.GUID to convert.</param>
-        /// <returns>A string representation of the GUID.</returns>
         public static string GuidToString(FMOD.GUID g)
         {
-            // 1. Get raw bytes from Data4.
-            // Depending on the FMOD wrapper version, this might be int (4 bytes) or ulong (8 bytes).
             byte[] rawBytes = BitConverter.GetBytes(g.Data4);
-
-            // 2. Prepare a safe 8-byte buffer (Standard GUID tail size).
             byte[] data4Bytes = new byte[8];
-
-            // 3. Copy available bytes. If rawBytes is 4 bytes, the rest remains 0 (Padding).
-            // This prevents the ArgumentException "Destination array was not long enough".
             Array.Copy(rawBytes, data4Bytes, Math.Min(rawBytes.Length, 8));
 
             if (BitConverter.IsLittleEndian)
@@ -50,26 +38,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Array.Reverse(data4Bytes);
             }
 
-            // 4. Safely convert to string parts.
-            // Now data4Bytes is guaranteed to be 8 bytes long.
             string part4 = BitConverter.ToString(data4Bytes, 0, 2).Replace("-", "");
             string part5 = BitConverter.ToString(data4Bytes, 2, 6).Replace("-", "");
 
             return $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{part4}-{part5}";
         }
 
+        /// <summary>
+        /// Reads the FSB header to determine the version.
+        /// Checks for "FSB" signature and returns the version character (e.g., '3', '4', '5').
+        /// Returns '0' if invalid.
+        /// </summary>
         public static char GetFsbVersion(string path, long offset)
         {
             try
             {
-                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    fs.Seek(offset + 3, SeekOrigin.Begin);
-                    int byteValue = fs.ReadByte();
-                    return byteValue == -1 ? '\0' : (char)byteValue;
+                    if (fs.Length < offset + 4) return '0';
+
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    byte[] buffer = new byte[4];
+                    if (fs.Read(buffer, 0, 4) != 4) return '0';
+
+                    // Check "FSB" Signature
+                    if (buffer[0] == 'F' && buffer[1] == 'S' && buffer[2] == 'B')
+                    {
+                        return (char)buffer[3]; // Return version byte ('3', '4', '5')
+                    }
                 }
             }
-            catch { return '\0'; }
+            catch { }
+            return '0';
         }
 
         public static AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
@@ -102,12 +102,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
                     if (new string(br.ReadChars(4)) != FsbSpecs.SignatureFSB5) return (0, 0);
 
-                    br.ReadInt32(); // Version
+                    br.ReadInt32();
                     int numSamples = br.ReadInt32();
                     if (sampleIndex >= numSamples) return (0, 0);
 
                     uint sampleHeadersSize = br.ReadUInt32();
-                    br.ReadUInt32(); // dataSize
+                    br.ReadUInt32();
                     uint headerVersion = br.ReadUInt32();
 
                     uint sampleHeaderEntrySize = (headerVersion == 0) ? (uint)FsbSpecs.SampleHeaderSize_Ver0 : (uint)FsbSpecs.SampleHeaderSize_Ver1;
@@ -131,13 +131,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
             catch { return (0, 0); }
-        }
-
-        // WavHeaderInfo 구조체는 GetDecodedWavBytes 내부에서만 사용되므로 private으로 유지합니다.
-        private struct WavHeaderInfo
-        {
-            public int length, rate, channels, bits;
-            public bool isFloat;
         }
 
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
@@ -170,7 +163,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 pinnedArray = GCHandle.Alloc(rawAudioData, GCHandleType.Pinned);
                 IntPtr ptrRawData = pinnedArray.AddrOfPinnedObject();
 
-                WavHeaderInfo headerInfo;
                 uint lenBytes = 0;
 
                 lock (coreSystemLock)
@@ -212,32 +204,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                     sub.getDefaults(out float rate, out _);
 
-                    headerInfo = new WavHeaderInfo { length = (int)lenBytes, rate = (int)(rate < 100 ? info.Frequency : rate), channels = ch, bits = 16, isFloat = false };
-                }
+                    int finalRate = (int)(rate < 100 ? info.Frequency : rate);
 
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    byte[] header = CreateWavHeader(headerInfo.length, headerInfo.rate, headerInfo.channels, headerInfo.bits, headerInfo.isFloat);
-                    ms.Write(header, 0, header.Length);
-
-                    byte[] buf = new byte[16384];
-                    uint totalRead = 0;
-                    uint read;
-
-                    while (totalRead < lenBytes)
+                    using (MemoryStream ms = new MemoryStream())
                     {
-                        lock (coreSystemLock)
-                        {
-                            if (!sub.hasHandle()) { read = 0; break; }
-                            sub.seekData(totalRead);
-                            sub.readData(buf, out read);
-                        }
+                        byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, 16, false);
+                        ms.Write(header, 0, header.Length);
 
-                        if (read == 0) break;
-                        ms.Write(buf, 0, (int)read);
-                        totalRead += read;
+                        byte[] buf = new byte[16384];
+                        uint totalRead = 0;
+                        uint read;
+
+                        while (totalRead < lenBytes)
+                        {
+                            sub.readData(buf, out read);
+                            if (read == 0) break;
+                            ms.Write(buf, 0, (int)read);
+                            totalRead += read;
+                        }
+                        resultBytes = ms.ToArray();
                     }
-                    resultBytes = ms.ToArray();
                 }
             }
             catch (Exception ex)
@@ -306,10 +292,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        #endregion
-
-        #region Async File I/O Helpers
-
         public static async Task<byte[]> ReadAllBytesAsync(string path)
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
@@ -343,10 +325,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        #endregion
-
-        #region String & File Manipulation
-
         public static string SanitizeCsvField(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
@@ -356,46 +334,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static string SanitizeFileName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "_";
-
             string sanitized = name
-                .Replace(':', '：')
-                .Replace('*', '＊')
-                .Replace('?', '？')
-                .Replace('"', '＂')
-                .Replace('<', '〈')
-                .Replace('>', '〉')
-                .Replace('|', '｜')
-                .Replace('/', '／')
-                .Replace('\\', '＼');
+                .Replace(':', '：').Replace('*', '＊').Replace('?', '？')
+                .Replace('"', '＂').Replace('<', '〈').Replace('>', '〉')
+                .Replace('|', '｜').Replace('/', '／').Replace('\\', '＼');
 
             var invalidChars = Path.GetInvalidFileNameChars();
             var sb = new StringBuilder(sanitized.Length);
-
             foreach (char c in sanitized)
             {
                 sb.Append(Array.IndexOf(invalidChars, c) != -1 ? '_' : c);
             }
-
             sanitized = sb.ToString();
-
             string nameWithoutExtension = Path.GetFileNameWithoutExtension(sanitized);
-            if (FileSystemDefs.ReservedFileNames.Contains(nameWithoutExtension))
-            {
-                sanitized = "_" + sanitized;
-            }
+            if (FileSystemDefs.ReservedFileNames.Contains(nameWithoutExtension)) sanitized = "_" + sanitized;
             return sanitized;
         }
 
-        #endregion
-    }
-
-    public static class FileSystemDefs
-    {
-        public static readonly HashSet<string> ReservedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // [추가됨] 누락되었던 클래스 정의
+        public static class FileSystemDefs
         {
-            "CON", "PRN", "AUX", "NUL",
-            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
-        };
+            public static readonly HashSet<string> ReservedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CON", "PRN", "AUX", "NUL",
+                "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+            };
+        }
+
+        #endregion
     }
 }

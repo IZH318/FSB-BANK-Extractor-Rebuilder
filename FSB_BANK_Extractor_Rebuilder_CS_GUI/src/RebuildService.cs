@@ -1,4 +1,8 @@
-﻿using System;
+﻿/*
+ * START OF FILE RebuildService.cs
+ */
+
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -36,6 +40,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool forceOversize = false)
         {
             string workspacePath = null;
+            byte[] originalBankData = null;
+
             try
             {
                 progress?.Report(new ProgressReport("[1/4 PREPARING] Creating temporary workspace...", 0));
@@ -52,9 +58,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
                 string buildListPath = Path.Combine(workspacePath, "buildlist.txt");
-                byte[] originalBankData = await Utilities.ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
-                long originalFsbSize = GetOriginalFsbLength(originalBankData, targetNode.FsbChunkOffset);
 
+                progress?.Report(new ProgressReport("[OPTIMIZING] Preparing memory for build process...", 32));
+                originalBankData = await Utilities.ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+
+                long originalFsbSize = GetOriginalFsbLength(originalBankData, targetNode.FsbChunkOffset);
                 if (originalFsbSize <= 0)
                 {
                     progress?.Report(new ProgressReport("[ERROR] Could not determine original FSB size.", 30));
@@ -84,7 +94,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 progress?.Report(new ProgressReport("[3/4 PATCHING] Writing new FSB data into the final file...", 95));
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath, originalBankData);
 
+                // =================================================================
+                // [FIX] 컴파일 오류 수정 및 메모리 참조 해제 로직 위치 변경
+                // PatchFileWithNewFsbAsync 작업이 끝났으므로 여기서 참조를 해제합니다.
+                originalBankData = null;
+                // =================================================================
+
                 progress?.Report(new ProgressReport("[4/4 CLEANUP] Finalizing operation...", 99));
+
+                // [FIX] GC.Collect를 작업의 맨 마지막에 호출하여, 모든 중간 객체들을 정리하도록 유도합니다.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
 
                 return new RebuildResult { Status = RebuildStatus.Success, WorkspacePath = workspacePath };
             }
@@ -92,6 +112,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 progress?.Report(new ProgressReport($"[ERROR] {ex.Message}", 100));
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
+            }
+            finally
+            {
+                // finally 블록에서는 더 이상 참조 해제가 필요 없습니다.
             }
         }
 
@@ -211,7 +235,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             string fileNameOnly = Utilities.SanitizeFileName($"{audioInfoForExtraction.Name}.wav");
                             string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
-                            // 이제 중앙화된 추출 서비스를 호출합니다.
                             await _extractionService.ExtractSingleWavAsync(audioInfoForExtraction, fullWavPath, null);
 
                             buildListPaths.Add(fullWavPath);
@@ -412,6 +435,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return new RebuildResult { Status = RebuildStatus.Success };
         }
 
+        // [FIX] ref 키워드 제거
         private async Task PatchFileWithNewFsbAsync(AudioDataNode targetNode, string newFsbPath, string finalSavePath, byte[] originalBankData)
         {
             string sourcePath = targetNode.CachedAudio.SourcePath;
@@ -506,15 +530,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
                     process.Start();
-
-                    try
-                    {
-                        process.PriorityClass = ProcessPriorityClass.AboveNormal;
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"Failed to set process priority: {ex.Message}");
-                    }
 
                     var outputTask = process.StandardOutput.ReadToEndAsync();
                     var errorTask = process.StandardError.ReadToEndAsync();

@@ -189,7 +189,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region Private Extraction & Helper Methods
 
-        // 이 메서드를 아래의 새 코드로 완전히 교체하십시오.
         public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null)
         {
             long bytesWritten = -1;
@@ -226,14 +225,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 sub.getDefaults(out float rate, out _);
                                 if (rate < 100) rate = info.Frequency;
 
-                                progress?.Report(new ProgressReport("Writing to disk...", 50));
-                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536)) // 버퍼 크기 증가
+                                // [복원됨] 초기 진입 메시지 복원
+                                progress?.Report(new ProgressReport("Writing to disk...", 0));
+
+                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536))
                                 {
                                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                                     fs.Write(header, 0, header.Length);
 
                                     sub.seekData(0);
-                                    byte[] buf = new byte[65536]; // 버퍼 크기 증가
+                                    byte[] buf = new byte[65536];
                                     uint totalRead = 0;
 
                                     while (totalRead < lenBytes)
@@ -242,6 +243,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         if (read == 0) break;
                                         fs.Write(buf, 0, (int)read);
                                         totalRead += read;
+
+                                        // [요청사항 적용] 실시간 MB 단위 진행 상황 보고
+                                        if (lenBytes > 0)
+                                        {
+                                            double currentMb = totalRead / 1048576.0; // 1024 * 1024
+                                            double totalMb = lenBytes / 1048576.0;
+                                            int percent = (int)((double)totalRead / lenBytes * 100);
+
+                                            // MB 단위, 소수점 2자리 표기
+                                            string progressText = $"{currentMb:F2} MB / {totalMb:F2} MB";
+                                            progress?.Report(new ProgressReport(progressText, percent));
+                                        }
                                     }
                                     bytesWritten = fs.Length;
                                 }
@@ -274,8 +287,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (wavData != null)
                         {
-                            progress?.Report(new ProgressReport($"Writing {wavData.Length / 1024.0:F1} KB to disk...", 80));
-                            // File.WriteAllBytes는 내부적으로 동기 I/O를 사용하므로 빠릅니다.
+                            // 폴백 방식은 메모리에 이미 전체 데이터가 있으므로 쓰기 직전 크기만 표기
+                            double sizeMb = wavData.Length / 1048576.0;
+                            progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
+
                             File.WriteAllBytes(outputPath, wavData);
                             bytesWritten = wavData.Length;
                         }
@@ -288,6 +303,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             });
 
+            // 완료 메시지
             progress?.Report(new ProgressReport("Complete", 100));
 
             if (bytesWritten <= 0)
