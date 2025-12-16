@@ -189,101 +189,104 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region Private Extraction & Helper Methods
 
+        // 이 메서드를 아래의 새 코드로 완전히 교체하십시오.
         public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null)
         {
-            long bytesWritten = 0;
-            Sound s = new Sound();
-            Sound sub = new Sound();
-            bool streamSuccess = false;
+            long bytesWritten = -1;
 
-            bool useInMemoryFallback = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
-
-            if (!useInMemoryFallback)
+            // 이 작업은 이미 Task.Run으로 감싸진 백그라운드 스레드에서 실행되므로,
+            // 내부적으로 동기 I/O를 사용해도 UI 응답성에 영향을 주지 않으면서 최고의 속도를 낼 수 있습니다.
+            await Task.Run(() =>
             {
-                try
-                {
-                    uint lenBytes = 0;
-                    SOUND_FORMAT fmt = SOUND_FORMAT.NONE;
-                    int ch = 0, bits = 0;
-                    float rate = 0;
+                Sound s = new Sound();
+                Sound sub = new Sound();
+                bool streamSuccess = false;
 
-                    lock (_coreSystemLock)
-                    {
-                        CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
-                        RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                // 레거시 포맷 폴백 로직은 그대로 유지
+                bool useInMemoryFallback = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
 
-                        if (res == RESULT.OK)
-                        {
-                            s.getNumSubSounds(out int num);
-                            if (info.Index < num) s.getSubSound(info.Index, out sub);
-                            else sub = s;
-
-                            sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
-                            sub.getFormat(out _, out fmt, out ch, out bits);
-                            sub.getDefaults(out rate, out _);
-                            if (rate < 100) rate = info.Frequency;
-                            streamSuccess = true;
-                        }
-                    }
-
-                    if (streamSuccess)
-                    {
-                        using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
-                        {
-                            byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
-                            await fs.WriteAsync(header, 0, header.Length);
-
-                            byte[] buf = new byte[16384];
-                            uint totalRead = 0;
-                            uint read;
-
-                            while (totalRead < lenBytes)
-                            {
-                                lock (_coreSystemLock)
-                                {
-                                    if (!sub.hasHandle()) { read = 0; break; }
-                                    sub.seekData(totalRead);
-                                    sub.readData(buf, out read);
-                                }
-
-                                if (read == 0) break;
-
-                                await fs.WriteAsync(buf, 0, (int)read);
-                                totalRead += read;
-                            }
-                            bytesWritten = fs.Length;
-                        }
-                    }
-                }
-                catch { streamSuccess = false; }
-                finally
-                {
-                    lock (_coreSystemLock)
-                    {
-                        if (sub.hasHandle() && sub.handle != s.handle) sub.release();
-                        Utilities.SafeRelease(ref s);
-                    }
-                }
-            }
-
-            if (!streamSuccess)
-            {
-                await Task.Run(async () =>
+                if (!useInMemoryFallback)
                 {
                     try
                     {
-                        progress?.Report(new ProgressReport("Decoding legacy format...", 30));
+                        // RebuildService에서 사용하던 빠르고 동기적인 I/O 로직을 그대로 적용
+                        lock (_coreSystemLock)
+                        {
+                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
+                            RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+
+                            if (res == RESULT.OK)
+                            {
+                                s.getNumSubSounds(out int num);
+                                if (info.Index < num) s.getSubSound(info.Index, out sub);
+                                else sub = s;
+
+                                sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                                sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                                sub.getDefaults(out float rate, out _);
+                                if (rate < 100) rate = info.Frequency;
+
+                                progress?.Report(new ProgressReport("Writing to disk...", 50));
+                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536)) // 버퍼 크기 증가
+                                {
+                                    byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                                    fs.Write(header, 0, header.Length);
+
+                                    sub.seekData(0);
+                                    byte[] buf = new byte[65536]; // 버퍼 크기 증가
+                                    uint totalRead = 0;
+
+                                    while (totalRead < lenBytes)
+                                    {
+                                        sub.readData(buf, out uint read);
+                                        if (read == 0) break;
+                                        fs.Write(buf, 0, (int)read);
+                                        totalRead += read;
+                                    }
+                                    bytesWritten = fs.Length;
+                                }
+                                streamSuccess = true;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Synchronous extraction failed: {ex.Message}");
+                        streamSuccess = false;
+                    }
+                    finally
+                    {
+                        lock (_coreSystemLock)
+                        {
+                            if (sub.hasHandle() && sub.handle != s.handle) sub.release();
+                            Utilities.SafeRelease(ref s);
+                        }
+                    }
+                }
+
+                // 스트리밍 실패 시 레거시 폴백 로직
+                if (!streamSuccess)
+                {
+                    try
+                    {
+                        progress?.Report(new ProgressReport("Using fallback decoder...", 30));
                         byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info);
-                        progress?.Report(new ProgressReport($"Writing {wavData?.Length / 1024.0:F1} KB to disk...", 80));
+
                         if (wavData != null)
                         {
-                            await Utilities.WriteAllBytesAsync(outputPath, wavData);
+                            progress?.Report(new ProgressReport($"Writing {wavData.Length / 1024.0:F1} KB to disk...", 80));
+                            // File.WriteAllBytes는 내부적으로 동기 I/O를 사용하므로 빠릅니다.
+                            File.WriteAllBytes(outputPath, wavData);
                             bytesWritten = wavData.Length;
                         }
                     }
-                    catch { bytesWritten = -1; }
-                });
-            }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Fallback extraction failed: {ex.Message}");
+                        bytesWritten = -1;
+                    }
+                }
+            });
 
             progress?.Report(new ProgressReport("Complete", 100));
 

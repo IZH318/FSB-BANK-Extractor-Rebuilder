@@ -26,15 +26,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Converts an FMOD GUID to its string representation.
+        /// [Fixed] Handles cases where Data4 is not 8 bytes (e.g., int type) to prevent crashes.
+        /// </summary>
+        /// <param name="g">The FMOD.GUID to convert.</param>
+        /// <returns>A string representation of the GUID.</returns>
         public static string GuidToString(FMOD.GUID g)
         {
-            byte[] data4Bytes = BitConverter.GetBytes(g.Data4);
+            // 1. Get raw bytes from Data4.
+            // Depending on the FMOD wrapper version, this might be int (4 bytes) or ulong (8 bytes).
+            byte[] rawBytes = BitConverter.GetBytes(g.Data4);
+
+            // 2. Prepare a safe 8-byte buffer (Standard GUID tail size).
+            byte[] data4Bytes = new byte[8];
+
+            // 3. Copy available bytes. If rawBytes is 4 bytes, the rest remains 0 (Padding).
+            // This prevents the ArgumentException "Destination array was not long enough".
+            Array.Copy(rawBytes, data4Bytes, Math.Min(rawBytes.Length, 8));
 
             if (BitConverter.IsLittleEndian)
             {
                 Array.Reverse(data4Bytes);
             }
 
+            // 4. Safely convert to string parts.
+            // Now data4Bytes is guaranteed to be 8 bytes long.
             string part4 = BitConverter.ToString(data4Bytes, 0, 2).Replace("-", "");
             string part5 = BitConverter.ToString(data4Bytes, 2, 6).Replace("-", "");
 

@@ -170,19 +170,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             var fsbOffsets = new List<uint>();
 
-            progressReporter("Scanning for embedded FSB chunks...", 10);
+            progressReporter("[ANALYZING] Scanning for embedded FSB chunks...", 10);
             try
             {
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (fs.Length < 64) return;
+                    // [수정] 최소 파일 크기 체크에 상수 사용 (헤더 오버랩 크기보다 작으면 스캔 불가)
+                    if (fs.Length < FsbSpecs.ScanOverlapSize) return;
+
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
                     int bytesRead;
 
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         long bufferStartOffset = fs.Position - bytesRead;
-                        for (int i = 0; i < bytesRead - 4; i++)
+
+                        // [수정] Magic Number '4' 제거 -> 시그니처 길이 상수 사용
+                        // 버퍼 끝부분에서 인덱스 초과 예방
+                        int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
+
+                        for (int i = 0; i < scanLimit; i++)
                         {
                             if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B')
                             {
@@ -192,13 +199,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                             }
                         }
-                        if (fs.Position < fs.Length) fs.Seek(-60, SeekOrigin.Current);
+
+                        // [수정] Magic Number '-60' 제거 -> ScanOverlapSize 상수 사용
+                        // 파일 끝이 아니라면, 버퍼 경계에 걸친 헤더를 찾기 위해 오버랩 크기만큼 되감음
+                        if (fs.Position < fs.Length)
+                        {
+                            fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
+                        }
                     }
                 }
             }
             catch (IOException) { return; }
 
-            progressReporter($"Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
+            progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (fsbOffsets.Count == 0) return;
 
             var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -208,7 +221,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 fsbCounter++;
                 int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
-                progressReporter($"Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
+                progressReporter($"[ANALYZING] Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
 
                 string rawName = GetFsbInternalName(path, offset);
 

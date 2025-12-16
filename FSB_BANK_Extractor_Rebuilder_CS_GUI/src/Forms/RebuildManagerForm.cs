@@ -200,7 +200,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private async Task PopulateDataAsync(CancellationToken token)
         {
-            SetWorkingState(true, "Loading items...");
+            SetWorkingState(true, "[LOADING] Loading items...");
             dgvItems.Rows.Clear();
             if (_sourceList.Count > 0)
             {
@@ -219,7 +219,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 row.Tag = audio;
                 await SetRowStateAsync(row, null);
             }
-            SetWorkingState(false, "Ready.");
+            SetWorkingState(false, "[READY] Waiting for user input.");
         }
 
         private int CheckDuration(string path, uint originalMs)
@@ -314,9 +314,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (ofd.ShowDialog() == DialogResult.OK)
                     {
-                        SetWorkingState(true, "Analyzing file...");
+                        SetWorkingState(true, "[ANALYZING] Processing selected file...");
                         await SetRowStateAsync(dgvItems.Rows[e.RowIndex], ofd.FileName);
-                        SetWorkingState(false, "Ready.");
+                        SetWorkingState(false, "[READY] Waiting for user input.");
                         UpdateWarningPanels();
                     }
                 }
@@ -355,13 +355,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (fbd.ShowDialog() != DialogResult.OK) return;
 
                 string originalTitle = this.Text;
-                SetWorkingState(true, "Scanning for matches...");
+                SetWorkingState(true, "[SCANNING] Searching for matching files...");
 
                 try
                 {
                     var progress = new Progress<int>(percent =>
                     {
-                        this.Text = $"{originalTitle} - Scanning... ({percent}%)";
+                        this.Text = $"{originalTitle} - [SCANNING] {percent}%";
                     });
 
                     var (exactMatches, smartMatches) = await ScanAndMatchFilesAsync(fbd.SelectedPath, progress, _cts.Token);
@@ -400,12 +400,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (finalApplyList.Count > 0)
                     {
-                        SetWorkingState(true, $"Applying {finalApplyList.Count} files...");
+                        SetWorkingState(true, $"[APPLYING] Updating {finalApplyList.Count} items...");
                         for (int i = 0; i < finalApplyList.Count; i++)
                         {
                             _cts.Token.ThrowIfCancellationRequested();
                             var item = finalApplyList[i];
-                            this.Text = $"{originalTitle} - Applying... ({(int)((float)(i + 1) / finalApplyList.Count * 100)}%)";
+                            this.Text = $"{originalTitle} - [APPLYING] {(int)((float)(i + 1) / finalApplyList.Count * 100)}%";
                             await SetRowStateAsync(item.Row, item.Path);
                         }
                         UpdateWarningPanels();
@@ -422,7 +422,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 finally
                 {
-                    SetWorkingState(false, "Ready.");
+                    SetWorkingState(false, "[READY] Waiting for user input.");
                     this.Text = originalTitle;
                 }
             }
@@ -483,13 +483,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (MessageBox.Show("Are you sure you want to reset all replacements?", "Confirm Reset", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                SetWorkingState(true, "Resetting all items...");
+                SetWorkingState(true, "[RESETTING] Clearing all replacements...");
                 foreach (DataGridViewRow row in dgvItems.Rows)
                 {
                     if (_cts.IsCancellationRequested) break;
                     await SetRowStateAsync(row, null);
                 }
-                SetWorkingState(false, "Ready.");
+                SetWorkingState(false, "[READY] Waiting for user input.");
                 UpdateWarningPanels();
             }
         }

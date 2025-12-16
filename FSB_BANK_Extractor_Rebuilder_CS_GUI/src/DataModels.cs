@@ -43,6 +43,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int MaxSampleHeaderSize = 128;
         public const int NameFieldLength = 30;
         public const int LegacyAlignment = 32;
+        public const int ScanOverlapSize = 64;
     }
 
     [Flags]

@@ -167,6 +167,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             });
             cmbExtractLocation.SelectedIndex = 0;
             cmbExtractLocation.SelectedIndexChanged += CmbExtractLocation_SelectedIndexChanged;
+
+            SetApplicationState(ApplicationState.Idle);
         }
 
         private void InitializeUiLogic()
@@ -323,7 +325,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _scanStopwatch.Stop();
                         lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
                     }
-                    lblStatus.Text = "[READY] -> Waiting for next operation.";
+                    lblStatus.Text = "[READY] Waiting for next operation.";
                     break;
 
                 case ApplicationState.Loading:
@@ -499,7 +501,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // [MODIFIED] Set state to Idle
                     SetApplicationState(ApplicationState.Idle);
-                    lblStatus.Text = $"[READY] -> {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
+                    lblStatus.Text = $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
 
                     treeViewInfo.EndUpdate();
                 }
@@ -613,7 +615,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             float targetVolume = trackVol.Value / 100.0f;
             bool isLooping = chkLoop.Checked;
 
-            lblStatus.Text = $"Loading...";
+            lblStatus.Text = "[PLAYBACK] Loading audio stream...";
 
             try
             {
@@ -632,13 +634,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 });
 
                 if (_currentSelection is AudioDataNode adn)
-                    lblStatus.Text = $"Playing: {adn.CachedAudio.Name}";
+                    lblStatus.Text = $"[PLAYBACK] Now Playing: {adn.CachedAudio.Name}";
                 else if (_currentSelection is EventNode)
-                    lblStatus.Text = "Playing Event";
+                    lblStatus.Text = "[PLAYBACK] Playing FMOD Event";
             }
             catch (Exception ex)
             {
-                lblStatus.Text = $"Playback Error: {ex.Message}";
+                lblStatus.Text = $"[ERROR] Playback failed: {ex.Message}";
             }
         }
 
@@ -1142,7 +1144,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((selectedMode == ExtractLocationMode.AskEveryTime || selectedMode == ExtractLocationMode.CustomPath) && string.IsNullOrEmpty(basePath))
             {
-                lblStatus.Text = "[CANCELLED] -> Extraction cancelled by user.";
+                lblStatus.Text = "[CANCELLED] Extraction cancelled by user.";
                 return null;
             }
 
@@ -1224,7 +1226,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // [MODIFIED] Set state to Idle
             SetApplicationState(ApplicationState.Idle);
-            lblStatus.Text = $"[COMPLETE] -> Extraction finished. Success: {successCount}, Failed: {failCount}";
+            lblStatus.Text = $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
 
             string reportMessage = $"Process Complete!\n\n" +
                                    $"Total Processed: {extractList.Count}\n" +
@@ -1333,7 +1335,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
 
                             SetUiState(false);
-                            lblStatus.Text = $"Extracting {Path.GetFileName(finalFilePath)}...";
+                            lblStatus.Text = $"[EXTRACTING] Processing {Path.GetFileName(finalFilePath)}...";
                             Application.DoEvents();
 
                             Stopwatch sw = Stopwatch.StartNew();
@@ -1368,13 +1370,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
 
                                 SetUiState(true);
-                                lblStatus.Text = "Extraction Complete.";
+                                lblStatus.Text = "[COMPLETE] Single file extraction finished.";
                                 MessageBox.Show($"File successfully saved to:\n{finalFilePath}", "Extraction Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             else
                             {
                                 SetUiState(true);
-                                lblStatus.Text = "Extraction Failed.";
+                                lblStatus.Text = "[ERROR] Extraction failed.";
                                 MessageBox.Show("Failed to extract audio file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                             }
                         }
@@ -1384,7 +1386,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception ex)
             {
                 SetUiState(true);
-                lblStatus.Text = "Error during extraction.";
+                lblStatus.Text = "[ERROR] Exception occurred during extraction.";
 
                 localLogger?.WriteRaw($"[ERROR] An exception occurred during extraction.");
                 localLogger?.WriteRaw($"[ERROR] Message: {ex.Message}");
@@ -1539,7 +1541,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void ExecuteBatchRebuild(AudioDataNode refNode, List<BatchItem> batchList, string savePath, RebuildOptions options)
         {
             _fmodManager.Stop();
-            // [MODIFIED] Set state to Rebuilding
             SetApplicationState(ApplicationState.Rebuilding);
             lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
 
@@ -1576,11 +1577,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                // [MODIFIED] Use Progress<T> for progress reporting
                 var progressHandler = new Progress<ProgressReport>(report =>
                 {
                     if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
-                    if (_currentState != ApplicationState.Rebuilding) return; // Ignore late reports
+                    if (_currentState != ApplicationState.Rebuilding) return;
 
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)
@@ -1646,8 +1646,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 progressBar.Value = success ? 100 : 0;
-
-                // [MODIFIED] Set state to Idle
                 SetApplicationState(ApplicationState.Idle);
                 lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
 
@@ -1656,6 +1654,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     SetApplicationState(ApplicationState.Idle);
                 }
+
+                _logger?.WriteRaw("[INFO] Forcing garbage collection to release memory...");
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                _logger?.WriteRaw("[INFO] Memory released.");
             }
         }
 
@@ -1869,18 +1872,60 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private void CleanupOrphanedTempFiles()
         {
-            string tempDir = Path.Combine(Path.GetTempPath(), "FsbRebuildTool");
-            if (Directory.Exists(tempDir))
+            string tempPath = Path.GetTempPath();
+            string targetDir = Path.Combine(tempPath, "FsbRebuildTool");
+
+            // 1. [메인 스레드] 현재 작업 폴더가 존재한다면, 즉시 이름을 변경하여 '쓰레기'로 분류합니다.
+            //    폴더 이동(Rename)은 파일 양과 상관없이 즉시 완료되므로 프로그램 시작 속도를 저하시키지 않습니다.
+            if (Directory.Exists(targetDir))
+            {
+                string newTrashDir = Path.Combine(tempPath, $"FsbRebuildTool_Trash_{Guid.NewGuid()}");
+                try
+                {
+                    Directory.Move(targetDir, newTrashDir);
+                }
+                catch (IOException)
+                {
+                    // 파일이 잠겨 있거나 하여 이동에 실패한 경우, 이동하지 않고 그대로 둡니다.
+                    // 아래 백그라운드 로직이 가능한 범위 내에서 정리를 시도할 것입니다.
+                }
+            }
+
+            // 2. [백그라운드 스레드] 방금 치운 폴더를 포함하여, 과거에 삭제되지 않고 남은 모든 쓰레기 폴더들을 찾아서 제거합니다.
+            Task.Run(() =>
             {
                 try
                 {
-                    Directory.Delete(tempDir, true);
+                    // "FsbRebuildTool_Trash_" 패턴을 가진 모든 폴더 검색 (방금 이동한 것 + 과거에 남은 것)
+                    string[] trashFolders = Directory.GetDirectories(tempPath, "FsbRebuildTool_Trash_*");
+
+                    foreach (string trash in trashFolders)
+                    {
+                        try
+                        {
+                            // Windows CMD의 rmdir 명령어를 사용하여 가장 빠르고 강력하게 트리를 삭제합니다.
+                            ProcessStartInfo psi = new ProcessStartInfo
+                            {
+                                FileName = "cmd.exe",
+                                Arguments = $"/c rmdir /s /q \"{trash}\"",
+                                CreateNoWindow = true,
+                                UseShellExecute = false,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            };
+                            Process.Start(psi);
+                        }
+                        catch
+                        {
+                            // 특정 폴더 삭제 실패 시(권한 부족, 파일 잠김 등) 무시하고 다음 폴더로 넘어갑니다.
+                            // 삭제되지 않은 폴더는 다음번 프로그램 실행 시 다시 삭제 시도 대상이 됩니다.
+                        }
+                    }
                 }
-                catch (IOException ex)
+                catch
                 {
-                    System.Diagnostics.Debug.WriteLine($"Could not clean up temp directory: {ex.Message}");
+                    // 디렉토리 목록 조회 실패 등 예외 발생 시 무시 (백그라운드 작업이므로 메인 로직에 영향 없음)
                 }
-            }
+            });
         }
 
         private void SetupIcons()
