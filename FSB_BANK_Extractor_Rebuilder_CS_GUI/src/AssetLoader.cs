@@ -41,7 +41,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         public async Task<(List<TreeNode> Nodes, ConcurrentBag<(string FilePath, Exception ex)> FailedFiles)> LoadAssetsAsync(
             IEnumerable<string> inputPaths,
-            Action<string, int> progressCallback,
+            IProgress<ProgressReport> progress,
             CancellationToken token)
         {
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
@@ -49,24 +49,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (_studioSystem.isValid()) _studioSystem.unloadAll();
 
-            progressCallback("[SCANNING] Discovering files in selected paths...", 2);
+            progress?.Report(new ProgressReport("[SCANNING] Discovering files in selected paths...", 2));
 
             var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputPaths, failedFiles);
             int totalFilesToScan = allContentFiles.Count;
 
             if (totalFilesToScan == 0)
             {
-                progressCallback("[INFO] No compatible .bank or .fsb files were found.", 100);
+                progress?.Report(new ProgressReport("[INFO] No compatible .bank or .fsb files were found.", 100));
                 return (new List<TreeNode>(), failedFiles);
             }
 
-            progressCallback($"[PRE-PROCESSING] Loading {allStringsBanks.Count} strings bank(s)...", 7);
+            progress?.Report(new ProgressReport($"[PRE-PROCESSING] Loading {allStringsBanks.Count} strings bank(s)...", 7));
             foreach (string sb in allStringsBanks)
             {
                 if (_studioSystem.isValid()) _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
             }
 
-            progressCallback("[ANALYZING] Starting parallel file analysis...", 10);
+            progress?.Report(new ProgressReport("[ANALYZING] Starting parallel file analysis...", 10));
             var resultNodes = new ConcurrentBag<TreeNode>();
             var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
             int processedFilesCount = 0;
@@ -87,7 +87,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             double fileProgressRange = 85.0 / totalFilesToScan;
                             int overallProgress = subProgress >= 0 ? (int)(fileProgressStart + (subProgress / 100.0 * fileProgressRange)) : -1;
                             string statusText = $"[ANALYZING] [{currentFileIndex}/{totalFilesToScan}] {fileName} | {subStatus}";
-                            progressCallback(statusText, overallProgress);
+                            progress?.Report(new ProgressReport(statusText, overallProgress));
                         };
 
                         try
@@ -118,7 +118,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             var nodesList = resultNodes.OrderBy(n => n.Text).ToList();
 
-            progressCallback("[FINALIZING] Building logical structure...", 98);
+            progress?.Report(new ProgressReport("[FINALIZING] Building logical structure...", 98));
             foreach (TreeNode node in nodesList)
             {
                 if (_isClosing) break;
@@ -312,7 +312,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                // [수정] 공유 락 사용
+                List<TreeNode> newNodes = new List<TreeNode>();
+
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
@@ -335,7 +336,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 {
                                     Tag = new AudioDataNode(info, offset, path)
                                 };
-                                parentNode.Nodes.Add(node);
+                                newNodes.Add(node);
                                 Utilities.SafeRelease(ref subSound);
                             }
                         }
@@ -349,10 +350,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 {
                                     Tag = new AudioDataNode(info, offset, path)
                                 };
-                                parentNode.Nodes.Add(node);
+                                newNodes.Add(node);
                             }
                         }
                     }
+                }
+
+                if (newNodes.Count > 0)
+                {
+                    parentNode.Nodes.AddRange(newNodes.ToArray());
                 }
             }
             finally { Utilities.SafeRelease(ref sound); }

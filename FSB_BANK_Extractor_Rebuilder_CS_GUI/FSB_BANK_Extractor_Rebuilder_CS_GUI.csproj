@@ -57,40 +57,40 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="AudioAnalyzerForm.cs">
+    <Compile Include="src\Forms\AudioAnalyzerForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="AudioAnalyzerForm.Designer.cs">
+    <Compile Include="src\Forms\AudioAnalyzerForm.Designer.cs">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>
     <Compile Include="fmod.cs" />
     <Compile Include="fmod_dsp.cs" />
     <Compile Include="fmod_errors.cs" />
     <Compile Include="fmod_studio.cs" />
-    <Compile Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.cs">
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.Designer.cs">
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Designer.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
-    <Compile Include="HelpForm.cs">
+    <Compile Include="src\Forms\HelpForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="HelpForm.Designer.cs">
+    <Compile Include="src\Forms\HelpForm.Designer.cs">
       <DependentUpon>HelpForm.cs</DependentUpon>
     </Compile>
-    <Compile Include="IndexToolForm.cs">
+    <Compile Include="src\Forms\IndexToolForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="IndexToolForm.Designer.cs">
+    <Compile Include="src\Forms\IndexToolForm.Designer.cs">
       <DependentUpon>IndexToolForm.cs</DependentUpon>
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="RebuildManagerForm.cs">
+    <Compile Include="src\Forms\RebuildManagerForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="RebuildManagerForm.Designer.cs">
+    <Compile Include="src\Forms\RebuildManagerForm.Designer.cs">
       <DependentUpon>RebuildManagerForm.cs</DependentUpon>
     </Compile>
     <Compile Include="src\AssetLoader.cs" />
@@ -99,17 +99,17 @@
     <Compile Include="src\FmodManager.cs" />
     <Compile Include="src\RebuildService.cs" />
     <Compile Include="src\Utilities.cs" />
-    <EmbeddedResource Include="AudioAnalyzerForm.resx">
+    <EmbeddedResource Include="src\Forms\AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
       <SubType>Designer</SubType>
     </EmbeddedResource>
-    <EmbeddedResource Include="FSB_BANK_Extractor_Rebuilder_CS_GUI.resx">
+    <EmbeddedResource Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.resx">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </EmbeddedResource>
-    <EmbeddedResource Include="HelpForm.resx">
+    <EmbeddedResource Include="src\Forms\HelpForm.resx">
       <DependentUpon>HelpForm.cs</DependentUpon>
     </EmbeddedResource>
-    <EmbeddedResource Include="IndexToolForm.resx">
+    <EmbeddedResource Include="src\Forms\IndexToolForm.resx">
       <DependentUpon>IndexToolForm.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Properties\Resources.resx">
@@ -122,7 +122,7 @@
       <DependentUpon>Resources.resx</DependentUpon>
       <DesignTime>True</DesignTime>
     </Compile>
-    <EmbeddedResource Include="RebuildManagerForm.resx">
+    <EmbeddedResource Include="src\Forms\RebuildManagerForm.resx">
       <DependentUpon>RebuildManagerForm.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="app.manifest" />

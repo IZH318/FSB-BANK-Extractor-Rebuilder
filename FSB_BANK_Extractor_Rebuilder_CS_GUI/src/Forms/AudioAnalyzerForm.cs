@@ -45,6 +45,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             /// <summary>
             /// The size of the FFT window used for spectrum analysis. Higher values provide better frequency resolution but lower time resolution.
+            /// This is also the size of the buffer for the oscilloscope wave data.
             /// </summary>
             public const int FFT_WINDOW_SIZE = 4096;
 
@@ -190,6 +191,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_PARAMETER_FFT _fftData;
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
+        // [MODIFIED] This buffer will hold the time-domain wave data from the FFT DSP.
+        private float[] _waveData;
 
         // Declare visualization state variables.
         private Bitmap _staticWaveformBitmap;
@@ -358,6 +361,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_fftDsp.hasHandle())
             {
                 _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
+                // [CORRECTED] Use the correct enum members as defined in your fmod_dsp.cs file.
+                _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.RECT);
                 _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
                 _fftDsp.setActive(true);
             }
@@ -395,6 +400,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _smoothedRMS = new float[safeChannels];
             _smoothedPeak = new float[safeChannels];
             _clipResetTime = new long[safeChannels];
+            _waveData = new float[AnalysisSettings.FFT_WINDOW_SIZE * Math.Max(1, numChannels)];
             Array.Clear(_statMinRMS, 0, safeChannels);
             Array.Clear(_statClipCount, 0, safeChannels);
 
@@ -454,6 +460,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _staticWaveformBitmap?.Dispose(); _staticWaveformBitmap = null;
             _spectrogramBitmap?.Dispose(); _spectrogramBitmap = null;
             _spectrumHistory?.Clear();
+            _waveData = null;
         }
 
         /// <summary>
@@ -751,8 +758,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (dataPtr != IntPtr.Zero && length > 0)
                 {
                     _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
-                    if (_fftData.numchannels > 0)
+                    if (_fftData.numchannels > 0 && _fftData.length > 0)
                     {
+                        // --- Frequency Data for Spectrum & Spectrogram ---
                         float[] currentSpectrum = new float[_fftData.length];
                         _fftData.getSpectrum(0, ref currentSpectrum);
 
@@ -760,6 +768,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (_spectrumHistory.Count > AnalysisSettings.SPECTRUM_HISTORY_COUNT) _spectrumHistory.RemoveAt(0);
 
                         _statDcOffset = currentSpectrum[0];
+
+                        // --- [CORRECTED] Time-Domain Data for Oscilloscope ---
+                        // The raw 'spectrum' field in the FFT structure actually contains the time-domain data
+                        // before it's processed into a frequency spectrum by getSpectrum().
+                        if (_waveData != null)
+                        {
+                            // The data is in a native array of structs. We need to get the pointer to the first spectrum array.
+                            IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
+                            IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
+
+                            // Copy the time-domain data for all channels directly into our wave buffer.
+                            int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
+                            Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
+                        }
                     }
                 }
             }
@@ -1115,17 +1137,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Draw the spectrum bars.
-            if (_fftData.length > 0)
+            if (_spectrumHistory.Count > 0)
             {
-                int numBins = _fftData.length / 2;
-                float[] spectrum = new float[_fftData.length];
-                if (_fftData.numchannels > 0) _fftData.getSpectrum(0, ref spectrum);
+                float[] spectrum = _spectrumHistory[_spectrumHistory.Count - 1];
+                int numBins = spectrum.Length / 2;
 
                 for (int x = 0; x < graphRect.Width; x++)
                 {
                     float xRatio = (float)x / graphRect.Width;
                     float freq = 20.0f * (float)Math.Pow(_currentSampleRate / 2.0 / 20.0, xRatio);
-                    int bin = (int)(freq * _fftData.length / _currentSampleRate);
+                    int bin = (int)(freq * spectrum.Length / _currentSampleRate);
 
                     if (bin >= numBins) continue;
 
@@ -1262,19 +1283,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, new StringFormat { Alignment = StringAlignment.Center });
             }
 
-            // Draw the waveform.
-            if (_spectrumHistory.Count > 0)
+            // [CORRECTED] Draw the waveform using the time-domain data from _waveData.
+            if (_waveData != null && _fftData.length > 0)
             {
-                float[] spectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                int pointsToDraw = Math.Min(graphRect.Width, spectrum.Length);
+                // We only want to draw one channel's worth of data.
+                int samplesPerChannel = _fftData.length;
+                int pointsToDraw = Math.Min(graphRect.Width, samplesPerChannel);
+                if (pointsToDraw < 2) { g.Clip = prev; return; }
+
                 PointF[] points = new PointF[pointsToDraw];
                 float yCenter = graphRect.Top + graphRect.Height / 2.0f;
                 float yScale = graphRect.Height / 2.0f;
 
                 for (int i = 0; i < pointsToDraw; i++)
                 {
-                    float x = graphRect.Left + (float)i / (pointsToDraw - 1) * graphRect.Width;
-                    float y = yCenter - (spectrum[i] * yScale);
+                    // Map the sample index to the horizontal pixel coordinate.
+                    float x = graphRect.Left + ((float)i / (pointsToDraw - 1)) * (graphRect.Width - 1);
+
+                    // The value in _waveData is a PCM sample from -1.0 to 1.0.
+                    // If stereo, data is interleaved (L, R, L, R...). We'll read every `numchannels` sample for the first channel.
+                    int sampleIndex = i * _fftData.numchannels;
+                    float sampleValue = (sampleIndex < _waveData.Length) ? _waveData[sampleIndex] : 0.0f;
+
+                    // Invert Y-axis for screen coordinates (0,0 is top-left).
+                    float y = yCenter - (sampleValue * yScale);
                     points[i] = new PointF(x, y);
                 }
 
@@ -1287,6 +1319,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             g.Clip = prev;
         }
+
 
         /// <summary>
         /// Draws the real-time vectorscope (Goniometer) to visualize stereo width and phase correlation.
@@ -1336,29 +1369,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
             }
 
-            // Draw the real-time vectorscope data if stereo channels are available.
-            if (_fftData.numchannels >= 2 && _spectrumHistory.Count > 0)
+            // [MODIFIED] Reverted to a larger fixed scale and added clipping for stability.
+            if (_fftData.numchannels >= 2 && _waveData != null)
             {
-                float[] spectrumL = new float[_fftData.length];
-                float[] spectrumR = new float[_fftData.length];
-                _fftData.getSpectrum(0, ref spectrumL);
-                _fftData.getSpectrum(1, ref spectrumR);
+                int samplesPerChannel = _fftData.length;
+                int pointsToDraw = Math.Min(512, samplesPerChannel); // Reduced points slightly for performance
+                if (pointsToDraw < 1) { g.Clip = prev; return; }
 
-                int pointsToDraw = 256;
                 PointF[] points = new PointF[pointsToDraw];
-                float scale = radius * 4.0f;
 
-                // Transform L/R audio data into X/Y coordinates for the Lissajous figure.
-                // X-axis represents the stereo difference (Side), Y-axis represents the sum (Mid).
+                // Use a large, fixed multiplier. This acts as a "gain" knob.
+                // This value amplifies the signal to ensure it's visible even at low volumes.
+                float scale = radius * 2.0f;
+
                 for (int i = 0; i < pointsToDraw; i++)
                 {
-                    float l = spectrumL[i];
-                    float r = spectrumR[i];
+                    // The data is interleaved L, R, L, R...
+                    int leftIndex = i * _fftData.numchannels;
+                    int rightIndex = leftIndex + 1;
 
-                    // Rotate the coordinate system 45 degrees to standard goniometer orientation.
-                    float x = (l - r) * scale;
-                    float y = (l + r) * scale;
-                    points[i] = new PointF(center.X + x, center.Y - y);
+                    if (rightIndex >= _waveData.Length) break;
+
+                    float l = _waveData[leftIndex];
+                    float r = _waveData[rightIndex];
+
+                    // Standard goniometer calculation
+                    float x_raw = (l - r) * 0.7071f;
+                    float y_raw = (l + r) * 0.7071f;
+
+                    // Apply scale
+                    float x_scaled = x_raw * scale;
+                    float y_scaled = y_raw * scale;
+
+                    // Clamp the values to the radius to prevent drawing outside the circle
+                    float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
+                    if (magnitude > radius)
+                    {
+                        x_scaled = (x_scaled / magnitude) * radius;
+                        y_scaled = (y_scaled / magnitude) * radius;
+                    }
+
+                    points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled); // Y is inverted for screen coordinates
                 }
 
                 g.SmoothingMode = SmoothingMode.AntiAlias;

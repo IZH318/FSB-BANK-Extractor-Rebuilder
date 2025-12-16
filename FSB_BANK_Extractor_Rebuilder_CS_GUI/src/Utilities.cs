@@ -116,6 +116,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch { return (0, 0); }
         }
 
+        // WavHeaderInfo 구조체는 GetDecodedWavBytes 내부에서만 사용되므로 private으로 유지합니다.
+        private struct WavHeaderInfo
+        {
+            public int length, rate, channels, bits;
+            public bool isFloat;
+        }
+
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
             Sound s = new Sound();
@@ -146,6 +153,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 pinnedArray = GCHandle.Alloc(rawAudioData, GCHandleType.Pinned);
                 IntPtr ptrRawData = pinnedArray.AddrOfPinnedObject();
 
+                WavHeaderInfo headerInfo;
+                uint lenBytes = 0;
+
                 lock (coreSystemLock)
                 {
                     CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
@@ -154,7 +164,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         length = (uint)rawAudioData.Length
                     };
 
-                    // [수정] Raw 포맷일 때 FMOD에 포맷 힌트 제공
                     if (!isImaAdpcm && info.Type == SOUND_TYPE.RAW)
                     {
                         ex.defaultfrequency = info.Frequency;
@@ -169,7 +178,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
                     }
 
-                    // 폴백: 위 시도 실패 시 강제로 PCM16으로 시도
                     if (res != RESULT.OK)
                     {
                         ex.defaultfrequency = info.Frequency;
@@ -183,31 +191,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     s.getSubSound(0, out sub);
                     if (!sub.hasHandle()) sub = s;
 
-                    sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                    sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
                     sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                     sub.getDefaults(out float rate, out _);
 
-                    if (rate < 100) rate = info.Frequency;
+                    headerInfo = new WavHeaderInfo { length = (int)lenBytes, rate = (int)(rate < 100 ? info.Frequency : rate), channels = ch, bits = 16, isFloat = false };
+                }
 
-                    using (MemoryStream ms = new MemoryStream())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] header = CreateWavHeader(headerInfo.length, headerInfo.rate, headerInfo.channels, headerInfo.bits, headerInfo.isFloat);
+                    ms.Write(header, 0, header.Length);
+
+                    byte[] buf = new byte[16384];
+                    uint totalRead = 0;
+                    uint read;
+
+                    while (totalRead < lenBytes)
                     {
-                        byte[] header = CreateWavHeader((int)lenBytes, (int)rate, ch, 16, false);
-                        ms.Write(header, 0, header.Length);
-
-                        sub.seekData(0);
-                        byte[] buf = new byte[16384];
-                        uint totalRead = 0;
-                        int safety = 0;
-
-                        while (totalRead < lenBytes && safety++ < 10000)
+                        lock (coreSystemLock)
                         {
-                            sub.readData(buf, out uint read);
-                            if (read == 0) break;
-                            ms.Write(buf, 0, (int)read);
-                            totalRead += read;
+                            if (!sub.hasHandle()) { read = 0; break; }
+                            sub.seekData(totalRead);
+                            sub.readData(buf, out read);
                         }
-                        resultBytes = ms.ToArray();
+
+                        if (read == 0) break;
+                        ms.Write(buf, 0, (int)read);
+                        totalRead += read;
                     }
+                    resultBytes = ms.ToArray();
                 }
             }
             catch (Exception ex)

@@ -302,7 +302,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
     #endregion
 
-    #region Helper Classes
+    #region Rebuild Service Models
+
+    public enum RebuildStatus
+    {
+        Success,
+        Failed,
+        CancelledByUser,
+        OversizedConfirmationNeeded
+    }
+
+    public class RebuildResult
+    {
+        public RebuildStatus Status { get; set; }
+        public string Message { get; set; }
+        public string WorkspacePath { get; set; }
+        public bool Success => Status == RebuildStatus.Success;
+
+        public long OriginalFsbSize { get; set; }
+        public long NewFsbSize { get; set; }
+    }
+
+    #endregion
+
+    #region Helper Classes & Structs
+
+    /// <summary>
+    /// Represents a progress update report, containing a status message and a percentage.
+    /// </summary>
+    public struct ProgressReport
+    {
+        public string Status { get; }
+        public int Percentage { get; }
+
+        public ProgressReport(string status, int percentage)
+        {
+            Status = status;
+            Percentage = percentage;
+        }
+    }
 
     public class LogWriter : IDisposable
     {
@@ -314,9 +352,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
+                string directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
                 _writer = new StreamWriter(path, false, System.Text.Encoding.UTF8) { AutoFlush = true };
             }
-            catch { /* Fails silently */ }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"FATAL: Failed to initialize LogWriter for path '{path}'. Reason: {ex.Message}");
+                _writer = null;
+            }
         }
 
         public void WriteRaw(string message)
@@ -327,7 +374,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
                 lock (_lock)
                 {
-                    // [복구됨] 원본 로직: 타임스탬프를 항상 포함합니다.
                     _writer.WriteLine($"{timestamp} | {message}");
                 }
             }

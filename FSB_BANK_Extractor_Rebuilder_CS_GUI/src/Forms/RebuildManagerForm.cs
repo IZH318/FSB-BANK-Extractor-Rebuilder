@@ -1,4 +1,28 @@
-﻿using System;
+﻿/**
+ * @file RebuildManagerForm.cs
+ * @brief Provides an integrated GUI for managing FMOD audio replacements in both single and batch modes.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This form serves as a modal dialog for users to specify audio file replacements before rebuilding an FSB container.
+ * It validates the duration of replacement files against the originals and provides clear warnings to the user.
+ * All file I/O and analysis operations are performed asynchronously to maintain UI responsiveness.
+ *
+ * Key Features:
+ *  - Batch & Single Item Replacement: Manages one or more audio file replacements in a DataGridView.
+ *  - Real-time Duration Validation: Asynchronously checks if replacement audio is longer or shorter than the original.
+ *  - Auto-Match Functionality: Scans a folder to automatically find and suggest replacement files.
+ *  - Robust Error Handling: Uses explicit FMOD.RESULT checking and CancellationTokens for thread safety.
+ *  - Resource Management: Implements the IDisposable pattern to correctly release FMOD systems and tasks.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Last Update: 2025-12-15
+ */
+
+
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -22,7 +46,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly string _containerName;
 
         private FMOD.System _coreSystem;
-        // **FIX: Shared lock object injected via constructor**
         private readonly object _fmodLock;
 
         private CancellationTokenSource _cts;
@@ -30,14 +53,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
 
         #region 2. Constants
-
-        private const int COL_IDX = 0;
-        private const int COL_NAME = 1;
-        private const int COL_INFO = 2;
-        private const int COL_PATH = 3;
-        private const int COL_BTN_FIND = 4;
-        private const int COL_STATE = 5;
-        private const int COL_BTN_RESET = 6;
 
         private const string MSG_LONG_BODY = "Proceeding may cause unexpected behavior with game event timelines or looping, as these often rely on the original audio's duration. Stability is not guaranteed.";
         private const string MSG_SHORT_BODY = "NOTE: The new audio is SHORTER. The remaining time might be filled with silence, which could affect looping behavior.";
@@ -51,7 +66,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 3. Initialization & Cleanup
 
-        // **FIX: Changed constructor to accept object syncLock**
         public RebuildManagerForm(string containerName, List<AudioInfo> audioItems, FMOD.System sharedCoreSystem, object syncLock)
         {
             _containerName = containerName;
@@ -83,7 +97,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (OperationCanceledException)
             {
-                // Ignore
+                // Ignore if the form is closed while loading.
             }
         }
 
@@ -110,13 +124,62 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             dgvItems.Columns.Clear();
 
-            dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "IDX", Width = 40, ReadOnly = true, Frozen = true });
-            dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Internal Name", Width = 150, ReadOnly = true, Frozen = true });
-            dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Original Info", Width = 130, ReadOnly = true, Frozen = true });
-            dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Replacement File (Path)", ReadOnly = true, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
-            dgvItems.Columns.Add(new DataGridViewButtonColumn { HeaderText = "Edit", Text = "...", UseColumnTextForButtonValue = true, Width = 40 });
-            dgvItems.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "State", Width = 60, ReadOnly = true, DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter } });
-            dgvItems.Columns.Add(new DataGridViewButtonColumn { HeaderText = "Reset", Text = "X", UseColumnTextForButtonValue = true, Width = 40, DefaultCellStyle = { ForeColor = Color.Red } });
+            dgvItems.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "colIdx",
+                HeaderText = "IDX",
+                Width = 40,
+                ReadOnly = true,
+                Frozen = true
+            });
+            dgvItems.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "colInternalName",
+                HeaderText = "Internal Name",
+                Width = 150,
+                ReadOnly = true,
+                Frozen = true
+            });
+            dgvItems.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "colOriginalInfo",
+                HeaderText = "Original Info",
+                Width = 130,
+                ReadOnly = true,
+                Frozen = true
+            });
+            dgvItems.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "colReplacementPath",
+                HeaderText = "Replacement File (Path)",
+                ReadOnly = true,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+            });
+            dgvItems.Columns.Add(new DataGridViewButtonColumn
+            {
+                Name = "colBtnFind",
+                HeaderText = "Edit",
+                Text = "...",
+                UseColumnTextForButtonValue = true,
+                Width = 40
+            });
+            dgvItems.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "colState",
+                HeaderText = "State",
+                Width = 60,
+                ReadOnly = true,
+                DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter }
+            });
+            dgvItems.Columns.Add(new DataGridViewButtonColumn
+            {
+                Name = "colBtnReset",
+                HeaderText = "Reset",
+                Text = "X",
+                UseColumnTextForButtonValue = true,
+                Width = 40,
+                DefaultCellStyle = { ForeColor = Color.Red }
+            });
         }
 
         private void PopulateFormatComboBox()
@@ -139,17 +202,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             SetWorkingState(true, "Loading items...");
             dgvItems.Rows.Clear();
-            dgvItems.RowCount = _sourceList.Count;
+            if (_sourceList.Count > 0)
+            {
+                dgvItems.RowCount = _sourceList.Count;
+            }
 
             for (int i = 0; i < _sourceList.Count; i++)
             {
-                if (token.IsCancellationRequested) break;
+                token.ThrowIfCancellationRequested();
                 var audio = _sourceList[i];
                 DataGridViewRow row = dgvItems.Rows[i];
-                row.Cells[COL_IDX].Value = audio.Index;
-                row.Cells[COL_NAME].Value = audio.Name;
+                row.Cells["colIdx"].Value = audio.Index;
+                row.Cells["colInternalName"].Value = audio.Name;
                 string fmt = audio.Type == SOUND_TYPE.USER ? "PCM" : audio.Type.ToString();
-                row.Cells[COL_INFO].Value = $"{fmt} / {audio.LengthMs}ms";
+                row.Cells["colOriginalInfo"].Value = $"{fmt} / {audio.LengthMs}ms";
                 row.Tag = audio;
                 await SetRowStateAsync(row, null);
             }
@@ -161,7 +227,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!File.Exists(path)) return -2;
             Sound sound = new Sound();
             RESULT result;
-            // **FIX: Use shared lock**
             lock (_fmodLock)
             {
                 result = _coreSystem.createSound(path, MODE.OPENONLY, out sound);
@@ -180,17 +245,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (string.IsNullOrEmpty(newPath))
             {
-                row.Cells[COL_PATH].Value = "(Keep Original)";
-                row.Cells[COL_PATH].Style.ForeColor = SystemColors.GrayText;
-                row.Cells[COL_STATE].Value = "[ORG]";
-                row.Cells[COL_STATE].Style.ForeColor = SystemColors.WindowText;
+                row.Cells["colReplacementPath"].Value = "(Keep Original)";
+                row.Cells["colReplacementPath"].Style.ForeColor = SystemColors.GrayText;
+                row.Cells["colState"].Value = "[ORG]";
+                row.Cells["colState"].Style.ForeColor = SystemColors.WindowText;
                 row.DefaultCellStyle.BackColor = Color.Empty;
-                row.Cells[COL_STATE].ToolTipText = "";
+                row.Cells["colState"].ToolTipText = "";
             }
             else
             {
-                row.Cells[COL_PATH].Value = newPath;
-                row.Cells[COL_PATH].Style.ForeColor = SystemColors.WindowText;
+                row.Cells["colReplacementPath"].Value = newPath;
+                row.Cells["colReplacementPath"].Style.ForeColor = SystemColors.WindowText;
                 var originalInfo = (AudioInfo)row.Tag;
                 int durationCheck = await Task.Run(() => CheckDuration(newPath, originalInfo.LengthMs));
                 StringBuilder tooltipBuilder = new StringBuilder();
@@ -198,29 +263,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (durationCheck == 1)
                 {
-                    row.Cells[COL_STATE].Value = "[LONG]";
-                    row.Cells[COL_STATE].Style.ForeColor = Color.Red;
+                    row.Cells["colState"].Value = "[LONG]";
+                    row.Cells["colState"].Style.ForeColor = Color.Red;
                     row.DefaultCellStyle.BackColor = Color.FromArgb(255, 240, 230);
                     tooltipBuilder.AppendLine(MSG_LONG_BODY);
                 }
                 else if (durationCheck == -1)
                 {
-                    row.Cells[COL_STATE].Value = "[SHORT]";
-                    row.Cells[COL_STATE].Style.ForeColor = Color.Blue;
+                    row.Cells["colState"].Value = "[SHORT]";
+                    row.Cells["colState"].Style.ForeColor = Color.Blue;
                     row.DefaultCellStyle.BackColor = Color.FromArgb(240, 245, 255);
                     tooltipBuilder.AppendLine(MSG_SHORT_BODY);
                 }
                 else if (durationCheck == -2)
                 {
-                    row.Cells[COL_STATE].Value = "[ERR]";
-                    row.Cells[COL_STATE].Style.ForeColor = Color.Red;
+                    row.Cells["colState"].Value = "[ERR]";
+                    row.Cells["colState"].Style.ForeColor = Color.Red;
                     row.DefaultCellStyle.BackColor = Color.MistyRose;
                     tooltipBuilder.AppendLine("Error: File not found or invalid format.");
                 }
                 else
                 {
-                    row.Cells[COL_STATE].Value = "[NEW]";
-                    row.Cells[COL_STATE].Style.ForeColor = Color.Green;
+                    row.Cells["colState"].Value = "[NEW]";
+                    row.Cells["colState"].Style.ForeColor = Color.Green;
                     row.DefaultCellStyle.BackColor = Color.FromArgb(235, 255, 235);
                 }
 
@@ -229,7 +294,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (tooltipBuilder.Length > 0) tooltipBuilder.AppendLine();
                     tooltipBuilder.AppendLine(MSG_LOOP_BODY);
                 }
-                row.Cells[COL_STATE].ToolTipText = tooltipBuilder.ToString();
+                row.Cells["colState"].ToolTipText = tooltipBuilder.ToString();
             }
         }
 
@@ -240,7 +305,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void dgvItems_CellContentClick(object sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex < 0) return;
-            if (e.ColumnIndex == COL_BTN_FIND)
+
+            string colName = dgvItems.Columns[e.ColumnIndex].Name;
+
+            if (colName == "colBtnFind")
             {
                 using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Audio Files|*.wav;*.ogg;*.mp3;*.flac" })
                 {
@@ -253,9 +321,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            else if (e.ColumnIndex == COL_BTN_RESET)
+            else if (colName == "colBtnReset")
             {
-                string state = dgvItems.Rows[e.RowIndex].Cells[COL_STATE].Value.ToString();
+                string state = dgvItems.Rows[e.RowIndex].Cells["colState"].Value.ToString();
                 if (state != "[ORG]")
                 {
                     await SetRowStateAsync(dgvItems.Rows[e.RowIndex], null);
@@ -266,7 +334,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private void dgvItems_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
         {
-            if (e.ColumnIndex == COL_PATH && e.Value != null)
+            if (dgvItems.Columns[e.ColumnIndex].Name == "colReplacementPath" && e.Value != null)
             {
                 dgvItems.Rows[e.RowIndex].Cells[e.ColumnIndex].ToolTipText = e.Value.ToString();
             }
@@ -285,9 +353,85 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
             {
                 if (fbd.ShowDialog() != DialogResult.OK) return;
+
                 string originalTitle = this.Text;
                 SetWorkingState(true, "Scanning for matches...");
-                string folder = fbd.SelectedPath;
+
+                try
+                {
+                    var progress = new Progress<int>(percent =>
+                    {
+                        this.Text = $"{originalTitle} - Scanning... ({percent}%)";
+                    });
+
+                    var (exactMatches, smartMatches) = await ScanAndMatchFilesAsync(fbd.SelectedPath, progress, _cts.Token);
+
+                    if (exactMatches.Count == 0 && smartMatches.Count == 0)
+                    {
+                        MessageBox.Show("No matching files found in the selected folder.", "Result", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+
+                    var finalApplyList = new List<(DataGridViewRow Row, string Path)>();
+                    StringBuilder msg = new StringBuilder("Scan Complete.\n\n");
+                    msg.AppendLine($"• Exact Matches Found: {exactMatches.Count}");
+                    msg.AppendLine($"• Smart Matches Found: {smartMatches.Count} (Suffix Ignored)\n");
+
+                    DialogResult result;
+                    if (smartMatches.Count > 0)
+                    {
+                        msg.AppendLine("Smart Match allows using a single file (e.g., 'Sound.wav') for multiple variations (e.g., 'Sound_1', 'Sound_2').\n");
+                        msg.AppendLine("Do you want to apply ALL matches (including Smart Matches)?");
+                        msg.AppendLine("- Yes: Apply Exact + Smart Matches");
+                        msg.AppendLine("- No: Apply Exact Matches Only");
+                        msg.AppendLine("- Cancel: Do nothing");
+                        result = MessageBox.Show(msg.ToString(), "Select Match Strategy", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                        if (result == DialogResult.Cancel) return;
+                        finalApplyList.AddRange(exactMatches);
+                        if (result == DialogResult.Yes) finalApplyList.AddRange(smartMatches);
+                    }
+                    else
+                    {
+                        msg.AppendLine("Do you want to apply these exact matches?");
+                        result = MessageBox.Show(msg.ToString(), "Confirm Match", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (result == DialogResult.No) return;
+                        finalApplyList.AddRange(exactMatches);
+                    }
+
+                    if (finalApplyList.Count > 0)
+                    {
+                        SetWorkingState(true, $"Applying {finalApplyList.Count} files...");
+                        for (int i = 0; i < finalApplyList.Count; i++)
+                        {
+                            _cts.Token.ThrowIfCancellationRequested();
+                            var item = finalApplyList[i];
+                            this.Text = $"{originalTitle} - Applying... ({(int)((float)(i + 1) / finalApplyList.Count * 100)}%)";
+                            await SetRowStateAsync(item.Row, item.Path);
+                        }
+                        UpdateWarningPanels();
+                        MessageBox.Show($"Successfully applied {finalApplyList.Count} replacements.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // User closed the form during the operation. Silently exit.
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"An error occurred during auto-match: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    SetWorkingState(false, "Ready.");
+                    this.Text = originalTitle;
+                }
+            }
+        }
+
+        private Task<(List<(DataGridViewRow Row, string Path)> exactMatches, List<(DataGridViewRow Row, string Path)> smartMatches)> ScanAndMatchFilesAsync(string folder, IProgress<int> progress, CancellationToken token)
+        {
+            return Task.Run(() =>
+            {
                 string[] exts = { ".wav", ".ogg", ".mp3", ".flac", ".aif", ".aiff", ".m4a" };
                 var exactMatches = new List<(DataGridViewRow Row, string Path)>();
                 var smartMatches = new List<(DataGridViewRow Row, string Path)>();
@@ -295,11 +439,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int i = 0; i < dgvItems.Rows.Count; i++)
                 {
-                    if (_cts.Token.IsCancellationRequested) break;
+                    token.ThrowIfCancellationRequested();
                     DataGridViewRow row = dgvItems.Rows[i];
-                    string internalName = row.Cells[COL_NAME].Value.ToString();
+                    string internalName = row.Cells["colInternalName"].Value.ToString();
                     bool exactFound = false;
-                    this.Text = $"{originalTitle} - Scanning... ({(int)((float)(i + 1) / dgvItems.Rows.Count * 100)}%)";
+
+                    if (i % 20 == 0 || i == dgvItems.Rows.Count - 1)
+                    {
+                        int percent = (int)(((float)i + 1) / dgvItems.Rows.Count * 100);
+                        progress.Report(percent);
+                    }
 
                     foreach (var ext in exts)
                     {
@@ -324,60 +473,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
                     }
-                    if (i % 20 == 0) Application.DoEvents();
                 }
 
-                SetWorkingState(false, "Ready.");
-                this.Text = originalTitle;
-
-                if (exactMatches.Count == 0 && smartMatches.Count == 0)
-                {
-                    MessageBox.Show("No matching files found in the selected folder.", "Result", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-
-                var finalApplyList = new List<(DataGridViewRow Row, string Path)>();
-                StringBuilder msg = new StringBuilder("Scan Complete.\n\n");
-                msg.AppendLine($"• Exact Matches Found: {exactMatches.Count}");
-                msg.AppendLine($"• Smart Matches Found: {smartMatches.Count} (Suffix Ignored)\n");
-
-                DialogResult result;
-                if (smartMatches.Count > 0)
-                {
-                    msg.AppendLine("Smart Match allows using a single file (e.g., 'Sound.wav') for multiple variations (e.g., 'Sound_1', 'Sound_2').\n");
-                    msg.AppendLine("Do you want to apply ALL matches (including Smart Matches)?");
-                    msg.AppendLine("- Yes: Apply Exact + Smart Matches");
-                    msg.AppendLine("- No: Apply Exact Matches Only");
-                    msg.AppendLine("- Cancel: Do nothing");
-                    result = MessageBox.Show(msg.ToString(), "Select Match Strategy", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                    if (result == DialogResult.Cancel) return;
-                    finalApplyList.AddRange(exactMatches);
-                    if (result == DialogResult.Yes) finalApplyList.AddRange(smartMatches);
-                }
-                else
-                {
-                    msg.AppendLine("Do you want to apply these exact matches?");
-                    result = MessageBox.Show(msg.ToString(), "Confirm Match", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (result == DialogResult.No) return;
-                    finalApplyList.AddRange(exactMatches);
-                }
-
-                if (finalApplyList.Count > 0)
-                {
-                    SetWorkingState(true, $"Applying {finalApplyList.Count} files...");
-                    for (int i = 0; i < finalApplyList.Count; i++)
-                    {
-                        if (_cts.Token.IsCancellationRequested) break;
-                        var item = finalApplyList[i];
-                        this.Text = $"{originalTitle} - Applying... ({(int)((float)(i + 1) / finalApplyList.Count * 100)}%)";
-                        await SetRowStateAsync(item.Row, item.Path);
-                    }
-                    this.Text = originalTitle;
-                    SetWorkingState(false, "Ready.");
-                    UpdateWarningPanels();
-                    MessageBox.Show($"Successfully applied {finalApplyList.Count} replacements.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-            }
+                return (exactMatches, smartMatches);
+            }, token);
         }
 
         private async void btnClearAll_Click(object sender, EventArgs e)
@@ -387,7 +486,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 SetWorkingState(true, "Resetting all items...");
                 foreach (DataGridViewRow row in dgvItems.Rows)
                 {
-                    if (_cts.Token.IsCancellationRequested) break;
+                    if (_cts.IsCancellationRequested) break;
                     await SetRowStateAsync(row, null);
                 }
                 SetWorkingState(false, "Ready.");
@@ -405,7 +504,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (DataGridViewRow row in dgvItems.Rows)
             {
-                string state = row.Cells[COL_STATE].Value.ToString();
+                string state = row.Cells["colState"].Value.ToString();
                 if (state != "[ORG]")
                 {
                     if (state == "[LONG]") longWarningCount++;
@@ -413,7 +512,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ResultBatchItems.Add(new BatchItem
                     {
                         TargetIndex = ((AudioInfo)row.Tag).Index,
-                        NewFilePath = row.Cells[COL_PATH].Value.ToString()
+                        NewFilePath = row.Cells["colReplacementPath"].Value.ToString()
                     });
                 }
             }
@@ -488,8 +587,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int longCount = 0, shortCount = 0, loopWarningCount = 0;
             foreach (DataGridViewRow row in dgvItems.Rows)
             {
-                if (row.Cells[COL_STATE].Value == null) continue;
-                string state = row.Cells[COL_STATE].Value.ToString();
+                if (row.Cells["colState"].Value == null) continue;
+                string state = row.Cells["colState"].Value.ToString();
                 if (state == "[ORG]") continue;
                 var originalInfo = (AudioInfo)row.Tag;
                 bool hasLoop = (originalInfo.Mode & MODE.LOOP_NORMAL) != 0 || originalInfo.LoopEnd > 0;
@@ -521,6 +620,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.Cursor = isWorking ? Cursors.WaitCursor : Cursors.Default;
             dgvItems.Enabled = !isWorking;
             pnlBottom.Enabled = !isWorking;
+            pnlTop.Enabled = !isWorking; // Also disable top panel during operations
         }
 
         #endregion

@@ -24,10 +24,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         public readonly object SyncLock = new object();
 
-        private FMOD.Channel _currentChannel;
-        private FMOD.Studio.EventInstance _currentEvent;
-        private FMOD.Sound _loadedSound;
-
+        private PlaybackSession _currentSession;
         private bool _isPlaying = false;
         private uint _currentTotalLengthMs = 0;
         private CancellationTokenSource _playCts;
@@ -35,10 +32,59 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public FMOD.System CoreSystem => _coreSystem;
         public FMOD.Studio.System StudioSystem => _studioSystem;
 
-        // [추가됨] Audio Analyzer 연동을 위한 공개 프로퍼티
         public bool IsPlaying => _isPlaying;
-        public FMOD.Channel CurrentChannel => _currentChannel;
-        public FMOD.Sound CurrentSound => _loadedSound;
+        public FMOD.Channel CurrentChannel => _currentSession?.Channel ?? new Channel();
+        public FMOD.Sound CurrentSound => _currentSession?.PlayableSound ?? new Sound();
+
+        #endregion
+
+        #region 1.5. Internal Playback Session Class
+
+        private class PlaybackSession : IDisposable
+        {
+            public FMOD.Channel Channel;
+            public FMOD.Studio.EventInstance EventInstance;
+            public FMOD.Sound LoadedSound;
+            public FMOD.Sound PlayableSound;
+            public bool IsEvent { get; }
+            public uint TotalLengthMs { get; set; }
+
+            public PlaybackSession(bool isEvent = false)
+            {
+                IsEvent = isEvent;
+            }
+
+            public bool IsValid()
+            {
+                return (Channel.hasHandle() && !IsEvent) || (EventInstance.isValid() && IsEvent);
+            }
+
+            public void Dispose()
+            {
+                if (Channel.hasHandle())
+                {
+                    Channel.stop();
+                    Channel.clearHandle();
+                }
+                if (EventInstance.isValid())
+                {
+                    EventInstance.stop(STOP_MODE.IMMEDIATE);
+                    EventInstance.release();
+                    EventInstance.clearHandle();
+                }
+
+                Sound tempLoadedSound = LoadedSound;
+                Utilities.SafeRelease(ref tempLoadedSound);
+                LoadedSound = tempLoadedSound;
+
+                if (PlayableSound.hasHandle() && PlayableSound.handle != LoadedSound.handle)
+                {
+                    // PlayableSound가 LoadedSound와 다른 SubSound인 경우에만 해제 시도
+                    // 이미 LoadedSound.release()가 모든 SubSound를 처리하므로 중복 해제 방지
+                    PlayableSound.clearHandle();
+                }
+            }
+        }
 
         #endregion
 
@@ -64,10 +110,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _playCts?.Cancel();
             _playCts?.Dispose();
 
-            if (_studioSystem.isValid())
+            lock (SyncLock)
             {
-                _studioSystem.unloadAll();
-                _studioSystem.release();
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.unloadAll();
+                    _studioSystem.release();
+                    _studioSystem.clearHandle();
+                }
+                if (_coreSystem.hasHandle())
+                {
+                    _coreSystem.clearHandle();
+                }
             }
         }
 
@@ -77,8 +131,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         public void Update()
         {
-            if (_studioSystem.isValid()) _studioSystem.update();
-            if (_coreSystem.hasHandle()) _coreSystem.update();
+            lock (SyncLock)
+            {
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.update();
+                }
+
+                if (_coreSystem.hasHandle())
+                {
+                    _coreSystem.update();
+                }
+            }
         }
 
         #endregion
@@ -96,12 +160,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             Stop();
 
+            PlaybackSession newSession = null;
+
             try
             {
                 if (selection is AudioDataNode audioNode)
                 {
+                    newSession = new PlaybackSession();
                     AudioInfo info = audioNode.CachedAudio;
-                    _currentTotalLengthMs = info.LengthMs;
+                    newSession.TotalLengthMs = info.LengthMs;
 
                     await Task.Run(() =>
                     {
@@ -114,16 +181,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
                                 fileoffset = (uint)info.FileOffset
                             };
-                            Utilities.SafeRelease(ref _loadedSound);
 
-                            RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out _loadedSound);
+                            RESULT res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out newSession.LoadedSound);
 
                             if (res != RESULT.OK)
                             {
                                 if (token.IsCancellationRequested) return;
-
                                 byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
-
                                 if (token.IsCancellationRequested) return;
 
                                 if (wavData != null && wavData.Length > 0)
@@ -133,33 +197,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
                                         length = (uint)wavData.Length
                                     };
-                                    res = _coreSystem.createSound(wavData, MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref memEx, out _loadedSound);
+
+                                    res = _coreSystem.createSound(wavData, MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref memEx, out newSession.LoadedSound);
 
                                     if (res == RESULT.OK)
                                     {
-                                        _loadedSound.getLength(out uint newLen, TIMEUNIT.MS);
-                                        _currentTotalLengthMs = newLen;
+                                        newSession.LoadedSound.getLength(out uint newLen, TIMEUNIT.MS);
+                                        newSession.TotalLengthMs = newLen;
                                     }
                                 }
                             }
 
-                            if (!token.IsCancellationRequested && res == RESULT.OK && _loadedSound.hasHandle())
+                            if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
                             {
-                                Sound soundToPlay;
-                                _loadedSound.getNumSubSounds(out int numSub);
+                                newSession.LoadedSound.getNumSubSounds(out int numSub);
 
                                 if (numSub > 0 && info.Index < numSub)
-                                    Utilities.CheckFmodResult(_loadedSound.getSubSound(info.Index, out soundToPlay));
+                                    Utilities.CheckFmodResult(newSession.LoadedSound.getSubSound(info.Index, out newSession.PlayableSound));
                                 else
-                                    soundToPlay = _loadedSound;
+                                    newSession.PlayableSound = newSession.LoadedSound;
 
-                                Utilities.CheckFmodResult(_coreSystem.playSound(soundToPlay, new ChannelGroup(IntPtr.Zero), false, out _currentChannel));
+                                Utilities.CheckFmodResult(_coreSystem.playSound(newSession.PlayableSound, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
 
-                                if (_currentChannel.hasHandle())
+                                if (newSession.Channel.hasHandle())
                                 {
-                                    _currentChannel.setVolume(volume);
-                                    _currentChannel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
-                                    onPlaybackStart?.Invoke(_coreSystem, _currentChannel, soundToPlay);
+                                    newSession.Channel.setVolume(volume);
+                                    newSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                                    onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
                                 }
                             }
                         }
@@ -167,20 +231,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else if (selection is EventNode eventNode)
                 {
+                    newSession = new PlaybackSession(isEvent: true);
                     EventDescription evt = eventNode.EventObject;
                     if (evt.isValid())
                     {
                         evt.getLength(out int len);
-                        _currentTotalLengthMs = (uint)len;
-                        evt.createInstance(out _currentEvent);
-                        _currentEvent.setVolume(volume);
-                        _currentEvent.start();
+                        newSession.TotalLengthMs = (uint)len;
+
+                        evt.createInstance(out newSession.EventInstance);
+
+                        newSession.EventInstance.setVolume(volume);
+                        newSession.EventInstance.start();
                     }
                 }
+
+                token.ThrowIfCancellationRequested();
+
+                if (newSession != null && newSession.IsValid())
+                {
+                    lock (SyncLock)
+                    {
+                        _currentSession = newSession;
+                        _isPlaying = true;
+                        _currentTotalLengthMs = newSession.TotalLengthMs;
+                    }
+                }
+                else
+                {
+                    // If playback failed to start, ensure the session is disposed.
+                    newSession?.Dispose();
+                }
             }
-            catch (OperationCanceledException) { /* Ignore */ }
+            catch (OperationCanceledException)
+            {
+                // Task was cancelled, dispose the session.
+                newSession?.Dispose();
+            }
             catch (Exception ex)
             {
+                // Any other exception, dispose the session and re-throw.
+                newSession?.Dispose();
                 Stop();
                 throw new Exception($"FMOD Playback Error: {ex.Message}", ex);
             }
@@ -188,54 +278,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         public void Stop()
         {
-            if (_currentChannel.hasHandle())
+            lock (SyncLock)
             {
-                _currentChannel.stop();
-                _currentChannel.clearHandle();
+                _currentSession?.Dispose();
+                _currentSession = null;
+                _isPlaying = false;
             }
-
-            if (_currentEvent.isValid())
-            {
-                _currentEvent.stop(STOP_MODE.IMMEDIATE);
-                _currentEvent.release();
-                _currentEvent.clearHandle();
-            }
-
-            Utilities.SafeRelease(ref _loadedSound);
-
-            _isPlaying = false;
         }
 
         public bool TogglePause()
         {
-            bool playing = false, paused = false;
+            lock (SyncLock)
+            {
+                if (_currentSession == null) return false;
 
-            if (_currentChannel.hasHandle())
-            {
-                _currentChannel.isPlaying(out playing);
-                _currentChannel.getPaused(out paused);
-            }
-            else if (_currentEvent.isValid())
-            {
-                _currentEvent.getPlaybackState(out PLAYBACK_STATE s);
-                playing = (s == PLAYBACK_STATE.PLAYING);
-                _currentEvent.getPaused(out paused);
-            }
+                bool playing = false, paused = false;
 
-            if (playing && !paused)
-            {
-                if (_currentChannel.hasHandle()) _currentChannel.setPaused(true);
-                if (_currentEvent.isValid()) _currentEvent.setPaused(true);
-                return true;
-            }
-            else if (paused)
-            {
-                if (_currentChannel.hasHandle()) _currentChannel.setPaused(false);
-                if (_currentEvent.isValid()) _currentEvent.setPaused(false);
-                return true;
-            }
+                if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
+                {
+                    _currentSession.Channel.isPlaying(out playing);
+                    _currentSession.Channel.getPaused(out paused);
+                }
+                else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
+                {
+                    _currentSession.EventInstance.getPlaybackState(out PLAYBACK_STATE s);
+                    playing = (s == PLAYBACK_STATE.PLAYING);
+                    _currentSession.EventInstance.getPaused(out paused);
+                }
 
-            return false;
+                if (playing && !paused)
+                {
+                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPaused(true);
+                    if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setPaused(true);
+                    return true;
+                }
+                else if (paused)
+                {
+                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPaused(false);
+                    if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setPaused(false);
+                    return true;
+                }
+
+                return false;
+            }
         }
 
         #endregion
@@ -244,63 +329,84 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         public (bool IsPlaying, uint CurrentPosition, uint TotalLength) GetPlaybackStatus()
         {
-            bool playing = false;
-            uint currentPos = 0;
-
-            if (_currentChannel.hasHandle())
+            lock (SyncLock)
             {
-                _currentChannel.isPlaying(out playing);
-                if (playing)
+                if (_currentSession == null || !_currentSession.IsValid())
                 {
-                    _currentChannel.getPosition(out currentPos, TIMEUNIT.MS);
-                    _currentChannel.getMode(out MODE mode);
+                    _isPlaying = false;
+                    return (false, 0, _currentTotalLengthMs);
+                }
 
-                    if ((mode & MODE.LOOP_NORMAL) == 0 && _currentTotalLengthMs > 0 && currentPos >= _currentTotalLengthMs)
+                bool playing = false;
+                uint currentPos = 0;
+
+                if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
+                {
+                    _currentSession.Channel.isPlaying(out playing);
+                    if (playing)
                     {
-                        playing = false;
+                        _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
+                        _currentSession.Channel.getMode(out MODE mode);
+                        if ((mode & MODE.LOOP_NORMAL) == 0 && _currentTotalLengthMs > 0 && currentPos >= _currentTotalLengthMs)
+                        {
+                            playing = false;
+                        }
                     }
                 }
-            }
-            else if (_currentEvent.isValid())
-            {
-                _currentEvent.getPlaybackState(out PLAYBACK_STATE state);
-                playing = (state == PLAYBACK_STATE.PLAYING || state == PLAYBACK_STATE.STARTING);
-                if (playing)
+                else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
                 {
-                    _currentEvent.getTimelinePosition(out int pos);
-                    currentPos = (uint)pos;
+                    _currentSession.EventInstance.getPlaybackState(out PLAYBACK_STATE state);
+                    playing = (state == PLAYBACK_STATE.PLAYING || state == PLAYBACK_STATE.STARTING);
+                    if (playing)
+                    {
+                        _currentSession.EventInstance.getTimelinePosition(out int pos);
+                        currentPos = (uint)pos;
+                    }
                 }
-            }
 
-            if (_isPlaying && !playing)
-            {
-                Stop();
-            }
+                if (_isPlaying && !playing)
+                {
+                    Stop();
+                }
+                else
+                {
+                    _isPlaying = playing;
+                }
 
-            _isPlaying = playing;
-            return (_isPlaying, currentPos, _currentTotalLengthMs);
+                return (_isPlaying, currentPos, _currentTotalLengthMs);
+            }
         }
 
         public void SetVolume(float volume)
         {
-            if (_currentChannel.hasHandle()) _currentChannel.setVolume(volume);
-            if (_currentEvent.isValid()) _currentEvent.setVolume(volume);
+            lock (SyncLock)
+            {
+                if (_currentSession == null) return;
+                if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setVolume(volume);
+                if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setVolume(volume);
+            }
         }
 
         public void SetLooping(bool isLooping)
         {
-            if (_currentChannel.hasHandle())
+            lock (SyncLock)
             {
-                _currentChannel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                if (_currentSession != null && _currentSession.Channel.hasHandle())
+                {
+                    _currentSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                }
             }
         }
 
         public void SetPosition(uint positionMs)
         {
-            if (_currentTotalLengthMs > 0)
+            lock (SyncLock)
             {
-                if (_currentChannel.hasHandle()) _currentChannel.setPosition(positionMs, TIMEUNIT.MS);
-                else if (_currentEvent.isValid()) _currentEvent.setTimelinePosition((int)positionMs);
+                if (_currentTotalLengthMs > 0 && _currentSession != null)
+                {
+                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPosition(positionMs, TIMEUNIT.MS);
+                    else if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setTimelinePosition((int)positionMs);
+                }
             }
         }
 

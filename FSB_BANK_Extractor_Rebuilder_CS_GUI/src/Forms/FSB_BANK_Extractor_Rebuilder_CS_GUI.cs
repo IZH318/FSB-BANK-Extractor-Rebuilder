@@ -1,4 +1,44 @@
-﻿using System;
+﻿/**
+* @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
+* @brief GUI tool for browsing, playing, extracting, and rebuilding audio in FMOD Sound Bank (.fsb) and Bank (.bank) files.
+* @author (Github) IZH3b18 (https://github.com/IZH318)
+*
+* @details
+* This application utilizes the FMOD Studio & Core API to analyze, preview, process, and modify FMOD audio containers.
+* It provides a user-friendly interface to explore and alter the internal structures of .bank and .fsb files.
+*
+* Key Features:
+*  - Advanced Analysis: Parses .bank files to identify and extract embedded .fsb containers and sub-sounds.
+*  - Hybrid Parsing Engine: Supports modern FSB5 via FMOD API and legacy formats (FSB3, FSB4) 
+*    through a custom binary parser for broad compatibility.
+*  - Playback System: Integrated audio player with Seek, Loop, and Volume controls for previewing assets.
+*  - Extraction: Converts proprietary FMOD audio streams into standard Waveform Audio (.wav) files.
+*  - Rebuilding & Repacking: Replaces audio data within a .bank/.fsb file by rebuilding the entire FSB container.
+*  - Workspace-based Workflow: Extracts all sub-sounds of a target FSB into a temporary workspace.
+*  - Metadata Preservation: Saves original format, quality, and loop settings to a `manifest.json`.
+*  - External Tool Integration: Utilizes the official `fsbankcl.exe` for robust and compatible FSB rebuilding.
+*  - Intelligent Size Patching: Uses binary search to optimize compression quality, ensuring the rebuilt file fits within original limits.
+*  - User Convenience: Supports Drag & Drop (Import/Export), Keyword Search, and Index-based selection tools.
+*
+* @acknowledgements
+* This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
+* The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5, 
+* the excellent work of Luigi Auriemma.
+*
+*  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*    
+* Technical Environment:
+*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+*  - Architecture: Built as 'Any CPU' for native execution on both x86 and x64 platforms.
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: Newtonsoft.Json
+*  - Primary Test Platform: Windows 10 64-bit
+*  - Last Update: 2025-12-15
+*/
+
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -37,6 +77,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private enum ExtractLocationMode { SameAsSource, CustomPath, AskEveryTime }
 
+        // [MODIFIED] Application State Enum
+        private enum ApplicationState { Idle, Loading, Extracting, Rebuilding }
+
         public const string AppVersion = "3.3.0";
         public const string AppLastUpdate = "2025-12-15";
         public const string AppDeveloper = "(GitHub) IZH318";
@@ -59,25 +102,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private List<TreeNode> _originalNodes = new List<TreeNode>();
         private List<string> _tempDirectories = new List<string>();
 
-        // **FIX: Restored Audio Analyzer integration**
         private AudioAnalyzerForm _audioAnalyzer;
 
         private readonly System.Windows.Forms.Timer _mainUpdateTimer;
         private readonly System.Windows.Forms.Timer _searchDebounceTimer;
         private readonly Stopwatch _scanStopwatch = new Stopwatch();
 
-        private volatile bool _isWorking = false;
-        private volatile bool _isScanning = false;
+        // [REPLACED] Replaced bool flags with ApplicationState enum
+        private ApplicationState _currentState = ApplicationState.Idle;
         private volatile bool _isClosing = false;
         private bool _isUpdatingChecks = false;
         private bool _isDraggingSeek = false;
 
-        private int _totalFilesToScan = 0;
-        private int _processedFilesCount = 0;
-        private string _currentProcessingFile = "";
-
         private LogWriter _logger;
-
         private string _customExtractPath = string.Empty;
 
         #endregion
@@ -91,15 +128,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lvSearchResults.ContextMenuStrip = null;
             SetupIcons();
 
-            // **FIX: Restored UI Logic Initialization**
             InitializeUiLogic();
 
             _fmodManager = new FmodManager();
             _fmodManager.Initialize();
 
-            // **FIX: Pass shared sync lock to services**
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
-            _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
+            _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock, _extractionService);
 
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
@@ -134,7 +169,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             cmbExtractLocation.SelectedIndexChanged += CmbExtractLocation_SelectedIndexChanged;
         }
 
-        // **FIX: Restored InitializeUiLogic**
         private void InitializeUiLogic()
         {
             SetupAdditionalContextMenu();
@@ -143,7 +177,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetupAnalyzerMenu();
         }
 
-        // **FIX: Restored missing Setup methods**
         private void SetupAdditionalContextMenu()
         {
             if (treeViewContextMenu != null)
@@ -232,7 +265,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             toolsMenu.DropDownItems.Add(analyzerItem);
         }
 
-        // **FIX: Restored ShowAudioAnalyzer**
         private void ShowAudioAnalyzer()
         {
             if (_audioAnalyzer == null || _audioAnalyzer.IsDisposed)
@@ -240,7 +272,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _audioAnalyzer = new AudioAnalyzerForm();
                 _audioAnalyzer.Show();
 
-                // [수정] 이미 재생 중이라면 즉시 분석기에 연결하는 로직 추가
                 if (_fmodManager.IsPlaying)
                 {
                     _audioAnalyzer.AttachToAudio(
@@ -271,6 +302,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        // [MODIFIED] Centralized UI state management method
+        private void SetApplicationState(ApplicationState newState)
+        {
+            if (this.InvokeRequired)
+            {
+                this.Invoke(new Action(() => SetApplicationState(newState)));
+                return;
+            }
+
+            _currentState = newState;
+
+            switch (_currentState)
+            {
+                case ApplicationState.Idle:
+                    SetUiState(true);
+                    progressBar.Value = 0;
+                    if (_scanStopwatch.IsRunning)
+                    {
+                        _scanStopwatch.Stop();
+                        lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+                    }
+                    lblStatus.Text = "[READY] -> Waiting for next operation.";
+                    break;
+
+                case ApplicationState.Loading:
+                case ApplicationState.Extracting:
+                case ApplicationState.Rebuilding:
+                    SetUiState(false);
+                    progressBar.Style = ProgressBarStyle.Blocks;
+                    progressBar.Value = 0;
+                    _scanStopwatch.Restart();
+                    break;
+            }
+        }
+
         private void SetUiState(bool enabled)
         {
             if (_isClosing || this.IsDisposed) return;
@@ -289,19 +355,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (_isClosing || this.IsDisposed) return;
 
-            _fmodManager.Update();
-            UpdatePlaybackStatus();
+            // [MODIFIED] Use state enum for checks
+            if (_currentState == ApplicationState.Idle)
+            {
+                _fmodManager.Update();
+                UpdatePlaybackStatus();
+            }
 
-            if (_isWorking)
+            if (_currentState != ApplicationState.Idle)
             {
                 TimeSpan ts = _scanStopwatch.Elapsed;
                 lblElapsedTime.Text = $"Elapsed: {ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
-            }
-
-            if (_isScanning && _totalFilesToScan > 0)
-            {
-                int pct = (int)((float)Volatile.Read(ref _processedFilesCount) / _totalFilesToScan * 100);
-                if (progressBar.Value != pct) progressBar.Value = Math.Min(pct, 100);
             }
         }
 
@@ -355,18 +419,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             _fmodManager.Stop();
             lblTime.Text = "00:00.000 / 00:00.000";
-            SetUiState(false);
             txtSearch.Text = "";
 
-            _isWorking = true;
-            _isScanning = true;
-            progressBar.Style = ProgressBarStyle.Blocks;
-            progressBar.Value = 0;
-            _processedFilesCount = 0;
-            _totalFilesToScan = 0;
-            _currentProcessingFile = "Initializing...";
+            // [MODIFIED] Set state to Loading
+            SetApplicationState(ApplicationState.Loading);
             lblStatus.Text = "[INITIALIZING] Preparing to load files...";
-            _scanStopwatch.Restart();
 
             treeViewInfo.BeginUpdate();
             treeViewInfo.Nodes.Clear();
@@ -387,19 +444,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var assetLoader = new AssetLoader(_fmodManager.StudioSystem, _fmodManager.CoreSystem, _fmodManager.SyncLock);
                 var cts = new CancellationTokenSource();
 
-                var result = await assetLoader.LoadAssetsAsync(inputPaths, (status, progress) =>
+                // [MODIFIED] Use Progress<T> for progress reporting
+                var progressHandler = new Progress<ProgressReport>(report =>
                 {
-                    if (this.IsDisposed || !this.IsHandleCreated) return;
-                    this.BeginInvoke((MethodInvoker)delegate
-                    {
-                        // [수정] 작업이 이미 끝났다면(finally 블록 실행 후), 늦게 도착한 메시지는 무시합니다.
-                        // 이 코드가 없으면 "Ready" 상태가 "Finalizing"으로 덮어써져서 멈춘 것처럼 보입니다.
-                        if (!_isScanning) return;
+                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
+                    if (_currentState != ApplicationState.Loading) return; // Ignore late reports
 
-                        lblStatus.Text = status;
-                        if (progress >= 0) progressBar.Value = Math.Min(progress, 100);
-                    });
-                }, cts.Token);
+                    lblStatus.Text = report.Status;
+                    if (report.Percentage >= 0)
+                    {
+                        progressBar.Value = Math.Min(report.Percentage, 100);
+                    }
+                });
+
+                var result = await assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
 
                 loadedNodes = result.Nodes;
                 foreach (var failure in result.FailedFiles)
@@ -423,11 +481,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                // [수정] 플래그를 먼저 꺼서 타이머와 뒷북 메시지를 차단합니다.
-                _isScanning = false;
-                _isWorking = false;
-                _scanStopwatch.Stop();
-
                 if (!_isClosing)
                 {
                     if (!failedFiles.IsEmpty)
@@ -444,13 +497,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         );
                     }
 
-                    // UI 상태를 최종적으로 '준비 완료'로 강제합니다.
-                    lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+                    // [MODIFIED] Set state to Idle
+                    SetApplicationState(ApplicationState.Idle);
                     lblStatus.Text = $"[READY] -> {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
-                    progressBar.Value = 0;
 
                     treeViewInfo.EndUpdate();
-                    SetUiState(true);
                 }
             }
         }
@@ -1143,42 +1194,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             _fmodManager.Stop();
-            SetUiState(false);
 
-            _isWorking = true;
-            _isScanning = true;
-            progressBar.Style = ProgressBarStyle.Blocks;
-            progressBar.Value = 0;
-            _scanStopwatch.Restart();
+            // [MODIFIED] Set state to Extracting
+            SetApplicationState(ApplicationState.Extracting);
 
             _extractionService.SetTotalFilesForSession(extractList.Count);
+
+            // [MODIFIED] Use Progress<T> for progress reporting
+            var progressHandler = new Progress<ProgressReport>(report =>
+            {
+                if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
+                if (_currentState != ApplicationState.Extracting) return; // Ignore late reports
+
+                lblStatus.Text = report.Status;
+                if (report.Percentage >= 0)
+                {
+                    progressBar.Value = Math.Min(report.Percentage, 100);
+                }
+            });
 
             var (successCount, failCount, totalBytes) = await _extractionService.ExtractAsync(
                 extractList,
                 userSelectedPath,
                 chkVerboseLog.Checked,
-                (status, progress) =>
-                {
-                    if (this.IsDisposed || !this.IsHandleCreated) return;
-                    this.BeginInvoke((MethodInvoker)delegate
-                    {
-                        if (!_isScanning) return; // 뒤늦은 업데이트 무시
-                lblStatus.Text = status;
-                        progressBar.Value = Math.Min(progress, 100);
-                    });
-                }
+                progressHandler
             );
 
-            _isWorking = false;
-            _isScanning = false;
-            _scanStopwatch.Stop();
-
             progressBar.Value = 100;
-            lblStatus.Text = $"[COMPLETE] -> Extraction finished. Success: {successCount}, Failed: {failCount}";
-            lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
-            Application.DoEvents();
 
-            SetUiState(true);
+            // [MODIFIED] Set state to Idle
+            SetApplicationState(ApplicationState.Idle);
+            lblStatus.Text = $"[COMPLETE] -> Extraction finished. Success: {successCount}, Failed: {failCount}";
+
             string reportMessage = $"Process Complete!\n\n" +
                                    $"Total Processed: {extractList.Count}\n" +
                                    $"Success: {successCount}\n" +
@@ -1189,8 +1236,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
             MessageBox.Show(reportMessage, "Extraction Report", MessageBoxButtons.OK, icon);
 
-            progressBar.Value = 0;
-            lblStatus.Text = "[READY] -> Waiting for next operation.";
+            SetApplicationState(ApplicationState.Idle); // Reset UI fully
         }
 
         private void FindCheckedAudioNodesRecursive(System.Collections.IEnumerable nodes, List<TreeNode> foundNodes, bool onlyChecked)
@@ -1423,7 +1469,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string displayTargetName = string.IsNullOrEmpty(fsbName) ? bankName : $"{bankName} / {fsbName}";
 
-            // **FIX: Pass shared lock**
             using (var mgr = new RebuildManagerForm(displayTargetName, audioList, _fmodManager.CoreSystem, _fmodManager.SyncLock))
             {
                 if (mgr.ShowDialog(this) == DialogResult.OK)
@@ -1469,7 +1514,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var audioList = new List<AudioInfo> { audioNode.CachedAudio };
             string containerName = Path.GetFileName(audioNode.CachedAudio.SourcePath);
 
-            // **FIX: Pass shared lock**
             using (var mgr = new RebuildManagerForm(containerName, audioList, _fmodManager.CoreSystem, _fmodManager.SyncLock))
             {
                 if (mgr.ShowDialog(this) == DialogResult.OK)
@@ -1494,27 +1538,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private async void ExecuteBatchRebuild(AudioDataNode refNode, List<BatchItem> batchList, string savePath, RebuildOptions options)
         {
-            SetUiState(false);
-            _isWorking = true;
-            _isScanning = false;
-            progressBar.Style = ProgressBarStyle.Blocks;
-            progressBar.Value = 0;
-            lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
             _fmodManager.Stop();
-            _scanStopwatch.Restart();
+            // [MODIFIED] Set state to Rebuilding
+            SetApplicationState(ApplicationState.Rebuilding);
+            lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
 
             if (chkVerboseLog.Checked)
             {
                 try
                 {
-                    // [수정 1] 로그 저장 경로 변경: 프로그램 실행 폴더 -> 저장할 파일이 있는 폴더
                     string outputDir = Path.GetDirectoryName(savePath);
                     string logFileName = $"RebuildLog_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.log";
                     string logPath = Path.Combine(outputDir, logFileName);
-
                     _logger = new LogWriter(logPath);
 
-                    // [수정 2] 로그 헤더 포맷 변경: '...' 제거하고 상세 정보 기록 (Extraction 스타일)
                     _logger.WriteRaw("================================================================");
                     _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
                     _logger.WriteRaw("================================================================");
@@ -1526,7 +1563,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _logger.WriteRaw($"[CONFIG]  Encoding:        {options.EncodingFormat}");
                     _logger.WriteRaw($"[QUEUE]   Files to Patch:  {batchList.Count}");
                     _logger.WriteRaw("================================================================");
-                    _logger.WriteRaw(""); // 빈 줄 추가
+                    _logger.WriteRaw("");
                 }
                 catch (Exception ex)
                 {
@@ -1539,24 +1576,61 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                var (rebuildSuccess, tempWorkspacePath) = await _rebuildService.RebuildAsync(
-                    refNode,
-                    batchList,
-                    savePath,
-                    options,
-                    (status, progress) =>
+                // [MODIFIED] Use Progress<T> for progress reporting
+                var progressHandler = new Progress<ProgressReport>(report =>
+                {
+                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
+                    if (_currentState != ApplicationState.Rebuilding) return; // Ignore late reports
+
+                    lblStatus.Text = report.Status;
+                    if (report.Percentage >= 0)
                     {
-                        if (this.IsDisposed || !this.IsHandleCreated) return;
-                        this.Invoke((MethodInvoker)delegate
-                        {
-                            lblStatus.Text = status;
-                            progressBar.Value = Math.Min(progress, 100);
-                        });
-                        _logger?.WriteRaw($"[STATUS] {status}");
+                        progressBar.Value = Math.Min(report.Percentage, 100);
                     }
+                    _logger?.WriteRaw($"[STATUS] {report.Status}");
+                });
+
+                var result = await _rebuildService.RebuildAsync(
+                    refNode, batchList, savePath, options,
+                    progressHandler,
+                    forceOversize: false
                 );
-                success = rebuildSuccess;
-                workspacePath = tempWorkspacePath;
+
+                workspacePath = result.WorkspacePath;
+
+                if (result.Status == RebuildStatus.OversizedConfirmationNeeded)
+                {
+                    string warningMessage = "Rebuild Warning: The resulting file is larger than the original.\n\n" +
+                                            $" • Original Size: {result.OriginalFsbSize} bytes\n" +
+                                            $" • New Size:      {result.NewFsbSize} bytes (+{result.NewFsbSize - result.OriginalFsbSize} bytes)\n\n" +
+                                            "Patching this oversized FSB into a .bank file will likely corrupt it.\n" +
+                                            "This is only safe if you are saving it as a standalone .fsb file.\n\n" +
+                                            "Do you want to proceed and save the oversized file?";
+
+                    if (MessageBox.Show(this, warningMessage, "Oversized File Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    {
+                        lblStatus.Text = "[CONFIRMED] Retrying build with oversized file...";
+                        Application.DoEvents();
+
+                        result = await _rebuildService.RebuildAsync(
+                            refNode, batchList, savePath, options,
+                            progressHandler,
+                            forceOversize: true
+                        );
+                    }
+                    else
+                    {
+                        result.Status = RebuildStatus.CancelledByUser;
+                        lblStatus.Text = "[CANCELLED] Rebuild cancelled by user.";
+                    }
+                }
+
+                success = result.Success;
+
+                if (!success && result.Status != RebuildStatus.CancelledByUser)
+                {
+                    _logger?.WriteRaw($"[ERROR] Rebuild failed. Reason: {result.Message}");
+                }
             }
             catch (Exception ex)
             {
@@ -1565,26 +1639,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                _isWorking = false;
-                _scanStopwatch.Stop();
-
                 if (workspacePath != null && Directory.Exists(workspacePath))
                 {
                     try { await Task.Run(() => Directory.Delete(workspacePath, true)); }
                     catch (Exception cleanupEx) { System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{workspacePath}': {cleanupEx.Message}"); }
                 }
 
-                progressBar.Style = ProgressBarStyle.Blocks;
                 progressBar.Value = success ? 100 : 0;
-                SetUiState(true);
-                lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed.";
-                lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+
+                // [MODIFIED] Set state to Idle
+                SetApplicationState(ApplicationState.Idle);
+                lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
 
                 if (success)
                 {
                     MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    lblStatus.Text = "[READY] -> Waiting for next operation.";
-                    progressBar.Value = 0;
+                    SetApplicationState(ApplicationState.Idle);
                 }
             }
         }
@@ -1788,22 +1858,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private void RestoreUiAfterError()
         {
-            if (_isWorking)
+            // [MODIFIED] Use state enum for checks
+            if (_currentState != ApplicationState.Idle)
             {
-                _isWorking = false;
-                _isScanning = false;
-                _scanStopwatch.Stop();
-            }
-            if (!this.IsDisposed && this.IsHandleCreated)
-            {
-                this.Invoke((MethodInvoker)delegate
-                {
-                    SetUiState(true);
-                    lblStatus.Text = "Ready after encountering an error.";
-                    progressBar.Value = 0;
-                    progressBar.Style = ProgressBarStyle.Blocks;
-                    Cursor = Cursors.Default;
-                });
+                SetApplicationState(ApplicationState.Idle);
+                lblStatus.Text = "Ready after encountering an error.";
+                Cursor = Cursors.Default;
             }
         }
 

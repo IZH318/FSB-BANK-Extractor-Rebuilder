@@ -16,7 +16,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public class ExtractionService
     {
         private readonly FMOD.System _coreSystem;
-        // **FIX: Shared lock object injected via constructor**
         private readonly object _coreSystemLock;
         private ConcurrentDictionary<string, LogWriter> _loggers;
         private int _totalFilesForSession;
@@ -39,7 +38,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             List<TreeNode> extractList,
             string userSelectedPath,
             bool enableVerboseLog,
-            Action<string, int> progressReporter)
+            IProgress<ProgressReport> progress)
         {
             long totalExtractedBytes = 0;
             var failedExtractions = new ConcurrentBag<(string Context, Exception ex)>();
@@ -133,14 +132,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string outputPath = Path.Combine(finalDir, outputFileName);
                         Stopwatch sw = Stopwatch.StartNew();
 
-                        long writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, (subStatus, subProgress) =>
+                        var singleFileProgressHandler = new Progress<ProgressReport>(report =>
                         {
                             double fileProgressStart = ((double)(currentFileIndex - 1) / totalFiles) * 100.0;
                             double fileProgressRange = 100.0 / totalFiles;
-                            int overallProgress = (int)(fileProgressStart + (subProgress / 100.0 * fileProgressRange));
-                            string statusText = $"[EXTRACTING] [{currentFileIndex}/{totalFiles}] {audioInfo.Name} | {subStatus}";
-                            progressReporter(statusText, overallProgress);
+                            int overallProgress = (int)(fileProgressStart + (report.Percentage / 100.0 * fileProgressRange));
+                            string statusText = $"[EXTRACTING] [{currentFileIndex}/{totalFiles}] {audioInfo.Name} | {report.Status}";
+                            progress?.Report(new ProgressReport(statusText, overallProgress));
                         });
+
+                        long writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler);
 
                         sw.Stop();
 
@@ -176,11 +177,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return (totalFiles - failCount, failCount, totalExtractedBytes);
         }
 
-        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath)
-        {
-            return await ExtractSingleWavAsync(info, outputPath, null);
-        }
-
         public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath)
         {
             StringBuilder sb = new StringBuilder();
@@ -193,7 +189,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region Private Extraction & Helper Methods
 
-        private async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, Action<string, int> progressReporter)
+        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null)
         {
             long bytesWritten = 0;
             Sound s = new Sound();
@@ -206,7 +202,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 try
                 {
-                    // **FIX: Use shared lock**
+                    uint lenBytes = 0;
+                    SOUND_FORMAT fmt = SOUND_FORMAT.NONE;
+                    int ch = 0, bits = 0;
+                    float rate = 0;
+
                     lock (_coreSystemLock)
                     {
                         CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
@@ -218,38 +218,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             if (info.Index < num) s.getSubSound(info.Index, out sub);
                             else sub = s;
 
-                            sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
-                            sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
-                            sub.getDefaults(out float rate, out _);
-
+                            sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
+                            sub.getFormat(out _, out fmt, out ch, out bits);
+                            sub.getDefaults(out rate, out _);
                             if (rate < 100) rate = info.Frequency;
-
-                            using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
-                            {
-                                byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
-                                fs.Write(header, 0, header.Length);
-
-                                sub.seekData(0);
-                                byte[] buf = new byte[16384];
-                                uint totalRead = 0;
-
-                                while (totalRead < lenBytes)
-                                {
-                                    sub.readData(buf, out uint read);
-                                    if (read == 0) break;
-                                    fs.Write(buf, 0, (int)read);
-                                    totalRead += read;
-                                }
-                                bytesWritten = fs.Length;
-                            }
                             streamSuccess = true;
+                        }
+                    }
+
+                    if (streamSuccess)
+                    {
+                        using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
+                        {
+                            byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                            await fs.WriteAsync(header, 0, header.Length);
+
+                            byte[] buf = new byte[16384];
+                            uint totalRead = 0;
+                            uint read;
+
+                            while (totalRead < lenBytes)
+                            {
+                                lock (_coreSystemLock)
+                                {
+                                    if (!sub.hasHandle()) { read = 0; break; }
+                                    sub.seekData(totalRead);
+                                    sub.readData(buf, out read);
+                                }
+
+                                if (read == 0) break;
+
+                                await fs.WriteAsync(buf, 0, (int)read);
+                                totalRead += read;
+                            }
+                            bytesWritten = fs.Length;
                         }
                     }
                 }
                 catch { streamSuccess = false; }
                 finally
                 {
-                    // **FIX: Use shared lock for release**
                     lock (_coreSystemLock)
                     {
                         if (sub.hasHandle() && sub.handle != s.handle) sub.release();
@@ -264,10 +272,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     try
                     {
-                        progressReporter?.Invoke("Decoding legacy format...", 30);
-                        // **FIX: Pass shared lock to utility**
+                        progress?.Report(new ProgressReport("Decoding legacy format...", 30));
                         byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info);
-                        progressReporter?.Invoke($"Writing {wavData?.Length / 1024.0:F1} KB to disk...", 80);
+                        progress?.Report(new ProgressReport($"Writing {wavData?.Length / 1024.0:F1} KB to disk...", 80));
                         if (wavData != null)
                         {
                             await Utilities.WriteAllBytesAsync(outputPath, wavData);
@@ -278,7 +285,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 });
             }
 
-            progressReporter?.Invoke("Complete", 100);
+            progress?.Report(new ProgressReport("Complete", 100));
 
             if (bytesWritten <= 0)
             {
