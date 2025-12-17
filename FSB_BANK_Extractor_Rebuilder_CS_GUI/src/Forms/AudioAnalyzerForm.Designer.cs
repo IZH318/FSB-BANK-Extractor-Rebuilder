@@ -49,10 +49,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(AudioAnalyzerForm));
             this.renderTimer = new System.Windows.Forms.Timer(this.components);
             this.panelSettings = new System.Windows.Forms.Panel();
-            this.lblPeakHold = new System.Windows.Forms.Label();
-            this.trackPeakHold = new System.Windows.Forms.TrackBar();
+            this.tableLayoutPanelTop = new System.Windows.Forms.TableLayoutPanel();
+            this.flowLayoutPanelTop = new System.Windows.Forms.FlowLayoutPanel();
             this.lblSmoothing = new System.Windows.Forms.Label();
             this.trackSmoothing = new System.Windows.Forms.TrackBar();
+            this.lblPeakHold = new System.Windows.Forms.Label();
+            this.trackPeakHold = new System.Windows.Forms.TrackBar();
             this.comboBoxStandards = new System.Windows.Forms.ComboBox();
             this.btnResetLoudness = new System.Windows.Forms.Button();
             this.cmbView1 = new System.Windows.Forms.ComboBox();
@@ -62,8 +64,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lblSplitRight = new System.Windows.Forms.Label();
             this.panelDrawingSurface = new System.Windows.Forms.Panel();
             this.panelSettings.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).BeginInit();
+            this.tableLayoutPanelTop.SuspendLayout();
+            this.flowLayoutPanelTop.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.trackSmoothing)).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackViewSplit)).BeginInit();
             this.SuspendLayout();
             // 
@@ -75,21 +79,73 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // panelSettings
             // 
             this.panelSettings.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(45)))), ((int)(((byte)(45)))), ((int)(((byte)(48)))));
-            this.panelSettings.Controls.Add(this.lblPeakHold);
-            this.panelSettings.Controls.Add(this.trackPeakHold);
-            this.panelSettings.Controls.Add(this.lblSmoothing);
-            this.panelSettings.Controls.Add(this.trackSmoothing);
+            this.panelSettings.Controls.Add(this.tableLayoutPanelTop);
             this.panelSettings.Dock = System.Windows.Forms.DockStyle.Top;
             this.panelSettings.Location = new System.Drawing.Point(0, 0);
             this.panelSettings.Name = "panelSettings";
             this.panelSettings.Size = new System.Drawing.Size(704, 40);
             this.panelSettings.TabIndex = 0;
             // 
+            // tableLayoutPanelTop
+            // 
+            this.tableLayoutPanelTop.ColumnCount = 3;
+            this.tableLayoutPanelTop.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.tableLayoutPanelTop.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.AutoSize, 100F));
+            this.tableLayoutPanelTop.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.tableLayoutPanelTop.Controls.Add(this.flowLayoutPanelTop, 1, 0);
+            this.tableLayoutPanelTop.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.tableLayoutPanelTop.Location = new System.Drawing.Point(0, 0);
+            this.tableLayoutPanelTop.Name = "tableLayoutPanelTop";
+            this.tableLayoutPanelTop.RowCount = 1;
+            this.tableLayoutPanelTop.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this.tableLayoutPanelTop.Size = new System.Drawing.Size(704, 40);
+            this.tableLayoutPanelTop.TabIndex = 5;
+            // 
+            // flowLayoutPanelTop
+            // 
+            this.flowLayoutPanelTop.AutoSize = true;
+            this.flowLayoutPanelTop.Controls.Add(this.lblSmoothing);
+            this.flowLayoutPanelTop.Controls.Add(this.trackSmoothing);
+            this.flowLayoutPanelTop.Controls.Add(this.lblPeakHold);
+            this.flowLayoutPanelTop.Controls.Add(this.trackPeakHold);
+            this.flowLayoutPanelTop.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.flowLayoutPanelTop.Location = new System.Drawing.Point(82, 0);
+            this.flowLayoutPanelTop.Margin = new System.Windows.Forms.Padding(0);
+            this.flowLayoutPanelTop.Name = "flowLayoutPanelTop";
+            this.flowLayoutPanelTop.Size = new System.Drawing.Size(540, 40);
+            this.flowLayoutPanelTop.TabIndex = 0;
+            this.flowLayoutPanelTop.WrapContents = false;
+            // 
+            // lblSmoothing
+            // 
+            this.lblSmoothing.AutoSize = true;
+            this.lblSmoothing.ForeColor = System.Drawing.Color.LightGray;
+            this.lblSmoothing.Location = new System.Drawing.Point(3, 14);
+            this.lblSmoothing.Margin = new System.Windows.Forms.Padding(3, 14, 3, 0);
+            this.lblSmoothing.Name = "lblSmoothing";
+            this.lblSmoothing.Size = new System.Drawing.Size(95, 12);
+            this.lblSmoothing.TabIndex = 2;
+            this.lblSmoothing.Text = "Meter Response: 70%";
+            // 
+            // trackSmoothing
+            // 
+            this.trackSmoothing.AutoSize = false;
+            this.trackSmoothing.Location = new System.Drawing.Point(104, 8);
+            this.trackSmoothing.Margin = new System.Windows.Forms.Padding(3, 8, 30, 3);
+            this.trackSmoothing.Maximum = 99;
+            this.trackSmoothing.Name = "trackSmoothing";
+            this.trackSmoothing.Size = new System.Drawing.Size(120, 24);
+            this.trackSmoothing.TabIndex = 1;
+            this.trackSmoothing.TickFrequency = 10;
+            this.trackSmoothing.Value = 70;
+            this.trackSmoothing.Scroll += new System.EventHandler(this.trackSmoothing_Scroll);
+            // 
             // lblPeakHold
             // 
             this.lblPeakHold.AutoSize = true;
             this.lblPeakHold.ForeColor = System.Drawing.Color.LightGray;
-            this.lblPeakHold.Location = new System.Drawing.Point(380, 14);
+            this.lblPeakHold.Location = new System.Drawing.Point(257, 14);
+            this.lblPeakHold.Margin = new System.Windows.Forms.Padding(3, 14, 3, 0);
             this.lblPeakHold.Name = "lblPeakHold";
             this.lblPeakHold.Size = new System.Drawing.Size(101, 12);
             this.lblPeakHold.TabIndex = 4;
@@ -98,7 +154,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // trackPeakHold
             // 
             this.trackPeakHold.AutoSize = false;
-            this.trackPeakHold.Location = new System.Drawing.Point(500, 8);
+            this.trackPeakHold.Location = new System.Drawing.Point(364, 8);
+            this.trackPeakHold.Margin = new System.Windows.Forms.Padding(3, 8, 3, 3);
             this.trackPeakHold.Maximum = 3000;
             this.trackPeakHold.Name = "trackPeakHold";
             this.trackPeakHold.Size = new System.Drawing.Size(120, 24);
@@ -106,28 +163,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.trackPeakHold.TickFrequency = 500;
             this.trackPeakHold.Value = 2000;
             this.trackPeakHold.Scroll += new System.EventHandler(this.trackPeakHold_Scroll);
-            // 
-            // lblSmoothing
-            // 
-            this.lblSmoothing.AutoSize = true;
-            this.lblSmoothing.ForeColor = System.Drawing.Color.LightGray;
-            this.lblSmoothing.Location = new System.Drawing.Point(100, 14);
-            this.lblSmoothing.Name = "lblSmoothing";
-            this.lblSmoothing.Size = new System.Drawing.Size(95, 12);
-            this.lblSmoothing.TabIndex = 2;
-            this.lblSmoothing.Text = "Smoothing: 70%";
-            // 
-            // trackSmoothing
-            // 
-            this.trackSmoothing.AutoSize = false;
-            this.trackSmoothing.Location = new System.Drawing.Point(200, 8);
-            this.trackSmoothing.Maximum = 99;
-            this.trackSmoothing.Name = "trackSmoothing";
-            this.trackSmoothing.Size = new System.Drawing.Size(120, 24);
-            this.trackSmoothing.TabIndex = 1;
-            this.trackSmoothing.TickFrequency = 10;
-            this.trackSmoothing.Value = 70;
-            this.trackSmoothing.Scroll += new System.EventHandler(this.trackSmoothing_Scroll);
             // 
             // comboBoxStandards
             // 
@@ -252,14 +287,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.Paint += new System.Windows.Forms.PaintEventHandler(this.AudioAnalyzerForm_Paint);
             this.Resize += new System.EventHandler(this.AudioAnalyzerForm_Resize);
             this.panelSettings.ResumeLayout(false);
-            this.panelSettings.PerformLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).EndInit();
+            this.tableLayoutPanelTop.ResumeLayout(false);
+            this.tableLayoutPanelTop.PerformLayout();
+            this.flowLayoutPanelTop.ResumeLayout(false);
+            this.flowLayoutPanelTop.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)(this.trackSmoothing)).EndInit();
+            ((System.ComponentModel.ISupportInitialize)(this.trackPeakHold)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackViewSplit)).EndInit();
             this.ResumeLayout(false);
             this.PerformLayout();
-
         }
+
 
         #endregion
 
@@ -277,5 +315,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.Label lblSplitLeft;
         private System.Windows.Forms.Label lblSplitRight;
         private System.Windows.Forms.Panel panelDrawingSurface;
+        private System.Windows.Forms.TableLayoutPanel tableLayoutPanelTop;
+        private System.Windows.Forms.FlowLayoutPanel flowLayoutPanelTop;
     }
 }

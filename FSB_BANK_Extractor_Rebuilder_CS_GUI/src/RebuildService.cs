@@ -143,6 +143,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("Reading source FSB data...", 10));
 
             string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
+
+            // [Step 1] 원본 FSB 데이터 복사
             using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
             using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
             {
@@ -170,114 +172,137 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            List<string> buildListPaths = new List<string>();
-            var manifest = await Task.Run(async () =>
+            // [Step 2] Workspace 생성 (Old 코드 로직 적용: Open -> Extract -> Close 반복)
+            // Task.Run 내부에서 모든 데이터를 확실하게 수집한 뒤 반환합니다.
+            var buildData = await Task.Run(() =>
             {
                 var localManifest = new FsbManifest();
-                var subSoundInfos = new List<SubSoundManifestInfo>();
-                Sound currentFsb = new Sound();
+                // [중요] 리스트를 즉시 초기화하여 절대 null이 되지 않도록 함
+                localManifest.SubSounds = new List<SubSoundManifestInfo>();
+                var localBuildListPaths = new List<string>();
 
+                int numSubSounds = 0;
+                SOUND_TYPE buildType = SOUND_TYPE.UNKNOWN;
+
+                // 1. 전체 서브사운드 개수 및 포맷 확인
+                Sound tempSound = new Sound();
                 try
                 {
-                    int numSubSounds = 0;
-                    SOUND_TYPE buildType = SOUND_TYPE.UNKNOWN;
-
                     lock (_coreSystemLock)
                     {
                         CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-                        if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out currentFsb) != RESULT.OK)
+                        if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out tempSound) == RESULT.OK)
                         {
-                            throw new Exception("Failed to open temporary FSB file in FMOD for pre-analysis.");
-                        }
+                            tempSound.getNumSubSounds(out numSubSounds);
+                            if (numSubSounds == 0) numSubSounds = 1;
 
-                        currentFsb.getNumSubSounds(out numSubSounds);
-                        if (numSubSounds == 0) numSubSounds = 1;
+                            Sound firstSub = new Sound();
+                            if (numSubSounds > 1) tempSound.getSubSound(0, out firstSub);
+                            else firstSub = tempSound;
 
-                        Sound firstSub = new Sound();
-                        try
-                        {
-                            if (numSubSounds > 1) currentFsb.getSubSound(0, out firstSub);
-                            else firstSub = currentFsb;
                             firstSub.getFormat(out buildType, out _, out _, out _);
-                        }
-                        finally
-                        {
-                            if (firstSub.hasHandle() && firstSub.handle != currentFsb.handle) firstSub.release();
-                        }
-                    }
-
-                    localManifest.BuildFormat = buildType;
-
-                    for (int i = 0; i < numSubSounds; i++)
-                    {
-                        if (_isClosing) break;
-
-                        int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
-                        progress?.Report(new ProgressReport($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress));
-
-                        Sound subSoundHandle = new Sound();
-                        AudioInfo audioInfoForExtraction;
-
-                        try
-                        {
-                            lock (_coreSystemLock)
-                            {
-                                if (numSubSounds > 1) currentFsb.getSubSound(i, out subSoundHandle);
-                                else subSoundHandle = currentFsb;
-
-                                audioInfoForExtraction = Utilities.GetAudioInfo(subSoundHandle, i, tempFsbPath, 0);
-                            }
-
-                            string indexFolder = i.ToString("D3");
-                            string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
-                            Directory.CreateDirectory(subDirectoryPath);
-
-                            string fileNameOnly = Utilities.SanitizeFileName($"{audioInfoForExtraction.Name}.wav");
-                            string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
-
-                            await _extractionService.ExtractSingleWavAsync(audioInfoForExtraction, fullWavPath, null);
-
-                            buildListPaths.Add(fullWavPath);
-
-                            string relativePath = Path.Combine(indexFolder, fileNameOnly);
-                            subSoundInfos.Add(new SubSoundManifestInfo
-                            {
-                                Index = i,
-                                Name = audioInfoForExtraction.Name,
-                                OriginalFileName = relativePath,
-                                Looping = (audioInfoForExtraction.Mode & MODE.LOOP_NORMAL) != 0,
-                                LoopStart = audioInfoForExtraction.LoopStart,
-                                LoopEnd = audioInfoForExtraction.LoopEnd,
-                            });
-                        }
-                        finally
-                        {
-                            lock (_coreSystemLock)
-                            {
-                                if (subSoundHandle.hasHandle() && subSoundHandle.handle != currentFsb.handle) subSoundHandle.release();
-                            }
+                            if (firstSub.hasHandle() && firstSub.handle != tempSound.handle) firstSub.release();
                         }
                     }
                 }
-                finally
+                finally { Utilities.SafeRelease(ref tempSound); }
+
+                localManifest.BuildFormat = buildType;
+
+                // 2. 개별 파일 추출 루프 (메모리 관리 핵심 구간)
+                for (int i = 0; i < numSubSounds; i++)
                 {
-                    lock (_coreSystemLock)
+                    if (_isClosing) break;
+
+                    int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
+                    progress?.Report(new ProgressReport($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress));
+
+                    Sound currentFsb = new Sound();
+                    Sound subSound = new Sound();
+
+                    try
                     {
-                        Utilities.SafeRelease(ref currentFsb);
+                        lock (_coreSystemLock)
+                        {
+                            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                            RESULT res = _coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out currentFsb);
+
+                            if (res == RESULT.OK)
+                            {
+                                if (numSubSounds > 1) currentFsb.getSubSound(i, out subSound);
+                                else subSound = currentFsb;
+
+                                subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                                subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                                subSound.getDefaults(out float rate, out _);
+                                subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
+                                subSound.getMode(out MODE mode);
+                                subSound.getName(out string name, 256);
+
+                                if (rate < 100) rate = 44100;
+
+                                string indexFolder = i.ToString("D3");
+                                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                                Directory.CreateDirectory(subDirectoryPath);
+
+                                string fileNameOnly = Utilities.SanitizeFileName($"{name}.wav");
+                                string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+
+                                // 직접 바이너리 쓰기 (메모리 누수 방지)
+                                using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+                                {
+                                    byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                                    wavFs.Write(header, 0, header.Length);
+
+                                    subSound.seekData(0);
+                                    byte[] buf = new byte[16384];
+                                    uint totalRead = 0;
+
+                                    while (totalRead < lenBytes)
+                                    {
+                                        subSound.readData(buf, out uint read);
+                                        if (read == 0) break;
+                                        wavFs.Write(buf, 0, (int)read);
+                                        totalRead += read;
+                                    }
+                                }
+
+                                localBuildListPaths.Add(fullWavPath);
+
+                                string relativePath = Path.Combine(indexFolder, fileNameOnly);
+                                localManifest.SubSounds.Add(new SubSoundManifestInfo
+                                {
+                                    Index = i,
+                                    Name = name,
+                                    OriginalFileName = relativePath,
+                                    Looping = (mode & MODE.LOOP_NORMAL) != 0,
+                                    LoopStart = loopStart,
+                                    LoopEnd = loopEnd,
+                                });
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        // 핸들 즉시 해제
+                        lock (_coreSystemLock)
+                        {
+                            if (subSound.hasHandle() && subSound.handle != currentFsb.handle) subSound.release();
+                            Utilities.SafeRelease(ref currentFsb);
+                        }
                     }
                 }
 
-                localManifest.SubSounds = subSoundInfos;
-                return localManifest;
+                return new { Manifest = localManifest, Paths = localBuildListPaths };
             });
 
             progress?.Report(new ProgressReport("Generating build files...", 95));
 
             string buildListFile = Path.Combine(workspacePath, "buildlist.txt");
-            await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildListPaths));
+            await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildData.Paths));
 
             string manifestPath = Path.Combine(workspacePath, "manifest.json");
-            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
+            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(buildData.Manifest, Formatting.Indented));
 
             progress?.Report(new ProgressReport("Workspace ready.", 100));
             return workspacePath;

@@ -323,7 +323,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (_scanStopwatch.IsRunning)
                     {
                         _scanStopwatch.Stop();
-                        lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}";
+                        lblElapsedTime.Text = $"Elapsed: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}";
                     }
                     lblStatus.Text = "[READY] Waiting for next operation.";
                     break;
@@ -367,7 +367,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_currentState != ApplicationState.Idle)
             {
                 TimeSpan ts = _scanStopwatch.Elapsed;
-                lblElapsedTime.Text = $"Elapsed: {ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
+                lblElapsedTime.Text = $"Elapsed: {ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
             }
         }
 
@@ -1232,7 +1232,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                    $"Total Processed: {extractList.Count}\n" +
                                    $"Success: {successCount}\n" +
                                    $"Failed: {failCount}\n\n" +
-                                   $"Elapsed Time: {_scanStopwatch.Elapsed:mm\\:ss\\.ff}\n\n" +
+                                   $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
                                    $"Output Location:\n{reportRootPath}";
 
             MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;

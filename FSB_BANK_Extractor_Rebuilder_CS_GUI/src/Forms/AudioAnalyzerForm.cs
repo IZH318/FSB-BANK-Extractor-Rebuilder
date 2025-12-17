@@ -637,7 +637,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void UpdateSettingsLabels()
         {
-            lblSmoothing.Text = $"Smoothing: {Math.Round(_smoothingFactor * 100)}%";
+            lblSmoothing.Text = $"Meter Response: {Math.Round(_smoothingFactor * 100)}%";
             lblPeakHold.Text = $"Peak Hold: {_peakHoldTimeMs}ms";
         }
 
