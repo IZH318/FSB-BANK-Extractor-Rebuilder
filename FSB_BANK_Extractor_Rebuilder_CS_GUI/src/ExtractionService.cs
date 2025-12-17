@@ -1,4 +1,29 @@
-﻿using System;
+﻿/**
+ * @file ExtractionService.cs
+ * @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This service class is responsible for all audio extraction operations. It handles both batch processing
+ * of multiple selected audio nodes and single-file extractions. The service is designed to be run on a
+ * background thread, providing progress reports to the UI. It also includes functionality for verbose
+ * logging and exporting the file structure to a CSV report.
+ *
+ * Key Features:
+ *  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
+ *  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
+ *  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
+ *  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
+ *  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
+ *  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2025-12-15
+ */
+
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -13,13 +38,42 @@ using FMOD;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
+    /// <summary>
+    /// Provides services for extracting audio data and generating reports.
+    /// </summary>
     public class ExtractionService
     {
+        #region Fields
+
+        /// <summary>
+        /// The FMOD Core System instance used for audio processing.
+        /// </summary>
         private readonly FMOD.System _coreSystem;
+
+        /// <summary>
+        /// A lock object to ensure thread-safe access to the FMOD Core System.
+        /// </summary>
         private readonly object _coreSystemLock;
+
+        /// <summary>
+        /// A thread-safe dictionary to manage LogWriter instances for different output directories.
+        /// </summary>
         private ConcurrentDictionary<string, LogWriter> _loggers;
+
+        /// <summary>
+        /// The total number of files to be processed in the current batch session.
+        /// </summary>
         private int _totalFilesForSession;
 
+        #endregion
+
+        #region Initialization
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ExtractionService"/> class.
+        /// </summary>
+        /// <param name="coreSystem">The shared FMOD Core System instance.</param>
+        /// <param name="syncLock">The lock object for synchronizing FMOD API calls.</param>
         public ExtractionService(FMOD.System coreSystem, object syncLock)
         {
             _coreSystem = coreSystem;
@@ -27,13 +81,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _loggers = new ConcurrentDictionary<string, LogWriter>();
         }
 
+        #endregion
+
+        #region Public Methods
+
+        /// <summary>
+        /// Sets the total number of files for the current batch extraction session.
+        /// </summary>
+        /// <param name="total">The total count of files to be processed.</param>
         public void SetTotalFilesForSession(int total)
         {
             _totalFilesForSession = total;
         }
 
-        #region Public Extraction Methods
-
+        /// <summary>
+        /// Asynchronously extracts a list of audio nodes to the specified location.
+        /// </summary>
+        /// <param name="extractList">The list of TreeNodes containing AudioDataNode tags to extract.</param>
+        /// <param name="userSelectedPath">The base output path. Can be a specific folder or "##SAME_AS_SOURCE##".</param>
+        /// <param name="enableVerboseLog">A flag to indicate whether detailed logging should be enabled.</param>
+        /// <param name="progress">An IProgress instance to report progress back to the UI.</param>
+        /// <returns>A tuple containing the count of successful and failed extractions, and the total bytes written.</returns>
         public async Task<(int SuccessCount, int FailCount, long TotalBytes)> ExtractAsync(
             List<TreeNode> extractList,
             string userSelectedPath,
@@ -42,16 +110,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             long totalExtractedBytes = 0;
             var failedExtractions = new ConcurrentBag<(string Context, Exception ex)>();
+
+            // Clear any loggers from previous sessions to ensure a clean start.
             _loggers.Clear();
+
             int totalFiles = extractList.Count;
             int processedCount = 0;
 
+            // This entire block is executed on a background thread.
             await Task.Run(async () =>
             {
                 foreach (var treeNode in extractList)
                 {
                     var audioNode = treeNode.Tag as AudioDataNode;
-                    if (audioNode == null) continue;
+                    if (audioNode == null)
+                    {
+                        continue;
+                    }
+
                     var audioInfo = audioNode.CachedAudio;
 
                     int currentFileIndex = Interlocked.Increment(ref processedCount);
@@ -62,8 +138,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string outputFileName;
                         string logDirectory;
 
+                        // Determine if the source is a standalone FSB or one embedded in a bank.
                         bool isStandaloneFsb = treeNode.Parent?.Parent == null;
 
+                        // Determine the correct output directory based on user settings and file structure.
+                        // This logic handles both saving to the source directory and a custom path,
+                        // while creating a logical folder hierarchy.
                         if (userSelectedPath == "##SAME_AS_SOURCE##")
                         {
                             string sourceDir = Path.GetDirectoryName(audioInfo.SourcePath);
@@ -103,8 +183,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             outputFileName = Utilities.SanitizeFileName(audioInfo.Name) + ".wav";
                         }
 
+                        // Ensure the target directory exists before writing files.
                         Directory.CreateDirectory(finalDir);
 
+                        // If logging is enabled, create a thread-safe logger for the target output directory.
+                        // The use of ConcurrentDictionary's GetOrAdd ensures that only one logger is created per directory.
                         if (enableVerboseLog)
                         {
                             _loggers.GetOrAdd(logDirectory, path =>
@@ -132,6 +215,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string outputPath = Path.Combine(finalDir, outputFileName);
                         Stopwatch sw = Stopwatch.StartNew();
 
+                        // Create a progress handler for the single file extraction to report detailed sub-progress.
                         var singleFileProgressHandler = new Progress<ProgressReport>(report =>
                         {
                             double fileProgressStart = ((double)(currentFileIndex - 1) / totalFiles) * 100.0;
@@ -141,10 +225,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             progress?.Report(new ProgressReport(statusText, overallProgress));
                         });
 
+                        // Call the core extraction method to decode and save the audio data.
                         long writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler);
 
                         sw.Stop();
 
+                        // If extraction succeeds and logging is enabled, record the detailed results.
                         if (writtenBytes >= 0 && enableVerboseLog && _loggers.TryGetValue(logDirectory, out var logger))
                         {
                             var details = audioNode.GetDetails();
@@ -161,6 +247,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Interlocked.Add(ref totalExtractedBytes, writtenBytes);
                         }
                     }
+                    // Catch any exceptions during the process to prevent the entire batch from failing.
+                    // The failed item is added to a concurrent bag for later reporting.
                     catch (Exception ex)
                     {
                         failedExtractions.Add((audioInfo.Name, ex));
@@ -168,6 +256,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             });
 
+            // Ensure all logger streams are closed and disposed properly.
             foreach (var logger in _loggers.Values)
             {
                 logger?.Dispose();
@@ -177,38 +266,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return (totalFiles - failCount, failCount, totalExtractedBytes);
         }
 
+        /// <summary>
+        /// Asynchronously exports the structure of all loaded nodes to a CSV file.
+        /// </summary>
+        /// <param name="nodes">The root collection of TreeNodes to export.</param>
+        /// <param name="filePath">The path where the CSV file will be saved.</param>
         public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath)
         {
-            StringBuilder sb = new StringBuilder();
+            var sb = new StringBuilder();
+
+            // Define the CSV header row.
             sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,Frequency(Hz),LoopStart,LoopEnd,Mode,GUID");
+
+            // Recursively process all nodes and append their data to the StringBuilder.
             ExportNodesRecursive(nodes, sb, "");
+
+            // Write the complete CSV content to the specified file.
             await Utilities.WriteAllTextAsync(filePath, sb.ToString());
         }
 
-        #endregion
-
-        #region Private Extraction & Helper Methods
-
+        /// <summary>
+        /// Asynchronously extracts a single audio stream to a .wav file.
+        /// </summary>
+        /// <param name="info">The <see cref="AudioInfo"/> object describing the audio to extract.</param>
+        /// <param name="outputPath">The full path of the output .wav file.</param>
+        /// <param name="progress">An optional IProgress instance to report sub-progress.</param>
+        /// <returns>The total number of bytes written to the file, or -1 on failure.</returns>
         public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null)
         {
             long bytesWritten = -1;
 
-            // 이 작업은 이미 Task.Run으로 감싸진 백그라운드 스레드에서 실행되므로,
-            // 내부적으로 동기 I/O를 사용해도 UI 응답성에 영향을 주지 않으면서 최고의 속도를 낼 수 있습니다.
+            // This operation is executed within a Task.Run, allowing synchronous I/O for maximum speed
+            // without blocking the UI thread.
             await Task.Run(() =>
             {
                 Sound s = new Sound();
                 Sound sub = new Sound();
                 bool streamSuccess = false;
 
-                // 레거시 포맷 폴백 로직은 그대로 유지
+                // Determine the optimal extraction strategy. A fallback to in-memory decoding is used for
+                // legacy formats (e.g., MPEG, IMA ADPCM) that may not stream correctly via FMOD's file API.
                 bool useInMemoryFallback = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
 
+                // Attempt the primary, high-performance stream-to-disk method first.
                 if (!useInMemoryFallback)
                 {
                     try
                     {
-                        // RebuildService에서 사용하던 빠르고 동기적인 I/O 로직을 그대로 적용
+                        // Lock the FMOD Core System to ensure thread-safe API calls from this background task.
                         lock (_coreSystemLock)
                         {
                             CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)info.FileOffset };
@@ -217,22 +322,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             if (res == RESULT.OK)
                             {
                                 s.getNumSubSounds(out int num);
-                                if (info.Index < num) s.getSubSound(info.Index, out sub);
-                                else sub = s;
+                                if (info.Index < num)
+                                {
+                                    s.getSubSound(info.Index, out sub);
+                                }
+                                else
+                                {
+                                    sub = s;
+                                }
 
                                 sub.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                                 sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                                 sub.getDefaults(out float rate, out _);
-                                if (rate < 100) rate = info.Frequency;
+                                if (rate < 100)
+                                {
+                                    rate = info.Frequency;
+                                }
 
-                                // [복원됨] 초기 진입 메시지 복원
+                                // Report initial status.
                                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
+                                // Write the decoded PCM data directly to the output file stream.
                                 using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536))
                                 {
+                                    // Create and write the WAV header first.
                                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                                     fs.Write(header, 0, header.Length);
 
+                                    // Read the decoded PCM data in chunks and write to the file.
                                     sub.seekData(0);
                                     byte[] buf = new byte[65536];
                                     uint totalRead = 0;
@@ -240,18 +357,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     while (totalRead < lenBytes)
                                     {
                                         sub.readData(buf, out uint read);
-                                        if (read == 0) break;
+                                        if (read == 0)
+                                        {
+                                            break;
+                                        }
                                         fs.Write(buf, 0, (int)read);
                                         totalRead += read;
 
-                                        // [요청사항 적용] 실시간 MB 단위 진행 상황 보고
+                                        // Report real-time progress in megabytes for better user feedback on large files.
                                         if (lenBytes > 0)
                                         {
                                             double currentMb = totalRead / 1048576.0; // 1024 * 1024
                                             double totalMb = lenBytes / 1048576.0;
                                             int percent = (int)((double)totalRead / lenBytes * 100);
 
-                                            // MB 단위, 소수점 2자리 표기
                                             string progressText = $"{currentMb:F2} MB / {totalMb:F2} MB";
                                             progress?.Report(new ProgressReport(progressText, percent));
                                         }
@@ -264,30 +383,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch (Exception ex)
                     {
+                        // Log the failure and allow the process to continue to the fallback method.
                         System.Diagnostics.Debug.WriteLine($"Synchronous extraction failed: {ex.Message}");
                         streamSuccess = false;
                     }
                     finally
                     {
+                        // Ensure FMOD resources are always released safely.
                         lock (_coreSystemLock)
                         {
-                            if (sub.hasHandle() && sub.handle != s.handle) sub.release();
+                            if (sub.hasHandle() && sub.handle != s.handle)
+                            {
+                                sub.release();
+                            }
                             Utilities.SafeRelease(ref s);
                         }
                     }
                 }
 
-                // 스트리밍 실패 시 레거시 폴백 로직
+                // If the streaming method fails or is skipped, attempt the in-memory fallback.
                 if (!streamSuccess)
                 {
                     try
                     {
                         progress?.Report(new ProgressReport("Using fallback decoder...", 30));
+
+                        // The fallback method decodes the entire audio stream into a byte array first.
                         byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info);
 
                         if (wavData != null)
                         {
-                            // 폴백 방식은 메모리에 이미 전체 데이터가 있으므로 쓰기 직전 크기만 표기
+                            // Report progress before writing the complete in-memory buffer to disk.
                             double sizeMb = wavData.Length / 1048576.0;
                             progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
 
@@ -303,9 +429,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             });
 
-            // 완료 메시지
+            // Report final completion status.
             progress?.Report(new ProgressReport("Complete", 100));
 
+            // If bytesWritten is still negative, an unrecoverable error occurred.
             if (bytesWritten <= 0)
             {
                 throw new Exception($"Failed to extract audio: {info.Name}");
@@ -314,6 +441,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return bytesWritten;
         }
 
+        #endregion
+
+        #region Private Helper Methods
+
+        /// <summary>
+        /// Recursively traverses a collection of TreeNodes and appends their data to a StringBuilder for CSV export.
+        /// </summary>
+        /// <param name="nodes">The collection of TreeNodes to process.</param>
+        /// <param name="sb">The StringBuilder to append CSV lines to.</param>
+        /// <param name="path">The current hierarchical path string.</param>
         private void ExportNodesRecursive(TreeNodeCollection nodes, StringBuilder sb, string path)
         {
             foreach (TreeNode node in nodes)
@@ -330,6 +467,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (data is AudioDataNode audioNode)
                     {
+                        // For AudioDataNodes, extract detailed format information.
                         var details = audioNode.GetDetails();
                         string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
 
@@ -368,10 +506,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         source = Utilities.SanitizeCsvField(data.ExtraInfo);
                     }
 
+                    // Append the formatted line to the CSV.
                     sb.AppendLine($"{type},{treePath},{name},{duration},{source},{index},{encoding},{container},{channels},{bits},{frequency},{loopStart},{loopEnd},{mode},{guid}");
                 }
 
-                if (node.Nodes.Count > 0) ExportNodesRecursive(node.Nodes, sb, currentPath);
+                // Continue the recursion for child nodes.
+                if (node.Nodes.Count > 0)
+                {
+                    ExportNodesRecursive(node.Nodes, sb, currentPath);
+                }
             }
         }
 

@@ -1,7 +1,27 @@
-﻿/*
-* @file AssetLoader.cs
-* @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
-*/
+﻿/**
+ * @file AssetLoader.cs
+ * @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This class is responsible for asynchronously discovering and analyzing audio assets from user-provided paths.
+ * It employs a hybrid approach, using the FMOD API for modern FSB5 containers and a custom binary parser for
+ * legacy FSB3 and FSB4 formats. The results are structured into a hierarchical collection of TreeNode objects
+ * suitable for display in a TreeView control.
+ *
+ * Key Features:
+ *  - Asynchronous Loading: All file I/O and parsing operations are performed on background threads to keep the UI responsive.
+ *  - Parallel File Analysis: Processes multiple files concurrently to accelerate the loading of large batches.
+ *  - Hybrid Parsing Engine: Combines the FMOD API with a manual legacy parser for maximum compatibility.
+ *  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
+ *  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Last Update: 2025-12-15
+ */
 
 using System;
 using System.Collections.Concurrent;
@@ -18,18 +38,50 @@ using FMOD.Studio;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
+    /// <summary>
+    /// Manages the discovery, loading, and parsing of FMOD audio assets.
+    /// </summary>
     public class AssetLoader
     {
+        #region 1. Constants & Fields
+
+        // Buffer size for file reading operations (64KB).
+        // This size is chosen for efficient I/O.
         private const int FILE_READ_BUFFER_SIZE = 65536;
+
+        // Maximum number of threads to use when analyzing files in parallel.
         private const int MAX_PARALLEL_FILES = 4;
 
+        /// <summary>
+        /// The FMOD Studio System instance for high-level operations.
+        /// </summary>
         private readonly FMOD.Studio.System _studioSystem;
+
+        /// <summary>
+        /// The FMOD Core System instance for low-level audio processing.
+        /// </summary>
         private readonly FMOD.System _coreSystem;
 
+        /// <summary>
+        /// A synchronization lock object to ensure thread-safe access to FMOD API calls.
+        /// </summary>
         private readonly object _fmodLock;
 
+        /// <summary>
+        /// A volatile flag to signal that the application is closing, used for graceful cancellation.
+        /// </summary>
         private volatile bool _isClosing = false;
 
+        #endregion
+
+        #region 2. Initialization
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="AssetLoader"/> class.
+        /// </summary>
+        /// <param name="studioSystem">The shared FMOD Studio System instance.</param>
+        /// <param name="coreSystem">The shared FMOD Core System instance.</param>
+        /// <param name="syncLock">The synchronization object for thread-safe FMOD calls.</param>
         public AssetLoader(FMOD.Studio.System studioSystem, FMOD.System coreSystem, object syncLock)
         {
             _studioSystem = studioSystem;
@@ -37,6 +89,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _fmodLock = syncLock;
         }
 
+        #endregion
+
+        #region 3. Public API
+
+        /// <summary>
+        /// Asynchronously loads and analyzes all FMOD assets from the specified input paths.
+        /// </summary>
+        /// <param name="inputPaths">An enumerable collection of file and/or directory paths to scan.</param>
+        /// <param name="progress">An IProgress provider to report status and percentage updates to the UI.</param>
+        /// <param name="token">A CancellationToken to signal when the operation should be aborted.</param>
+        /// <returns>
+        /// A task that represents the asynchronous operation. The task result is a tuple containing:
+        /// - A list of root <see cref="TreeNode"/> objects representing the loaded assets.
+        /// - A thread-safe bag of tuples, each containing a file path that failed to load and the associated exception.
+        /// </returns>
         public async Task<(List<TreeNode> Nodes, ConcurrentBag<(string FilePath, Exception ex)> FailedFiles)> LoadAssetsAsync(
             IEnumerable<string> inputPaths,
             IProgress<ProgressReport> progress,
@@ -45,40 +112,57 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             token.Register(() => _isClosing = true);
 
-            if (_studioSystem.isValid()) _studioSystem.unloadAll();
+            // Unload all previously loaded banks to ensure a clean state.
+            if (_studioSystem.isValid())
+            {
+                _studioSystem.unloadAll();
+            }
 
             progress?.Report(new ProgressReport("[SCANNING] Discovering files in selected paths...", 2));
 
+            // Discover all relevant .bank and .fsb files from the input paths.
             var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputPaths, failedFiles);
             int totalFilesToScan = allContentFiles.Count;
 
+            // If no compatible files are found, report completion and exit early.
             if (totalFilesToScan == 0)
             {
                 progress?.Report(new ProgressReport("[INFO] No compatible .bank or .fsb files were found.", 100));
                 return (new List<TreeNode>(), failedFiles);
             }
 
+            // Pre-load all strings banks to resolve event and bus names automatically.
             progress?.Report(new ProgressReport($"[PRE-PROCESSING] Loading {allStringsBanks.Count} strings bank(s)...", 7));
             foreach (string sb in allStringsBanks)
             {
-                if (_studioSystem.isValid()) _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                }
             }
 
             progress?.Report(new ProgressReport("[ANALYZING] Starting parallel file analysis...", 10));
+
             var resultNodes = new ConcurrentBag<TreeNode>();
             var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
             int processedFilesCount = 0;
 
+            // Run the main analysis loop on a background thread to avoid blocking the UI thread.
             await Task.Run(() =>
             {
                 try
                 {
+                    // Process each content file in parallel for maximum performance.
                     Parallel.ForEach(allContentFiles, parallelOptions, (filePath) =>
                     {
                         token.ThrowIfCancellationRequested();
+
+                        // Atomically increment the processed file counter for progress reporting.
                         int currentFileIndex = Interlocked.Increment(ref processedFilesCount);
                         string fileName = Path.GetFileName(filePath);
 
+                        // Define a local progress reporter for this specific file.
+                        // This translates sub-task progress into the overall progress percentage.
                         Action<string, int> singleFileProgress = (subStatus, subProgress) =>
                         {
                             double fileProgressStart = 10.0 + ((double)(currentFileIndex - 1) / totalFilesToScan * 85.0);
@@ -91,51 +175,85 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         try
                         {
                             singleFileProgress("Initializing analysis...", 0);
+
+                            // Create the root node for the current file.
                             TreeNode rootNode = new TreeNode(fileName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File);
                             string ext = Path.GetExtension(filePath).ToLower();
 
-                            if (ext == ".bank") AnalyzeBankFile(filePath, rootNode, singleFileProgress);
-                            else if (ext == ".fsb") AnalyzeFsbFile(filePath, rootNode, singleFileProgress);
+                            // Dispatch to the appropriate analyzer based on file extension.
+                            if (ext == ".bank")
+                            {
+                                AnalyzeBankFile(filePath, rootNode, singleFileProgress);
+                            }
+                            else if (ext == ".fsb")
+                            {
+                                AnalyzeFsbFile(filePath, rootNode, singleFileProgress);
+                            }
 
                             singleFileProgress("Analysis complete.", 100);
                             resultNodes.Add(rootNode);
                         }
                         catch (Exception ex)
                         {
+                            // If an error occurs during analysis of a single file, log it and continue.
                             failedFiles.Add((filePath, ex));
                         }
                     });
                 }
                 catch (OperationCanceledException)
                 {
+                    // This exception is expected if the user cancels the operation.
                     _isClosing = true;
                 }
             }, token);
 
-            if (_isClosing) return (new List<TreeNode>(), failedFiles);
+            // If the operation was cancelled, return immediately.
+            if (_isClosing)
+            {
+                return (new List<TreeNode>(), failedFiles);
+            }
 
+            // Sort the resulting nodes alphabetically for consistent display.
             var nodesList = resultNodes.OrderBy(n => n.Text).ToList();
 
             progress?.Report(new ProgressReport("[FINALIZING] Building logical structure...", 98));
+
+            // Post-process loaded banks to link events and other logical structures.
             foreach (TreeNode node in nodesList)
             {
                 if (_isClosing) break;
-                if (node.Tag is BankNode data) AnalyzeBankLogic(data.ExtraInfo, node);
+                if (node.Tag is BankNode data)
+                {
+                    AnalyzeBankLogic(data.ExtraInfo, node);
+                }
             }
 
             return (nodesList, failedFiles);
         }
 
+        #endregion
+
+        #region 4. File Discovery & Analysis Workflow
+
+        /// <summary>
+        /// Discovers content files (.bank, .fsb) and strings banks from a list of input paths.
+        /// </summary>
+        /// <param name="inputPaths">A collection of file and directory paths.</param>
+        /// <param name="failedFiles">A concurrent bag to store paths that could not be accessed.</param>
+        /// <returns>A tuple containing a list of content files and a list of strings banks.</returns>
         private async Task<(List<string> contentFiles, List<string> stringsBanks)> DiscoverFilesAsync(IEnumerable<string> inputPaths, ConcurrentBag<(string FilePath, Exception ex)> failedFiles)
         {
             var allStringsBanks = new List<string>();
             var allContentFiles = new List<string>();
 
+            // This operation involves I/O and can be offloaded to a background thread.
             await Task.Run(() =>
             {
                 foreach (string path in inputPaths)
                 {
                     if (_isClosing) break;
+
+                    // If the path is a directory, scan it recursively for relevant files.
                     if (Directory.Exists(path))
                     {
                         try
@@ -144,35 +262,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             allContentFiles.AddRange(Directory.GetFiles(path, "*.bank", SearchOption.AllDirectories));
                             allContentFiles.AddRange(Directory.GetFiles(path, "*.fsb", SearchOption.AllDirectories));
                         }
-                        catch (Exception ex) { failedFiles.Add((path, ex)); }
+                        catch (Exception ex)
+                        {
+                            // Log exceptions that occur from inaccessible directories.
+                            failedFiles.Add((path, ex));
+                        }
                     }
+                    // If the path is a file, categorize it.
                     else if (File.Exists(path))
                     {
                         string name = Path.GetFileName(path).ToLower();
-                        if (name.EndsWith(".strings.bank")) allStringsBanks.Add(path);
-                        else if (name.EndsWith(".bank") || name.EndsWith(".fsb")) allContentFiles.Add(path);
+                        if (name.EndsWith(".strings.bank"))
+                        {
+                            allStringsBanks.Add(path);
+                        }
+                        else if (name.EndsWith(".bank") || name.EndsWith(".fsb"))
+                        {
+                            allContentFiles.Add(path);
+                        }
                     }
                 }
             });
 
+            // Return distinct lists, ensuring content files do not include strings banks.
             return (
                 allContentFiles.Where(f => !f.ToLower().EndsWith(".strings.bank")).Distinct().ToList(),
                 allStringsBanks.Distinct().ToList()
             );
         }
 
+        /// <summary>
+        /// Analyzes a .bank file by scanning for embedded FSB data chunks.
+        /// </summary>
+        /// <param name="path">The full path to the .bank file.</param>
+        /// <param name="root">The parent <see cref="TreeNode"/> for this bank.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates.</param>
         private void AnalyzeBankFile(string path, TreeNode root, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
-            root.Tag = new BankNode(path);
 
+            root.Tag = new BankNode(path);
             var fsbOffsets = new List<uint>();
 
             progressReporter("[ANALYZING] Scanning for embedded FSB chunks...", 10);
+
             try
             {
+                // Open the file with a buffer for efficient reading.
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
+                    // Skip files that are too small to contain a valid FSB header.
                     if (fs.Length < FsbSpecs.ScanOverlapSize) return;
 
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
@@ -181,13 +320,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
                     {
                         long bufferStartOffset = fs.Position - bytesRead;
-
                         int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
 
+                        // Scan the buffer for the "FSB" signature.
                         for (int i = 0; i < scanLimit; i++)
                         {
                             if (buffer[i] == 'F' && buffer[i + 1] == 'S' && buffer[i + 2] == 'B')
                             {
+                                // If the signature is found, perform a more detailed validation.
                                 if (IsValidFsbHeader(buffer, i))
                                 {
                                     fsbOffsets.Add((uint)(bufferStartOffset + i));
@@ -195,6 +335,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
 
+                        // Seek backwards slightly to catch headers that span buffer boundaries.
+                        // This prevents missing headers without re-reading the entire buffer.
                         if (fs.Position < fs.Length)
                         {
                             fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
@@ -202,11 +344,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            catch (IOException) { return; }
+            // An I/O error might occur if the file is locked or inaccessible. In this case, abort analysis.
+            catch (IOException)
+            {
+                return;
+            }
 
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (fsbOffsets.Count == 0) return;
 
+            // Use a HashSet to track FSB names and handle potential duplicates.
             var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int fsbCounter = 0;
 
@@ -216,10 +363,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
                 progressReporter($"[ANALYZING] Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
 
+                // Attempt to get the internal name of the FSB chunk.
                 string rawName = GetFsbInternalName(path, offset);
 
                 if (rawName != null)
                 {
+                    // Generate a unique name for the FSB node.
                     string baseName = !string.IsNullOrEmpty(rawName)
                         ? Path.GetFileNameWithoutExtension(rawName)
                         : $"{Path.GetFileNameWithoutExtension(path)}_{offset:X}";
@@ -232,6 +381,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     usedNames.Add(finalName);
 
+                    // Create the FSB node and parse its contents.
                     TreeNode fsbNode = new TreeNode(finalName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
                     {
                         Tag = new FsbFileNode(path, offset)
@@ -243,15 +393,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Validates if the data at a given buffer index represents a valid FSB header.
+        /// </summary>
+        /// <param name="buffer">The byte buffer containing the potential header data.</param>
+        /// <param name="index">The starting index of the "FSB" signature in the buffer.</param>
+        /// <returns><c>true</c> if the header is valid; otherwise, <c>false</c>.</returns>
         private bool IsValidFsbHeader(byte[] buffer, int index)
         {
             try
             {
+                // Ensure there is enough data in the buffer for header validation.
                 if (index + FsbSpecs.LegacyAlignment > buffer.Length) return false;
+
+                // Basic signature check.
                 if (buffer[index] != 'F' || buffer[index + 1] != 'S' || buffer[index + 2] != 'B') return false;
 
                 byte versionChar = buffer[index + 3];
 
+                // Validate based on the specific structure of each FSB version.
                 if (versionChar == '5')
                 {
                     int numSamples = BitConverter.ToInt32(buffer, index + FsbSpecs.Offset_0x08);
@@ -280,9 +440,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 return false;
             }
-            catch { return false; }
+            // Catch any potential exceptions during byte manipulation (e.g., index out of bounds)
+            // and return false to indicate an invalid header.
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
+        /// <summary>
+        /// Analyzes a standalone .fsb file.
+        /// </summary>
+        /// <param name="path">The full path to the .fsb file.</param>
+        /// <param name="root">The parent <see cref="TreeNode"/> for this FSB.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates.</param>
         private void AnalyzeFsbFile(string path, TreeNode root, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
@@ -290,10 +461,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             ParseFsbFromSource(path, 0, root, progressReporter);
         }
 
+        #endregion
+
+        #region 5. FSB Parsing Methods
+
+        /// <summary>
+        /// Determines the FSB version and dispatches to the appropriate parser.
+        /// </summary>
+        /// <param name="path">The path to the source file containing the FSB data.</param>
+        /// <param name="offset">The starting offset of the FSB data within the file.</param>
+        /// <param name="parentNode">The parent <see cref="TreeNode"/> to which sub-sounds will be added.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates.</param>
         private void ParseFsbFromSource(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             if (_isClosing) return;
 
+            // Read the version character from the FSB header.
             char version = Utilities.GetFsbVersion(path, offset);
             if (version == '\0')
             {
@@ -301,17 +484,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // [핵심 수정] 분기 로직을 명확하게 변경하여 중복/잘못된 처리를 원천 차단합니다.
+            // This logic dispatches to the correct parser based on the FSB version.
+            // FSB5 is handled by the modern FMOD API, which is robust and accurate.
+            // Legacy formats (FSB3, FSB4) are handled by a custom binary parser for compatibility.
+            // Other unsupported versions will attempt to be parsed by the FMOD API as a fallback.
             switch (version)
             {
                 case '5':
-                    // FSB5는 항상 FMOD API 파서를 사용합니다.
+                    // Use the official FMOD API for FSB5, the standard for modern games.
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
                     break;
 
                 case '3':
                 case '4':
-                    // FSB3, FSB4는 항상 레거시 수동 파서를 사용합니다.
+                    // Use the custom legacy parser for older formats not fully supported by the modern API.
                     bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
                     if (!success)
                     {
@@ -320,14 +506,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
 
                 default:
-                    // 지원하지 않는 버전(FSB1, FSB2 등)은 FMOD API 파서에 처리를 위임해봅니다.
-                    // (성공 가능성은 낮지만, 시도해볼 가치는 있습니다.)
+                    // For unknown or very old versions, attempt to use the FMOD API as a last resort.
                     progressReporter($"[WARNING] Unsupported FSB version '{version}'. Attempting to parse with FMOD API...", 50);
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
                     break;
             }
         }
 
+        /// <summary>
+        /// Parses an FSB container using the FMOD Core API.
+        /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
         private void ParseFsbViaFmod(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             Sound sound = new Sound();
@@ -337,6 +529,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 List<TreeNode> newNodes = new List<TreeNode>();
 
+                // All FMOD API calls must be synchronized.
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
@@ -345,6 +538,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sound.getNumSubSounds(out int numSub);
                         if (numSub > 0)
                         {
+                            // If the sound contains multiple sub-sounds, iterate through them.
                             for (int i = 0; i < numSub; i++)
                             {
                                 if (_isClosing) break;
@@ -354,6 +548,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 sound.getSubSound(i, out subSound);
                                 AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset);
 
+                                // Create a node for each sub-sound.
                                 string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
                                 TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                                 {
@@ -365,6 +560,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else
                         {
+                            // If it's a single sound, process it directly.
                             AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset);
                             if (info.LengthMs > 0)
                             {
@@ -379,14 +575,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
+                // Add all newly created nodes to the parent node at once to improve UI performance.
                 if (newNodes.Count > 0)
                 {
                     parentNode.Nodes.AddRange(newNodes.ToArray());
                 }
             }
-            finally { Utilities.SafeRelease(ref sound); }
+            finally
+            {
+                // Ensure the main sound handle is always released.
+                Utilities.SafeRelease(ref sound);
+            }
         }
 
+        /// <summary>
+        /// Parses a legacy FSB (version 3 or 4) container by reading its binary structure.
+        /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="version">The FSB version character ('3' or '4').</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
         private bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
         {
             try
@@ -402,25 +612,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long dataStartOffset = 0;
                     uint globalMode = 0;
 
+                    // Read the main FSB header based on version.
                     if (version == '4')
                     {
-                        br.ReadBytes(4);
+                        br.ReadBytes(4); // FSB4 signature
                         numSamples = br.ReadInt32();
                         shdrSize = br.ReadInt32();
-                        br.ReadInt32();
-                        br.ReadUInt32();
+                        br.ReadInt32(); // dataSize
+                        br.ReadUInt32(); // version
                         globalMode = br.ReadUInt32();
-                        fs.Seek(24, SeekOrigin.Current);
+                        fs.Seek(24, SeekOrigin.Current); // Skip hash and dummy data
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
                     }
                     else if (version == '3')
                     {
-                        br.ReadBytes(4);
+                        br.ReadBytes(4); // FSB3 signature
                         numSamples = br.ReadInt32();
                         shdrSize = br.ReadInt32();
-                        br.ReadInt32();
-                        br.ReadUInt32();
+                        br.ReadInt32(); // dataSize
+                        br.ReadUInt32(); // version
                         globalMode = br.ReadUInt32();
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
@@ -432,6 +643,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     long currentDataPointer = dataStartOffset;
 
+                    // Iterate through each sample header to extract metadata.
                     for (int i = 0; i < numSamples; i++)
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
@@ -447,11 +659,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint loopEnd = br.ReadUInt32();
                         uint mode = br.ReadUInt32();
                         int defFreq = br.ReadInt32();
-                        br.ReadUInt16();
-                        br.ReadInt16();
-                        br.ReadUInt16();
+                        br.ReadUInt16(); // vol
+                        br.ReadInt16();  // pan
+                        br.ReadUInt16(); // pri
                         ushort numChannels = br.ReadUInt16();
 
+                        // Populate the AudioInfo struct with the extracted metadata.
                         var info = new AudioInfo
                         {
                             Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
@@ -471,6 +684,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
                         };
 
+                        // Determine format details from the mode flags.
                         if ((mode & (uint)FsbModeFlags.Bits8) != 0) info.Bits = 8;
                         if ((mode & (uint)FsbModeFlags.Mono) != 0) info.Channels = 1;
                         if ((mode & (uint)FsbModeFlags.Stereo) != 0) info.Channels = 2;
@@ -485,7 +699,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             info.LoopStart = 0; info.LoopEnd = 0;
                         }
 
-                        // [구버전 로직 그대로 복원]
+                        // This mapping is based on fsbext logic for legacy formats.
                         if ((mode & (uint)FsbModeFlags.MpegPadded) != 0 || (mode & (uint)FsbModeFlags.Mpeg) != 0)
                         {
                             info.Type = SOUND_TYPE.MPEG;
@@ -510,33 +724,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             else info.Format = SOUND_FORMAT.PCM16;
                         }
 
+                        // Create a node for the parsed sound.
                         var node = new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                         {
                             Tag = new AudioDataNode(info, offset, path)
                         };
                         parentNode.Nodes.Add(node);
 
+                        // Advance pointers for the next iteration.
                         sampleHeaderStart = nextHeaderOffset;
                         currentDataPointer += lengthCompressedBytes;
 
+                        // Account for data alignment in FSB4 and certain FSB3 modes.
                         if (version == '4' || (globalMode & (uint)FsbModeFlags.Stereo) != 0)
                         {
                             if ((currentDataPointer % FsbSpecs.LegacyAlignment) != 0)
+                            {
                                 currentDataPointer += FsbSpecs.LegacyAlignment - (currentDataPointer % FsbSpecs.LegacyAlignment);
+                            }
                         }
                     }
                 }
                 progressReporter($"Manually parsed FSB{version}.", 100);
                 return true;
             }
-            catch { return false; }
+            // Catch any exception during binary reading, indicating a corrupt or unexpected format.
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
+        #endregion
+
+        #region 6. FMOD Studio Logic Analysis
+
+        /// <summary>
+        /// Analyzes a loaded bank to extract high-level FMOD Studio information like events.
+        /// </summary>
+        /// <param name="path">The path to the bank file.</param>
+        /// <param name="root">The root node representing the bank.</param>
         private void AnalyzeBankLogic(string path, TreeNode root)
         {
             if (_isClosing || !_studioSystem.isValid()) return;
 
+            // Load the bank file into the FMOD Studio system.
             RESULT res = _studioSystem.loadBankFile(path, LOAD_BANK_FLAGS.NORMAL, out Bank bank);
+
+            // If the bank is already loaded, retrieve its handle.
             if (res == RESULT.ERR_EVENT_ALREADY_LOADED)
             {
                 _studioSystem.getBankList(out Bank[] loaded);
@@ -554,8 +789,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (res == RESULT.OK)
             {
-                if (root.Tag is BankNode nd) nd.FmodObject = bank;
+                // Store the FMOD Bank object in the node's tag.
+                if (root.Tag is BankNode nd)
+                {
+                    nd.FmodObject = bank;
+                }
 
+                // Retrieve and add all event descriptions from the bank.
                 bank.getEventCount(out int evtCount);
                 if (evtCount > 0)
                 {
@@ -579,17 +819,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        #endregion
+
+        #region 7. Helpers
+
+        /// <summary>
+        /// Retrieves the internal name of an FSB container, if available.
+        /// </summary>
+        /// <param name="path">The path to the file containing the FSB.</param>
+        /// <param name="offset">The offset of the FSB data within the file.</param>
+        /// <returns>The internal name of the FSB, or null if it cannot be determined.</returns>
         private string GetFsbInternalName(string path, uint offset)
         {
             string name = null;
             Sound sound = new Sound();
             try
             {
+                // Synchronize access to the FMOD Core API.
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
                     if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)
                     {
+                        // The internal name is typically stored in the main sound object.
+                        // It's only considered valid if the FSB contains sub-sounds and has a valid length.
                         sound.getNumSubSounds(out int numSubSounds);
                         sound.getLength(out uint length, TIMEUNIT.MS);
                         if (numSubSounds > 0 && length > 0)
@@ -599,8 +852,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            finally { Utilities.SafeRelease(ref sound); }
+            finally
+            {
+                // Ensure the sound handle is always released.
+                Utilities.SafeRelease(ref sound);
+            }
             return name;
         }
+
+        #endregion
     }
 }
