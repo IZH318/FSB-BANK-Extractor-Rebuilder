@@ -24,11 +24,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
-using FMOD;
+using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {

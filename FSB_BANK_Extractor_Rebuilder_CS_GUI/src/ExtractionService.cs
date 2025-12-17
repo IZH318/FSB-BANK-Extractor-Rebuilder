@@ -34,7 +34,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using FMOD;
+using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {

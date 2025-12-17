@@ -41,14 +41,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD; // Core API
 using FMOD.Studio; // Studio API
-using Newtonsoft.Json; // Required for manifest generation.
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
@@ -1706,54 +1704,113 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void extractContextMenuItem_Click(object sender, EventArgs e)
         {
+            // Initialize core variables for the single file extraction session.
             var selectedNode = treeViewInfo.SelectedNode;
             string finalFilePath = string.Empty;
             LogWriter localLogger = null;
 
             try
             {
+                // Verify that the selection is valid and contains audio data before proceeding.
                 if (selectedNode?.Tag is AudioDataNode data)
                 {
+                    // Open a Save File Dialog to define the output path for the WAV file.
                     using (var sfd = new SaveFileDialog())
                     {
+                        // Set default file name and filters for the dialog.
                         sfd.Title = "Save Audio File";
                         sfd.Filter = "WAV File|*.wav";
                         sfd.FileName = Utilities.SanitizeFileName(selectedNode.Text) + ".wav";
 
+                        // If the user confirms the save path.
                         if (sfd.ShowDialog() == DialogResult.OK)
                         {
                             finalFilePath = sfd.FileName;
                             string outputDir = Path.GetDirectoryName(finalFilePath);
+                            string soundName = data.CachedAudio.Name;
 
-                            // Initialize a logger if verbose logging is enabled.
+                            // Transition the application to the Extracting state to sync UI and start the global stopwatch.
+                            _fmodManager.Stop();
+                            SetApplicationState(ApplicationState.Extracting);
+
+                            // Initialize the detailed session logger if enabled.
                             if (chkVerboseLog.Checked)
                             {
                                 string logFile = Path.Combine(outputDir, $"ExtractionLog_Single_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.log");
                                 localLogger = new LogWriter(logFile);
-                                // ... (log header writing omitted for brevity)
+
+                                // Write the standard log header for session identification.
+                                localLogger.WriteRaw("================================================================");
+                                localLogger.WriteRaw($"[SESSION] Single File Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                                localLogger.WriteRaw("================================================================");
+                                localLogger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                                localLogger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
+                                localLogger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                                localLogger.WriteRaw($"[SOURCE]  File:        {data.CachedAudio.SourcePath}");
+                                localLogger.WriteRaw($"[SOURCE]  Sound:       {data.CachedAudio.Name} (Index: {data.CachedAudio.Index})");
+                                localLogger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                localLogger.WriteRaw($"[TARGET]  Output File:     {finalFilePath}");
+                                localLogger.WriteRaw("================================================================");
+                                localLogger.WriteRaw("");
+                                localLogger.WriteRaw("Timestamp\tLevel\tSourceFile\tSoundName\tResult\tEncoding\tContainer\tChannels\tBits\tFrequency(Hz)\tDuration(ms)\tLoopRange(ms)\tDataOffset\tOutputPath\tTimeTaken(ms)");
                             }
 
-                            // Set UI to busy state and start the extraction.
-                            SetUiState(false);
-                            lblStatus.Text = $"[EXTRACTING] Processing {Path.GetFileName(finalFilePath)}...";
-                            Application.DoEvents();
+                            // Define a progress reporter to provide rich real-time feedback on the status bar.
+                            var progressHandler = new Progress<ProgressReport>(report =>
+                            {
+                                // Ensure UI updates are only performed if the form is still alive.
+                                if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                                {
+                                    return;
+                                }
 
+                                // Construct a detailed status string: [Item Name] | [MB Progress] | [Percentage]
+                                // Example: [EXTRACTING] BGM_01 | 1.19 MB / 33.96 MB (3%)
+                                string detailedStatus = $"[EXTRACTING] {soundName} | {report.Status} ({report.Percentage}%)";
+                                lblStatus.Text = detailedStatus;
+
+                                // Synchronize the progress bar value with the report.
+                                if (report.Percentage >= 0)
+                                {
+                                    progressBar.Value = Math.Min(report.Percentage, 100);
+                                }
+                            });
+
+                            // Start the extraction process asynchronously on a background thread.
                             Stopwatch sw = Stopwatch.StartNew();
-                            long bytesWritten = await _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath);
+                            long bytesWritten = await _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath, progressHandler);
                             sw.Stop();
 
-                            // Check the result and notify the user.
+                            // Process the result and provide final feedback to the user.
                             if (bytesWritten >= 0)
                             {
-                                // ... (verbose logging details omitted for brevity)
-                                SetUiState(true);
-                                lblStatus.Text = "[COMPLETE] Single file extraction finished.";
+                                // Log technical metadata if verbose logging is active.
+                                if (localLogger != null)
+                                {
+                                    var details = data.GetDetails();
+                                    string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "N/A";
+                                    var audioInfo = data.CachedAudio;
+
+                                    localLogger.LogTSV(LogWriter.LogLevel.INFO,
+                                        Path.GetFileName(audioInfo.SourcePath), audioInfo.Name, "OK",
+                                        GetDetailValue("Format", "Encoding"), GetDetailValue("Format", "Container"),
+                                        GetDetailValue("Format", "Channels"), GetDetailValue("Format", "Bits"),
+                                        GetDetailValue("Format", "Frequency").Replace(" Hz", ""), GetDetailValue("Time", "Duration (ms)"),
+                                        GetDetailValue("Looping", "Loop Range (ms)"), $"0x{audioInfo.DataOffset:X}",
+                                        finalFilePath, sw.ElapsedMilliseconds.ToString());
+                                }
+
+                                // Set a final summary status message on the bar.
+                                double fileSizeMb = bytesWritten / 1048576.0;
+                                lblStatus.Text = $"[COMPLETE] {soundName} | {fileSizeMb:F2} MB saved in {sw.Elapsed.TotalSeconds:F2}s";
+
+                                // Show a modal completion message to the user.
                                 MessageBox.Show($"File successfully saved to:\n{finalFilePath}", "Extraction Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             else
                             {
-                                SetUiState(true);
-                                lblStatus.Text = "[ERROR] Extraction failed.";
+                                // Update status and notify the user on failure.
+                                lblStatus.Text = $"[ERROR] Failed to extract: {soundName}";
                                 MessageBox.Show("Failed to extract audio file.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                             }
                         }
@@ -1762,21 +1819,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                // Handle any unexpected errors during the process.
-                SetUiState(true);
-                lblStatus.Text = "[ERROR] Exception occurred during extraction.";
+                // Capture and log any unexpected errors during the process.
                 localLogger?.WriteRaw($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
 
                 string context = $"Single file extraction of '{(selectedNode != null ? selectedNode.FullPath : "Unknown")}' to '{(string.IsNullOrEmpty(finalFilePath) ? "N/A" : finalFilePath)}'";
                 string logFilePath = await LogOperationErrorAsync("Single File Extraction", new[] { (context, ex) });
 
                 string userMessage = "An unexpected error occurred during extraction.\n\n" +
-                                     $"Technical details have been saved to the log file:\n{Path.GetFileName(logFilePath)}";
+                                        $"Technical details have been saved to the log file:\n{Path.GetFileName(logFilePath)}";
                 MessageBox.Show(this, userMessage, "Extraction Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                // Ensure the logger is properly closed.
+                // Reset the application to an Idle state and clean up the logger.
+                SetApplicationState(ApplicationState.Idle);
                 localLogger?.Dispose();
             }
         }
@@ -1905,14 +1961,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="batchList">A list of items to be replaced.</param>
         /// <param name="savePath">The final path to save the rebuilt file.</param>
         /// <param name="options">The rebuilding options (e.g., encoding format).</param>
+        /// <summary>
+        /// Asynchronously executes the batch rebuild process using the RebuildService.
+        /// </summary>
+        /// <param name="refNode">A reference audio node used to get source file information.</param>
+        /// <param name="batchList">A list of items to be replaced.</param>
+        /// <param name="savePath">The final path to save the rebuilt file.</param>
+        /// <param name="options">The rebuilding options (e.g., encoding format).</param>
         private async void ExecuteBatchRebuild(AudioDataNode refNode, List<BatchItem> batchList, string savePath, RebuildOptions options)
         {
-            // Stop playback and set the application state to Rebuilding.
+            // Stop any current playback and set the application state to Rebuilding.
             _fmodManager.Stop();
             SetApplicationState(ApplicationState.Rebuilding);
             lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
 
-            // Initialize logger if verbose logging is enabled.
+            // If verbose logging is enabled, initialize the logger with a standard header.
             if (chkVerboseLog.Checked)
             {
                 try
@@ -1921,7 +1984,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string logFileName = $"RebuildLog_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.log";
                     string logPath = Path.Combine(outputDir, logFileName);
                     _logger = new LogWriter(logPath);
-                    // ... (log header writing omitted for brevity)
+
+                    // Write the standard log header to provide context and maintain a consistent log format.
+                    _logger.WriteRaw("================================================================");
+                    _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                    _logger.WriteRaw("================================================================");
+                    _logger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                    _logger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
+                    _logger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                    _logger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                    _logger.WriteRaw($"[TARGET]  Output File:     {savePath}");
+                    _logger.WriteRaw("================================================================");
+                    _logger.WriteRaw("");
                 }
                 catch (Exception ex)
                 {
@@ -1929,15 +2003,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Initialize variables to track the state and result of the rebuild operation.
             bool success = false;
             string workspacePath = null;
             RebuildResult result = null;
 
             try
             {
-                // Set up progress handler for UI updates.
+                // Wrap the core logic in a try-catch block to handle potential errors and ensure cleanup.
                 var progressHandler = new Progress<ProgressReport>(report =>
                 {
+                    // Set up a progress handler to receive status updates from the service and update the UI.
                     if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
                     if (_currentState != ApplicationState.Rebuilding) return;
 
@@ -1949,16 +2025,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _logger?.WriteRaw($"[STATUS] {report.Status}");
                 });
 
-                // Delegate the rebuild task to the RebuildService.
+                // Delegate the primary rebuild task to the RebuildService.
                 result = await _rebuildService.RebuildAsync(
                     refNode, batchList, savePath, options,
                     progressHandler,
                     forceOversize: false
                 );
 
+                // Store the temporary workspace path for later cleanup.
                 workspacePath = result.WorkspacePath;
 
-                // Handle the case where the rebuilt file is larger than the original.
+                // Handle the case where the rebuilt file is larger than the original by asking for user confirmation.
                 if (result.Status == RebuildStatus.OversizedConfirmationNeeded)
                 {
                     string warningMessage = "Rebuild Warning: The resulting file is larger than the original.\n\n" +
@@ -1968,12 +2045,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             "This is only safe if you are saving it as a standalone .fsb file.\n\n" +
                                             "Do you want to proceed and save the oversized file?";
 
+                    // If the user confirms, retry the build with the forceOversize flag.
                     if (MessageBox.Show(this, warningMessage, "Oversized File Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                     {
                         lblStatus.Text = "[CONFIRMED] Retrying build with oversized file...";
                         Application.DoEvents();
 
-                        // Retry the build with the forceOversize flag.
                         result = await _rebuildService.RebuildAsync(
                             refNode, batchList, savePath, options,
                             progressHandler,
@@ -1982,11 +2059,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else
                     {
+                        // If the user cancels, update the status accordingly.
                         result.Status = RebuildStatus.CancelledByUser;
                         lblStatus.Text = "[CANCELLED] Rebuild cancelled by user.";
                     }
                 }
 
+                // Update the success flag and log any final failure messages.
                 success = result.Success;
                 if (!success && result.Status != RebuildStatus.CancelledByUser)
                 {
@@ -1995,14 +2074,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                // Catch any critical exceptions during the rebuild process and log the error.
                 string logFile = await LogOperationErrorAsync("Rebuild Process", new[] { ("Batch Operation", ex) });
                 MessageBox.Show($"A critical error occurred during the rebuild process.\n\nDetails have been saved to:\n{logFile}", "Rebuild Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                // Clean up the temporary workspace directory.
+                // This block ensures that critical cleanup operations are always performed.
                 if (workspacePath != null && Directory.Exists(workspacePath))
                 {
+                    // Clean up the temporary workspace directory.
                     try
                     {
                         await Task.Run(() => Directory.Delete(workspacePath, true));
@@ -2013,18 +2094,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Force garbage collection to release memory used by large byte arrays.
+                // Force garbage collection to release memory used by large byte arrays during the build.
                 _logger?.WriteRaw("[INFO] Forcing garbage collection to release memory...");
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 _logger?.WriteRaw("[INFO] Memory released.");
 
-                // Update UI based on the final result.
+                // Update the UI based on the final result of the operation.
                 progressBar.Value = success ? 100 : 0;
                 SetApplicationState(ApplicationState.Idle);
                 lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
 
-                // Show success message only after all cleanup is complete.
+                // Show the final success message only after all cleanup and UI updates are complete.
                 if (success)
                 {
                     MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);

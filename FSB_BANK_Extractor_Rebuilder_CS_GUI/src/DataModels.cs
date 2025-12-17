@@ -24,10 +24,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using FMOD;
-using FMOD.Studio;
-using Newtonsoft.Json;
+using FMOD; // Core API
+using FMOD.Studio; // Studio API
+using Newtonsoft.Json; // Required for manifest generation.
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
