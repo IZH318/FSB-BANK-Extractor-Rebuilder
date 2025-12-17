@@ -351,12 +351,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
-            string sourceAudioPath,
-            string outputPath,
-            RebuildOptions options,
-            long targetSize,
-            IProgress<ProgressReport> progress,
-            bool forceOversize)
+    string sourceAudioPath,
+    string outputPath,
+    RebuildOptions options,
+    long targetSize,
+    IProgress<ProgressReport> progress,
+    bool forceOversize)
         {
             bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
 
@@ -364,7 +364,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 progress?.Report(new ProgressReport($"Building with fixed format ({options.EncodingFormat})...", 10));
 
-                var buildProgress = new Progress<ProgressReport>(report => progress?.Report(report));
+                var buildProgress = new Progress<ProgressReport>(report => {
+                    string detailedStatus = $"Building with fixed format: {report.Status}";
+                    progress?.Report(new ProgressReport(detailedStatus, 10 + (int)(report.Percentage * 0.8))); // 10% ~ 90%
+                });
                 long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress);
 
                 if (newSize == -1)
@@ -399,19 +402,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int maxQuality = 100;
             int bestKnownQuality = -1;
             int attempts = 0;
+            const int maxAttempts = 8;
 
             progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
 
-            while (minQuality <= maxQuality)
+            while (minQuality <= maxQuality && attempts < maxAttempts)
             {
                 attempts++;
-                int searchProgress = (int)((float)attempts / 7 * 100);
+                int overallSearchProgress = (int)((float)attempts / maxAttempts * 90); // 0% ~ 90% for search phase
                 int midQuality = minQuality + (maxQuality - minQuality) / 2;
                 string tempBuildPath = outputPath + ".tmp";
 
                 var trialProgress = new Progress<ProgressReport>(report => {
-                    progress?.Report(new ProgressReport(report.Status, searchProgress));
+                    string detailedStatus = $"Optimizing (Trial #{attempts} at {midQuality}% Quality): {report.Status}";
+                    progress?.Report(new ProgressReport(detailedStatus, overallSearchProgress));
                 });
+
                 long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress);
 
                 if (File.Exists(tempBuildPath))
@@ -438,7 +444,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             progress?.Report(new ProgressReport($"Optimal quality found: {bestKnownQuality}%. Performing final build...", 95));
-            long finalSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, bestKnownQuality, null);
+            var finalBuildProgress = new Progress<ProgressReport>(report => {
+                string detailedStatus = $"Final Build (at {bestKnownQuality}% Quality): {report.Status}";
+                progress?.Report(new ProgressReport(detailedStatus, 95 + (int)(report.Percentage * 0.03)));
+            });
+            long finalSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, bestKnownQuality, finalBuildProgress);
 
             if (finalSize == -1 || finalSize > targetSize)
             {
@@ -500,15 +510,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Quality = quality
             };
 
-            progress?.Report(new ProgressReport($"Optimizing quality (trial at {quality}%)", -1));
-
             try
             {
-                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions);
+                bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress);
                 if (success && File.Exists(outputPath))
                 {
                     long size = new FileInfo(outputPath).Length;
-                    progress?.Report(new ProgressReport($"Quality {quality}% = {size} bytes", -1));
                     return size;
                 }
             }
@@ -521,11 +528,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine($"Build attempt failed: {ex.Message}");
             }
 
-            progress?.Report(new ProgressReport($"Build failed at quality {quality}%", -1));
             return -1;
         }
 
-        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options)
+        private async Task ConsumeStreamReaderAsync(StreamReader reader, int totalFiles, IProgress<ProgressReport> progress, StringBuilder fullOutput)
+        {
+            string line;
+            while ((line = await reader.ReadLineAsync()) != null)
+            {
+                fullOutput.AppendLine(line);
+                if (progress == null || totalFiles <= 0) continue;
+
+                line = line.Trim();
+                if (line.StartsWith("[") && line.Contains("]:"))
+                {
+                    try
+                    {
+                        int endIndex = line.IndexOf("]:");
+                        string numberStr = line.Substring(1, endIndex - 1);
+                        if (int.TryParse(numberStr, out int currentIndex))
+                        {
+                            int percentage = (int)(((double)currentIndex + 1) / totalFiles * 100);
+                            string status = $"[{currentIndex + 1}/{totalFiles}] {line.Substring(endIndex + 2).Trim()}";
+                            progress.Report(new ProgressReport(status, percentage));
+                        }
+                    }
+                    catch
+                    {
+                        progress.Report(new ProgressReport(line, -1));
+                    }
+                }
+                else
+                {
+                    progress.Report(new ProgressReport(line, -1));
+                }
+            }
+        }
+
+        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress)
         {
             string formatArg;
             switch (options.EncodingFormat)
@@ -544,6 +584,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
+                var totalFiles = File.ReadLines(sourceAudioPath).Count();
+
                 using (var process = new Process())
                 {
                     process.StartInfo.FileName = FsBankClExecutable;
@@ -554,20 +596,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     process.StartInfo.CreateNoWindow = true;
                     process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
+                    var processOutput = new StringBuilder();
+                    var processError = new StringBuilder();
+
                     process.Start();
 
-                    var outputTask = process.StandardOutput.ReadToEndAsync();
-                    var errorTask = process.StandardError.ReadToEndAsync();
+                    var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
+                    var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
 
-                    await Task.Run(() => process.WaitForExit());
                     await Task.WhenAll(outputTask, errorTask);
-
-                    string output = await outputTask;
-                    string error = await errorTask;
+                    await Task.Run(() => process.WaitForExit());
 
                     if (process.ExitCode != 0)
                     {
-                        throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {error}\n[STDOUT]: {output}");
+                        throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {processError}\n[STDOUT]: {processOutput}");
                     }
                     return true;
                 }

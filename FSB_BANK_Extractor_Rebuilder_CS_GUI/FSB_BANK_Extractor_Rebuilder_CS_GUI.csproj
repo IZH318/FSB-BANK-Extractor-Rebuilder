@@ -57,6 +57,7 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="src\DetailsViewController.cs" />
     <Compile Include="src\Forms\AudioAnalyzerForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -98,6 +99,7 @@
     <Compile Include="src\ExtractionService.cs" />
     <Compile Include="src\FmodManager.cs" />
     <Compile Include="src\RebuildService.cs" />
+    <Compile Include="src\SearchController.cs" />
     <Compile Include="src\Utilities.cs" />
     <EmbeddedResource Include="src\Forms\AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>

@@ -26,12 +26,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly FMOD.Studio.System _studioSystem;
         private readonly FMOD.System _coreSystem;
 
-        // [수정] 외부에서 주입받을 공유 락 객체
         private readonly object _fmodLock;
 
         private volatile bool _isClosing = false;
 
-        // [수정] 생성자: syncLock 파라미터 추가
         public AssetLoader(FMOD.Studio.System studioSystem, FMOD.System coreSystem, object syncLock)
         {
             _studioSystem = studioSystem;
@@ -175,7 +173,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    // [수정] 최소 파일 크기 체크에 상수 사용 (헤더 오버랩 크기보다 작으면 스캔 불가)
                     if (fs.Length < FsbSpecs.ScanOverlapSize) return;
 
                     byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
@@ -185,8 +182,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         long bufferStartOffset = fs.Position - bytesRead;
 
-                        // [수정] Magic Number '4' 제거 -> 시그니처 길이 상수 사용
-                        // 버퍼 끝부분에서 인덱스 초과 예방
                         int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
 
                         for (int i = 0; i < scanLimit; i++)
@@ -200,8 +195,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
 
-                        // [수정] Magic Number '-60' 제거 -> ScanOverlapSize 상수 사용
-                        // 파일 끝이 아니라면, 버퍼 경계에 걸친 헤더를 찾기 위해 오버랩 크기만큼 되감음
                         if (fs.Position < fs.Length)
                         {
                             fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
@@ -302,19 +295,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_isClosing) return;
 
             char version = Utilities.GetFsbVersion(path, offset);
-            if (version == '\0') return;
-
-            if (version == '5')
+            if (version == '\0')
             {
-                ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                progressReporter($"[ERROR] Could not determine FSB version at offset 0x{offset:X}", 100);
+                return;
             }
-            else
+
+            // [핵심 수정] 분기 로직을 명확하게 변경하여 중복/잘못된 처리를 원천 차단합니다.
+            switch (version)
             {
-                bool manualSuccess = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
-                if (!manualSuccess)
-                {
+                case '5':
+                    // FSB5는 항상 FMOD API 파서를 사용합니다.
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
-                }
+                    break;
+
+                case '3':
+                case '4':
+                    // FSB3, FSB4는 항상 레거시 수동 파서를 사용합니다.
+                    bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
+                    if (!success)
+                    {
+                        progressReporter($"[ERROR] Failed to manually parse FSB version '{version}'.", 100);
+                    }
+                    break;
+
+                default:
+                    // 지원하지 않는 버전(FSB1, FSB2 등)은 FMOD API 파서에 처리를 위임해봅니다.
+                    // (성공 가능성은 낮지만, 시도해볼 가치는 있습니다.)
+                    progressReporter($"[WARNING] Unsupported FSB version '{version}'. Attempting to parse with FMOD API...", 50);
+                    ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                    break;
             }
         }
 
@@ -475,7 +485,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             info.LoopStart = 0; info.LoopEnd = 0;
                         }
 
-                        // [수정] 레거시 포맷 판별 로직 강화 (VAG, XMA 등)
+                        // [구버전 로직 그대로 복원]
                         if ((mode & (uint)FsbModeFlags.MpegPadded) != 0 || (mode & (uint)FsbModeFlags.Mpeg) != 0)
                         {
                             info.Type = SOUND_TYPE.MPEG;
@@ -494,7 +504,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
-                        // [중요] 기본 PCM일 경우 FMOD가 Raw 데이터를 해석할 수 있도록 포맷 지정
                         else
                         {
                             if (info.Bits == 8) info.Format = SOUND_FORMAT.PCM8;
@@ -576,7 +585,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Sound sound = new Sound();
             try
             {
-                // [수정] 공유 락 사용
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };

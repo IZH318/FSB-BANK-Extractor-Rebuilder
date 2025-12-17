@@ -1,7 +1,7 @@
 ﻿using System;
-using System.Collections.Generic; // HashSet 사용을 위해 추가
+using System.Collections.Generic;
 using System.IO;
-using System.Linq; // Enumerable 메서드 사용을 위해 추가
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -44,11 +44,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return $"{g.Data1:X8}-{g.Data2:X4}-{g.Data3:X4}-{part4}-{part5}";
         }
 
-        /// <summary>
-        /// Reads the FSB header to determine the version.
-        /// Checks for "FSB" signature and returns the version character (e.g., '3', '4', '5').
-        /// Returns '0' if invalid.
-        /// </summary>
         public static char GetFsbVersion(string path, long offset)
         {
             try
@@ -61,10 +56,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     byte[] buffer = new byte[4];
                     if (fs.Read(buffer, 0, 4) != 4) return '0';
 
-                    // Check "FSB" Signature
                     if (buffer[0] == 'F' && buffer[1] == 'S' && buffer[2] == 'B')
                     {
-                        return (char)buffer[3]; // Return version byte ('3', '4', '5')
+                        return (char)buffer[3];
                     }
                 }
             }
@@ -351,7 +345,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return sanitized;
         }
 
-        // [추가됨] 누락되었던 클래스 정의
         public static class FileSystemDefs
         {
             public static readonly HashSet<string> ReservedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

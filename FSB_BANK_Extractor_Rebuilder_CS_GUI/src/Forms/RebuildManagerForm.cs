@@ -536,7 +536,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (ResultBatchItems.Count == 0)
             {
-                if (MessageBox.Show("No items selected for replacement.\nThis will rebuild the FSB with original files using the new encoding format. Proceed?", "Confirm Rebuild", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
+                if (MessageBox.Show("No items selected for replacement.\n\nThis will rebuild the FSB with original files using the new encoding format. Proceed?", "Confirm Rebuild", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 {
                     this.DialogResult = DialogResult.None;
                     return;

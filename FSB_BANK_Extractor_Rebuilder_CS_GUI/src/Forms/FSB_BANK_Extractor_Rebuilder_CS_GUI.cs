@@ -97,6 +97,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly FmodManager _fmodManager;
         private readonly ExtractionService _extractionService;
         private readonly RebuildService _rebuildService;
+        private readonly DetailsViewController _detailsViewController;
+        private readonly SearchController _searchController;
 
         private NodeData _currentSelection = null;
         private List<TreeNode> _originalNodes = new List<TreeNode>();
@@ -105,7 +107,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private AudioAnalyzerForm _audioAnalyzer;
 
         private readonly System.Windows.Forms.Timer _mainUpdateTimer;
-        private readonly System.Windows.Forms.Timer _searchDebounceTimer;
         private readonly Stopwatch _scanStopwatch = new Stopwatch();
 
         // [REPLACED] Replaced bool flags with ApplicationState enum
@@ -130,20 +131,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             InitializeUiLogic();
 
+            // Initialize Controllers
+            _detailsViewController = new DetailsViewController(listViewDetails);
+            _searchController = new SearchController(txtSearch, lvSearchResults, treeViewInfo);
+
+            // Initialize Services
             _fmodManager = new FmodManager();
             _fmodManager.Initialize();
 
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
             _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock, _extractionService);
 
+            // Setup Timers & Events
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
             _mainUpdateTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _mainUpdateTimer.Tick += MainUpdateTimer_Tick;
             _mainUpdateTimer.Start();
-
-            _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
-            _searchDebounceTimer.Tick += SearchDebounceTimer_Tick;
 
             this.AllowDrop = true;
             this.DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
@@ -168,7 +172,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             cmbExtractLocation.SelectedIndex = 0;
             cmbExtractLocation.SelectedIndexChanged += CmbExtractLocation_SelectedIndexChanged;
 
+            this.FormClosing += OnFormClosing;
+
             SetApplicationState(ApplicationState.Idle);
+        }
+
+        private void OnFormClosing(object sender, FormClosingEventArgs e)
+        {
+            _isClosing = true;
+            _fmodManager?.Dispose();
+            _searchController?.Dispose();
+            _mainUpdateTimer?.Stop();
+            _mainUpdateTimer?.Dispose();
         }
 
         private void InitializeUiLogic()
@@ -304,7 +319,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // [MODIFIED] Centralized UI state management method
         private void SetApplicationState(ApplicationState newState)
         {
             if (this.InvokeRequired)
@@ -357,7 +371,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (_isClosing || this.IsDisposed) return;
 
-            // [MODIFIED] Use state enum for checks
             if (_currentState == ApplicationState.Idle)
             {
                 _fmodManager.Update();
@@ -421,9 +434,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             _fmodManager.Stop();
             lblTime.Text = "00:00.000 / 00:00.000";
-            txtSearch.Text = "";
+            _searchController.ClearSearch();
 
-            // [MODIFIED] Set state to Loading
             SetApplicationState(ApplicationState.Loading);
             lblStatus.Text = "[INITIALIZING] Preparing to load files...";
 
@@ -431,9 +443,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             treeViewInfo.Nodes.Clear();
             listViewDetails.Items.Clear();
             _originalNodes.Clear();
-            lvSearchResults.Items.Clear();
-            lvSearchResults.Visible = false;
-            treeViewInfo.Visible = true;
             treeViewInfo.EndUpdate();
 
             if (_fmodManager.StudioSystem.isValid()) _fmodManager.StudioSystem.unloadAll();
@@ -446,11 +455,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var assetLoader = new AssetLoader(_fmodManager.StudioSystem, _fmodManager.CoreSystem, _fmodManager.SyncLock);
                 var cts = new CancellationTokenSource();
 
-                // [MODIFIED] Use Progress<T> for progress reporting
                 var progressHandler = new Progress<ProgressReport>(report =>
                 {
                     if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
-                    if (_currentState != ApplicationState.Loading) return; // Ignore late reports
+                    if (_currentState != ApplicationState.Loading) return;
 
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)
@@ -470,6 +478,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 treeViewInfo.BeginUpdate();
                 treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
                 foreach (TreeNode n in treeViewInfo.Nodes) _originalNodes.Add(n);
+
+                _searchController.SetDataSource(_originalNodes);
 
                 progressBar.Value = 100;
             }
@@ -499,7 +509,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         );
                     }
 
-                    // [MODIFIED] Set state to Idle
                     SetApplicationState(ApplicationState.Idle);
                     lblStatus.Text = $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
 
@@ -671,77 +680,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
 
-        #region 7. Search Logic
-
-        private void txtSearch_TextChanged(object sender, EventArgs e)
-        {
-            _searchDebounceTimer.Stop();
-            _searchDebounceTimer.Start();
-        }
-
-        private async void SearchDebounceTimer_Tick(object sender, EventArgs e)
-        {
-            _searchDebounceTimer.Stop();
-            await PerformSearchAsync(txtSearch.Text);
-        }
-
-        private async Task PerformSearchAsync(string query)
-        {
-            string lowerQuery = query.ToLower();
-
-            if (string.IsNullOrWhiteSpace(lowerQuery))
-            {
-                lvSearchResults.Visible = false;
-                treeViewInfo.Visible = true;
-                return;
-            }
-
-            treeViewInfo.Visible = false;
-            lvSearchResults.Visible = true;
-            lvSearchResults.Items.Clear();
-            lvSearchResults.Clear();
-            lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
-            lvSearchResults.Columns.Add("Name", 220);
-            lvSearchResults.Columns.Add("Type", 80);
-            lvSearchResults.Columns.Add("Path", 300);
-
-            if (_originalNodes.Count > 0)
-            {
-                SetUiState(false);
-                List<ListViewItem> results = await Task.Run(() =>
-                {
-                    List<ListViewItem> items = new List<ListViewItem>();
-                    SearchNodesRecursiveToList(_originalNodes, lowerQuery, items);
-                    return items;
-                });
-                SetUiState(true);
-                lvSearchResults.BeginUpdate();
-                lvSearchResults.Items.AddRange(results.ToArray());
-                lvSearchResults.EndUpdate();
-            }
-        }
-
-        private void SearchNodesRecursiveToList(IEnumerable<TreeNode> nodes, string query, List<ListViewItem> results)
-        {
-            foreach (TreeNode node in nodes)
-            {
-                if (node.Text.ToLower().Contains(query))
-                {
-                    ListViewItem item = new ListViewItem("");
-                    item.Checked = node.Checked;
-                    item.SubItems.Add(node.Text);
-                    string type = "Unknown";
-                    if (node.Tag is NodeData data) type = data.Type.ToString();
-                    item.SubItems.Add(type);
-                    item.SubItems.Add(node.FullPath);
-                    item.Tag = node;
-                    results.Add(item);
-                }
-
-                if (node.Nodes.Count > 0) SearchNodesRecursiveToList(node.Nodes.Cast<TreeNode>(), query, results);
-            }
-        }
-
+        #region 7. Search Logic (DELEGATED TO SearchController)
+        // All methods from this region have been moved to SearchController.cs
+        // - txtSearch_TextChanged
+        // - SearchDebounceTimer_Tick
+        // - PerformSearchAsync
+        // - SearchNodesRecursiveToList
         #endregion
 
         #region 8. TreeView & Selection Logic
@@ -959,26 +903,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private void UpdateDetailsView()
         {
+            // Delegate UI updates to the controller
+            _detailsViewController.UpdateDetails(_currentSelection);
+
+            // Handle non-UI logic that remains the Form's responsibility
             if (_currentSelection == null) return;
-
-            listViewDetails.Items.Clear();
-            listViewDetails.Groups.Clear();
-            listViewDetails.BeginUpdate();
-
-            List<KeyValuePair<string, string>> details = _currentSelection.GetDetails();
-
-            foreach (var detail in details)
-            {
-                string groupName = detail.Key;
-                string[] parts = detail.Value.Split(new[] { ':' }, 2);
-                string propName = parts[0].Trim();
-                string propValue = parts.Length > 1 ? parts[1].Trim() : "";
-
-                AddDetailItem(groupName, propName, propValue);
-            }
-
-            listViewDetails.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
-            listViewDetails.EndUpdate();
 
             uint len = 0;
             if (_currentSelection is AudioDataNode audioNode)
@@ -997,17 +926,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (chkAutoPlay.Checked) PlaySelection();
         }
 
-        private void AddDetailItem(string groupName, string propName, string value)
-        {
-            ListViewGroup grp = listViewDetails.Groups.Cast<ListViewGroup>().FirstOrDefault(x => x.Header == groupName);
-            if (grp == null)
-            {
-                grp = new ListViewGroup(groupName, groupName);
-                listViewDetails.Groups.Add(grp);
-            }
-            var item = new ListViewItem(new[] { groupName, propName, value }) { Group = grp };
-            listViewDetails.Items.Add(item);
-        }
+        // This method is now in DetailsViewController.cs and can be removed from here.
+        // private void AddDetailItem(string groupName, string propName, string value) { ... }
 
         #endregion
 
@@ -1197,16 +1117,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _fmodManager.Stop();
 
-            // [MODIFIED] Set state to Extracting
             SetApplicationState(ApplicationState.Extracting);
 
             _extractionService.SetTotalFilesForSession(extractList.Count);
 
-            // [MODIFIED] Use Progress<T> for progress reporting
             var progressHandler = new Progress<ProgressReport>(report =>
             {
                 if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
-                if (_currentState != ApplicationState.Extracting) return; // Ignore late reports
+                if (_currentState != ApplicationState.Extracting) return;
 
                 lblStatus.Text = report.Status;
                 if (report.Percentage >= 0)
@@ -1224,7 +1142,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             progressBar.Value = 100;
 
-            // [MODIFIED] Set state to Idle
             SetApplicationState(ApplicationState.Idle);
             lblStatus.Text = $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
 
@@ -1238,7 +1155,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
             MessageBox.Show(reportMessage, "Extraction Report", MessageBoxButtons.OK, icon);
 
-            SetApplicationState(ApplicationState.Idle); // Reset UI fully
+            SetApplicationState(ApplicationState.Idle);
         }
 
         private void FindCheckedAudioNodesRecursive(System.Collections.IEnumerable nodes, List<TreeNode> foundNodes, bool onlyChecked)
@@ -1639,26 +1556,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
+                // 1. 임시 작업 공간 삭제 (정리 작업)
                 if (workspacePath != null && Directory.Exists(workspacePath))
                 {
                     try { await Task.Run(() => Directory.Delete(workspacePath, true)); }
                     catch (Exception cleanupEx) { System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{workspacePath}': {cleanupEx.Message}"); }
                 }
 
-                progressBar.Value = success ? 100 : 0;
-                SetApplicationState(ApplicationState.Idle);
-                lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
-
-                if (success)
-                {
-                    MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    SetApplicationState(ApplicationState.Idle);
-                }
-
+                // 2. 가비지 컬렉션 강제 실행 (메모리 정리)
                 _logger?.WriteRaw("[INFO] Forcing garbage collection to release memory...");
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 _logger?.WriteRaw("[INFO] Memory released.");
+
+                // 3. UI 상태 업데이트
+                progressBar.Value = success ? 100 : 0;
+                SetApplicationState(ApplicationState.Idle);
+                lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
+
+                // 4. 모든 정리가 끝난 후, 성공했을 경우에만 메시지 박스 표시
+                if (success)
+                {
+                    MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
         }
 
@@ -1861,7 +1781,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private void RestoreUiAfterError()
         {
-            // [MODIFIED] Use state enum for checks
             if (_currentState != ApplicationState.Idle)
             {
                 SetApplicationState(ApplicationState.Idle);
@@ -1875,8 +1794,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string tempPath = Path.GetTempPath();
             string targetDir = Path.Combine(tempPath, "FsbRebuildTool");
 
-            // 1. [메인 스레드] 현재 작업 폴더가 존재한다면, 즉시 이름을 변경하여 '쓰레기'로 분류합니다.
-            //    폴더 이동(Rename)은 파일 양과 상관없이 즉시 완료되므로 프로그램 시작 속도를 저하시키지 않습니다.
             if (Directory.Exists(targetDir))
             {
                 string newTrashDir = Path.Combine(tempPath, $"FsbRebuildTool_Trash_{Guid.NewGuid()}");
@@ -1886,24 +1803,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 catch (IOException)
                 {
-                    // 파일이 잠겨 있거나 하여 이동에 실패한 경우, 이동하지 않고 그대로 둡니다.
-                    // 아래 백그라운드 로직이 가능한 범위 내에서 정리를 시도할 것입니다.
+                    // If moving fails (e.g., file locked), leave it.
+                    // The background logic below will attempt to clean it up.
                 }
             }
 
-            // 2. [백그라운드 스레드] 방금 치운 폴더를 포함하여, 과거에 삭제되지 않고 남은 모든 쓰레기 폴더들을 찾아서 제거합니다.
             Task.Run(() =>
             {
                 try
                 {
-                    // "FsbRebuildTool_Trash_" 패턴을 가진 모든 폴더 검색 (방금 이동한 것 + 과거에 남은 것)
                     string[] trashFolders = Directory.GetDirectories(tempPath, "FsbRebuildTool_Trash_*");
 
                     foreach (string trash in trashFolders)
                     {
                         try
                         {
-                            // Windows CMD의 rmdir 명령어를 사용하여 가장 빠르고 강력하게 트리를 삭제합니다.
                             ProcessStartInfo psi = new ProcessStartInfo
                             {
                                 FileName = "cmd.exe",
@@ -1916,14 +1830,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         catch
                         {
-                            // 특정 폴더 삭제 실패 시(권한 부족, 파일 잠김 등) 무시하고 다음 폴더로 넘어갑니다.
-                            // 삭제되지 않은 폴더는 다음번 프로그램 실행 시 다시 삭제 시도 대상이 됩니다.
+                            // Ignore failures for individual folders (permissions, locks)
+                            // It will be targeted again on the next run.
                         }
                     }
                 }
                 catch
                 {
-                    // 디렉토리 목록 조회 실패 등 예외 발생 시 무시 (백그라운드 작업이므로 메인 로직에 영향 없음)
+                    // Ignore exceptions from directory enumeration (main logic unaffected)
                 }
             });
         }
