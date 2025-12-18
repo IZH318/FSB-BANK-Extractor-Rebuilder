@@ -17,10 +17,17 @@
  *  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
  *  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
  *
+ * @acknowledgements
+ * The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
+ * demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-15
+ *  - Last Update: 2025-12-18
  */
 
 using System;

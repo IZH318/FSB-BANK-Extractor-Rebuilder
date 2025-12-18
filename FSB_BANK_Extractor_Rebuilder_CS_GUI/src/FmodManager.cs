@@ -20,7 +20,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Studio API, FMOD Core API
- *  - Last Update: 2025-12-15
+ *  - Last Update: 2025-12-18
  */
 
 using System;

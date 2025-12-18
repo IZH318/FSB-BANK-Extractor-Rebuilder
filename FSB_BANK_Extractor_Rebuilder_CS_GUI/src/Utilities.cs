@@ -15,10 +15,17 @@
  *  - Asynchronous File I/O: Implements async wrappers for file operations to maintain UI responsiveness.
  *  - Path Sanitization: Offers robust methods for cleaning file and path names to prevent filesystem errors.
  *
+ * @acknowledgements
+ * The implementation of legacy audio decoding (`GetDecodedWavBytes`) and FSB5 header parsing (`ParseFsbHeaderAndGetSampleInfo`)
+ * was guided by reverse-engineering common FSB structures, with conceptual parallels to the logic found in 'fsbext' v0.3.5 by Luigi Auriemma.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-15
+ *  - Last Update: 2025-12-18
  */
 
 using System;

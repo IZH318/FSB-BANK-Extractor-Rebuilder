@@ -1,25 +1,32 @@
 ﻿/**
- * @file DataModels.cs
- * @brief Contains all data structures, enumerations, and node classes used throughout the application.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This file centralizes the definitions of core data models, including FMOD-related specifications,
- * file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
- * approach for TreeView nodes to store FMOD objects and metadata efficiently.
- *
- * Key Features:
- *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
- *  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
- *  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
- *  - Progress Tracking: Includes structures for reporting asynchronous operation status.
- *  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
- *  - Last Update: 2025-12-15
- */
+* @file DataModels.cs
+* @brief Contains all data structures, enumerations, and node classes used throughout the application.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This file centralizes the definitions of core data models, including FMOD-related specifications,
+* file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
+* approach for TreeView nodes to store FMOD objects and metadata efficiently.
+*
+* Key Features:
+*  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
+*  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
+*  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
+*  - Progress Tracking: Includes structures for reporting asynchronous operation status.
+*  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
+*
+* @acknowledgements
+* The constants defined in `FsbSpecs` and the flags in `FsbModeFlags` are based on the FSB file format
+* specifications, which were cross-referenced with the structures and defines found in 'fsbext' v0.3.5 by Luigi Auriemma.
+*
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*
+* Technical Environment:
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Generic;
@@ -41,6 +48,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const string SignatureFSB5 = "FSB5";
         public const string SignatureFSB4 = "FSB4";
         public const string SignatureFSB3 = "FSB3";
+        public const uint SignatureLength = 4;
 
         // FSB5 Header Offsets.
         public const int Offset_0x08 = 0x08;
@@ -60,11 +68,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int Offset_FSB4_SHdrSize = 0x08;
         public const int Offset_FSB4_DataSize = 0x0C;
         public const int Offset_FSB4_Mode = 0x14;
+        public const int LegacyHeaderSkip_FSB4 = 24;
         public const int HeaderSize_FSB3 = 24;
         public const int Offset_FSB3_NumSamples = 0x04;
         public const int Offset_FSB3_SHdrSize = 0x08;
         public const int Offset_FSB3_DataSize = 0x0C;
         public const int Offset_FSB3_Mode = 0x14;
+
+        // Legacy Sample Header field sizes
+        public const int LegacySampleHeader_SizeField = 2; // ushort size
 
         // Generic Legacy Constraints.
         public const int MinSampleHeaderSize = 24;
@@ -72,6 +84,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int NameFieldLength = 30;
         public const int LegacyAlignment = 32;
         public const int ScanOverlapSize = 64;
+
+        // Legacy Sample Header unused field sizes for seeking
+        public const int LegacySampleHeader_DefVol = 2;
+        public const int LegacySampleHeader_DefPan = 2;
+        public const int LegacySampleHeader_DefPri = 2;
     }
 
     /// <summary>
@@ -565,6 +582,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets a value indicating whether the operation was successful.
         /// </summary>
         public bool Success => Status == RebuildStatus.Success;
+
+        /// <summary>
+        /// Gets or sets the path to the rebuilt FSB file in the temporary workspace.
+        /// This is used to resume an oversized build without rebuilding.
+        /// </summary>
+        public string TemporaryFsbPath { get; set; }
 
         /// <summary>
         /// Gets or sets the size of the original FSB chunk in bytes.

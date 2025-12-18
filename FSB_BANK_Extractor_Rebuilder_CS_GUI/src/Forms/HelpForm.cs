@@ -11,7 +11,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-15
+ *  - Last Update: 2025-12-18
  */
 
 using System.Windows.Forms;
@@ -91,6 +91,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 리빌드 매니저: 'Rebuild Manager...' 메뉴 선택 시, 교체할 파일 목록을 관리하는 전용 창이 열립니다.\n" +
                 "    * 일괄/단일 관리: 여러 파일을 한 번에 교체하거나, 목록에서 특정 파일만 선택하여 교체할 수 있습니다.\n" +
                 "    * 자동 매칭 (Auto-Match from Folder): 지정한 폴더 내에서 교체할 파일을 자동으로 찾아주는 기능입니다.\n" +
+                "      - 지원 포맷: WAV, OGG, MP3, FLAC, AIFF, M4A 등 FMOD가 인식 가능한 대부분의 표준 오디오 파일.\n" +
                 "      - 1단계: 정확히 일치 (Exact Match)\n" +
                 "        - 원본 내부 이름과 파일 이름이 완전히 같은 경우를 우선적으로 찾습니다.\n" +
                 "        - 예시: 리빌드 목록에 'footstep_grass_01'이 있다면, 폴더에서 'footstep_grass_01.wav' 파일을 찾아 연결합니다.\n" +
@@ -129,8 +130,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 채널 통계:\n" +
                 "    * 레벨 미터(Level Meter): 각 채널별 실시간 평균 음량(RMS) 및 최대 피크(Peak) 레벨을 제공하며, 0dBFS를 초과하는 디지털 클리핑 발생 시 붉은색 표시와 함께 횟수를 카운트합니다.\n" +
                 "    * 상세 통계: 샘플 피크(Sample Peak), 최대/최소 RMS, DC 오프셋(DC Offset) 등의 수치를 정밀하게 추적하여 표시합니다.\n" +
+                "    * 미터 설정 조정: 상단의 설정 패널에서 미터의 반응 속도('Meter Response')와 피크 레벨이 표시되는 유지 시간('Peak Hold')을 슬라이더로 직접 조절하여 시각적 피드백을 개인화할 수 있습니다.\n" +
                 "  - 라우드니스(Loudness) 및 표준:\n" +
-                "    * 표준 규격: EBU R 128 (목표: -23 LUFS), ATSC A/85 등 주요 방송 표준을 선택하여 라우드니스 규정 준수 여부를 검사할 수 있습니다.\n" +
+                "    * 표준 규격: 표준 규격: EBU R 128 (-23 LUFS), ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770와 같은 방송 표준을 선택하여 라우드니스 규정 준수 여부를 검사할 수 있습니다.\n" +
                 "      (분석기는 선택한 표준의 목표치에 대한 편차를 실시간으로 표시하여 직관적인 모니터링을 돕습니다.)\n" +
                 "    * 측정 항목: 전체 누적 음량(Integrated LUFS), 단기(Short-term), 순간(Momentary) 라우드니스뿐만 아니라, 일반적인 디지털 미터가 놓칠 수 있는 샘플 간 피크(Inter-sample Peak)를 감지하는 트루 피크(True Peak, dBTP)를 정밀하게 측정합니다.\n" +
                 "    * 'Reset' 버튼: 누적 음량은 재생하는 동안 계속 누적되므로, 새로운 구간을 측정할 때는 'Reset' 버튼을 눌러 초기화해야 합니다.\n" +
@@ -215,6 +217,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Rebuild Manager: Selecting 'Rebuild Manager...' opens a dedicated window to manage the file replacement list.\n" +
                 "    * Batch/Single Management: Replace multiple files at once or select specific files from the list.\n" +
                 "    * Auto-Match from Folder: Automatically finds replacement files within a specified folder.\n" +
+                "      - Supported Formats: Most standard audio files recognized by FMOD, including WAV, OGG, MP3, FLAC, AIFF, and M4A.\n" +
                 "      - Step 1: Exact Match\n" +
                 "        - Looks for files where the filename matches the internal sound name exactly.\n" +
                 "        - Example: If 'footstep_grass_01' is in the list, it looks for 'footstep_grass_01.wav'.\n" +
@@ -253,8 +256,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Channel Statistics:\n" +
                 "    * Level Meter: Provides real-time RMS and Peak levels per channel. Counts occurrences of digital clipping (> 0dBFS) with red indicators.\n" +
                 "    * Detailed Stats: Tracks precise values for Sample Peak, Max/Min RMS, and DC Offset.\n" +
+                "    * Adjustable Metering: The settings panel at the top allows you to customize the visual feedback by adjusting the meter's responsiveness ('Meter Response') and the duration the peak level is displayed ('Peak Hold') using sliders.\n" +
                 "  - Loudness & Standards:\n" +
-                "    * Standards: Select broadcasting standards like EBU R 128 (Target: -23 LUFS) or ATSC A/85 to verify compliance.\n" +
+                "    * Standards: You can select broadcasting standards such as EBU R 128 (-23 LUFS), ATSC A/85, ARIB TR-B32, OP-59, and ITU-R BS.1770 to verify loudness compliance.\n" +
                 "      (The analyzer highlights real-time deviations from the target value for intuitive monitoring.)\n" +
                 "    * Measurements: Precisely measures Integrated, Short-term, and Momentary Loudness, as well as True Peak (dBTP) to detect inter-sample peaks missed by standard meters.\n" +
                 "    * 'Reset' Button: Integrated Loudness accumulates over time. Press 'Reset' to clear stats for a new measurement.\n" +

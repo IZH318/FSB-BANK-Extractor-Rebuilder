@@ -1,29 +1,29 @@
 ﻿/**
- * @file RebuildService.cs
- * @brief Provides core logic for rebuilding FMOD Sound Bank (.fsb) containers.
- * @author (Github) IZH38 (https://github.com/IZH318)
- *
- * @details
- * This service class orchestrates the entire FSB rebuilding process. It manages a temporary
- * workspace, extracts original audio data, replaces specified files, and integrates with the
- * external 'fsbankcl.exe' tool to generate a new FSB file. A key feature is the binary search
- * algorithm used to optimize Vorbis compression quality to fit the new FSB within the original
- * file's size constraints.
- *
- * Key Features:
- *  - Workspace Management: Creates and manages a temporary directory for all rebuilding operations.
- *  - Audio Extraction and Replacement: Extracts all sub-sounds from the source FSB and replaces them with user-provided files.
- *  - External Tool Integration: Securely executes 'fsbankcl.exe' to perform the actual FSB build process.
- *  - Binary Search for Quality Optimization: Automatically finds the highest possible Vorbis quality that meets the original file size limit.
- *  - File Patching: Replaces the original FSB data chunk within a larger .bank file with the newly generated FSB data.
- *  - Robust Progress Reporting: Provides detailed progress updates throughout the multi-stage rebuild process.
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: Newtonsoft.Json, FMOD Core API
- *  - External Tools: fsbankcl.exe
- *  - Last Update: 2025-12-15
- */
+* @file RebuildService.cs
+* @brief Provides core logic for rebuilding FMOD Sound Bank (.fsb) containers.
+* @author (Github) IZH38 (https://github.com/IZH318)
+*
+* @details
+* This service class orchestrates the entire FSB rebuilding process. It manages a temporary
+* workspace, extracts original audio data, replaces specified files, and integrates with the
+* external 'fsbankcl.exe' tool to generate a new FSB file. A key feature is the binary search
+* algorithm used to optimize Vorbis compression quality to fit the new FSB within the original
+* file's size constraints.
+*
+* Key Features:
+*  - Workspace Management: Creates and manages a temporary directory for all rebuilding operations.
+*  - Audio Extraction and Replacement: Extracts all sub-sounds from the source FSB and replaces them with user-provided files.
+*  - External Tool Integration: Securely executes 'fsbankcl.exe' to perform the actual FSB build process.
+*  - Binary Search for Quality Optimization: Automatically finds the highest possible Vorbis quality that meets the original file size limit.
+*  - File Patching: Replaces the original FSB data chunk within a larger .bank file with the newly generated FSB data.
+*  - Robust Progress Reporting: Provides detailed progress updates throughout the multi-stage rebuild process.
+*
+* Technical Environment:
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: Newtonsoft.Json, FMOD Core API
+*  - External Tools: fsbankcl.exe
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Generic;
@@ -100,6 +100,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="options">The <see cref="RebuildOptions"/> for the new FSB, such as encoding format.</param>
         /// <param name="progress">An <see cref="IProgress{T}"/> instance to report progress updates.</param>
         /// <param name="forceOversize">A flag to allow saving the file even if it's larger than the original.</param>
+        /// <param name="previousResult">An optional previous result to resume an oversized build without rebuilding.</param>
         /// <returns>A <see cref="RebuildResult"/> object containing the status and outcome of the operation.</returns>
         public async Task<RebuildResult> RebuildAsync(
             AudioDataNode targetNode,
@@ -107,67 +108,82 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string finalSavePath,
             RebuildOptions options,
             IProgress<ProgressReport> progress,
-            bool forceOversize = false)
+            bool forceOversize = false,
+            RebuildResult previousResult = null)
         {
-            string workspacePath = null;
+            string workspacePath = previousResult?.WorkspacePath;
             byte[] originalBankData = null;
 
             try
             {
-                // Stage 1: Prepare the temporary workspace.
-                progress?.Report(new ProgressReport("[1/4 PREPARING] Creating temporary workspace...", 0));
+                string rebuiltFsbPath;
 
-                var prepareProgressHandler = new Progress<ProgressReport>(report =>
+                if (previousResult == null || string.IsNullOrEmpty(previousResult.TemporaryFsbPath))
                 {
-                    int overallProgress = (int)(report.Percentage * 0.30);
-                    progress?.Report(new ProgressReport($"[1/4 PREPARING] {report.Status}", overallProgress));
-                });
+                    // Stage 1: Prepare the temporary workspace.
+                    progress?.Report(new ProgressReport("[1/4 PREPARING] Creating temporary workspace...", 0));
 
-                workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
+                    var prepareProgressHandler = new Progress<ProgressReport>(report =>
+                    {
+                        int overallProgress = (int)(report.Percentage * 0.30);
+                        progress?.Report(new ProgressReport($"[1/4 PREPARING] {report.Status}", overallProgress));
+                    });
 
-                // Replace audio files in the workspace as specified by the user.
-                progress?.Report(new ProgressReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", 30));
-                await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options);
+                    workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
 
-                string rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
-                string buildListPath = Path.Combine(workspacePath, "buildlist.txt");
+                    // Replace audio files in the workspace as specified by the user.
+                    progress?.Report(new ProgressReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", 30));
+                    await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options);
 
-                // Pre-load original bank data into memory to free up file handles and prepare for patching.
-                progress?.Report(new ProgressReport("[OPTIMIZING] Preparing memory for build process...", 32));
-                originalBankData = await Utilities.ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
+                    rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
+                    string buildListPath = Path.Combine(workspacePath, "buildlist.txt");
 
-                // Force garbage collection to ensure maximum available memory before starting the external process.
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
+                    // Pre-load original bank data into memory to free up file handles and prepare for patching.
+                    progress?.Report(new ProgressReport("[OPTIMIZING] Preparing memory for build process...", 32));
+                    originalBankData = await Utilities.ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
 
-                // Determine the size of the original FSB chunk to use as a target for the new build.
-                long originalFsbSize = GetOriginalFsbLength(originalBankData, targetNode.FsbChunkOffset);
-                if (originalFsbSize <= 0)
-                {
-                    progress?.Report(new ProgressReport("[ERROR] Could not determine original FSB size.", 30));
-                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "Could not determine original FSB size.", WorkspacePath = workspacePath };
-                }
+                    // Force garbage collection to ensure maximum available memory before starting the external process.
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
 
-                // Stage 2: Build the new FSB file using fsbankcl.exe.
-                var buildProgressHandler = new Progress<ProgressReport>(report =>
-                {
-                    int overallProgress = 30 + (int)((report.Percentage / 100.0) * 60.0);
-                    progress?.Report(new ProgressReport($"[2/4 BUILDING] {report.Status}", overallProgress));
-                });
+                    // Determine the size of the original FSB chunk to use as a target for the new build.
+                    long originalFsbSize = GetOriginalFsbLength(originalBankData, targetNode.FsbChunkOffset);
+                    if (originalFsbSize <= 0)
+                    {
+                        progress?.Report(new ProgressReport("[ERROR] Could not determine original FSB size.", 30));
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = "Could not determine original FSB size.", WorkspacePath = workspacePath };
+                    }
 
-                var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
-                    buildListPath,
-                    rebuiltFsbPath,
-                    options,
-                    originalFsbSize,
-                    buildProgressHandler,
-                    forceOversize
-                );
+                    // Stage 2: Build the new FSB file using fsbankcl.exe.
+                    var buildProgressHandler = new Progress<ProgressReport>(report =>
+                    {
+                        int overallProgress = 30 + (int)((report.Percentage / 100.0) * 60.0);
+                        progress?.Report(new ProgressReport($"[2/4 BUILDING] {report.Status}", overallProgress));
+                    });
 
-                if (!buildResult.Success)
-                {
+                    var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
+                        buildListPath,
+                        rebuiltFsbPath,
+                        options,
+                        originalFsbSize,
+                        buildProgressHandler,
+                        forceOversize
+                    );
+
                     buildResult.WorkspacePath = workspacePath;
-                    return buildResult;
+
+                    if (!buildResult.Success)
+                    {
+                        return buildResult;
+                    }
+                }
+                else
+                {
+                    progress?.Report(new ProgressReport("[SKIPPED] Reusing previously built file.", 30));
+                    rebuiltFsbPath = previousResult.TemporaryFsbPath;
+                    workspacePath = previousResult.WorkspacePath;
+
+                    originalBankData = await Utilities.ReadAllBytesAsync(targetNode.CachedAudio.SourcePath);
                 }
 
                 // Stage 3: Patch the original .bank file with the newly created FSB data.
@@ -540,7 +556,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         Status = RebuildStatus.OversizedConfirmationNeeded,
                         OriginalFsbSize = targetSize,
-                        NewFsbSize = newSize
+                        NewFsbSize = newSize,
+                        TemporaryFsbPath = outputPath
                     };
                 }
 

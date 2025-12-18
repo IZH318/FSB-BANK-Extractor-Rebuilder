@@ -16,11 +16,17 @@
  *  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
  *  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
  *
+ * @acknowledgements
+ * The implementation of the legacy FSB parser (`ParseLegacyFsb`) was heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Last Update: 2025-12-15
+ *  - Last Update: 2025-12-18
  */
 
 using System;
@@ -434,7 +440,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else if (versionChar == '1')
                 {
-                    int numSamples = BitConverter.ToInt32(buffer, index + 4);
+                    int numSamples = BitConverter.ToInt32(buffer, index + FsbSpecs.Offset_FSB3_NumSamples);
                     if (numSamples <= 0) return false;
                     return true;
                 }
@@ -615,19 +621,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Read the main FSB header based on version.
                     if (version == '4')
                     {
-                        br.ReadBytes(4); // FSB4 signature
+                        br.ReadBytes((int)FsbSpecs.SignatureLength); // FSB4 signature
                         numSamples = br.ReadInt32();
                         shdrSize = br.ReadInt32();
                         br.ReadInt32(); // dataSize
                         br.ReadUInt32(); // version
                         globalMode = br.ReadUInt32();
-                        fs.Seek(24, SeekOrigin.Current); // Skip hash and dummy data
+                        fs.Seek(FsbSpecs.LegacyHeaderSkip_FSB4, SeekOrigin.Current); // Skip hash and dummy data
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
                     }
                     else if (version == '3')
                     {
-                        br.ReadBytes(4); // FSB3 signature
+                        br.ReadBytes((int)FsbSpecs.SignatureLength); // FSB3 signature
                         numSamples = br.ReadInt32();
                         shdrSize = br.ReadInt32();
                         br.ReadInt32(); // dataSize
@@ -648,7 +654,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
                         ushort size = br.ReadUInt16();
-                        int nextHeaderOffset = (int)fs.Position - 2 + size;
+                        int nextHeaderOffset = (int)fs.Position - FsbSpecs.LegacySampleHeader_SizeField + size;
 
                         byte[] nameBytes = br.ReadBytes(FsbSpecs.NameFieldLength);
                         string name = Encoding.ASCII.GetString(nameBytes).TrimEnd('\0');
@@ -659,9 +665,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint loopEnd = br.ReadUInt32();
                         uint mode = br.ReadUInt32();
                         int defFreq = br.ReadInt32();
-                        br.ReadUInt16(); // vol
-                        br.ReadInt16();  // pan
-                        br.ReadUInt16(); // pri
+                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefVol, SeekOrigin.Current); // vol
+                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefPan, SeekOrigin.Current);  // pan
+                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefPri, SeekOrigin.Current); // pri
                         ushort numChannels = br.ReadUInt16();
 
                         // Populate the AudioInfo struct with the extracted metadata.

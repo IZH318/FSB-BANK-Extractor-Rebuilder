@@ -1,38 +1,38 @@
 ﻿/**
- * @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
- * @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This file contains the primary UI form and logic for the application. It orchestrates user interactions,
- * manages the overall application state, and delegates complex tasks like file parsing, audio playback,
- * extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
- * other components of the application.
- *
- * Key Features:
- *  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
- *  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
- *  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state (e.g., Idle, Loading, Extracting).
- *  - Event Orchestration: Connects UI events (button clicks, selections) to the appropriate backend services (`FmodManager`, `ExtractionService`, `RebuildService`).
- *  - Data Display: Manages the TreeView for hierarchical data, a ListView for search results, and a details panel for selected items.
- *  - User Convenience Tools: Implements the logic for keyword search, index-based selection/jump, and initiates CSV data export.
- *
- * @acknowledgements
- * This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
- * The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
- *
- *  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
- *    
- * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
- *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Key Dependencies: Newtonsoft.Json
- *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-12-15
- */
+* @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
+* @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This file contains the primary UI form and logic for the application. It orchestrates user interactions,
+* manages the overall application state, and delegates complex tasks like file parsing, audio playback,
+* extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
+* other components of the application.
+*
+* Key Features:
+*  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
+*  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
+*  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state (e.g., Idle, Loading, Extracting).
+*  - Event Orchestration: Connects UI events (button clicks, selections) to the appropriate backend services (`FmodManager`, `ExtractionService`, `RebuildService`).
+*  - Data Display: Manages the TreeView for hierarchical data, a ListView for search results, and a details panel for selected items.
+*  - User Convenience Tools: Implements the logic for keyword search, index-based selection/jump, and initiates CSV data export.
+*
+* @acknowledgements
+* This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
+* The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+*
+*  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*    
+* Technical Environment:
+*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+*  - Target Framework: .NET Framework 4.8
+*  - Architecture: Any CPU (Tested primarily on x64)
+*  - Key Dependencies: Newtonsoft.Json
+*  - Primary Test Platform: Windows 10 64-bit
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Concurrent;
@@ -89,7 +89,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Defines application metadata constants for display in the 'About' dialog.
         /// </summary>
         public const string AppVersion = "3.3.0";
-        public const string AppLastUpdate = "2025-12-15";
+        public const string AppLastUpdate = "2025-12-18";
         public const string AppDeveloper = "(GitHub) IZH318";
         public const string AppWebsite = "https://github.com/IZH318";
 
@@ -1427,6 +1427,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Show a folder browser dialog for each extraction.
                     using (var fbd = new FolderBrowserDialog())
                     {
+                        fbd.Description = "Select a folder where the extracted files will be saved.";
+
                         if (fbd.ShowDialog() == DialogResult.OK)
                         {
                             basePath = fbd.SelectedPath;
@@ -1961,13 +1963,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="batchList">A list of items to be replaced.</param>
         /// <param name="savePath">The final path to save the rebuilt file.</param>
         /// <param name="options">The rebuilding options (e.g., encoding format).</param>
-        /// <summary>
-        /// Asynchronously executes the batch rebuild process using the RebuildService.
-        /// </summary>
-        /// <param name="refNode">A reference audio node used to get source file information.</param>
-        /// <param name="batchList">A list of items to be replaced.</param>
-        /// <param name="savePath">The final path to save the rebuilt file.</param>
-        /// <param name="options">The rebuilding options (e.g., encoding format).</param>
         private async void ExecuteBatchRebuild(AudioDataNode refNode, List<BatchItem> batchList, string savePath, RebuildOptions options)
         {
             // Stop any current playback and set the application state to Rebuilding.
@@ -2005,7 +2000,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Initialize variables to track the state and result of the rebuild operation.
             bool success = false;
-            string workspacePath = null;
             RebuildResult result = null;
 
             try
@@ -2032,9 +2026,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     forceOversize: false
                 );
 
-                // Store the temporary workspace path for later cleanup.
-                workspacePath = result.WorkspacePath;
-
                 // Handle the case where the rebuilt file is larger than the original by asking for user confirmation.
                 if (result.Status == RebuildStatus.OversizedConfirmationNeeded)
                 {
@@ -2054,7 +2045,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         result = await _rebuildService.RebuildAsync(
                             refNode, batchList, savePath, options,
                             progressHandler,
-                            forceOversize: true
+                            forceOversize: true,
+                            previousResult: result
                         );
                     }
                     else
@@ -2081,16 +2073,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             finally
             {
                 // This block ensures that critical cleanup operations are always performed.
-                if (workspacePath != null && Directory.Exists(workspacePath))
+                if (result != null && result.WorkspacePath != null && Directory.Exists(result.WorkspacePath))
                 {
                     // Clean up the temporary workspace directory.
                     try
                     {
-                        await Task.Run(() => Directory.Delete(workspacePath, true));
+                        await Task.Run(() => Directory.Delete(result.WorkspacePath, true));
                     }
                     catch (Exception cleanupEx)
                     {
-                        System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{workspacePath}': {cleanupEx.Message}");
+                        System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{result.WorkspacePath}': {cleanupEx.Message}");
                     }
                 }
 
