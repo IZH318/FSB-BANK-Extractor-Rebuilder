@@ -41,6 +41,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     #region 1. Shared Specs & Enums
 
     /// <summary>
+    /// Contains application-wide constants for buffer sizes, units, and algorithm weights.
+    /// </summary>
+    public static class AppConstants
+    {
+        // I/O Buffer Sizes
+
+        /// <summary>
+        /// 4KB: Used for FileStream default buffering and reading small binary headers.
+        /// </summary>
+        public const int BufferSizeSmall = 4096;
+
+        /// <summary>
+        /// 16KB: Used as the chunk size when decoding FMOD Sound data into memory buffers (Utilities.GetDecodedWavBytes).
+        /// </summary>
+        public const int BufferSizeMedium = 16384;
+
+        /// <summary>
+        /// 64KB: Used for sequential reading of large files (FSB/Bank) and stream copying operations.
+        /// </summary>
+        public const int BufferSizeLarge = 65536;
+
+        /// <summary>
+        /// 80KB: Used specifically in RebuildService for bulk data transfer to the workspace.
+        /// </summary>
+        public const int BufferSizeXLarge = 81920;
+
+        // Unit Conversions
+        public const double BytesToMegabytes = 1048576.0;
+
+        // Progress Calculation Weights (AssetLoader)
+        public const double ProgressWeightInit = 10.0;
+        public const double ProgressWeightAnalysis = 85.0;
+    }
+
+    /// <summary>
     /// Contains constant values and offsets related to FMOD Sound Bank (FSB) file structures.
     /// </summary>
     public static class FsbSpecs

@@ -1,34 +1,34 @@
 ﻿/**
- * @file ExtractionService.cs
- * @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This service class is responsible for all audio extraction operations. It handles both batch processing
- * of multiple selected audio nodes and single-file extractions. The service is designed to be run on a
- * background thread, providing progress reports to the UI. It also includes functionality for verbose
- * logging and exporting the file structure to a CSV report.
- *
- * Key Features:
- *  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
- *  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
- *  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
- *  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
- *  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
- *  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
- *
- * @acknowledgements
- * The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
- * demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
- *
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-18
- */
+* @file ExtractionService.cs
+* @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This service class is responsible for all audio extraction operations. It handles both batch processing
+* of multiple selected audio nodes and single-file extractions. The service is designed to be run on a
+* background thread, providing progress reports to the UI. It also includes functionality for verbose
+* logging and exporting the file structure to a CSV report.
+*
+* Key Features:
+*  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
+*  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
+*  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
+*  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
+*  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
+*  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
+*
+* @acknowledgements
+* The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
+* demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
+*
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*
+* Technical Environment:
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: FMOD Core API
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Concurrent;
@@ -374,8 +374,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
                                 // Write the decoded PCM data directly to the output file stream.
-                                // Corrected: Use FileOptions.Asynchronous
-                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
+                                // Corrected: Use FileOptions.Asynchronous and central constants
+                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                                 {
                                     // Create and write the WAV header first.
                                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
@@ -383,7 +383,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                     // Read the decoded PCM data in chunks and write to the file.
                                     sub.seekData(0);
-                                    byte[] buf = new byte[65536];
+                                    byte[] buf = new byte[AppConstants.BufferSizeLarge];
                                     uint totalRead = 0;
 
                                     while (totalRead < lenBytes)
@@ -399,8 +399,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // Report real-time progress in megabytes for better user feedback on large files.
                                         if (lenBytes > 0)
                                         {
-                                            double currentMb = totalRead / 1048576.0; // 1024 * 1024
-                                            double totalMb = lenBytes / 1048576.0;
+                                            double currentMb = totalRead / AppConstants.BytesToMegabytes;
+                                            double totalMb = lenBytes / AppConstants.BytesToMegabytes;
                                             int percent = (int)((double)totalRead / lenBytes * 100);
 
                                             string progressText = $"{currentMb:F2} MB / {totalMb:F2} MB";
@@ -446,10 +446,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (wavData != null)
                         {
                             // Report progress before writing the complete in-memory buffer to disk.
-                            double sizeMb = wavData.Length / 1048576.0;
+                            double sizeMb = wavData.Length / AppConstants.BytesToMegabytes;
                             progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
 
-                            File.WriteAllBytes(outputPath, wavData);
+                            // Use standard file writing (which uses efficient buffers internally)
+                            // or create a stream for consistency if needed, but File.WriteAllBytes is sufficient for bytes.
+                            // To be consistent with async I/O in Utilities:
+                            using (var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
+                            {
+                                fs.Write(wavData, 0, wavData.Length);
+                            }
                             bytesWritten = wavData.Length;
                         }
                     }

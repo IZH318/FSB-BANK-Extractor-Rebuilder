@@ -52,10 +52,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants & Fields
 
-        // Buffer size for file reading operations (64KB).
-        // This size is chosen for efficient I/O.
-        private const int FILE_READ_BUFFER_SIZE = 65536;
-
         // Maximum number of threads to use when analyzing files in parallel.
         private const int MAX_PARALLEL_FILES = 4;
 
@@ -172,8 +168,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // This translates sub-task progress into the overall progress percentage.
                         Action<string, int> singleFileProgress = (subStatus, subProgress) =>
                         {
-                            double fileProgressStart = 10.0 + ((double)(currentFileIndex - 1) / totalFilesToScan * 85.0);
-                            double fileProgressRange = 85.0 / totalFilesToScan;
+                            double fileProgressStart = AppConstants.ProgressWeightInit + ((double)(currentFileIndex - 1) / totalFilesToScan * AppConstants.ProgressWeightAnalysis);
+                            double fileProgressRange = AppConstants.ProgressWeightAnalysis / totalFilesToScan;
                             int overallProgress = subProgress >= 0 ? (int)(fileProgressStart + (subProgress / 100.0 * fileProgressRange)) : -1;
                             string statusText = $"[ANALYZING] [{currentFileIndex}/{totalFilesToScan}] {fileName} | {subStatus}";
                             progress?.Report(new ProgressReport(statusText, overallProgress));
@@ -321,7 +317,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Skip files that are too small to contain a valid FSB header.
                     if (fs.Length < FsbSpecs.ScanOverlapSize) return;
 
-                    byte[] buffer = new byte[FILE_READ_BUFFER_SIZE];
+                    byte[] buffer = new byte[AppConstants.BufferSizeLarge];
                     int bytesRead;
 
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)

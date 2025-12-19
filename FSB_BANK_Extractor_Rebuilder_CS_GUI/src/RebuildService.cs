@@ -74,7 +74,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 long originalFsbSize = 0;
 
                 // [CRITICAL FIX] Determine original size using the robust stream calculator
-                using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
                     originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
                 }
@@ -179,15 +179,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
 
-            using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
-            using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
+            using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
+            using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, true))
             {
                 // Determine length correctly before copying
                 long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset);
 
                 sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
 
-                byte[] buffer = new byte[81920];
+                byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
                 long totalCopied = 0;
                 while (totalCopied < lengthToRead)
                 {
@@ -273,13 +273,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 string fileNameOnly = Utilities.SanitizeFileName($"{name}.wav");
                                 string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
-                                using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+                                using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall))
                                 {
                                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                                     wavFs.Write(header, 0, header.Length);
 
                                     subSound.seekData(0);
-                                    byte[] buf = new byte[16384];
+                                    byte[] buf = new byte[AppConstants.BufferSizeMedium];
                                     uint totalRead = 0;
 
                                     while (totalRead < lenBytes)
@@ -531,7 +531,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private async Task CopyStreamRangeAsync(Stream input, Stream output, long bytesToCopy)
         {
-            byte[] buffer = new byte[81920];
+            byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
             long totalRead = 0;
             int read;
 
@@ -673,7 +673,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (startOffset >= stream.Length) return 0;
 
             stream.Seek(startOffset, SeekOrigin.Begin);
-            byte[] header = new byte[64];
+            byte[] header = new byte[AppConstants.BufferSizeLarge];
             int read = await stream.ReadAsync(header, 0, header.Length);
 
             if (read < 24) return stream.Length - startOffset; // Not enough data for header
@@ -695,8 +695,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch { }
 
             // Fallback: Scan for the next FSB5 header
-            long currentPos = startOffset + 4; // Start scanning after the current "FSB5" signature
-            byte[] buffer = new byte[65536]; // 64KB buffer
+            long currentPos = startOffset + FsbSpecs.SignatureLength; // Start scanning after the current "FSB5" signature
+            byte[] buffer = new byte[AppConstants.BufferSizeLarge]; // 64KB buffer
             byte[] signature = { 0x46, 0x53, 0x42, 0x35 }; // "FSB5"
 
             stream.Seek(currentPos, SeekOrigin.Begin);
@@ -707,7 +707,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (bytesRead == 0) break;
 
                 // Scan the buffer
-                for (int i = 0; i < bytesRead - 3; i++)
+                for (int i = 0; i < bytesRead - (int)(FsbSpecs.SignatureLength - 1); i++)
                 {
                     if (buffer[i] == signature[0] &&
                         buffer[i + 1] == signature[1] &&
@@ -723,7 +723,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Handle boundary overlap: seek back 3 bytes so we don't miss a split signature
                 if (bytesRead == buffer.Length)
                 {
-                    currentPos += bytesRead - 3;
+                    currentPos += bytesRead - (long)(FsbSpecs.SignatureLength - 1);
                     stream.Seek(currentPos, SeekOrigin.Begin);
                 }
                 else

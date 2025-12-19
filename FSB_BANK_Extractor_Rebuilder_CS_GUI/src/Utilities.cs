@@ -392,7 +392,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         ms.Write(header, 0, header.Length);
 
                         // Read the decoded PCM data in chunks and write to the stream.
-                        byte[] buf = new byte[16384];
+                        byte[] buf = new byte[AppConstants.BufferSizeMedium];
                         uint totalRead = 0;
                         uint read;
                         while (totalRead < lenBytes)
@@ -515,7 +515,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static async Task<byte[]> ReadAllBytesAsync(string path)
         {
             // Corrected: Use FileOptions.Asynchronous for .NET Framework 4.8 compatibility
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             using (MemoryStream ms = new MemoryStream())
             {
                 await fs.CopyToAsync(ms);
@@ -531,7 +531,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static async Task<string> ReadAllTextAsync(string path)
         {
             // Corrected: Use FileOptions.Asynchronous
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
             {
                 return await sr.ReadToEndAsync();
@@ -559,7 +559,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static async Task WriteAllBytesAsync(string path, byte[] data)
         {
             // Corrected: Use FileOptions.Asynchronous
-            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             {
                 await fs.WriteAsync(data, 0, data.Length);
             }
