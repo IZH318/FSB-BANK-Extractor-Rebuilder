@@ -155,7 +155,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Initialize core services and controllers to delegate application logic.
             _detailsViewController = new DetailsViewController(listViewDetails);
-            _searchController = new SearchController(txtSearch, lvSearchResults, treeViewInfo);
+            _searchController = new SearchController(txtSearch, lvSearchResults, treeViewInfo, lblStatus, progressBar);
             _fmodManager = new FmodManager();
             _fmodManager.Initialize();
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);

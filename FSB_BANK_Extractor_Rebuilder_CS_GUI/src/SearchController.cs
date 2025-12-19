@@ -50,6 +50,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly TreeView _mainTreeView;
 
         /// <summary>
+        /// The ToolStripStatusLabel control for displaying status messages during search.
+        /// </summary>
+        private readonly ToolStripStatusLabel _statusLabel;
+
+        /// <summary>
+        /// The ToolStripProgressBar control for indicating search progress.
+        /// </summary>
+        private readonly ToolStripProgressBar _progressBar;
+
+        /// <summary>
         /// A timer to debounce user input, delaying search execution to improve performance.
         /// </summary>
         private readonly System.Windows.Forms.Timer _debounceTimer;
@@ -69,11 +79,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="searchBox">The TextBox control for search input.</param>
         /// <param name="searchResultsView">The ListView for displaying results.</param>
         /// <param name="mainTreeView">The main TreeView to be hidden during search.</param>
-        public SearchController(TextBox searchBox, ListView searchResultsView, TreeView mainTreeView)
+        /// <param name="statusLabel">The ToolStripStatusLabel for displaying status messages.</param>
+        /// <param name="progressBar">The ToolStripProgressBar for indicating progress.</param>
+        public SearchController(TextBox searchBox, ListView searchResultsView, TreeView mainTreeView, ToolStripStatusLabel statusLabel, ToolStripProgressBar progressBar)
         {
             _searchBox = searchBox;
             _searchResultsView = searchResultsView;
             _mainTreeView = mainTreeView;
+            _statusLabel = statusLabel;
+            _progressBar = progressBar;
 
             // Initialize the debounce timer with a 500ms interval.
             _debounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -160,12 +174,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 _searchResultsView.Visible = false;
                 _mainTreeView.Visible = true;
+                _statusLabel.Text = "[READY] Waiting for next operation.";
+                _progressBar.Value = 0;
                 return;
             }
 
             // Switch the UI to show the search results view.
             _mainTreeView.Visible = false;
             _searchResultsView.Visible = true;
+            _statusLabel.Text = "[SEARCH] Searching for matching items...";
+            _progressBar.Style = ProgressBarStyle.Marquee;
 
             // Clear previous results and configure columns for the new search.
             _searchResultsView.Items.Clear();
@@ -179,38 +197,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_dataSource.Count > 0)
             {
                 // Execute the recursive search on a background thread to prevent UI freezing.
-                List<ListViewItem> results = await Task.Run(() =>
+                List<TreeNode> matchedNodes = await Task.Run(() =>
                 {
-                    var items = new List<ListViewItem>();
-                    SearchNodesRecursiveToList(_dataSource, lowerQuery, items);
-                    return items;
+                    var nodes = new List<TreeNode>();
+                    SearchNodesRecursive(_dataSource, lowerQuery, nodes);
+                    return nodes;
                 });
 
-                // Update the ListView with the results in a single, efficient operation.
-                _searchResultsView.BeginUpdate();
-                _searchResultsView.Items.AddRange(results.ToArray());
-                _searchResultsView.EndUpdate();
-            }
-        }
+                _progressBar.Style = ProgressBarStyle.Blocks;
+                _progressBar.Value = 0;
 
-        /// <summary>
-        /// Recursively searches a collection of TreeNodes for matches against the search query.
-        /// </summary>
-        /// <param name="nodes">The collection of TreeNodes to search through.</param>
-        /// <param name="query">The lowercased search query.</param>
-        /// <param name="results">A list to which matched ListViewItems will be added.</param>
-        private void SearchNodesRecursiveToList(IEnumerable<TreeNode> nodes, string query, List<ListViewItem> results)
-        {
-            foreach (TreeNode node in nodes)
-            {
-                // Check if the node's text contains the search query (case-insensitive).
-                if (node.Text.ToLower().Contains(query))
+                if (matchedNodes.Count > 0)
                 {
+                    _progressBar.Maximum = matchedNodes.Count;
+                    _statusLabel.Text = $"[SEARCH] Found {matchedNodes.Count} items. Populating list...";
+                }
+                else
+                {
+                    _statusLabel.Text = "[SEARCH] No matching items found.";
+                    _progressBar.Value = 0;
+                    return;
+                }
+
+                // Update the ListView with the results in batches to avoid freezing.
+                _searchResultsView.BeginUpdate();
+                var itemsToAdd = new List<ListViewItem>(100);
+                const int batchSize = 100;
+
+                for (int i = 0; i < matchedNodes.Count; i++)
+                {
+                    var node = matchedNodes[i];
+
+                    // Create a new ListViewItem with an empty string for the first column (for the checkbox).
                     ListViewItem item = new ListViewItem("");
                     item.Checked = node.Checked;
+
+                    // Add sub-items for the Name, Type, and Path columns.
                     item.SubItems.Add(node.Text);
 
-                    // Determine the node type from its associated data tag.
                     string type = "Unknown";
                     if (node.Tag is NodeData data)
                     {
@@ -221,13 +245,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Store the original TreeNode in the item's Tag for future reference.
                     item.Tag = node;
-                    results.Add(item);
+                    itemsToAdd.Add(item);
+
+                    // Add items in batches and update progress.
+                    if (itemsToAdd.Count >= batchSize || i == matchedNodes.Count - 1)
+                    {
+                        _searchResultsView.Items.AddRange(itemsToAdd.ToArray());
+                        itemsToAdd.Clear();
+
+                        _progressBar.Value = i + 1;
+                        _statusLabel.Text = $"[SEARCH] Displaying results... ({i + 1}/{matchedNodes.Count})";
+                        await Task.Delay(1); // Yield to UI thread to allow repaint.
+                    }
+                }
+
+                _searchResultsView.EndUpdate();
+            }
+
+            _statusLabel.Text = $"[READY] Search complete. {_searchResultsView.Items.Count} items found.";
+            _progressBar.Value = 0;
+        }
+
+        /// <summary>
+        /// Recursively searches a collection of TreeNodes for matches against the search query.
+        /// </summary>
+        /// <param name="nodes">The collection of TreeNodes to search through.</param>
+        /// <param name="query">The lowercased search query.</param>
+        /// <param name="results">A list to which matched TreeNodes will be added.</param>
+        private void SearchNodesRecursive(IEnumerable<TreeNode> nodes, string query, List<TreeNode> results)
+        {
+            foreach (TreeNode node in nodes)
+            {
+                // Check if the node's text contains the search query (case-insensitive).
+                if (node.Text.ToLower().Contains(query))
+                {
+                    results.Add(node);
                 }
 
                 // Recursively search through all child nodes.
                 if (node.Nodes.Count > 0)
                 {
-                    SearchNodesRecursiveToList(node.Nodes.Cast<TreeNode>(), query, results);
+                    SearchNodesRecursive(node.Nodes.Cast<TreeNode>(), query, results);
                 }
             }
         }
