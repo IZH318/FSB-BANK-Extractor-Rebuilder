@@ -469,7 +469,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous read operation. The task result contains the file's contents as a byte array.</returns>
         public static async Task<byte[]> ReadAllBytesAsync(string path)
         {
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
+            // Corrected: Use FileOptions.Asynchronous for .NET Framework 4.8 compatibility
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous))
             using (MemoryStream ms = new MemoryStream())
             {
                 await fs.CopyToAsync(ms);
@@ -484,7 +485,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous read operation. The task result contains the file's contents as a string.</returns>
         public static async Task<string> ReadAllTextAsync(string path)
         {
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
+            // Corrected: Use FileOptions.Asynchronous
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous))
             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
             {
                 return await sr.ReadToEndAsync();
@@ -511,7 +513,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous write operation.</returns>
         public static async Task WriteAllBytesAsync(string path, byte[] data)
         {
-            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
+            // Corrected: Use FileOptions.Asynchronous
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
             {
                 await fs.WriteAsync(data, 0, data.Length);
             }

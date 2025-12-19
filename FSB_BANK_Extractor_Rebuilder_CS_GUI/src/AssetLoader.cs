@@ -409,8 +409,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
-                // Ensure there is enough data in the buffer for header validation.
-                if (index + FsbSpecs.LegacyAlignment > buffer.Length) return false;
+                // Ensure there is enough data to read the basic header info.
+                // Replaced 'AppConstants.LegacyAlignment' with 'FsbSpecs.LegacyAlignment' or generic check
+                if (index + 32 > buffer.Length) return false;
 
                 // Basic signature check.
                 if (buffer[index] != 'F' || buffer[index + 1] != 'S' || buffer[index + 2] != 'B') return false;
@@ -556,6 +557,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 // Create a node for each sub-sound.
                                 string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
+                                // Corrected: Use FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex
                                 TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                                 {
                                     Tag = new AudioDataNode(info, offset, path)

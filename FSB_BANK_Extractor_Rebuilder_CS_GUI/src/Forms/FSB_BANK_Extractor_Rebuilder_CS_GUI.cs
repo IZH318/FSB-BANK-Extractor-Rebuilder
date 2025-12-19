@@ -155,11 +155,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Initialize core services and controllers to delegate application logic.
             _detailsViewController = new DetailsViewController(listViewDetails);
-            _searchController = new SearchController(txtSearch, lvSearchResults, treeViewInfo, lblStatus, progressBar);
+            _searchController = new SearchController();
             _fmodManager = new FmodManager();
             _fmodManager.Initialize();
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
             _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock, _extractionService);
+
+            // Configure search controller events for MVVM-style interaction.
+            _searchController.OnResultsUpdated += UpdateSearchResultsUI;
+            _searchController.OnStatusChanged += (msg) => lblStatus.Text = msg;
+            _searchController.OnProgressChanged += (isMarquee, max) =>
+            {
+                progressBar.Style = isMarquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
+                progressBar.Value = 0;
+                if (max > 0) progressBar.Maximum = max;
+            };
+
+            // Bind UI events to the search controller.
+            txtSearch.TextChanged += (s, e) => _searchController.UpdateSearchText(txtSearch.Text);
 
             // Set up timers and event handlers for UI updates and interactions.
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
@@ -1244,6 +1257,55 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Updates the search results ListView based on data from the SearchController.
+        /// </summary>
+        private void UpdateSearchResultsUI()
+        {
+            lvSearchResults.BeginUpdate();
+            lvSearchResults.Items.Clear();
+
+            var results = _searchController.Results;
+
+            if (results.Count > 0)
+            {
+                // Initialize columns if not already present.
+                if (lvSearchResults.Columns.Count == 0)
+                {
+                    lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
+                    lvSearchResults.Columns.Add("Name", 220);
+                    lvSearchResults.Columns.Add("Type", 80);
+                    lvSearchResults.Columns.Add("Path", 300);
+                }
+
+                // Populate the ListView with search results.
+                foreach (var item in results)
+                {
+                    var lvItem = new ListViewItem("");
+                    lvItem.Checked = item.Checked;
+                    lvItem.SubItems.Add(item.Name);
+                    lvItem.SubItems.Add(item.Type);
+                    lvItem.SubItems.Add(item.FullPath);
+                    lvItem.Tag = item.Tag; // Store reference to original TreeNode.
+
+                    lvSearchResults.Items.Add(lvItem);
+                }
+            }
+
+            // Toggle visibility between search results and the main tree view.
+            bool hasQuery = !string.IsNullOrWhiteSpace(txtSearch.Text);
+            lvSearchResults.Visible = hasQuery;
+            treeViewInfo.Visible = !hasQuery;
+
+            lvSearchResults.EndUpdate();
+
+            // Ensure progress bar shows completion if results were found.
+            if (results.Count > 0)
+            {
+                progressBar.Value = progressBar.Maximum;
+            }
+        }
+
         #endregion
 
         #region 8. Details View & Properties
@@ -1743,7 +1805,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 // Write the standard log header for session identification.
                                 localLogger.WriteRaw("================================================================");
-                                localLogger.WriteRaw($"[SESSION] Single File Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                                localLogger.WriteRaw($"[SESSION] Single File Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
                                 localLogger.WriteRaw("================================================================");
                                 localLogger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
                                 localLogger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
@@ -1751,6 +1813,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 localLogger.WriteRaw($"[SOURCE]  File:        {data.CachedAudio.SourcePath}");
                                 localLogger.WriteRaw($"[SOURCE]  Sound:       {data.CachedAudio.Name} (Index: {data.CachedAudio.Index})");
                                 localLogger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                localLogger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
                                 localLogger.WriteRaw($"[TARGET]  Output File:     {finalFilePath}");
                                 localLogger.WriteRaw("================================================================");
                                 localLogger.WriteRaw("");
@@ -1982,13 +2045,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Write the standard log header to provide context and maintain a consistent log format.
                     _logger.WriteRaw("================================================================");
-                    _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                    _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
                     _logger.WriteRaw("================================================================");
                     _logger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
                     _logger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
                     _logger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
                     _logger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                    _logger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                    _logger.WriteRaw($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
+                    _logger.WriteRaw($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
                     _logger.WriteRaw($"[TARGET]  Output File:     {savePath}");
+                    _logger.WriteRaw($"[CONFIG]  Format:          {options.EncodingFormat}");
+                    _logger.WriteRaw($"[CONFIG]  Quality:         {(options.EncodingFormat == SOUND_TYPE.VORBIS ? "Auto-Optimized" : "Fixed")}");
+                    _logger.WriteRaw($"[CONFIG]  Replacements:    {batchList.Count} files");
                     _logger.WriteRaw("================================================================");
                     _logger.WriteRaw("");
                 }
@@ -2327,25 +2396,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                // Build the log content.
-                sb.AppendLine($"===== FSB/BANK Extractor - {operationName} Error Log =====");
-                sb.AppendLine($"Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-                sb.AppendLine($"Program Version: {AppVersion}");
-                sb.AppendLine($"Operating System: {Environment.OSVersion}");
-                sb.AppendLine($"FMOD Engine Version: {FmodFullVersion}");
-                sb.AppendLine("----------------------------------------\n");
-                sb.AppendLine($"Total Errors: {failedItems.Count()}\n");
+                // Build the log content using the standardized application log format.
+                sb.AppendLine("================================================================");
+                sb.AppendLine($"[SESSION] {operationName} Error Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                sb.AppendLine("================================================================");
+                sb.AppendLine($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                sb.AppendLine($"[TOOL]    Developer:       {AppDeveloper}");
+                sb.AppendLine($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                sb.AppendLine($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                sb.AppendLine($"[REPORT]  Total Errors:    {failedItems.Count()}");
+                sb.AppendLine("================================================================");
+                sb.AppendLine("");
 
                 int errorCount = 1;
                 foreach (var (context, ex) in failedItems)
                 {
-                    sb.AppendLine($"--- Error #{errorCount++} ---");
-                    sb.AppendLine($"Context/Source: {context}");
-                    sb.AppendLine($"Exception Type: {ex.GetType().Name}");
-                    sb.AppendLine($"Message: {ex.Message}");
-                    sb.AppendLine("Stack Trace:");
+                    sb.AppendLine($"[ERROR ITEM #{errorCount++}]");
+                    sb.AppendLine($"Timestamp : {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                    sb.AppendLine($"Context   : {context}");
+                    sb.AppendLine($"Exception : {ex.GetType().Name}");
+                    sb.AppendLine($"Message   : {ex.Message}");
+                    sb.AppendLine("Stack Trace :");
                     sb.AppendLine(ex.StackTrace ?? "No stack trace available.");
-                    sb.AppendLine("--------------------\n");
+                    sb.AppendLine("----------------------------------------------------------------");
+                    sb.AppendLine("");
                 }
 
                 // Write the log content to a file.

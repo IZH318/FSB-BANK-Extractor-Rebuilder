@@ -202,7 +202,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 string logFile = Path.Combine(path, $"ExtractionLog_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.log");
                                 var newLogger = new LogWriter(logFile);
                                 newLogger.WriteRaw("================================================================");
-                                newLogger.WriteRaw($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                                newLogger.WriteRaw($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
                                 newLogger.WriteRaw("================================================================");
                                 newLogger.WriteRaw($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
                                 newLogger.WriteRaw($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
@@ -240,16 +240,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // If extraction succeeds and logging is enabled, record the detailed results.
                         if (writtenBytes >= 0 && enableVerboseLog && _loggers.TryGetValue(logDirectory, out var logger))
                         {
+                            // Retrieve details from the node for logging.
                             var details = audioNode.GetDetails();
-                            string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "N/A";
+                            string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
+
+                            // Extract values safely, falling back to raw data if GetDetails returns empty strings.
+                            string encoding = GetDetailValue("Format", "Encoding");
+                            if (string.IsNullOrEmpty(encoding)) encoding = audioInfo.Type.ToString();
+
+                            string container = GetDetailValue("Format", "Container");
+                            if (string.IsNullOrEmpty(container)) container = audioInfo.Format.ToString();
+
+                            string frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", "");
+                            if (string.IsNullOrEmpty(frequency)) frequency = audioInfo.Frequency.ToString();
+
+                            string duration = GetDetailValue("Time", "Duration (ms)");
+                            if (string.IsNullOrEmpty(duration)) duration = audioInfo.LengthMs.ToString();
+
+                            // Use original loop points for accuracy in logs.
+                            string loopRange = $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}";
 
                             logger.LogTSV(LogWriter.LogLevel.INFO,
-                                Path.GetFileName(audioInfo.SourcePath), audioInfo.Name, "OK",
-                                GetDetailValue("Format", "Encoding"), GetDetailValue("Format", "Container"),
-                                GetDetailValue("Format", "Channels"), GetDetailValue("Format", "Bits"),
-                                GetDetailValue("Format", "Frequency").Replace(" Hz", ""), GetDetailValue("Time", "Duration (ms)"),
-                                GetDetailValue("Looping", "Loop Range (ms)"), $"0x{audioInfo.DataOffset:X}",
-                                outputPath, sw.ElapsedMilliseconds.ToString());
+                                Path.GetFileName(audioInfo.SourcePath),
+                                audioInfo.Name,
+                                "OK",
+                                encoding,
+                                container,
+                                audioInfo.Channels.ToString(),
+                                audioInfo.Bits.ToString(),
+                                frequency,
+                                duration,
+                                loopRange,
+                                $"0x{audioInfo.DataOffset:X}",
+                                outputPath,
+                                sw.ElapsedMilliseconds.ToString());
 
                             Interlocked.Add(ref totalExtractedBytes, writtenBytes);
                         }
@@ -350,7 +374,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
                                 // Write the decoded PCM data directly to the output file stream.
-                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536))
+                                // Corrected: Use FileOptions.Asynchronous
+                                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
                                 {
                                     // Create and write the WAV header first.
                                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
@@ -474,27 +499,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (data is AudioDataNode audioNode)
                     {
-                        // For AudioDataNodes, extract detailed format information.
-                        var details = audioNode.GetDetails();
-                        string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
-
+                        // For AudioDataNodes, we use the raw AudioInfo struct for maximum accuracy and safety.
+                        // This avoids parsing errors if the string format of GetDetails() changes.
                         AudioInfo info = audioNode.CachedAudio;
+
                         source = Utilities.SanitizeCsvField(Path.GetFileName(info.SourcePath));
                         index = info.Index.ToString();
                         mode = Utilities.SanitizeCsvField(info.Mode.ToString());
+
+                        // Use raw values directly.
+                        channels = info.Channels.ToString();
+                        bits = info.Bits.ToString();
+                        frequency = info.Frequency.ToString();
+                        duration = info.LengthMs.ToString();
+                        loopStart = info.LoopStart.ToString();
+                        loopEnd = info.LoopEnd.ToString();
+
+                        // For encoding/container strings, we still use GetDetails() as it contains logic
+                        // to convert FMOD enums to human-readable names (e.g., "PCM 16-bit").
+                        var details = audioNode.GetDetails();
+                        string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
+
                         encoding = GetDetailValue("Format", "Encoding");
+                        if (string.IsNullOrEmpty(encoding)) encoding = info.Type.ToString();
+
                         container = GetDetailValue("Format", "Container");
-                        channels = GetDetailValue("Format", "Channels");
-                        bits = GetDetailValue("Format", "Bits");
-                        frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", "");
-                        duration = GetDetailValue("Time", "Duration (ms)");
-                        var loopRange = GetDetailValue("Looping", "Loop Range (ms)");
-                        var loopParts = loopRange.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (loopParts.Length == 2)
-                        {
-                            loopStart = loopParts[0].Trim();
-                            loopEnd = loopParts[1].Trim();
-                        }
+                        if (string.IsNullOrEmpty(container)) container = info.Format.ToString();
                     }
                     else if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {

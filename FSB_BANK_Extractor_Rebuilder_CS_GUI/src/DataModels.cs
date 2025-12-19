@@ -14,6 +14,7 @@
 *  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
 *  - Progress Tracking: Includes structures for reporting asynchronous operation status.
 *  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
+*  - Search Data Model: Defines a pure data class for search results, decoupling logic from UI controls.
 *
 * @acknowledgements
 * The constants defined in `FsbSpecs` and the flags in `FsbModeFlags` are based on the FSB file format
@@ -743,6 +744,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _writer = null;
             }
         }
+    }
+
+    /// <summary>
+    /// Represents a single search result item, decoupled from UI controls.
+    /// </summary>
+    public class SearchResultItem
+    {
+        /// <summary>
+        /// Gets or sets the display name of the item.
+        /// </summary>
+        public string Name { get; set; }
+
+        /// <summary>
+        /// Gets or sets the type description of the item.
+        /// </summary>
+        public string Type { get; set; }
+
+        /// <summary>
+        /// Gets or sets the full hierarchical path of the item.
+        /// </summary>
+        public string FullPath { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the item is checked.
+        /// </summary>
+        public bool Checked { get; set; }
+
+        /// <summary>
+        /// Gets or sets the underlying data object (e.g., TreeNode or NodeData).
+        /// </summary>
+        public object Tag { get; set; }
     }
 
     #endregion
