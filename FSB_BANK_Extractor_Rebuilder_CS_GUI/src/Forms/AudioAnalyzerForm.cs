@@ -484,28 +484,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     _activeChannel.removeDSP(_fftDsp);
                 }
-                _fftDsp.release(); _fftDsp.clearHandle();
+                _fftDsp.release();
+                _fftDsp.clearHandle();
             }
+
             if (_meteringDsp.hasHandle())
             {
                 if (_activeChannel.hasHandle())
                 {
                     _activeChannel.removeDSP(_meteringDsp);
                 }
-                _meteringDsp.release(); _meteringDsp.clearHandle();
+                _meteringDsp.release();
+                _meteringDsp.clearHandle();
             }
+
             if (_loudnessDsp.hasHandle())
             {
                 if (_activeChannel.hasHandle())
                 {
                     _activeChannel.removeDSP(_loudnessDsp);
                 }
-                _loudnessDsp.release(); _loudnessDsp.clearHandle();
+                _loudnessDsp.release();
+                _loudnessDsp.clearHandle();
             }
 
             // Dispose of GDI+ resources and clear data buffers.
-            _staticWaveformBitmap?.Dispose(); _staticWaveformBitmap = null;
-            _spectrogramBitmap?.Dispose(); _spectrogramBitmap = null;
+            _staticWaveformBitmap?.Dispose();
+            _staticWaveformBitmap = null;
+
+            _spectrogramBitmap?.Dispose();
+            _spectrogramBitmap = null;
+
             _spectrumHistory?.Clear();
             _waveData = null;
         }

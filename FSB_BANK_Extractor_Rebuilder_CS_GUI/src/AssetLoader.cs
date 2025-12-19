@@ -115,7 +115,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             token.Register(() => _isClosing = true);
 
-            // Unload all previously loaded banks to ensure a clean state.
+            // Step 1: Unload all previously loaded banks to ensure a clean state.
             if (_studioSystem.isValid())
             {
                 _studioSystem.unloadAll();
@@ -123,7 +123,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             progress?.Report(new ProgressReport("[SCANNING] Discovering files in selected paths...", 2));
 
-            // Discover all relevant .bank and .fsb files from the input paths.
+            // Step 2: Discover all relevant .bank and .fsb files from the input paths.
             var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputPaths, failedFiles);
             int totalFilesToScan = allContentFiles.Count;
 
@@ -134,7 +134,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return (new List<TreeNode>(), failedFiles);
             }
 
-            // Pre-load all strings banks to resolve event and bus names automatically.
+            // Step 3: Pre-load all strings banks to resolve event and bus names automatically.
             progress?.Report(new ProgressReport($"[PRE-PROCESSING] Loading {allStringsBanks.Count} strings bank(s)...", 7));
             foreach (string sb in allStringsBanks)
             {
@@ -150,7 +150,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
             int processedFilesCount = 0;
 
-            // Run the main analysis loop on a background thread to avoid blocking the UI thread.
+            // Step 4: Run the main analysis loop on a background thread using parallel processing.
             await Task.Run(() =>
             {
                 try
@@ -216,7 +216,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return (new List<TreeNode>(), failedFiles);
             }
 
-            // Sort the resulting nodes alphabetically for consistent display.
+            // Step 5: Perform final logical post-processing and update the UI structure.
             var nodesList = resultNodes.OrderBy(n => n.Text).ToList();
 
             progress?.Report(new ProgressReport("[FINALIZING] Building logical structure...", 98));
@@ -447,6 +447,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // and return false to indicate an invalid header.
             catch (Exception)
             {
+                // Return false to indicate an invalid header on any parsing error.
                 return false;
             }
         }

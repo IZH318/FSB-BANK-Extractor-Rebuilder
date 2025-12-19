@@ -73,7 +73,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string rebuiltFsbPath;
                 long originalFsbSize = 0;
 
-                // [CRITICAL FIX] Determine original size using the robust stream calculator
+                // Step 1: Calculate the exact size of the original FSB chunk using a robust stream calculator.
                 using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
                     originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
@@ -89,6 +89,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         progress?.Report(new ProgressReport($"[1/4 PREPARING] {report.Status}", overallProgress));
                     });
 
+                    // Step 2: Initialize the workspace and extract original audio assets.
                     workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
 
                     progress?.Report(new ProgressReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", 30));
@@ -112,6 +113,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         progress?.Report(new ProgressReport($"[2/4 BUILDING] {report.Status}", overallProgress));
                     });
 
+                    // Step 3: Run the build tool with binary search optimization to fit the target size.
                     var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
                         buildListPath,
                         rebuiltFsbPath,
@@ -135,9 +137,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     workspacePath = previousResult.WorkspacePath;
                 }
 
+                // Step 4: Patch the newly built FSB data back into the final container file.
                 progress?.Report(new ProgressReport("[3/4 PATCHING] Writing new FSB data into the final file...", 95));
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
 
+                // Step 5: Finalize the operation and perform cleanup.
                 progress?.Report(new ProgressReport("[4/4 CLEANUP] Finalizing operation...", 99));
 
                 GC.Collect();
@@ -217,14 +221,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out tempSound) == RESULT.OK)
                         {
                             tempSound.getNumSubSounds(out numSubSounds);
-                            if (numSubSounds == 0) numSubSounds = 1;
+                            if (numSubSounds == 0)
+                            {
+                                numSubSounds = 1;
+                            }
 
                             Sound firstSub = new Sound();
-                            if (numSubSounds > 1) tempSound.getSubSound(0, out firstSub);
-                            else firstSub = tempSound;
+                            if (numSubSounds > 1)
+                            {
+                                tempSound.getSubSound(0, out firstSub);
+                            }
+                            else
+                            {
+                                firstSub = tempSound;
+                            }
 
                             firstSub.getFormat(out buildType, out _, out _, out _);
-                            if (firstSub.hasHandle() && firstSub.handle != tempSound.handle) firstSub.release();
+                            if (firstSub.hasHandle() && firstSub.handle != tempSound.handle)
+                            {
+                                firstSub.release();
+                            }
                         }
                     }
                 }
@@ -254,8 +270,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                             if (res == RESULT.OK)
                             {
-                                if (numSubSounds > 1) currentFsb.getSubSound(i, out subSound);
-                                else subSound = currentFsb;
+                                if (numSubSounds > 1)
+                                {
+                                    currentFsb.getSubSound(i, out subSound);
+                                }
+                                else
+                                {
+                                    subSound = currentFsb;
+                                }
 
                                 subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                                 subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
@@ -310,7 +332,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         lock (_coreSystemLock)
                         {
-                            if (subSound.hasHandle() && subSound.handle != currentFsb.handle) subSound.release();
+                            if (subSound.hasHandle() && subSound.handle != currentFsb.handle)
+                            {
+                                subSound.release();
+                            }
                             Utilities.SafeRelease(ref currentFsb);
                         }
                     }
@@ -447,7 +472,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (File.Exists(tempBuildPath))
                 {
-                    try { File.Delete(tempBuildPath); } catch { }
+                    try
+                    {
+                        File.Delete(tempBuildPath);
+                    }
+                    catch
+                    {
+                        // Ignored: Temporary file deletion failure should not stop the process.
+                    }
                 }
 
                 if (currentSize != -1 && currentSize <= targetSize)
