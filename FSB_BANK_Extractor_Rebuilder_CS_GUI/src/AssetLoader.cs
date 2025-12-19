@@ -1,33 +1,34 @@
 ﻿/**
- * @file AssetLoader.cs
- * @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This class is responsible for asynchronously discovering and analyzing audio assets from user-provided paths.
- * It employs a hybrid approach, using the FMOD API for modern FSB5 containers and a custom binary parser for
- * legacy FSB3 and FSB4 formats. The results are structured into a hierarchical collection of TreeNode objects
- * suitable for display in a TreeView control.
- *
- * Key Features:
- *  - Asynchronous Loading: All file I/O and parsing operations are performed on background threads to keep the UI responsive.
- *  - Parallel File Analysis: Processes multiple files concurrently to accelerate the loading of large batches.
- *  - Hybrid Parsing Engine: Combines the FMOD API with a manual legacy parser for maximum compatibility.
- *  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
- *  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
- *
- * @acknowledgements
- * The implementation of the legacy FSB parser (`ParseLegacyFsb`) was heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
- *
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
- *
- * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
- *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Last Update: 2025-12-18
- */
+* @file AssetLoader.cs
+* @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This class is responsible for asynchronously discovering and analyzing audio assets from user-provided paths.
+* It employs a hybrid approach, using the FMOD API for modern FSB5 containers and a custom binary parser for
+* legacy FSB3 and FSB4 formats. The results are structured into a hierarchical collection of TreeNode objects
+* suitable for display in a TreeView control.
+*
+* Key Features:
+*  - Asynchronous Loading: All file I/O and parsing operations are performed on background threads to keep the UI responsive.
+*  - Parallel File Analysis: Processes multiple files concurrently to accelerate the loading of large batches.
+*  - Hybrid Parsing Engine: Combines the FMOD API with a manual legacy parser for maximum compatibility.
+*  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
+*  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
+*  - Struct Marshaling: Uses defined structures for binary reading to ensure type safety and code readability.
+*
+* @acknowledgements
+* The implementation of the legacy FSB parser (`ParseLegacyFsb`) was heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+*
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*
+* Technical Environment:
+*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+*  - Target Framework: .NET Framework 4.8
+*  - Architecture: Any CPU (Tested primarily on x64)
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Concurrent;
@@ -410,7 +411,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 // Ensure there is enough data to read the basic header info.
-                // Replaced 'AppConstants.LegacyAlignment' with 'FsbSpecs.LegacyAlignment' or generic check
                 if (index + 32 > buffer.Length) return false;
 
                 // Basic signature check.
@@ -557,7 +557,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 // Create a node for each sub-sound.
                                 string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
-                                // Corrected: Use FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex
                                 TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                                 {
                                     Tag = new AudioDataNode(info, offset, path)
@@ -596,8 +595,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        #region Internal Structs for Legacy Parsing
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB4Header
+        {
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+            public int NumSamples;
+            public int SHdrSize;
+            public int DataSize;
+            public uint Version;
+            public uint Mode;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)]
+            public byte[] _reserved; // Hash/GUID skipped in legacy parsing
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB3Header
+        {
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+            public int NumSamples;
+            public int SHdrSize;
+            public int DataSize;
+            public uint Version;
+            public uint Mode;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct LegacySampleHeader
+        {
+            public ushort Size;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = FsbSpecs.NameFieldLength)]
+            public byte[] Name;
+            public uint LengthSamples;
+            public uint LengthCompressedBytes;
+            public uint LoopStart;
+            public uint LoopEnd;
+            public uint Mode;
+            public int DefFreq;
+            public ushort DefVol;
+            public ushort DefPan;
+            public ushort DefPri;
+            public ushort NumChannels;
+        }
+
+        #endregion
+
         /// <summary>
-        /// Parses a legacy FSB (version 3 or 4) container by reading its binary structure.
+        /// Parses a legacy FSB (version 3 or 4) container by reading its binary structure using Marshaling.
         /// </summary>
         /// <param name="path">The path to the source file.</param>
         /// <param name="offset">The starting offset of the FSB data.</param>
@@ -620,27 +667,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long dataStartOffset = 0;
                     uint globalMode = 0;
 
-                    // Read the main FSB header based on version.
+                    // Read the main FSB header based on version using Struct Marshaling.
                     if (version == '4')
                     {
-                        br.ReadBytes((int)FsbSpecs.SignatureLength); // FSB4 signature
-                        numSamples = br.ReadInt32();
-                        shdrSize = br.ReadInt32();
-                        br.ReadInt32(); // dataSize
-                        br.ReadUInt32(); // version
-                        globalMode = br.ReadUInt32();
-                        fs.Seek(FsbSpecs.LegacyHeaderSkip_FSB4, SeekOrigin.Current); // Skip hash and dummy data
+                        var header = Utilities.ReadStruct<FSB4Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = header.SHdrSize;
+                        globalMode = header.Mode;
+
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
                     }
                     else if (version == '3')
                     {
-                        br.ReadBytes((int)FsbSpecs.SignatureLength); // FSB3 signature
-                        numSamples = br.ReadInt32();
-                        shdrSize = br.ReadInt32();
-                        br.ReadInt32(); // dataSize
-                        br.ReadUInt32(); // version
-                        globalMode = br.ReadUInt32();
+                        var header = Utilities.ReadStruct<FSB3Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = header.SHdrSize;
+                        globalMode = header.Mode;
+
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
                     }
@@ -655,22 +699,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     for (int i = 0; i < numSamples; i++)
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
-                        ushort size = br.ReadUInt16();
-                        int nextHeaderOffset = (int)fs.Position - FsbSpecs.LegacySampleHeader_SizeField + size;
 
-                        byte[] nameBytes = br.ReadBytes(FsbSpecs.NameFieldLength);
-                        string name = Encoding.ASCII.GetString(nameBytes).TrimEnd('\0');
+                        // Use Struct Marshaling to read sample header
+                        var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
+                        int nextHeaderOffset = (int)fs.Position - Marshal.SizeOf(typeof(LegacySampleHeader)) + sampleHeader.Size;
 
-                        uint lengthSamples = br.ReadUInt32();
-                        uint lengthCompressedBytes = br.ReadUInt32();
-                        uint loopStart = br.ReadUInt32();
-                        uint loopEnd = br.ReadUInt32();
-                        uint mode = br.ReadUInt32();
-                        int defFreq = br.ReadInt32();
-                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefVol, SeekOrigin.Current); // vol
-                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefPan, SeekOrigin.Current);  // pan
-                        br.BaseStream.Seek(FsbSpecs.LegacySampleHeader_DefPri, SeekOrigin.Current); // pri
-                        ushort numChannels = br.ReadUInt16();
+                        string name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
 
                         // Populate the AudioInfo struct with the extracted metadata.
                         var info = new AudioInfo
@@ -680,22 +714,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             SourcePath = path,
                             FileOffset = offset,
                             DataOffset = (uint)(currentDataPointer - offset),
-                            DataLength = lengthCompressedBytes,
-                            Channels = numChannels > 0 ? numChannels : 1,
-                            LengthPcm = lengthSamples,
+                            DataLength = sampleHeader.LengthCompressedBytes,
+                            Channels = sampleHeader.NumChannels > 0 ? sampleHeader.NumChannels : 1,
+                            LengthPcm = sampleHeader.LengthSamples,
                             Bits = 16,
-                            Frequency = defFreq > 0 ? defFreq : 44100,
+                            Frequency = sampleHeader.DefFreq > 0 ? sampleHeader.DefFreq : 44100,
                             Type = SOUND_TYPE.RAW,
                             Format = SOUND_FORMAT.NONE,
-                            Mode = (MODE)mode,
-                            LoopStart = loopStart,
-                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
+                            Mode = (MODE)sampleHeader.Mode,
+                            LoopStart = sampleHeader.LoopStart,
+                            LoopEnd = sampleHeader.LoopEnd > sampleHeader.LengthSamples ? sampleHeader.LengthSamples : sampleHeader.LoopEnd
                         };
 
                         // Determine format details from the mode flags.
-                        if ((mode & (uint)FsbModeFlags.Bits8) != 0) info.Bits = 8;
-                        if ((mode & (uint)FsbModeFlags.Mono) != 0) info.Channels = 1;
-                        if ((mode & (uint)FsbModeFlags.Stereo) != 0) info.Channels = 2;
+                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Bits8) != 0) info.Bits = 8;
+                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Mono) != 0) info.Channels = 1;
+                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Stereo) != 0) info.Channels = 2;
 
                         if (info.Frequency > 0)
                         {
@@ -708,21 +742,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // This mapping is based on fsbext logic for legacy formats.
-                        if ((mode & (uint)FsbModeFlags.MpegPadded) != 0 || (mode & (uint)FsbModeFlags.Mpeg) != 0)
+                        if ((sampleHeader.Mode & (uint)FsbModeFlags.MpegPadded) != 0 || (sampleHeader.Mode & (uint)FsbModeFlags.Mpeg) != 0)
                         {
                             info.Type = SOUND_TYPE.MPEG;
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
-                        else if ((mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
                         {
                             info.Type = SOUND_TYPE.RAW;
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
-                        else if ((mode & (uint)FsbModeFlags.Xma) != 0)
+                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.Xma) != 0)
                         {
                             info.Type = SOUND_TYPE.XMA;
                         }
-                        else if ((mode & (uint)FsbModeFlags.Vag) != 0)
+                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.Vag) != 0)
                         {
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
@@ -741,7 +775,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         // Advance pointers for the next iteration.
                         sampleHeaderStart = nextHeaderOffset;
-                        currentDataPointer += lengthCompressedBytes;
+                        currentDataPointer += sampleHeader.LengthCompressedBytes;
 
                         // Account for data alignment in FSB4 and certain FSB3 modes.
                         if (version == '4' || (globalMode & (uint)FsbModeFlags.Stereo) != 0)

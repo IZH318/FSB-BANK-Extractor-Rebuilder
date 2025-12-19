@@ -1,32 +1,33 @@
 ﻿/**
- * @file Utilities.cs
- * @brief Provides a collection of static helper methods used throughout the application.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This static class centralizes common functionalities to avoid code duplication and improve maintainability.
- * It includes methods for FMOD API interaction, specialized file I/O operations, data parsing,
- * and string manipulation, ensuring consistent behavior across different parts of the application.
- *
- * Key Features:
- *  - FMOD Helpers: Simplifies common FMOD tasks such as result checking, safe resource release, and data extraction from sound objects.
- *  - Legacy FSB Parsing: Contains logic to parse headers and sample information from older FSB file formats.
- *  - Audio Decoding: Provides methods for decoding various FMOD formats into standard WAV byte arrays.
- *  - Asynchronous File I/O: Implements async wrappers for file operations to maintain UI responsiveness.
- *  - Path Sanitization: Offers robust methods for cleaning file and path names to prevent filesystem errors.
- *
- * @acknowledgements
- * The implementation of legacy audio decoding (`GetDecodedWavBytes`) and FSB5 header parsing (`ParseFsbHeaderAndGetSampleInfo`)
- * was guided by reverse-engineering common FSB structures, with conceptual parallels to the logic found in 'fsbext' v0.3.5 by Luigi Auriemma.
- *
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-18
- */
+* @file Utilities.cs
+* @brief Provides a collection of static helper methods used throughout the application.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This static class centralizes common functionalities to avoid code duplication and improve maintainability.
+* It includes methods for FMOD API interaction, specialized file I/O operations, data parsing,
+* and string manipulation, ensuring consistent behavior across different parts of the application.
+*
+* Key Features:
+*  - FMOD Helpers: Simplifies common FMOD tasks such as result checking, safe resource release, and data extraction from sound objects.
+*  - Legacy FSB Parsing: Contains logic to parse headers and sample information from older FSB file formats.
+*  - Audio Decoding: Provides methods for decoding various FMOD formats into standard WAV byte arrays.
+*  - Asynchronous File I/O: Implements async wrappers for file operations to maintain UI responsiveness.
+*  - Path Sanitization: Offers robust methods for cleaning file and path names to prevent filesystem errors.
+*  - Struct Marshaling: Provides a generic helper to read binary data into structs.
+*
+* @acknowledgements
+* The implementation of legacy audio decoding (`GetDecodedWavBytes`) and FSB5 header parsing (`ParseFsbHeaderAndGetSampleInfo`)
+* was guided by reverse-engineering common FSB structures, with conceptual parallels to the logic found in 'fsbext' v0.3.5 by Luigi Auriemma.
+*
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*
+* Technical Environment:
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: FMOD Core API
+*  - Last Update: 2025-12-18
+*/
 
 using System;
 using System.Collections.Generic;
@@ -43,6 +44,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// </summary>
     public static class Utilities
     {
+        #region Struct Marshaling Helper
+
+        /// <summary>
+        /// Reads bytes from the BinaryReader and marshals them into a struct.
+        /// </summary>
+        /// <typeparam name="T">The struct type to read.</typeparam>
+        /// <param name="br">The BinaryReader stream.</param>
+        /// <returns>The marshaled struct.</returns>
+        public static T ReadStruct<T>(BinaryReader br) where T : struct
+        {
+            int size = Marshal.SizeOf(typeof(T));
+            byte[] bytes = br.ReadBytes(size);
+
+            // Check if we read enough bytes
+            if (bytes.Length < size)
+                throw new EndOfStreamException($"Could not read enough bytes for struct {typeof(T).Name}");
+
+            GCHandle handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            try
+            {
+                return (T)Marshal.PtrToStructure(handle.AddrOfPinnedObject(), typeof(T));
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        #endregion
+
         #region FMOD Helpers
 
         /// <summary>
@@ -169,6 +200,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return info;
         }
 
+        #region Internal Structs for FSB5 Parsing
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB5Header
+        {
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+            public uint Version;
+            public int NumSamples;
+            public uint SampleHeadersSize;
+            public uint NameTableSize;
+            public uint DataSize;
+            public uint Mode;
+        }
+
+        #endregion
+
         /// <summary>
         /// Manually parses an FSB5 header to get the precise data offset and length for a specific sample.
         /// </summary>
@@ -183,28 +231,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (BinaryReader br = new BinaryReader(fs))
                 {
-                    // Navigate to the start of the FSB chunk and validate the signature.
+                    // Navigate to the start of the FSB chunk.
                     fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
-                    if (new string(br.ReadChars(4)) != FsbSpecs.SignatureFSB5)
+
+                    // Read header using struct marshaling
+                    FSB5Header header = ReadStruct<FSB5Header>(br);
+
+                    if (Encoding.ASCII.GetString(header.Signature) != FsbSpecs.SignatureFSB5)
                     {
                         return (0, 0);
                     }
 
-                    // Read header fields to locate the sample header table.
-                    br.ReadInt32(); // Skip file size.
-                    int numSamples = br.ReadInt32();
-                    if (sampleIndex >= numSamples)
+                    if (sampleIndex >= header.NumSamples)
                     {
                         return (0, 0);
                     }
-
-                    uint sampleHeadersSize = br.ReadUInt32();
-                    br.ReadUInt32(); // Skip data size.
-                    uint headerVersion = br.ReadUInt32();
 
                     // Determine sample header size based on the version.
-                    uint sampleHeaderEntrySize = (headerVersion == 0) ? (uint)FsbSpecs.SampleHeaderSize_Ver0 : (uint)FsbSpecs.SampleHeaderSize_Ver1;
-                    uint sampleHeaderFieldsOffset = (headerVersion == 0) ? (uint)FsbSpecs.SampleDataOffset_Ver0 : (uint)FsbSpecs.SampleDataOffset_Ver1;
+                    uint sampleHeaderEntrySize = (header.Version == 0) ? (uint)FsbSpecs.SampleHeaderSize_Ver0 : (uint)FsbSpecs.SampleHeaderSize_Ver1;
+                    uint sampleHeaderFieldsOffset = (header.Version == 0) ? (uint)FsbSpecs.SampleDataOffset_Ver0 : (uint)FsbSpecs.SampleDataOffset_Ver1;
 
                     // Calculate the position of the specific sample's header.
                     long sampleHeaderTableStart = fsbChunkOffset + FsbSpecs.HeaderSize_FSB5;
@@ -220,7 +265,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint sampleDataLength = br.ReadUInt32();
 
                     // Calculate the final data offset relative to the start of the FSB chunk.
-                    uint dataSectionStart = (uint)(sampleHeaderTableStart + sampleHeadersSize);
+                    uint dataSectionStart = (uint)(sampleHeaderTableStart + header.SampleHeadersSize);
                     uint dataOffsetInFsb = (dataSectionStart - fsbChunkOffset) + sampleDataOffset;
 
                     // Final validation to ensure the data range is within the file bounds.
@@ -525,7 +570,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region String & Path Helpers
 
         /// <summary>
-        /// Sanitizes a string field for CSV output by enclosing it in quotes if it contains a comma.
+        /// Sanitizes a string field for CSV output by enclosing it in quotes if it contains special characters.
         /// </summary>
         /// <param name="s">The input string.</param>
         /// <returns>The sanitized string, suitable for a CSV field.</returns>
@@ -535,7 +580,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 return "";
             }
-            return s.Contains(",") ? $"\"{s}\"" : s;
+
+            // Check for commas, double quotes, or newlines which require the field to be quoted according to CSV standards.
+            if (s.Contains(",") || s.Contains("\"") || s.Contains("\n") || s.Contains("\r"))
+            {
+                // Escape existing double quotes by replacing them with two double quotes ("").
+                string escaped = s.Replace("\"", "\"\"");
+                return $"\"{escaped}\"";
+            }
+
+            return s;
         }
 
         /// <summary>
