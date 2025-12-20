@@ -50,6 +50,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.splitContainer1 = new System.Windows.Forms.SplitContainer();
             this.groupBoxTree = new System.Windows.Forms.GroupBox();
             this.lvSearchResults = new System.Windows.Forms.ListView();
+            this.colEmpty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colType = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colPath = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
@@ -137,7 +138,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // openFolderToolStripMenuItem
             // 
             this.openFolderToolStripMenuItem.Name = "openFolderToolStripMenuItem";
-            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.openFolderToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.O)));
             this.openFolderToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.openFolderToolStripMenuItem.Text = "Open F&older...";
@@ -159,7 +160,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // extractAllToolStripMenuItem
             // 
             this.extractAllToolStripMenuItem.Name = "extractAllToolStripMenuItem";
-            this.extractAllToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.extractAllToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.E)));
             this.extractAllToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.extractAllToolStripMenuItem.Text = "Extract &All...";
@@ -168,7 +169,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // exportCsvToolStripMenuItem
             // 
             this.exportCsvToolStripMenuItem.Name = "exportCsvToolStripMenuItem";
-            this.exportCsvToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift) 
+            this.exportCsvToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift)
             | System.Windows.Forms.Keys.C)));
             this.exportCsvToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.exportCsvToolStripMenuItem.Text = "Export List to &CSV...";
@@ -278,6 +279,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.lvSearchResults.CheckBoxes = true;
             this.lvSearchResults.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
+            this.colEmpty,
             this.colName,
             this.colType,
             this.colPath});
@@ -295,6 +297,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lvSearchResults.UseCompatibleStateImageBehavior = false;
             this.lvSearchResults.View = System.Windows.Forms.View.Details;
             this.lvSearchResults.Visible = false;
+            // 
+            // colEmpty
+            // 
+            this.colEmpty.Text = "";
+            this.colEmpty.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.colEmpty.Width = 20;
             // 
             // colName
             // 
@@ -412,7 +420,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             // txtSearch
             // 
-            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
             | System.Windows.Forms.AnchorStyles.Right)));
             this.txtSearch.Location = new System.Drawing.Point(60, 7);
             this.txtSearch.Name = "txtSearch";
@@ -536,7 +544,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             // trackSeek
             // 
-            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
             | System.Windows.Forms.AnchorStyles.Right)));
             this.trackSeek.AutoSize = false;
             this.trackSeek.Location = new System.Drawing.Point(174, 12);
@@ -684,6 +692,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.GroupBox groupBoxTree;
         private System.Windows.Forms.TreeView treeViewInfo;
         private System.Windows.Forms.ListView lvSearchResults;
+        private System.Windows.Forms.ColumnHeader colEmpty;
         private System.Windows.Forms.ColumnHeader colName;
         private System.Windows.Forms.ColumnHeader colType;
         private System.Windows.Forms.ColumnHeader colPath;

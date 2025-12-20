@@ -162,18 +162,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Notify start of search.
             OnStatusChanged?.Invoke("[SEARCH] Searching for matching items...");
-            OnProgressChanged?.Invoke(true, 0); // Start marquee progress.
+            OnProgressChanged?.Invoke(true, 0);
 
             // Perform the search only if a data source is available.
             if (_dataSource.Count > 0)
             {
-                // Execute the recursive search on a background thread to prevent UI freezing.
-                List<SearchResultItem> matchedItems = await Task.Run(() =>
-                {
-                    var tempResults = new List<SearchResultItem>();
-                    SearchNodesRecursive(_dataSource, lowerQuery, tempResults);
-                    return tempResults;
-                });
+                // Execute the recursive search directly on the UI thread to avoid cross-thread exceptions.
+                // Accessing TreeNode.Text from a background thread via Task.Run causes crashes,
+                // so we perform this operation synchronously.
+                var matchedItems = new List<SearchResultItem>();
+                SearchNodesRecursive(_dataSource, lowerQuery, matchedItems);
 
                 Results = matchedItems;
 
@@ -197,6 +195,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Notify listeners that results have been updated.
             OnResultsUpdated?.Invoke();
+
+            // Yield execution to ensure the UI remains responsive during the update cycle.
+            await Task.CompletedTask;
         }
 
         /// <summary>

@@ -1,34 +1,34 @@
 ﻿/**
-* @file ExtractionService.cs
-* @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*
-* @details
-* This service class is responsible for all audio extraction operations. It handles both batch processing
-* of multiple selected audio nodes and single-file extractions. The service is designed to be run on a
-* background thread, providing progress reports to the UI. It also includes functionality for verbose
-* logging and exporting the file structure to a CSV report.
-*
-* Key Features:
-*  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
-*  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
-*  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
-*  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
-*  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
-*  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
-*
-* @acknowledgements
-* The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
-* demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
-*
-*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
-*    - GitHub Mirror: https://github.com/gdawg/fsbext
-*
-* Technical Environment:
-*  - Target Framework: .NET Framework 4.8
-*  - Key Dependencies: FMOD Core API
-*  - Last Update: 2025-12-18
-*/
+ * @file ExtractionService.cs
+ * @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This service class is responsible for all audio extraction operations. It handles both batch processing
+ * of multiple selected audio nodes and single-file extractions. The service is designed to be run on a
+ * background thread, providing progress reports to the UI. It also includes functionality for verbose
+ * logging and exporting the file structure to a CSV report.
+ *
+ * Key Features:
+ *  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
+ *  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
+ *  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
+ *  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
+ *  - Verbose Logging: Generates detailed TSV log files for each extraction session if enabled.
+ *  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
+ *
+ * @acknowledgements
+ * The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
+ * demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2025-12-18
+ */
 
 using System;
 using System.Collections.Concurrent;

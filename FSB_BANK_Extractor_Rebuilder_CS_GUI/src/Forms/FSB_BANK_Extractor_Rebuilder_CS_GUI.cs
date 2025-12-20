@@ -1,38 +1,38 @@
 ﻿/**
-* @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
-* @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*
-* @details
-* This file contains the primary UI form and logic for the application. It orchestrates user interactions,
-* manages the overall application state, and delegates complex tasks like file parsing, audio playback,
-* extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
-* other components of the application.
-*
-* Key Features:
-*  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
-*  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
-*  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state (e.g., Idle, Loading, Extracting).
-*  - Event Orchestration: Connects UI events (button clicks, selections) to the appropriate backend services (`FmodManager`, `ExtractionService`, `RebuildService`).
-*  - Data Display: Manages the TreeView for hierarchical data, a ListView for search results, and a details panel for selected items.
-*  - User Convenience Tools: Implements the logic for keyword search, index-based selection/jump, and initiates CSV data export.
-*
-* @acknowledgements
-* This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
-* The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
-*
-*  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
-*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
-*    - GitHub Mirror: https://github.com/gdawg/fsbext
-*    
-* Technical Environment:
-*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
-*  - Target Framework: .NET Framework 4.8
-*  - Architecture: Any CPU (Tested primarily on x64)
-*  - Key Dependencies: Newtonsoft.Json
-*  - Primary Test Platform: Windows 10 64-bit
-*  - Last Update: 2025-12-18
-*/
+ * @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
+ * @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This file contains the primary UI form and logic for the application. It orchestrates user interactions,
+ * manages the overall application state, and delegates complex tasks like file parsing, audio playback,
+ * extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
+ * other components of the application.
+ *
+ * Key Features:
+ *  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
+ *  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
+ *  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state (e.g., Idle, Loading, Extracting).
+ *  - Event Orchestration: Connects UI events (button clicks, selections) to the appropriate backend services (`FmodManager`, `ExtractionService`, `RebuildService`).
+ *  - Data Display: Manages the TreeView for hierarchical data, a ListView for search results, and a details panel for selected items.
+ *  - User Convenience Tools: Implements the logic for keyword search, index-based selection/jump, and initiates CSV data export.
+ *
+ * @acknowledgements
+ * This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
+ * The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+ *
+ *  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *    
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Key Dependencies: Newtonsoft.Json
+ *  - Primary Test Platform: Windows 10 64-bit
+ *  - Last Update: 2025-12-18
+ */
 
 using System;
 using System.Collections.Concurrent;
@@ -53,13 +53,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public partial class FSB_BANK_Extractor_Rebuilder_CS_GUI : Form
     {
         #region 1. Constants & Configuration
-
-        /// <summary>
-        /// Defines constants for file I/O and processing.
-        /// </summary>
-        private const int FILE_READ_BUFFER_SIZE = 65536;
-        private const int MAX_PARALLEL_FILES = 4;
-        private const string FsBankClExecutable = "fsbankcl.exe";
 
         /// <summary>
         /// Defines image list indices for TreeView and ListView icons.
@@ -118,7 +111,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // UI and data state variables.
         private NodeData _currentSelection = null;
         private readonly List<TreeNode> _originalNodes = new List<TreeNode>();
-        private readonly List<string> _tempDirectories = new List<string>();
 
         // Child form instances.
         private AudioAnalyzerForm _audioAnalyzer;
@@ -152,6 +144,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             CleanupOrphanedTempFiles();
             SetupIcons();
             InitializeUiLogic();
+
+            // Disable the default ContextMenuStrip assigned in the designer to allow
+            // the dynamic search results menu (handled in MouseClick) to function correctly.
+            lvSearchResults.ContextMenuStrip = null;
 
             // Initialize core services and controllers to delegate application logic.
             _detailsViewController = new DetailsViewController(listViewDetails);
@@ -265,11 +261,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 indexToolItem.Click += IndexToolItem_Click;
                 treeViewContextMenu.Items.Insert(2, indexToolItem);
                 treeViewContextMenu.Items.Insert(3, new ToolStripSeparator());
-
-                // The legacy rebuild item is now hidden and replaced by the Rebuild Manager.
-                ToolStripMenuItem rebuildItem = new ToolStripMenuItem("Rebuild Sound with fsbankcl...");
-                rebuildItem.Click += rebuildSoundContextMenuItem_Click;
-                treeViewContextMenu.Items.Insert(4, rebuildItem);
             }
         }
 
@@ -445,6 +436,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     SetUiState(false);
                     progressBar.Style = ProgressBarStyle.Blocks;
                     progressBar.Value = 0;
+
+                    // Reset the progress bar scale to ensure standard percentage updates (0-100).
+                    // This prevents range exceptions if a previous operation (e.g., Search) altered the maximum value.
+                    progressBar.Maximum = 100;
+
                     _scanStopwatch.Restart();
                     break;
             }
@@ -638,7 +634,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)
                     {
-                        progressBar.Value = Math.Min(report.Percentage, 100);
+                        // Update progress bar safely by clamping the value to the current maximum.
+                        // This prevents ArgumentOutOfRangeException if Maximum is not consistent with Percentage.
+                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                        progressBar.Value = safeValue;
                     }
                 });
 
@@ -661,7 +660,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _searchController.SetDataSource(_originalNodes);
                 treeViewInfo.EndUpdate();
 
-                progressBar.Value = 100;
+                // Ensure the progress bar reflects completion safely.
+                progressBar.Value = progressBar.Maximum;
             }
             catch (Exception ex)
             {
@@ -1097,10 +1097,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Show context menu for search results on right-click.
             if (e.Button == MouseButtons.Right)
             {
-                ListViewItem focusedItem = lvSearchResults.FocusedItem;
-                if (focusedItem != null && focusedItem.Bounds.Contains(e.Location))
+                // Retrieve the item directly under the mouse cursor to ensure accurate selection.
+                ListViewItem targetItem = lvSearchResults.GetItemAt(e.X, e.Y);
+
+                if (targetItem != null)
                 {
-                    TreeNode targetNode = focusedItem.Tag as TreeNode;
+                    TreeNode targetNode = targetItem.Tag as TreeNode;
                     NodeData data = targetNode?.Tag as NodeData;
 
                     // Create and configure a dynamic context menu.
@@ -1116,6 +1118,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         if (targetNode != null)
                         {
+                            // Clear the search query to exit search mode and properly restore the TreeView.
+                            txtSearch.Text = string.Empty;
+
                             // Switch back to the TreeView and select the corresponding node.
                             lvSearchResults.Visible = false;
                             treeViewInfo.Visible = true;
@@ -1149,7 +1154,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         rebuildItem.Click += (s, args) =>
                         {
                             _currentSelection = data;
-                            rebuildSoundContextMenuItem_Click(s, args);
+                            RebuildManagerContextMenuItem_Click(s, args);
                         };
                     }
                     else
@@ -1161,11 +1166,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Configure "Copy" options.
                     ToolStripMenuItem copyName = new ToolStripMenuItem("Copy Name");
-                    copyName.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.Text : focusedItem.Text);
+                    copyName.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.Text : targetItem.Text);
                     searchMenu.Items.Add(copyName);
 
                     ToolStripMenuItem copyPath = new ToolStripMenuItem("Copy Path");
-                    copyPath.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.FullPath : focusedItem.SubItems[3].Text);
+                    copyPath.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.FullPath : targetItem.SubItems[3].Text);
                     searchMenu.Items.Add(copyPath);
 
                     ToolStripMenuItem copyGuid = new ToolStripMenuItem("Copy GUID");
@@ -1617,7 +1622,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 lblStatus.Text = report.Status;
                 if (report.Percentage >= 0)
                 {
-                    progressBar.Value = Math.Min(report.Percentage, 100);
+                    // Clamp value against Maximum to prevent crashes if Percentage exceeds 100 or Maximum is incorrect.
+                    int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                    progressBar.Value = safeValue;
                 }
             });
 
@@ -1629,7 +1636,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 progressHandler
             );
 
-            progressBar.Value = 100;
+            // Set progress to maximum to indicate completion.
+            progressBar.Value = progressBar.Maximum;
 
             // Reset state and show a summary report to the user.
             SetApplicationState(ApplicationState.Idle);
@@ -1834,10 +1842,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 string detailedStatus = $"[EXTRACTING] {soundName} | {report.Status} ({report.Percentage}%)";
                                 lblStatus.Text = detailedStatus;
 
-                                // Synchronize the progress bar value with the report.
+                                // Synchronize the progress bar value with the report, safely clamping to Maximum.
                                 if (report.Percentage >= 0)
                                 {
-                                    progressBar.Value = Math.Min(report.Percentage, 100);
+                                    int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                                    progressBar.Value = safeValue;
                                 }
                             });
 
@@ -1916,9 +1925,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Check if the required external tool exists.
-            if (!File.Exists(FsBankClExecutable))
+            if (!File.Exists(AppConstants.FsBankExecutable))
             {
-                MessageBox.Show($"Rebuild tool '{FsBankClExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", "Tool Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", "Tool Not Found", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -2002,24 +2011,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Handles the Click event of the rebuildSoundContextMenuItem control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void rebuildSoundContextMenuItem_Click(object sender, EventArgs e)
-        {
-            // This is a legacy entry point, now redirected to the Rebuild Manager.
-            if (!(_currentSelection is AudioDataNode audioNode))
-            {
-                MessageBox.Show("Please select an audio file.", "Invalid Selection", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            // The logic is identical to the main Rebuild Manager, so we call that handler.
-            RebuildManagerContextMenuItem_Click(sender, e);
-        }
-
-        /// <summary>
         /// Asynchronously executes the batch rebuild process using the RebuildService.
         /// </summary>
         /// <param name="refNode">A reference audio node used to get source file information.</param>
@@ -2083,7 +2074,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)
                     {
-                        progressBar.Value = Math.Min(report.Percentage, 100);
+                        // Ensure the value does not exceed the current Maximum to avoid exceptions.
+                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                        progressBar.Value = safeValue;
                     }
                     _logger?.WriteRaw($"[STATUS] {report.Status}");
                 });
@@ -2162,7 +2155,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _logger?.WriteRaw("[INFO] Memory released.");
 
                 // Update the UI based on the final result of the operation.
-                progressBar.Value = success ? 100 : 0;
+                progressBar.Value = success ? progressBar.Maximum : 0;
                 SetApplicationState(ApplicationState.Idle);
                 lblStatus.Text = success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.";
 
@@ -2404,6 +2397,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 sb.AppendLine($"[TOOL]    Developer:       {AppDeveloper}");
                 sb.AppendLine($"[ENGINE]  FMOD API:        {FmodFullVersion}");
                 sb.AppendLine($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                sb.AppendLine($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                sb.AppendLine($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
                 sb.AppendLine($"[REPORT]  Total Errors:    {failedItems.Count()}");
                 sb.AppendLine("================================================================");
                 sb.AppendLine("");

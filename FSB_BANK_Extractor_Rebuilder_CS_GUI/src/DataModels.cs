@@ -1,33 +1,33 @@
 ﻿/**
-* @file DataModels.cs
-* @brief Contains all data structures, enumerations, and node classes used throughout the application.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*
-* @details
-* This file centralizes the definitions of core data models, including FMOD-related specifications,
-* file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
-* approach for TreeView nodes to store FMOD objects and metadata efficiently.
-*
-* Key Features:
-*  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
-*  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
-*  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
-*  - Progress Tracking: Includes structures for reporting asynchronous operation status.
-*  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
-*  - Search Data Model: Defines a pure data class for search results, decoupling logic from UI controls.
-*
-* @acknowledgements
-* The constants defined in `FsbSpecs` and the flags in `FsbModeFlags` are based on the FSB file format
-* specifications, which were cross-referenced with the structures and defines found in 'fsbext' v0.3.5 by Luigi Auriemma.
-*
-*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
-*    - GitHub Mirror: https://github.com/gdawg/fsbext
-*
-* Technical Environment:
-*  - Target Framework: .NET Framework 4.8
-*  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
-*  - Last Update: 2025-12-18
-*/
+ * @file DataModels.cs
+ * @brief Contains all data structures, enumerations, and node classes used throughout the application.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This file centralizes the definitions of core data models, including FMOD-related specifications,
+ * file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
+ * approach for TreeView nodes to store FMOD objects and metadata efficiently.
+ *
+ * Key Features:
+ *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
+ *  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
+ *  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
+ *  - Progress Tracking: Includes structures for reporting asynchronous operation status.
+ *  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
+ *  - Search Data Model: Defines a pure data class for search results, decoupling logic from UI controls.
+ *
+ * @acknowledgements
+ * The constants defined in `FsbSpecs` and the flags in `FsbModeFlags` are based on the FSB file format
+ * specifications, which were cross-referenced with the structures and defines found in 'fsbext' v0.3.5 by Luigi Auriemma.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
+ *  - Last Update: 2025-12-18
+ */
 
 using System;
 using System.Collections.Generic;
@@ -48,31 +48,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // I/O Buffer Sizes
 
         /// <summary>
-        /// 4KB: Used for FileStream default buffering and reading small binary headers.
+        /// 4KB: Used for default FileStream buffering and reading small binary headers.
+        /// This size aligns with common filesystem block sizes (4096 bytes), ensuring efficient small-scale I/O operations.
         /// </summary>
         public const int BufferSizeSmall = 4096;
 
         /// <summary>
-        /// 16KB: Used as the chunk size when decoding FMOD Sound data into memory buffers (Utilities.GetDecodedWavBytes).
+        /// 16KB: Used as the chunk size when decoding FMOD Sound data into memory buffers (e.g., in Utilities.GetDecodedWavBytes).
+        /// This value offers a balance between minimizing read operations and conserving memory for audio chunk processing.
         /// </summary>
         public const int BufferSizeMedium = 16384;
 
         /// <summary>
-        /// 64KB: Used for sequential reading of large files (FSB/Bank) and stream copying operations.
+        /// 64KB: Used for efficient sequential reading of large files (e.g., .bank, .fsb) and stream copying.
+        /// This size is a multiple of common disk cluster sizes and helps maximize I/O throughput by reducing the number of system calls to the disk.
         /// </summary>
         public const int BufferSizeLarge = 65536;
 
         /// <summary>
-        /// 80KB: Used specifically in RebuildService for bulk data transfer to the workspace.
+        /// 80KB: Used specifically in RebuildService for high-throughput bulk data transfers to the temporary workspace.
+        /// This value is an exact multiple of BufferSizeMedium (16KB * 5), which improves cache efficiency and prevents
+        /// performance penalties from unaligned data reads during the subsequent decoding stage of the rebuild process.
         /// </summary>
         public const int BufferSizeXLarge = 81920;
 
         // Unit Conversions
+
+        /// <summary>
+        /// 1048576.0: The conversion factor from bytes to megabytes, derived from the calculation 1024 * 1024.
+        /// </summary>
         public const double BytesToMegabytes = 1048576.0;
 
         // Progress Calculation Weights (AssetLoader)
+
+        /// <summary>
+        /// 10.0%: The percentage of the progress bar allocated to the initial file discovery phase in the AssetLoader.
+        /// This reflects that discovery is a relatively quick part of the overall loading process.
+        /// </summary>
         public const double ProgressWeightInit = 10.0;
+
+        /// <summary>
+        /// 85.0%: The percentage of the progress bar allocated to the main parallel file analysis phase in the AssetLoader.
+        /// This weight is set high to provide an accurate progress indication during the longest step, leaving the remaining 5% for finalization.
+        /// </summary>
         public const double ProgressWeightAnalysis = 85.0;
+
+        // External Tools
+
+        /// <summary>
+        /// "fsbankcl.exe": The filename of the external FMOD build tool executable.
+        /// This constant centralizes the tool's name for easy updates if the executable's name changes.
+        /// </summary>
+        public const string FsBankExecutable = "fsbankcl.exe";
     }
 
     /// <summary>
@@ -120,11 +147,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int NameFieldLength = 30;
         public const int LegacyAlignment = 32;
         public const int ScanOverlapSize = 64;
-
-        // Legacy Sample Header unused field sizes for seeking
-        public const int LegacySampleHeader_DefVol = 2;
-        public const int LegacySampleHeader_DefPan = 2;
-        public const int LegacySampleHeader_DefPri = 2;
     }
 
     /// <summary>
@@ -173,21 +195,84 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// </summary>
     public struct AudioInfo
     {
+        /// <summary>
+        /// The display name of the audio sample.
+        /// </summary>
         public string Name;
+
+        /// <summary>
+        /// The duration of the audio in milliseconds.
+        /// </summary>
         public uint LengthMs;
+
+        /// <summary>
+        /// The length of the audio in PCM samples.
+        /// </summary>
         public uint LengthPcm;
+
+        /// <summary>
+        /// The general sound type (e.g., VORBIS, FADPCM).
+        /// </summary>
         public SOUND_TYPE Type;
+
+        /// <summary>
+        /// The specific audio format (e.g., PCM16, PCMFLOAT).
+        /// </summary>
         public SOUND_FORMAT Format;
+
+        /// <summary>
+        /// The number of audio channels (e.g., 1 for Mono, 2 for Stereo).
+        /// </summary>
         public int Channels;
+
+        /// <summary>
+        /// The bit depth of the audio sample.
+        /// </summary>
         public int Bits;
+
+        /// <summary>
+        /// The sampling frequency in Hz.
+        /// </summary>
         public int Frequency;
+
+        /// <summary>
+        /// The start point of the loop in milliseconds.
+        /// </summary>
         public uint LoopStart;
+
+        /// <summary>
+        /// The end point of the loop in milliseconds.
+        /// </summary>
         public uint LoopEnd;
+
+        /// <summary>
+        /// The FMOD mode flags associated with the sound.
+        /// </summary>
         public MODE Mode;
+
+        /// <summary>
+        /// The index of the sub-sound within the FSB container.
+        /// </summary>
         public int Index;
+
+        /// <summary>
+        /// The file path to the source container.
+        /// </summary>
         public string SourcePath;
+
+        /// <summary>
+        /// The byte offset of the FSB header within the source file.
+        /// </summary>
         public long FileOffset;
+
+        /// <summary>
+        /// The byte offset of the audio data relative to the FSB header.
+        /// </summary>
         public uint DataOffset;
+
+        /// <summary>
+        /// The length of the raw compressed audio data in bytes.
+        /// </summary>
         public uint DataLength;
     }
 

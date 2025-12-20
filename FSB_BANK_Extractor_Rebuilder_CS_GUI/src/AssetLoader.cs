@@ -1,34 +1,34 @@
 ﻿/**
-* @file AssetLoader.cs
-* @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*
-* @details
-* This class is responsible for asynchronously discovering and analyzing audio assets from user-provided paths.
-* It employs a hybrid approach, using the FMOD API for modern FSB5 containers and a custom binary parser for
-* legacy FSB3 and FSB4 formats. The results are structured into a hierarchical collection of TreeNode objects
-* suitable for display in a TreeView control.
-*
-* Key Features:
-*  - Asynchronous Loading: All file I/O and parsing operations are performed on background threads to keep the UI responsive.
-*  - Parallel File Analysis: Processes multiple files concurrently to accelerate the loading of large batches.
-*  - Hybrid Parsing Engine: Combines the FMOD API with a manual legacy parser for maximum compatibility.
-*  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
-*  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
-*  - Struct Marshaling: Uses defined structures for binary reading to ensure type safety and code readability.
-*
-* @acknowledgements
-* The implementation of the legacy FSB parser (`ParseLegacyFsb`) was heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
-*
-*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
-*    - GitHub Mirror: https://github.com/gdawg/fsbext
-*
-* Technical Environment:
-*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
-*  - Target Framework: .NET Framework 4.8
-*  - Architecture: Any CPU (Tested primarily on x64)
-*  - Last Update: 2025-12-18
-*/
+ * @file AssetLoader.cs
+ * @brief Handles the loading, parsing, and analysis of FMOD .bank and .fsb files.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This class is responsible for asynchronously discovering and analyzing audio assets from user-provided paths.
+ * It employs a hybrid approach, using the FMOD API for modern FSB5 containers and a custom binary parser for
+ * legacy FSB3 and FSB4 formats. The results are structured into a hierarchical collection of TreeNode objects
+ * suitable for display in a TreeView control.
+ *
+ * Key Features:
+ *  - Asynchronous Loading: All file I/O and parsing operations are performed on background threads to keep the UI responsive.
+ *  - Parallel File Analysis: Processes multiple files concurrently to accelerate the loading of large batches.
+ *  - Hybrid Parsing Engine: Combines the FMOD API with a manual legacy parser for maximum compatibility.
+ *  - Comprehensive File Discovery: Scans directories recursively and handles both individual files and entire folders.
+ *  - Detailed Progress Reporting: Provides granular status updates throughout the discovery and analysis phases.
+ *  - Struct Marshaling: Uses defined structures for binary reading to ensure type safety and code readability.
+ *
+ * @acknowledgements
+ * The implementation of the legacy FSB parser (`ParseLegacyFsb`) was heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+ *
+ *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+ *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Last Update: 2025-12-18
+ */
 
 using System;
 using System.Collections.Concurrent;
@@ -107,6 +107,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// - A list of root <see cref="TreeNode"/> objects representing the loaded assets.
         /// - A thread-safe bag of tuples, each containing a file path that failed to load and the associated exception.
         /// </returns>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Unload all previously loaded banks to ensure a clean state.
+        ///  2) Discover all relevant .bank and .fsb files from the input paths.
+        ///  3) Pre-load all strings banks to resolve event and bus names automatically.
+        ///  4) Run the main analysis loop on a background thread using parallel processing.
+        ///  5) Perform final logical post-processing and update the UI structure.
+        /// </remarks>
         public async Task<(List<TreeNode> Nodes, ConcurrentBag<(string FilePath, Exception ex)> FailedFiles)> LoadAssetsAsync(
             IEnumerable<string> inputPaths,
             IProgress<ProgressReport> progress,

@@ -806,137 +806,144 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void UpdateAnalysisData()
         {
-            // Ensure the active channel is still valid.
-            if (!_activeChannel.hasHandle())
+            try
             {
-                return;
-            }
-
-            // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
-            if (_activeChannel.getVolume(out float currentVolume) == RESULT.OK)
-            {
-                // If the volume has changed significantly, reset the loudness analysis.
-                if (Math.Abs(currentVolume - _lastKnownVolume) > 0.001f)
+                // Ensure the active channel is still valid before attempting to read data.
+                if (!_activeChannel.hasHandle())
                 {
-                    _lastKnownVolume = currentVolume;
-                    ResetLoudnessAnalysis();
-                }
-            }
-
-            // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
-            if (_meteringDsp.hasHandle())
-            {
-                _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
-                if (_meteringOutput.numchannels > 0)
-                {
-                    _lastChannelCount = _meteringOutput.numchannels;
+                    return;
                 }
 
-                int channels = Math.Min(_lastChannelCount, 32);
-                for (int i = 0; i < channels; i++)
+                // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
+                if (_activeChannel.getVolume(out float currentVolume) == RESULT.OK)
                 {
-                    if (i >= _meteringOutput.peaklevel.Length)
+                    // If the volume has changed significantly, reset the loudness analysis.
+                    if (Math.Abs(currentVolume - _lastKnownVolume) > 0.001f)
                     {
-                        break;
+                        _lastKnownVolume = currentVolume;
+                        ResetLoudnessAnalysis();
                     }
-                    float rawPeak = _meteringOutput.peaklevel[i];
-                    float rawRms = _meteringOutput.rmslevel[i];
+                }
 
-                    // Apply attack/decay smoothing logic for visual stability.
-                    // This creates a more pleasant and readable meter movement.
-                    if (rawPeak >= _smoothedPeak[i])
+                // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
+                if (_meteringDsp.hasHandle())
+                {
+                    _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
+                    if (_meteringOutput.numchannels > 0)
                     {
-                        _smoothedPeak[i] = rawPeak;
-                    }
-                    else
-                    {
-                        _smoothedPeak[i] = _smoothedPeak[i] * _smoothingFactor + rawPeak * (1.0f - _smoothingFactor);
-                    }
-                    if (rawRms >= _smoothedRMS[i])
-                    {
-                        _smoothedRMS[i] = rawRms;
-                    }
-                    else
-                    {
-                        _smoothedRMS[i] = _smoothedRMS[i] * _smoothingFactor + rawRms * (1.0f - _smoothingFactor);
+                        _lastChannelCount = _meteringOutput.numchannels;
                     }
 
-                    // Track maximum peak and RMS values for session statistics.
-                    if (rawPeak > _statMaxPeak[i]) _statMaxPeak[i] = rawPeak;
-                    if (rawRms > _statMaxRMS[i]) _statMaxRMS[i] = rawRms;
-
-                    // Update minimum RMS only if the signal is above the silence threshold.
-                    // This prevents the minimum from dropping to -inf during silent passages.
-                    if (20.0f * (float)Math.Log10(rawRms + 1e-5) > AnalysisSettings.SILENCE_THRESHOLD_DB)
+                    int channels = Math.Min(_lastChannelCount, 32);
+                    for (int i = 0; i < channels; i++)
                     {
-                        if (_statMinRMS[i] == 0.0f || rawRms < _statMinRMS[i])
+                        if (i >= _meteringOutput.peaklevel.Length)
                         {
-                            _statMinRMS[i] = rawRms;
+                            break;
                         }
-                    }
+                        float rawPeak = _meteringOutput.peaklevel[i];
+                        float rawRms = _meteringOutput.rmslevel[i];
 
-                    // Detect digital clipping (0dBFS) and set the clip hold timer.
-                    if (rawPeak >= 1.0f)
-                    {
-                        _statClipCount[i]++;
-                        _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * 10000);
-                    }
-                }
-            }
-
-            // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
-            if (_fftDsp.hasHandle())
-            {
-                _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out IntPtr dataPtr, out uint length);
-                if (dataPtr != IntPtr.Zero && length > 0)
-                {
-                    _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
-                    if (_fftData.numchannels > 0 && _fftData.length > 0)
-                    {
-                        // --- Frequency Data for Spectrum & Spectrogram ---
-                        float[] currentSpectrum = new float[_fftData.length];
-                        _fftData.getSpectrum(0, ref currentSpectrum);
-
-                        // Add the latest spectrum data to the history for the spectrogram.
-                        _spectrumHistory.Add(currentSpectrum);
-                        if (_spectrumHistory.Count > AnalysisSettings.SPECTRUM_HISTORY_COUNT)
+                        // Apply attack/decay smoothing logic for visual stability.
+                        if (rawPeak >= _smoothedPeak[i])
                         {
-                            _spectrumHistory.RemoveAt(0);
+                            _smoothedPeak[i] = rawPeak;
+                        }
+                        else
+                        {
+                            _smoothedPeak[i] = _smoothedPeak[i] * _smoothingFactor + rawPeak * (1.0f - _smoothingFactor);
+                        }
+                        if (rawRms >= _smoothedRMS[i])
+                        {
+                            _smoothedRMS[i] = rawRms;
+                        }
+                        else
+                        {
+                            _smoothedRMS[i] = _smoothedRMS[i] * _smoothingFactor + rawRms * (1.0f - _smoothingFactor);
                         }
 
-                        // The first bin (index 0) of the spectrum represents the DC offset.
-                        _statDcOffset = currentSpectrum[0];
+                        // Track maximum peak and RMS values for session statistics.
+                        if (rawPeak > _statMaxPeak[i]) _statMaxPeak[i] = rawPeak;
+                        if (rawRms > _statMaxRMS[i]) _statMaxRMS[i] = rawRms;
 
-                        // --- Time-Domain Data for Oscilloscope & Vectorscope ---
-                        // The raw 'spectrum' field in the FFT structure contains the time-domain data
-                        // before it is processed by the getSpectrum() function.
-                        if (_waveData != null)
+                        // Update minimum RMS only if the signal is above the silence threshold.
+                        if (20.0f * (float)Math.Log10(rawRms + 1e-5) > AnalysisSettings.SILENCE_THRESHOLD_DB)
                         {
-                            // Get a pointer to the start of the native spectrum data array.
-                            IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
-                            IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
+                            if (_statMinRMS[i] == 0.0f || rawRms < _statMinRMS[i])
+                            {
+                                _statMinRMS[i] = rawRms;
+                            }
+                        }
 
-                            // Copy the time-domain data for all channels directly into our wave buffer.
-                            int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
-                            Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
+                        // Detect digital clipping (0dBFS) and set the clip hold timer.
+                        if (rawPeak >= 1.0f)
+                        {
+                            _statClipCount[i]++;
+                            _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * 10000);
                         }
                     }
                 }
-            }
 
-            // Retrieve and track integrated loudness and true peak data.
-            if (_loudnessDsp.hasHandle())
-            {
-                _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out IntPtr dataPtr, out uint length);
-                if (dataPtr != IntPtr.Zero)
+                // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
+                if (_fftDsp.hasHandle())
                 {
-                    _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
+                    _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out IntPtr dataPtr, out uint length);
+                    if (dataPtr != IntPtr.Zero && length > 0)
+                    {
+                        _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
+                        if (_fftData.numchannels > 0 && _fftData.length > 0)
+                        {
+                            // --- Frequency Data for Spectrum & Spectrogram ---
+                            float[] currentSpectrum = new float[_fftData.length];
+                            _fftData.getSpectrum(0, ref currentSpectrum);
 
-                    // Update session maximums for loudness metrics.
-                    if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS) _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
-                    if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS) _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
-                    if (_loudnessInfo.maxtruepeak > _statMaxTruePeak) _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                            // Add the latest spectrum data to the history for the spectrogram.
+                            _spectrumHistory.Add(currentSpectrum);
+                            if (_spectrumHistory.Count > AnalysisSettings.SPECTRUM_HISTORY_COUNT)
+                            {
+                                _spectrumHistory.RemoveAt(0);
+                            }
+
+                            // The first bin (index 0) of the spectrum represents the DC offset.
+                            _statDcOffset = currentSpectrum[0];
+
+                            // --- Time-Domain Data for Oscilloscope & Vectorscope ---
+                            // The raw 'spectrum' field in the FFT structure contains the time-domain data
+                            // before it is processed by the getSpectrum() function.
+                            if (_waveData != null)
+                            {
+                                // Get a pointer to the start of the native spectrum data array.
+                                IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
+                                IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
+
+                                // Copy the time-domain data for all channels directly into our wave buffer.
+                                int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
+                                Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
+                            }
+                        }
+                    }
                 }
+
+                // Retrieve and track integrated loudness and true peak data.
+                if (_loudnessDsp.hasHandle())
+                {
+                    _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out IntPtr dataPtr, out uint length);
+                    if (dataPtr != IntPtr.Zero)
+                    {
+                        _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
+
+                        // Update session maximums for loudness metrics.
+                        if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS) _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
+                        if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS) _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
+                        if (_loudnessInfo.maxtruepeak > _statMaxTruePeak) _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                    }
+                }
+            }
+            catch
+            {
+                // Stop the render timer if an error occurs (e.g., channel released by main thread).
+                // This prevents further exceptions and ensures application stability.
+                renderTimer.Stop();
             }
         }
 

@@ -1,23 +1,23 @@
 ﻿/**
-* @file RebuildService.cs
-* @brief Provides core logic for rebuilding FMOD Sound Bank (.fsb) containers.
-* @author (Github) IZH318 (https://github.com/IZH318)
-*
-* @details
-* This service class orchestrates the entire FSB rebuilding process. It manages a temporary
-* workspace, extracts original audio data, replaces specified files, and integrates with the
-* external 'fsbankcl.exe' tool to generate a new FSB file.
-*
-* Key Features:
-*  - Memory Optimization: Uses stream-based processing to handle large files (GB+) without high RAM usage.
-*  - Multi-FSB Support: Correctly handles .bank files containing multiple concatenated FSB containers.
-*  - Binary Search: Optimizes Vorbis quality.
-*
-* Technical Environment:
-*  - Target Framework: .NET Framework 4.8
-*  - Key Dependencies: Newtonsoft.Json, FMOD Core API
-*  - Last Update: 2025-12-18
-*/
+ * @file RebuildService.cs
+ * @brief Provides core logic for rebuilding FMOD Sound Bank (.fsb) containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * This service class orchestrates the entire FSB rebuilding process. It manages a temporary
+ * workspace, extracts original audio data, replaces specified files, and integrates with the
+ * external 'fsbankcl.exe' tool to generate a new FSB file.
+ *
+ * Key Features:
+ *  - Memory Optimization: Uses stream-based processing to handle large files (GB+) without high RAM usage.
+ *  - Multi-FSB Support: Correctly handles .bank files containing multiple concatenated FSB containers.
+ *  - Binary Search: Optimizes Vorbis quality.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: Newtonsoft.Json, FMOD Core API
+ *  - Last Update: 2025-12-18
+ */
 
 using System;
 using System.Collections.Generic;
@@ -36,10 +36,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants and Fields
 
-        private const string FsBankClExecutable = "fsbankcl.exe";
         private readonly FMOD.System _coreSystem;
         private readonly object _coreSystemLock;
-        private volatile bool _isClosing = false;
         private readonly ExtractionService _extractionService;
 
         #endregion
@@ -57,6 +55,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 3. Public Rebuild Method
 
+        /// <summary>
+        /// Asynchronously rebuilds the FSB container by replacing specified audio files.
+        /// </summary>
+        /// <param name="targetNode">The audio data node representing the target FSB container.</param>
+        /// <param name="batchReplacements">A list of batch items containing replacement details.</param>
+        /// <param name="finalSavePath">The full path where the rebuilt file will be saved.</param>
+        /// <param name="options">Configuration options for the rebuild process.</param>
+        /// <param name="progress">An object to report progress updates to the UI.</param>
+        /// <param name="forceOversize">If set to <c>true</c>, proceeds even if the file size exceeds the original.</param>
+        /// <param name="previousResult">The result of a previous attempt to allow workspace reuse.</param>
+        /// <returns>A <see cref="RebuildResult"/> indicating success or failure.</returns>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Calculate the exact size of the original FSB chunk.
+        ///  2) Initialize the temporary workspace and extract original audio assets.
+        ///  3) Run the build tool with binary search optimization.
+        ///  4) Patch the newly built FSB data back into the final container file.
+        ///  5) Finalize the operation and perform cleanup.
+        /// </remarks>
         public async Task<RebuildResult> RebuildAsync(
             AudioDataNode targetNode,
             List<BatchItem> batchReplacements,
@@ -253,8 +270,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int i = 0; i < numSubSounds; i++)
                 {
-                    if (_isClosing) break;
-
                     int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
                     progress?.Report(new ProgressReport($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress));
 
@@ -610,21 +625,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return -1;
         }
 
+        /// <summary>
+        /// Asynchronously reads lines from a stream reader and reports progress updates.
+        /// </summary>
+        /// <param name="reader">The stream reader to consume output from.</param>
+        /// <param name="totalFiles">The total number of files being processed, used for percentage calculation.</param>
+        /// <param name="progress">The progress reporter to update the UI.</param>
+        /// <param name="fullOutput">A string builder to capture the full log output.</param>
         private async Task ConsumeStreamReaderAsync(StreamReader reader, int totalFiles, IProgress<ProgressReport> progress, StringBuilder fullOutput)
         {
             string line;
+
+            // Read the stream line by line until the end is reached.
             while ((line = await reader.ReadLineAsync()) != null)
             {
+                // Capture the raw output for the full log.
                 fullOutput.AppendLine(line);
-                if (progress == null || totalFiles <= 0) continue;
+
+                // Skip UI updates if no progress reporter is provided or total files is invalid.
+                if (progress == null || totalFiles <= 0)
+                {
+                    continue;
+                }
 
                 line = line.Trim();
+
+                // Parse the specific output format of fsbankcl.exe (e.g., "[1/10]: Compressing...").
                 if (line.StartsWith("[") && line.Contains("]:"))
                 {
                     try
                     {
+                        // Extract the current file index from the brackets.
                         int endIndex = line.IndexOf("]:");
                         string numberStr = line.Substring(1, endIndex - 1);
+
+                        // Parse the index and calculate the progress percentage.
                         if (int.TryParse(numberStr, out int currentIndex))
                         {
                             int percentage = (int)(((double)currentIndex + 1) / totalFiles * 100);
@@ -634,13 +669,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch
                     {
+                        // Fallback to reporting the raw line if parsing fails.
                         progress.Report(new ProgressReport(line, -1));
                     }
                 }
                 else
                 {
+                    // Report standard output lines without updating the percentage.
                     progress.Report(new ProgressReport(line, -1));
                 }
+
+                // Introduce a tiny delay to allow the UI thread to process the update message.
+                // This prevents the UI message pump from being flooded, ensuring smooth text updates
+                // instead of chunked rendering.
+                await Task.Delay(1);
             }
         }
 
@@ -662,7 +704,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 using (var process = new Process())
                 {
-                    process.StartInfo.FileName = FsBankClExecutable;
+                    process.StartInfo.FileName = AppConstants.FsBankExecutable;
                     process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
                     process.StartInfo.RedirectStandardOutput = true;
                     process.StartInfo.RedirectStandardError = true;
