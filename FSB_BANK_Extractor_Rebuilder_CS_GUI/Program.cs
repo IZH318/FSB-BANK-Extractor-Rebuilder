@@ -9,7 +9,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-15
  */
 
 using System;

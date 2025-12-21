@@ -221,11 +221,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Set a flag to signal background tasks to terminate gracefully.
             _isClosing = true;
 
-            // Dispose of all managed resources to prevent memory leaks.
-            _fmodManager?.Dispose();
-            _searchController?.Dispose();
-            _mainUpdateTimer?.Stop();
-            _mainUpdateTimer?.Dispose();
+            try
+            {
+                // Step 1: Ensure any running external build tools (fsbankcl.exe) are killed immediately.
+                // This prevents orphaned processes if the user force-closes during a rebuild.
+                if (_rebuildService != null)
+                {
+                    _rebuildService.ForceKillChildProcess();
+                }
+
+                // Step 2: Dispose of FMOD resources to prevent audio driver locks.
+                if (_fmodManager != null)
+                {
+                    _fmodManager.Dispose();
+                }
+
+                // Dispose of other managed resources.
+                _searchController?.Dispose();
+                _mainUpdateTimer?.Stop();
+                _mainUpdateTimer?.Dispose();
+            }
+            catch
+            {
+                // Ignore errors during final cleanup as the process is about to be killed.
+            }
+            finally
+            {
+                // Step 3: Forcefully kill the current process to ensure immediate termination of all threads.
+                System.Diagnostics.Process.GetCurrentProcess().Kill();
+            }
         }
 
         /// <summary>

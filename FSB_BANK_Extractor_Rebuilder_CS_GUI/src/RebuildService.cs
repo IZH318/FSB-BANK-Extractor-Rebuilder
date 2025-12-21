@@ -12,6 +12,8 @@
  *  - Memory Optimization: Uses stream-based processing to handle large files (GB+) without high RAM usage.
  *  - Multi-FSB Support: Correctly handles .bank files containing multiple concatenated FSB containers.
  *  - Binary Search: Optimizes Vorbis quality.
+ *  - Parallel Processing: Utilizes multi-threading with oversubscription to maximize CPU and Disk I/O usage.
+ *  - Process Management: Tracks and manages the external fsbankcl.exe process lifecycle.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -32,18 +34,46 @@ using Newtonsoft.Json; // Required for manifest generation.
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
+    /// <summary>
+    /// Provides services for rebuilding FSB containers and managing external build tools.
+    /// </summary>
     public class RebuildService
     {
         #region 1. Constants and Fields
+
+        // File and Directory Names
+        private const string TEMP_ROOT_FOLDER_NAME = "FsbRebuildTool";
+        private const string AUDIO_SOURCE_FOLDER_NAME = "AudioSource";
+        private const string SOURCE_FSB_FILE_NAME = "source.fsb";
+        private const string REBUILT_FSB_FILE_NAME = "rebuilt.fsb";
+        private const string MANIFEST_FILE_NAME = "manifest.json";
+        private const string BUILD_LIST_FILE_NAME = "buildlist.txt";
+
+        // Configuration
+        /// <summary>
+        /// Multiplier for thread allocation to allow oversubscription in I/O bound tasks.
+        /// </summary>
+        private const int THREAD_MULTIPLIER = 4;
 
         private readonly FMOD.System _coreSystem;
         private readonly object _coreSystemLock;
         private readonly ExtractionService _extractionService;
 
+        /// <summary>
+        /// Tracks the currently running external process (fsbankcl.exe) to allow forced termination.
+        /// </summary>
+        private volatile Process _activeChildProcess;
+
         #endregion
 
         #region 2. Initialization
 
+        /// <summary>
+        /// Initializes a new instance of the <see cref="RebuildService"/> class.
+        /// </summary>
+        /// <param name="coreSystem">The FMOD Core System instance.</param>
+        /// <param name="syncLock">The synchronization lock for FMOD operations.</param>
+        /// <param name="extractionService">The service used for audio extraction.</param>
         public RebuildService(FMOD.System coreSystem, object syncLock, ExtractionService extractionService)
         {
             _coreSystem = coreSystem;
@@ -53,7 +83,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
 
-        #region 3. Public Rebuild Method
+        #region 3. Public Methods
+
+        /// <summary>
+        /// Forces the termination of the currently active child process (fsbankcl.exe), if any.
+        /// </summary>
+        /// <remarks>
+        /// This method is primarily used during application shutdown to ensure no orphaned processes remain.
+        /// </remarks>
+        public void ForceKillChildProcess()
+        {
+            try
+            {
+                // Capture the reference locally to avoid race conditions.
+                var proc = _activeChildProcess;
+                if (proc != null && !proc.HasExited)
+                {
+                    proc.Kill();
+                }
+            }
+            catch
+            {
+                // Silently ignore errors (e.g., access denied or process already exited).
+            }
+        }
 
         /// <summary>
         /// Asynchronously rebuilds the FSB container by replacing specified audio files.
@@ -112,8 +165,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     progress?.Report(new ProgressReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", 30));
                     await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options);
 
-                    rebuiltFsbPath = Path.Combine(workspacePath, "rebuilt.fsb");
-                    string buildListPath = Path.Combine(workspacePath, "buildlist.txt");
+                    rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
+                    string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
 
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
@@ -177,15 +230,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 4. Private Rebuild Workflow Methods
 
+        /// <summary>
+        /// Prepares the temporary workspace directory and extracts all original sub-sounds using parallel processing.
+        /// </summary>
+        /// <param name="targetNode">The target audio node containing source file information.</param>
+        /// <param name="progress">The progress reporter to update the UI.</param>
+        /// <returns>The full path to the created workspace directory.</returns>
         private async Task<string> SetupWorkspaceAsync(AudioDataNode targetNode, IProgress<ProgressReport> progress)
         {
             var audioInfo = targetNode.CachedAudio;
             string sourcePath = audioInfo.SourcePath;
             long fsbOffset = targetNode.FsbChunkOffset;
 
+            // Generate a unique workspace name based on the file name and offset.
             string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
-            string workspacePath = Path.Combine(Path.GetTempPath(), "FsbRebuildTool", workspaceName);
+            string workspacePath = Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
 
+            // Step 1: Initialize the workspace directory.
             progress?.Report(new ProgressReport("Initializing workspace...", 5));
             if (Directory.Exists(workspacePath))
             {
@@ -193,19 +254,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             Directory.CreateDirectory(workspacePath);
 
-            string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
+            string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
             Directory.CreateDirectory(audioSourcePath);
 
+            // Step 2: Extract the raw FSB chunk to a temporary file.
             progress?.Report(new ProgressReport("Reading source FSB data...", 10));
-
-            string tempFsbPath = Path.Combine(workspacePath, "source.fsb");
+            string tempFsbPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
 
             using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
             using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, true))
             {
-                // Determine length correctly before copying
                 long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset);
-
                 sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
 
                 byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
@@ -220,42 +279,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Step 3: Analyze FSB and extract sub-sounds in PARALLEL.
             var buildData = await Task.Run(() =>
             {
-                var localManifest = new FsbManifest();
-                localManifest.SubSounds = new List<SubSoundManifestInfo>();
-                var localBuildListPaths = new List<string>();
+                var finalManifest = new FsbManifest { SubSounds = new List<SubSoundManifestInfo>() };
+                var finalPaths = new List<string>(); // Use thread-safe collection logic below.
 
-                int numSubSounds = 0;
+                int totalNumSubSounds = 0;
                 SOUND_TYPE buildType = SOUND_TYPE.UNKNOWN;
 
-                Sound tempSound = new Sound();
+                // 3-1. Analyze structure (Single threaded first to get count/type).
+                Sound analysisSound = new Sound();
                 try
                 {
                     lock (_coreSystemLock)
                     {
                         CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-                        if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out tempSound) == RESULT.OK)
+                        if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out analysisSound) == RESULT.OK)
                         {
-                            tempSound.getNumSubSounds(out numSubSounds);
-                            if (numSubSounds == 0)
+                            analysisSound.getNumSubSounds(out totalNumSubSounds);
+                            if (totalNumSubSounds > 0)
                             {
-                                numSubSounds = 1;
-                            }
-
-                            Sound firstSub = new Sound();
-                            if (numSubSounds > 1)
-                            {
-                                tempSound.getSubSound(0, out firstSub);
-                            }
-                            else
-                            {
-                                firstSub = tempSound;
-                            }
-
-                            firstSub.getFormat(out buildType, out _, out _, out _);
-                            if (firstSub.hasHandle() && firstSub.handle != tempSound.handle)
-                            {
+                                Sound firstSub = new Sound();
+                                analysisSound.getSubSound(0, out firstSub);
+                                firstSub.getFormat(out buildType, out _, out _, out _);
                                 firstSub.release();
                             }
                         }
@@ -263,83 +310,114 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 finally
                 {
-                    Utilities.SafeRelease(ref tempSound);
+                    lock (_coreSystemLock)
+                    {
+                        if (analysisSound.hasHandle()) analysisSound.release();
+                    }
                 }
 
-                localManifest.BuildFormat = buildType;
+                finalManifest.BuildFormat = buildType;
+                if (totalNumSubSounds == 0) return new { Manifest = finalManifest, Paths = finalPaths };
 
-                for (int i = 0; i < numSubSounds; i++)
+                // 3-2. Prepare for Parallel Extraction.
+                int processedCount = 0;
+                var concurrentResults = new System.Collections.Concurrent.ConcurrentBag<(SubSoundManifestInfo Info, string Path)>();
+                var partitioner = System.Collections.Concurrent.Partitioner.Create(0, totalNumSubSounds);
+
+                // Configure parallelism multiplier.
+                // Using a multiplier (Oversubscription) helps saturate I/O and CPU when individual tasks are blocked by latency.
+                int maxParallelism = Environment.ProcessorCount * THREAD_MULTIPLIER;
+
+                // Execute in parallel.
+                Parallel.ForEach(partitioner, new ParallelOptions { MaxDegreeOfParallelism = maxParallelism }, range =>
                 {
-                    int subProgress = 15 + (int)(((float)(i + 1) / numSubSounds) * 80);
-                    progress?.Report(new ProgressReport($"Extracting original sound {i + 1}/{numSubSounds}...", subProgress));
-
-                    Sound currentFsb = new Sound();
-                    Sound subSound = new Sound();
+                    // Each thread opens its own handle to the FSB file to allow concurrent access.
+                    Sound threadLocalFsb = new Sound();
+                    bool isThreadFsbLoaded = false;
 
                     try
                     {
+                        // Lock only for creation.
                         lock (_coreSystemLock)
                         {
-                            CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
-                            RESULT res = _coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out currentFsb);
-
-                            if (res == RESULT.OK)
+                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                            if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS | MODE.ACCURATETIME, ref ex, out threadLocalFsb) == RESULT.OK)
                             {
-                                if (numSubSounds > 1)
+                                isThreadFsbLoaded = true;
+                            }
+                        }
+
+                        if (isThreadFsbLoaded)
+                        {
+                            // Loop through the assigned range for this thread.
+                            for (int i = range.Item1; i < range.Item2; i++)
+                            {
+                                Sound subSound = new Sound();
+                                try
                                 {
-                                    currentFsb.getSubSound(i, out subSound);
-                                }
-                                else
-                                {
-                                    subSound = currentFsb;
-                                }
+                                    // Retrieve the sub-sound from the thread-local parent handle.
+                                    // No global lock is needed here, allowing true parallel decoding.
+                                    threadLocalFsb.getSubSound(i, out subSound);
 
-                                subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
-                                subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
-                                subSound.getDefaults(out float rate, out _);
-                                subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
-                                subSound.getMode(out MODE mode);
-                                subSound.getName(out string name, 256);
+                                    subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                                    subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                                    subSound.getDefaults(out float rate, out _);
+                                    subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
+                                    subSound.getMode(out MODE mode);
+                                    subSound.getName(out string name, 256);
 
-                                if (rate < 100) rate = 44100;
+                                    if (rate < 100) rate = 44100;
 
-                                string indexFolder = i.ToString("D3");
-                                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
-                                Directory.CreateDirectory(subDirectoryPath);
+                                    string indexFolder = i.ToString("D3");
+                                    string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                                    Directory.CreateDirectory(subDirectoryPath);
 
-                                string fileNameOnly = Utilities.SanitizeFileName($"{name}.wav");
-                                string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+                                    string fileNameOnly = Utilities.SanitizeFileName($"{name}.wav");
+                                    string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
-                                using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall))
-                                {
-                                    byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
-                                    wavFs.Write(header, 0, header.Length);
-
-                                    subSound.seekData(0);
-                                    byte[] buf = new byte[AppConstants.BufferSizeMedium];
-                                    uint totalRead = 0;
-
-                                    while (totalRead < lenBytes)
+                                    using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeMedium))
                                     {
-                                        subSound.readData(buf, out uint read);
-                                        if (read == 0) break;
-                                        wavFs.Write(buf, 0, (int)read);
-                                        totalRead += read;
+                                        byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                                        wavFs.Write(header, 0, header.Length);
+
+                                        subSound.seekData(0);
+                                        byte[] buf = new byte[AppConstants.BufferSizeMedium];
+                                        uint totalRead = 0;
+
+                                        while (totalRead < lenBytes)
+                                        {
+                                            subSound.readData(buf, out uint read);
+                                            if (read == 0) break;
+                                            wavFs.Write(buf, 0, (int)read);
+                                            totalRead += read;
+                                        }
                                     }
+
+                                    // Store the result safely.
+                                    string relativePath = Path.Combine(indexFolder, fileNameOnly);
+                                    concurrentResults.Add((new SubSoundManifestInfo
+                                    {
+                                        Index = i,
+                                        Name = name,
+                                        OriginalFileName = relativePath,
+                                        Looping = (mode & MODE.LOOP_NORMAL) != 0,
+                                        LoopStart = loopStart,
+                                        LoopEnd = loopEnd,
+                                    }, fullWavPath));
+
+                                    // Update progress for every single file.
+                                    int currentCount = System.Threading.Interlocked.Increment(ref processedCount);
+                                    int subProgress = 15 + (int)(((float)currentCount / totalNumSubSounds) * 80);
+                                    progress?.Report(new ProgressReport($"Extracting original sound {currentCount}/{totalNumSubSounds}...", subProgress));
                                 }
-
-                                localBuildListPaths.Add(fullWavPath);
-
-                                string relativePath = Path.Combine(indexFolder, fileNameOnly);
-                                localManifest.SubSounds.Add(new SubSoundManifestInfo
+                                catch (Exception ex)
                                 {
-                                    Index = i,
-                                    Name = name,
-                                    OriginalFileName = relativePath,
-                                    Looping = (mode & MODE.LOOP_NORMAL) != 0,
-                                    LoopStart = loopStart,
-                                    LoopEnd = loopEnd,
-                                });
+                                    System.Diagnostics.Debug.WriteLine($"Failed to extract subsound {i}: {ex.Message}");
+                                }
+                                finally
+                                {
+                                    if (subSound.hasHandle()) subSound.release();
+                                }
                             }
                         }
                     }
@@ -347,37 +425,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         lock (_coreSystemLock)
                         {
-                            if (subSound.hasHandle() && subSound.handle != currentFsb.handle)
-                            {
-                                subSound.release();
-                            }
-                            Utilities.SafeRelease(ref currentFsb);
+                            if (threadLocalFsb.hasHandle()) threadLocalFsb.release();
                         }
                     }
-                }
+                });
 
-                return new { Manifest = localManifest, Paths = localBuildListPaths };
+                // Sort results by Index to maintain original order.
+                var sortedResults = concurrentResults.OrderBy(r => r.Info.Index).ToList();
+                finalManifest.SubSounds = sortedResults.Select(r => r.Info).ToList();
+                finalPaths.AddRange(sortedResults.Select(r => r.Path));
+
+                return new { Manifest = finalManifest, Paths = finalPaths };
             });
 
+            // Step 4: Generate build configuration files.
             progress?.Report(new ProgressReport("Generating build files...", 95));
 
-            string buildListFile = Path.Combine(workspacePath, "buildlist.txt");
+            string buildListFile = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
             await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildData.Paths));
 
-            string manifestPath = Path.Combine(workspacePath, "manifest.json");
+            string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(buildData.Manifest, Formatting.Indented));
 
             progress?.Report(new ProgressReport("Workspace ready.", 100));
             return workspacePath;
         }
 
+        /// <summary>
+        /// Updates the manifest and replaces original audio files in the workspace with new ones.
+        /// </summary>
+        /// <param name="workspacePath">The path to the workspace directory.</param>
+        /// <param name="replacements">A list of items to replace.</param>
+        /// <param name="options">The rebuild configuration options.</param>
         private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options)
         {
-            string manifestPath = Path.Combine(workspacePath, "manifest.json");
+            string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
             var manifest = JsonConvert.DeserializeObject<FsbManifest>(manifestText);
 
-            string audioSourcePath = Path.Combine(workspacePath, "AudioSource");
+            string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
 
             Sound newSound = new Sound();
             try
@@ -413,6 +499,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
 
+        /// <summary>
+        /// Executes a binary search for the optimal encoding quality that fits within the target size.
+        /// </summary>
+        /// <param name="sourceAudioPath">The path to the source audio file list.</param>
+        /// <param name="outputPath">The path for the output FSB.</param>
+        /// <param name="options">The rebuild options.</param>
+        /// <param name="targetSize">The maximum allowed size in bytes.</param>
+        /// <param name="progress">The progress reporter.</param>
+        /// <param name="forceOversize">Allow oversized output if true.</param>
+        /// <returns>A <see cref="RebuildResult"/> indicating the build outcome.</returns>
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
             string sourceAudioPath,
             string outputPath,
@@ -543,6 +639,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return new RebuildResult { Status = RebuildStatus.Success };
         }
 
+        /// <summary>
+        /// Inserts the newly built FSB data back into the original container file.
+        /// </summary>
+        /// <param name="targetNode">The target audio node.</param>
+        /// <param name="newFsbPath">The path to the new FSB file.</param>
+        /// <param name="finalSavePath">The output file path.</param>
         private async Task PatchFileWithNewFsbAsync(AudioDataNode targetNode, string newFsbPath, string finalSavePath)
         {
             string sourcePath = targetNode.CachedAudio.SourcePath;
@@ -576,6 +678,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Copies a specified range of bytes from one stream to another.
+        /// </summary>
         private async Task CopyStreamRangeAsync(Stream input, Stream output, long bytesToCopy)
         {
             byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
@@ -596,6 +701,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 5. Private Helper Methods
 
+        /// <summary>
+        /// Runs fsbankcl.exe to build the FSB and returns the output file size.
+        /// </summary>
+        /// <returns>The size of the output file in bytes, or -1 if failed.</returns>
         private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress)
         {
             var tempOptions = new RebuildOptions
@@ -686,6 +795,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Executes the external fsbankcl.exe tool to compile the audio files.
+        /// </summary>
+        /// <param name="sourceAudioPath">The path to the input file list or directory.</param>
+        /// <param name="outputPath">The target output path for the .fsb file.</param>
+        /// <param name="options">Configuration options for encoding and quality.</param>
+        /// <param name="progress">The progress reporter.</param>
+        /// <returns><c>true</c> if the process completes successfully; otherwise, <c>false</c>.</returns>
         private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress)
         {
             string formatArg;
@@ -704,30 +821,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 using (var process = new Process())
                 {
-                    process.StartInfo.FileName = AppConstants.FsBankExecutable;
-                    process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
-                    process.StartInfo.RedirectStandardOutput = true;
-                    process.StartInfo.RedirectStandardError = true;
-                    process.StartInfo.UseShellExecute = false;
-                    process.StartInfo.CreateNoWindow = true;
-                    process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                    // Store the active process instance to allow forced termination by the main app.
+                    _activeChildProcess = process;
 
-                    var processOutput = new StringBuilder();
-                    var processError = new StringBuilder();
-
-                    process.Start();
-
-                    var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
-                    var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
-
-                    await Task.WhenAll(outputTask, errorTask);
-                    await Task.Run(() => process.WaitForExit());
-
-                    if (process.ExitCode != 0)
+                    try
                     {
-                        throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {processError}\n[STDOUT]: {processOutput}");
+                        process.StartInfo.FileName = AppConstants.FsBankExecutable;
+                        process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
+                        process.StartInfo.RedirectStandardOutput = true;
+                        process.StartInfo.RedirectStandardError = true;
+                        process.StartInfo.UseShellExecute = false;
+                        process.StartInfo.CreateNoWindow = true;
+                        process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+
+                        var processOutput = new StringBuilder();
+                        var processError = new StringBuilder();
+
+                        process.Start();
+
+                        var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
+                        var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
+
+                        await Task.WhenAll(outputTask, errorTask);
+                        await Task.Run(() => process.WaitForExit());
+
+                        if (process.ExitCode != 0)
+                        {
+                            throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {processError}\n[STDOUT]: {processOutput}");
+                        }
+                        return true;
                     }
-                    return true;
+                    finally
+                    {
+                        // Clear the reference when the process ends or throws.
+                        _activeChildProcess = null;
+                    }
                 }
             }
             catch (Exception ex)

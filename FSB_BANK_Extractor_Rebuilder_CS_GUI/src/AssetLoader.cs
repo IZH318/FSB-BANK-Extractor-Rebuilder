@@ -52,8 +52,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants & Fields
 
-        // Maximum number of threads to use when analyzing files in parallel.
-        private const int MAX_PARALLEL_FILES = 4;
+        /// <summary>
+        /// Defines the maximum number of threads to use when analyzing files in parallel.
+        /// </summary>
+        /// <remarks>
+        /// Actual performance may be limited by disk I/O or FMOD API concurrency, not solely CPU cores.
+        /// </remarks>
+        private static readonly int MAX_PARALLEL_FILES = Environment.ProcessorCount;
 
         /// <summary>
         /// The FMOD Studio System instance for high-level operations.
