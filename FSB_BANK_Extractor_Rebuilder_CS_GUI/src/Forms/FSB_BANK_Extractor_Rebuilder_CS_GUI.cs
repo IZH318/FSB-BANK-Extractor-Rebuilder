@@ -164,7 +164,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 progressBar.Style = isMarquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
                 progressBar.Value = 0;
-                if (max > 0) progressBar.Maximum = max;
+                if (max > 0)
+                {
+                    progressBar.Maximum = max;
+                }
             };
 
             // Bind UI events to the search controller.
@@ -271,8 +274,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (treeViewContextMenu != null)
             {
                 // Hide designer-placed items that are managed dynamically.
-                if (playContextMenuItem != null) playContextMenuItem.Visible = false;
-                if (stopContextMenuItem != null) stopContextMenuItem.Visible = false;
+                if (playContextMenuItem != null)
+                {
+                    playContextMenuItem.Visible = false;
+                }
+                if (stopContextMenuItem != null)
+                {
+                    stopContextMenuItem.Visible = false;
+                }
 
                 // Add "Select All" functionality.
                 ToolStripMenuItem selectAllItem = new ToolStripMenuItem("Select All");
@@ -610,10 +619,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Asynchronously loads and analyzes a list of input files or directories.
         /// </summary>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Reset playback and clear UI data.
+        ///  2) Unload previous FMOD banks.
+        ///  3) Perform asynchronous asset loading.
+        ///  4) Populate the TreeView with results.
+        ///  5) Handle any errors that occurred during the process.
+        /// </remarks>
         /// <param name="inputPaths">An enumeration of file or directory paths to load.</param>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
         {
-            // Stop any current playback and reset the UI.
+            // Step 1: Stop any current playback and reset the UI.
             _fmodManager.Stop();
             lblTime.Text = "00:00.000 / 00:00.000";
             _searchController.ClearSearch();
@@ -629,7 +646,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _originalNodes.Clear();
             treeViewInfo.EndUpdate();
 
-            // Unload all previously loaded banks to ensure a clean slate.
+            // Step 2: Unload all previously loaded banks to ensure a clean slate.
             if (_fmodManager.StudioSystem.isValid())
             {
                 _fmodManager.StudioSystem.unloadAll();
@@ -665,7 +682,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 });
 
-                // Asynchronously load all assets.
+                // Step 3: Asynchronously load all assets.
                 var result = await assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
 
                 loadedNodes = result.Nodes;
@@ -674,7 +691,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     failedFiles.Add(failure);
                 }
 
-                // Populate the TreeView with the loaded nodes.
+                // Step 4: Populate the TreeView with the loaded nodes.
                 treeViewInfo.BeginUpdate();
                 treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
                 foreach (TreeNode n in treeViewInfo.Nodes)
@@ -699,7 +716,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!_isClosing)
                 {
-                    // If any errors occurred, log them and notify the user.
+                    // Step 5: If any errors occurred, log them and notify the user.
                     if (!failedFiles.IsEmpty)
                     {
                         string logFileName = await LogOperationErrorAsync("File Loading", failedFiles);
@@ -778,17 +795,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {
                         eventNode.EventObject.getPath(out string p);
-                        if (!string.IsNullOrEmpty(p)) newName = p.Substring(p.LastIndexOf('/') + 1);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = p.Substring(p.LastIndexOf('/') + 1);
+                        }
                     }
                     else if (data is BankNode bankNode && bankNode.BankObject.isValid())
                     {
                         bankNode.BankObject.getPath(out string p);
-                        if (!string.IsNullOrEmpty(p)) newName = Path.GetFileName(p);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = Path.GetFileName(p);
+                        }
                     }
                     else if (data is BusNode busNode && busNode.BusObject.isValid())
                     {
                         busNode.BusObject.getPath(out string p);
-                        if (!string.IsNullOrEmpty(p)) newName = p.Substring(p.LastIndexOf('/') + 1);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = p.Substring(p.LastIndexOf('/') + 1);
+                        }
                     }
 
                     // Update the node's text if a new name was found.
@@ -1593,7 +1619,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 else
                 {
                     // Collect from the main TreeView.
-                    if (treeViewInfo.Nodes.Count == 0) return;
+                    if (treeViewInfo.Nodes.Count == 0)
+                    {
+                        return;
+                    }
                     FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, extractList, true);
                 }
             }
@@ -1886,7 +1915,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (localLogger != null)
                                 {
                                     var details = data.GetDetails();
-                                    string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "N/A";
+                                    string GetDetailValue(string group, string propName)
+                                    {
+                                        // Refactored from complex one-liner to readable method for compliance.
+                                        var foundDetail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
+                                        if (foundDetail.Equals(default(KeyValuePair<string, string>)))
+                                        {
+                                            return "N/A";
+                                        }
+
+                                        var parts = foundDetail.Value.Split(new[] { ':' }, 2);
+                                        if (parts.Length > 1)
+                                        {
+                                            return parts[1].Trim();
+                                        }
+                                        return "N/A";
+                                    }
+
                                     var audioInfo = data.CachedAudio;
 
                                     localLogger.LogTSV(LogWriter.LogLevel.INFO,
@@ -1974,9 +2019,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (child.Tag is AudioDataNode aNode)
                         {
                             audioList.Add(aNode.CachedAudio);
-                            if (refNodeData == null) refNodeData = aNode;
+                            if (refNodeData == null)
+                            {
+                                refNodeData = aNode;
+                            }
                         }
-                        if (child.Nodes.Count > 0) CollectAudio(child);
+                        if (child.Nodes.Count > 0)
+                        {
+                            CollectAudio(child);
+                        }
                     }
                 }
                 CollectAudio(selectedNode);
@@ -2020,7 +2071,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var batchList = mgr.ResultBatchItems;
                     var options = mgr.ResultOptions;
 
-                    if (batchList.Count == 0) return;
+                    if (batchList.Count == 0)
+                    {
+                        return;
+                    }
 
                     // Prompt for save location and execute the rebuild process.
                     using (SaveFileDialog sfd = new SaveFileDialog { Filter = "FMOD Files|*.bank;*.fsb", FileName = bankName })
@@ -2092,8 +2146,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var progressHandler = new Progress<ProgressReport>(report =>
                 {
                     // Set up a progress handler to receive status updates from the service and update the UI.
-                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing) return;
-                    if (_currentState != ApplicationState.Rebuilding) return;
+                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                    {
+                        return;
+                    }
+                    if (_currentState != ApplicationState.Rebuilding)
+                    {
+                        return;
+                    }
 
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)

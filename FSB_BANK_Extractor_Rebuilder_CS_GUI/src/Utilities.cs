@@ -57,9 +57,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int size = Marshal.SizeOf(typeof(T));
             byte[] bytes = br.ReadBytes(size);
 
-            // Check if we read enough bytes
+            // Check if we read enough bytes.
             if (bytes.Length < size)
+            {
                 throw new EndOfStreamException($"Could not read enough bytes for struct {typeof(T).Name}");
+            }
 
             GCHandle handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
             try
@@ -234,7 +236,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Navigate to the start of the FSB chunk.
                     fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
 
-                    // Read header using struct marshaling
+                    // Read header using struct marshaling.
                     FSB5Header header = ReadStruct<FSB5Header>(br);
 
                     if (Encoding.ASCII.GetString(header.Signature) != FsbSpecs.SignatureFSB5)
@@ -450,11 +452,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bw.Write(Encoding.ASCII.GetBytes("WAVE"));
                 bw.Write(Encoding.ASCII.GetBytes("fmt "));
                 bw.Write(20);
-                bw.Write((ushort)0x0011); // IMA ADPCM format code
+
+                // IMA ADPCM format code.
+                bw.Write((ushort)0x0011);
+
                 bw.Write((ushort)channels);
                 bw.Write(frequency);
-                short blockAlign = (short)(36 * channels); // Common block alignment for this format.
+
+                // Common block alignment for this format.
+                short blockAlign = (short)(36 * channels);
                 int byteRate = (frequency * blockAlign) / 64;
+
                 bw.Write(byteRate);
                 bw.Write(blockAlign);
                 bw.Write((ushort)4);
@@ -488,12 +496,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // "fmt " sub-chunk.
                 bw.Write(Encoding.ASCII.GetBytes("fmt "));
-                bw.Write(16); // Sub-chunk size for PCM.
-                bw.Write((ushort)(isFloat ? 3 : 1)); // Audio format (3 for float, 1 for PCM).
+
+                // Sub-chunk size for PCM.
+                bw.Write(16);
+
+                // Audio format (3 for float, 1 for PCM).
+                bw.Write((ushort)(isFloat ? 3 : 1));
+
                 bw.Write((short)channels);
                 bw.Write(rate);
-                bw.Write(rate * channels * bits / 8); // Byte rate.
-                bw.Write((short)(channels * bits / 8)); // Block align.
+
+                // Byte rate.
+                bw.Write(rate * channels * bits / 8);
+
+                // Block align.
+                bw.Write((short)(channels * bits / 8));
+
                 bw.Write((short)bits);
 
                 // "data" sub-chunk.
@@ -514,7 +532,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous read operation. The task result contains the file's contents as a byte array.</returns>
         public static async Task<byte[]> ReadAllBytesAsync(string path)
         {
-            // Corrected: Use FileOptions.Asynchronous for .NET Framework 4.8 compatibility
+            // Use FileOptions.Asynchronous for .NET Framework 4.8 compatibility.
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             using (MemoryStream ms = new MemoryStream())
             {
@@ -530,7 +548,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous read operation. The task result contains the file's contents as a string.</returns>
         public static async Task<string> ReadAllTextAsync(string path)
         {
-            // Corrected: Use FileOptions.Asynchronous
+            // Use FileOptions.Asynchronous for proper async I/O.
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
             {
@@ -558,7 +576,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that represents the asynchronous write operation.</returns>
         public static async Task WriteAllBytesAsync(string path, byte[] data)
         {
-            // Corrected: Use FileOptions.Asynchronous
+            // Use FileOptions.Asynchronous to ensure non-blocking write operations.
             using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
             {
                 await fs.WriteAsync(data, 0, data.Length);

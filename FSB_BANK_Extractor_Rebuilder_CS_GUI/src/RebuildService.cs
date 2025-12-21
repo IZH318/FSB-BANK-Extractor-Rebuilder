@@ -11,7 +11,7 @@
  * Key Features:
  *  - Memory Optimization: Uses stream-based processing to handle large files (GB+) without high RAM usage.
  *  - Multi-FSB Support: Correctly handles .bank files containing multiple concatenated FSB containers.
- *  - Binary Search: Optimizes Vorbis quality.
+ *  - Binary Search: Optimizes Vorbis quality by finding the best value that fits within the original file size, reusing successful builds to enhance performance.
  *  - Parallel Processing: Utilizes multi-threading with oversubscription to maximize CPU and Disk I/O usage.
  *  - Process Management: Tracks and manages the external fsbankcl.exe process lifecycle.
  *
@@ -273,7 +273,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     int toRead = (int)Math.Min(buffer.Length, lengthToRead - totalCopied);
                     int read = await sourceFs.ReadAsync(buffer, 0, toRead);
-                    if (read == 0) break;
+                    if (read == 0)
+                    {
+                        break;
+                    }
                     await destFs.WriteAsync(buffer, 0, read);
                     totalCopied += read;
                 }
@@ -312,12 +315,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     lock (_coreSystemLock)
                     {
-                        if (analysisSound.hasHandle()) analysisSound.release();
+                        if (analysisSound.hasHandle())
+                        {
+                            analysisSound.release();
+                        }
                     }
                 }
 
                 finalManifest.BuildFormat = buildType;
-                if (totalNumSubSounds == 0) return new { Manifest = finalManifest, Paths = finalPaths };
+                if (totalNumSubSounds == 0)
+                {
+                    return new { Manifest = finalManifest, Paths = finalPaths };
+                }
 
                 // 3-2. Prepare for Parallel Extraction.
                 int processedCount = 0;
@@ -366,7 +375,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     subSound.getMode(out MODE mode);
                                     subSound.getName(out string name, 256);
 
-                                    if (rate < 100) rate = 44100;
+                                    if (rate < 100)
+                                    {
+                                        rate = 44100;
+                                    }
 
                                     string indexFolder = i.ToString("D3");
                                     string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
@@ -387,7 +399,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         while (totalRead < lenBytes)
                                         {
                                             subSound.readData(buf, out uint read);
-                                            if (read == 0) break;
+                                            if (read == 0)
+                                            {
+                                                break;
+                                            }
                                             wavFs.Write(buf, 0, (int)read);
                                             totalRead += read;
                                         }
@@ -416,7 +431,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                                 finally
                                 {
-                                    if (subSound.hasHandle()) subSound.release();
+                                    if (subSound.hasHandle())
+                                    {
+                                        subSound.release();
+                                    }
                                 }
                             }
                         }
@@ -425,7 +443,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         lock (_coreSystemLock)
                         {
-                            if (threadLocalFsb.hasHandle()) threadLocalFsb.release();
+                            if (threadLocalFsb.hasHandle())
+                            {
+                                threadLocalFsb.release();
+                            }
                         }
                     }
                 });
@@ -471,7 +492,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 foreach (var item in replacements)
                 {
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
-                    if (targetSubSound == null) continue;
+                    if (targetSubSound == null)
+                    {
+                        continue;
+                    }
 
                     string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
 
@@ -501,6 +525,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Executes a binary search for the optimal encoding quality that fits within the target size.
+        /// This optimized version reuses the best successful build from the search process instead of performing a final build.
         /// </summary>
         /// <param name="sourceAudioPath">The path to the source audio file list.</param>
         /// <param name="outputPath">The path for the output FSB.</param>
@@ -519,6 +544,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
 
+            // If the format does not support quality adjustments (e.g., PCM, FADPCM), perform a single build.
             if (!canAdjustQuality)
             {
                 progress?.Report(new ProgressReport($"Building with fixed format ({options.EncodingFormat})...", 10));
@@ -535,6 +561,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return new RebuildResult { Status = RebuildStatus.Failed, Message = "fsbankcl.exe build failed." };
                 }
 
+                // If the file is oversized and not forced, return a special status to ask for user confirmation.
                 if (newSize > targetSize && !forceOversize)
                 {
                     progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
@@ -547,6 +574,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     };
                 }
 
+                // If the file is smaller than the original, pad it with null bytes to match the exact size.
                 if (newSize < targetSize)
                 {
                     progress?.Report(new ProgressReport($"Padding FSB with {targetSize - newSize} bytes...", 90));
@@ -558,11 +586,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return new RebuildResult { Status = RebuildStatus.Success };
             }
 
+            // --- Binary Search for Optimal Vorbis Quality ---
             int minQuality = 0;
             int maxQuality = 100;
             int bestKnownQuality = -1;
+            string bestKnownGoodFilePath = null; // Path to the best valid FSB built so far.
             int attempts = 0;
-            const int maxAttempts = 8;
+            const int maxAttempts = 8; // A reasonable number of iterations for a 0-100 range.
 
             progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
 
@@ -581,51 +611,95 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress);
 
-                if (File.Exists(tempBuildPath))
-                {
-                    try
-                    {
-                        File.Delete(tempBuildPath);
-                    }
-                    catch
-                    {
-                        // Ignored: Temporary file deletion failure should not stop the process.
-                    }
-                }
-
                 if (currentSize != -1 && currentSize <= targetSize)
                 {
-                    bestKnownQuality = midQuality;
-                    minQuality = midQuality + 1;
+                    // The build was successful and fits within the target size.
+                    bestKnownQuality = midQuality; // This is a potentially optimal quality.
+                    minQuality = midQuality + 1;  // Try for even better quality.
+
+                    // Preserve this successful build file for potential final use.
+                    try
+                    {
+                        // If a previously saved "best" file exists, it's now obsolete. Delete it.
+                        if (File.Exists(bestKnownGoodFilePath))
+                        {
+                            File.Delete(bestKnownGoodFilePath);
+                        }
+
+                        // Define the path for the new "best" file and move the temporary build to it.
+                        bestKnownGoodFilePath = outputPath + ".good";
+                        File.Move(tempBuildPath, bestKnownGoodFilePath);
+                    }
+                    catch (IOException ex)
+                    {
+                        // Handle potential file operation errors gracefully.
+                        progress?.Report(new ProgressReport($"[WARNING] Failed to manage temporary file: {ex.Message}", overallSearchProgress));
+                    }
                 }
                 else
                 {
-                    maxQuality = midQuality - 1;
+                    // The build exceeded the target size or failed.
+                    maxQuality = midQuality - 1; // Lower the quality for the next attempt.
+
+                    // The temporary file is oversized or invalid and no longer needed.
+                    if (File.Exists(tempBuildPath))
+                    {
+                        try
+                        {
+                            File.Delete(tempBuildPath);
+                        }
+                        catch
+                        {
+                            // Silently ignore deletion failure.
+                        }
+                    }
                 }
             }
 
+            // If no suitable quality was ever found, the build fails.
             if (bestKnownQuality == -1)
             {
                 string msg = $"Could not find any quality that fits within {targetSize} bytes.";
                 progress?.Report(new ProgressReport(msg, 100));
+
+                // Ensure any lingering .good file is cleaned up on failure.
+                if (File.Exists(bestKnownGoodFilePath))
+                {
+                    try
+                    {
+                        File.Delete(bestKnownGoodFilePath);
+                    }
+                    catch
+                    {
+                        // Silently ignore deletion failure.
+                    }
+                }
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
             }
 
-            progress?.Report(new ProgressReport($"Optimal quality found: {bestKnownQuality}%. Performing final build...", 95));
-            var finalBuildProgress = new Progress<ProgressReport>(report =>
-            {
-                string detailedStatus = $"Final Build (at {bestKnownQuality}% Quality): {report.Status}";
-                progress?.Report(new ProgressReport(detailedStatus, 95 + (int)(report.Percentage * 0.03)));
-            });
-            long finalSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, bestKnownQuality, finalBuildProgress);
+            // The binary search is complete. Use the best found file instead of rebuilding.
+            progress?.Report(new ProgressReport($"Optimal quality found: {bestKnownQuality}%. Finalizing...", 95));
 
-            if (finalSize == -1 || finalSize > targetSize)
+            // Move the best successful build to the final output path.
+            if (File.Exists(bestKnownGoodFilePath))
             {
-                string msg = $"Final build with quality {bestKnownQuality}% failed or exceeded size.";
-                progress?.Report(new ProgressReport(msg, 95));
+                if (File.Exists(outputPath))
+                {
+                    File.Delete(outputPath);
+                }
+                File.Move(bestKnownGoodFilePath, outputPath);
+            }
+            else
+            {
+                // This case should be rare, but indicates a logic error or file system issue.
+                string msg = "Internal error: Best build file was not found for finalization.";
+                progress?.Report(new ProgressReport(msg, 100));
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
             }
 
+            long finalSize = new FileInfo(outputPath).Length;
+
+            // Pad the final file if it's smaller than the target size.
             if (finalSize < targetSize)
             {
                 progress?.Report(new ProgressReport($"Padding final FSB with {targetSize - finalSize} bytes...", 98));
@@ -651,25 +725,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             long fsbOffset = targetNode.FsbChunkOffset;
 
             if (!File.Exists(newFsbPath))
+            {
                 throw new FileNotFoundException("Rebuilt FSB file not found", newFsbPath);
+            }
 
             using (FileStream sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (FileStream newFsbFs = new FileStream(newFsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (FileStream destFs = new FileStream(finalSavePath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                // A. [Prefix] Copy from source start to FSB offset
+                // Copy data from the source file before the FSB chunk.
                 if (fsbOffset > 0)
                 {
                     await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset);
                 }
 
-                // B. [Replacement] Copy new FSB data
+                // Write the new FSB data.
                 await newFsbFs.CopyToAsync(destFs);
 
-                // C. [Suffix] Copy from end of old FSB to end of source file
+                // Calculate where the original FSB chunk ended.
                 long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset);
                 long suffixStart = fsbOffset + oldFsbLength;
 
+                // Copy data from the source file that appeared after the original FSB chunk.
                 if (suffixStart < sourceFs.Length)
                 {
                     sourceFs.Seek(suffixStart, SeekOrigin.Begin);
@@ -691,7 +768,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 int toRead = (int)Math.Min(buffer.Length, bytesToCopy - totalRead);
                 read = await input.ReadAsync(buffer, 0, toRead);
-                if (read == 0) break;
+                if (read == 0)
+                {
+                    break;
+                }
                 await output.WriteAsync(buffer, 0, read);
                 totalRead += read;
             }
@@ -808,9 +888,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string formatArg;
             switch (options.EncodingFormat)
             {
-                case SOUND_TYPE.VORBIS: formatArg = "vorbis"; break;
-                case SOUND_TYPE.FADPCM: formatArg = "fadpcm"; break;
-                default: formatArg = "pcm"; break;
+                case SOUND_TYPE.VORBIS:
+                    formatArg = "vorbis";
+                    break;
+                case SOUND_TYPE.FADPCM:
+                    formatArg = "fadpcm";
+                    break;
+                default:
+                    formatArg = "pcm";
+                    break;
             }
 
             string qualityArg = options.EncodingFormat == SOUND_TYPE.VORBIS ? $"-q {options.Quality}" : "";
@@ -860,7 +946,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                if (ex.Message.Contains("fsbankcl.exe failed")) throw;
+                if (ex.Message.Contains("fsbankcl.exe failed"))
+                {
+                    throw;
+                }
                 System.Diagnostics.Debug.WriteLine($"An exception occurred while running fsbankcl.exe: {ex.Message}");
                 throw new Exception($"Failed to execute build tool: {ex.Message}", ex);
             }
@@ -872,15 +961,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private async Task<long> CalculateFsbLengthAsync(FileStream stream, long startOffset)
         {
-            if (startOffset >= stream.Length) return 0;
+            if (startOffset >= stream.Length)
+            {
+                return 0;
+            }
 
             stream.Seek(startOffset, SeekOrigin.Begin);
             byte[] header = new byte[AppConstants.BufferSizeLarge];
             int read = await stream.ReadAsync(header, 0, header.Length);
 
-            if (read < 24) return stream.Length - startOffset; // Not enough data for header
+            if (read < 24)
+            {
+                // Not enough data for header.
+                return stream.Length - startOffset;
+            }
 
-            // Try standard header parsing first
+            // Try standard header parsing first.
             try
             {
                 uint totalChunkSize = BitConverter.ToUInt32(header, 8);
@@ -894,11 +990,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return totalChunkSize;
                 }
             }
-            catch { }
+            catch
+            {
+                // Silently fall back to manual scanning if parsing fails.
+            }
 
-            // Fallback: Scan for the next FSB5 header
-            long currentPos = startOffset + FsbSpecs.SignatureLength; // Start scanning after the current "FSB5" signature
-            byte[] buffer = new byte[AppConstants.BufferSizeLarge]; // 64KB buffer
+            // Fallback: Scan for the next FSB5 header.
+            long currentPos = startOffset + FsbSpecs.SignatureLength; // Start scanning after the current "FSB5" signature.
+            byte[] buffer = new byte[AppConstants.BufferSizeLarge]; // 64KB buffer.
             byte[] signature = { 0x46, 0x53, 0x42, 0x35 }; // "FSB5"
 
             stream.Seek(currentPos, SeekOrigin.Begin);
@@ -906,9 +1005,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             while (currentPos < stream.Length)
             {
                 int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length);
-                if (bytesRead == 0) break;
+                if (bytesRead == 0)
+                {
+                    break;
+                }
 
-                // Scan the buffer
+                // Scan the buffer for the signature.
                 for (int i = 0; i < bytesRead - (int)(FsbSpecs.SignatureLength - 1); i++)
                 {
                     if (buffer[i] == signature[0] &&
@@ -922,7 +1024,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Handle boundary overlap: seek back 3 bytes so we don't miss a split signature
+                // Handle boundary overlap: seek back 3 bytes so we don't miss a split signature.
                 if (bytesRead == buffer.Length)
                 {
                     currentPos += bytesRead - (long)(FsbSpecs.SignatureLength - 1);
@@ -934,7 +1036,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // No next header found, assume it goes to the end of the file
+            // No next header found, assume it goes to the end of the file.
             return stream.Length - startOffset;
         }
 

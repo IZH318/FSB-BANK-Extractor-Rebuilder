@@ -242,20 +242,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             // Retrieve details from the node for logging.
                             var details = audioNode.GetDetails();
-                            string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
+
+                            string GetDetailValue(string group, string propName)
+                            {
+                                var detail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
+                                if (detail.Value == null)
+                                {
+                                    return "";
+                                }
+                                var parts = detail.Value.Split(new[] { ':' }, 2);
+                                return parts.Length > 1 ? parts[1].Trim() : "";
+                            }
 
                             // Extract values safely, falling back to raw data if GetDetails returns empty strings.
                             string encoding = GetDetailValue("Format", "Encoding");
-                            if (string.IsNullOrEmpty(encoding)) encoding = audioInfo.Type.ToString();
+                            if (string.IsNullOrEmpty(encoding))
+                            {
+                                encoding = audioInfo.Type.ToString();
+                            }
 
                             string container = GetDetailValue("Format", "Container");
-                            if (string.IsNullOrEmpty(container)) container = audioInfo.Format.ToString();
+                            if (string.IsNullOrEmpty(container))
+                            {
+                                container = audioInfo.Format.ToString();
+                            }
 
                             string frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", "");
-                            if (string.IsNullOrEmpty(frequency)) frequency = audioInfo.Frequency.ToString();
+                            if (string.IsNullOrEmpty(frequency))
+                            {
+                                frequency = audioInfo.Frequency.ToString();
+                            }
 
                             string duration = GetDetailValue("Time", "Duration (ms)");
-                            if (string.IsNullOrEmpty(duration)) duration = audioInfo.LengthMs.ToString();
+                            if (string.IsNullOrEmpty(duration))
+                            {
+                                duration = audioInfo.LengthMs.ToString();
+                            }
 
                             // Use original loop points for accuracy in logs.
                             string loopRange = $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}";
@@ -524,13 +546,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // For encoding/container strings, we still use GetDetails() as it contains logic
                         // to convert FMOD enums to human-readable names (e.g., "PCM 16-bit").
                         var details = audioNode.GetDetails();
-                        string GetDetailValue(string group, string propName) => details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase)).Value?.Split(new[] { ':' }, 2).Skip(1).FirstOrDefault()?.Trim() ?? "";
+
+                        string GetDetailValue(string group, string propName)
+                        {
+                            var detail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
+                            if (detail.Value == null)
+                            {
+                                return "";
+                            }
+                            var parts = detail.Value.Split(new[] { ':' }, 2);
+                            return parts.Length > 1 ? parts[1].Trim() : "";
+                        }
 
                         encoding = GetDetailValue("Format", "Encoding");
-                        if (string.IsNullOrEmpty(encoding)) encoding = info.Type.ToString();
+                        if (string.IsNullOrEmpty(encoding))
+                        {
+                            encoding = info.Type.ToString();
+                        }
 
                         container = GetDetailValue("Format", "Container");
-                        if (string.IsNullOrEmpty(container)) container = info.Format.ToString();
+                        if (string.IsNullOrEmpty(container))
+                        {
+                            container = info.Format.ToString();
+                        }
                     }
                     else if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {

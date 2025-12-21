@@ -195,7 +195,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // State variables for the dynamic analysis view.
         private AnalysisTool _panel1Tool = AnalysisTool.Spectrum;
         private AnalysisTool _panel2Tool = AnalysisTool.Spectrogram;
-        private float _splitRatio = 0.5f; // Range: 0.0 to 1.0
+
+        // Range: 0.0 to 1.0.
+        private float _splitRatio = 0.5f;
 
         // FMOD system objects.
         private FMOD.System _coreSystem;
@@ -211,7 +213,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_PARAMETER_FFT _fftData;
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
-        private float[] _waveData; // Buffer for time-domain wave data from the FFT DSP.
+
+        // Buffer for time-domain wave data from the FFT DSP.
+        private float[] _waveData;
 
         // State variables for visualization.
         private Bitmap _staticWaveformBitmap;
@@ -649,7 +653,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void btnResetLoudness_Click(object sender, EventArgs e) => ResetLoudnessAnalysis();
+        private void btnResetLoudness_Click(object sender, EventArgs e)
+        {
+            ResetLoudnessAnalysis();
+        }
 
         /// <summary>
         /// Recalculates the positions of all controls dynamically based on the form size.
@@ -863,8 +870,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Track maximum peak and RMS values for session statistics.
-                        if (rawPeak > _statMaxPeak[i]) _statMaxPeak[i] = rawPeak;
-                        if (rawRms > _statMaxRMS[i]) _statMaxRMS[i] = rawRms;
+                        if (rawPeak > _statMaxPeak[i])
+                        {
+                            _statMaxPeak[i] = rawPeak;
+                        }
+                        if (rawRms > _statMaxRMS[i])
+                        {
+                            _statMaxRMS[i] = rawRms;
+                        }
 
                         // Update minimum RMS only if the signal is above the silence threshold.
                         if (20.0f * (float)Math.Log10(rawRms + 1e-5) > AnalysisSettings.SILENCE_THRESHOLD_DB)
@@ -933,9 +946,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
 
                         // Update session maximums for loudness metrics.
-                        if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS) _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
-                        if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS) _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
-                        if (_loudnessInfo.maxtruepeak > _statMaxTruePeak) _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                        if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
+                        {
+                            _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
+                        }
+                        if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
+                        {
+                            _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
+                        }
+                        if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
+                        {
+                            _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                        }
                     }
                 }
             }
@@ -974,9 +996,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 g.Clear(Color.Transparent);
                 int bytesPerSample = bits / 8;
+
+                // Default to 16-bit resolution if the bit depth is reported as zero.
                 if (bytesPerSample == 0)
                 {
-                    bytesPerSample = 2; // Default to 16-bit if bits is 0.
+                    bytesPerSample = 2;
                 }
 
                 long totalSamples = len1 / (uint)(bytesPerSample * channels);
@@ -984,7 +1008,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 float yCenter = height / 2f;
                 float yScale = height / 2f;
-                float[] fBuf = new float[1]; // Buffer for floating point samples.
+
+                // Buffer for floating point samples.
+                float[] fBuf = new float[1];
 
                 // Iterate through each horizontal pixel of the bitmap.
                 for (int x = 0; x < width; x++)
@@ -1015,7 +1041,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 byte b1 = Marshal.ReadByte(readPtr, 1);
                                 byte b2 = Marshal.ReadByte(readPtr, 2);
                                 int val24 = (b0 | (b1 << 8) | (b2 << 16));
-                                if ((val24 & 0x800000) != 0) val24 |= unchecked((int)0xFF000000); // Sign extend.
+
+                                // Sign extend the 24-bit value to a 32-bit integer.
+                                if ((val24 & 0x800000) != 0)
+                                {
+                                    val24 |= unchecked((int)0xFF000000);
+                                }
                                 sampleVal = val24 / 8388608f;
                                 break;
                             case SOUND_FORMAT.PCM32:
@@ -1315,7 +1346,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 float[] dbMarkers = { 0, -6, -12, -24, -36, -48, -60 };
                 foreach (float db in dbMarkers)
                 {
-                    if (db > AnalysisSettings.SPECTRUM_MAX_DB || db < AnalysisSettings.SPECTRUM_MIN_DB) continue;
+                    if (db > AnalysisSettings.SPECTRUM_MAX_DB || db < AnalysisSettings.SPECTRUM_MIN_DB)
+                    {
+                        continue;
+                    }
+
                     int y = graphRect.Top + (int)((AnalysisSettings.SPECTRUM_MAX_DB - db) / dbRange * graphRect.Height);
                     g.DrawLine(gridPen, graphRect.Left, y, graphRect.Right, y);
                     g.DrawString($"{db:F0}dB", _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
@@ -1326,7 +1361,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 float[] freqMarkers = { 100, 1000, 5000, 10000, 20000 };
                 foreach (float freq in freqMarkers)
                 {
-                    if (freq > nyquist || freq < 20.0f) continue;
+                    if (freq > nyquist || freq < 20.0f)
+                    {
+                        continue;
+                    }
+
                     float xRatio = (float)(Math.Log10(freq / 20.0) / Math.Log10(nyquist / 20.0));
                     int xPos = graphRect.Left + (int)(graphRect.Width * xRatio);
                     g.DrawLine(gridPen, xPos, graphRect.Top, xPos, graphRect.Bottom);
@@ -1450,7 +1489,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
                 foreach (float freq in freqMarkers)
                 {
-                    if (freq > nyquist || freq < 20.0f) continue;
+                    if (freq > nyquist || freq < 20.0f)
+                    {
+                        continue;
+                    }
+
                     double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
                     int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
                     g.DrawLine(gridPen, graphRect.Left, yPos, graphRect.Right, yPos);
@@ -1585,10 +1628,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (Pen gridPen = new Pen(AppTheme.GRID))
             {
                 g.DrawEllipse(gridPen, center.X - radius, center.Y - radius, radius * 2, radius * 2);
-                g.DrawLine(gridPen, center.X, graphRect.Top, center.X, graphRect.Bottom); // Vertical (Mid)
-                g.DrawLine(gridPen, graphRect.Left, center.Y, graphRect.Right, center.Y); // Horizontal (Side)
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Top, graphRect.Right, graphRect.Bottom); // L
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Bottom, graphRect.Right, graphRect.Top); // R
+
+                // Vertical (Mid)
+                g.DrawLine(gridPen, center.X, graphRect.Top, center.X, graphRect.Bottom);
+
+                // Horizontal (Side)
+                g.DrawLine(gridPen, graphRect.Left, center.Y, graphRect.Right, center.Y);
+
+                // Left Channel Diagonal
+                g.DrawLine(gridPen, graphRect.Left, graphRect.Top, graphRect.Right, graphRect.Bottom);
+
+                // Right Channel Diagonal
+                g.DrawLine(gridPen, graphRect.Left, graphRect.Bottom, graphRect.Right, graphRect.Top);
             }
 
             // Draw the title string on top of the grid.
@@ -1630,8 +1681,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     float r = _waveData[rightIndex];
 
                     // Standard goniometer calculation to map L/R to X/Y.
-                    float x_raw = (l - r) * 0.7071f; // Side channel (L-R)
-                    float y_raw = (l + r) * 0.7071f; // Mid channel (L+R)
+                    // Side channel (L-R)
+                    float x_raw = (l - r) * 0.7071f;
+
+                    // Mid channel (L+R)
+                    float y_raw = (l + r) * 0.7071f;
 
                     // Apply scale.
                     float x_scaled = x_raw * scale;
@@ -1771,8 +1825,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Determine the color of the RMS bar based on its level.
                 Color barColor = AppTheme.METER_LOW;
-                if (rmsDb > -6) barColor = AppTheme.METER_MID;
-                if (rmsDb > 0) barColor = AppTheme.METER_HIGH;
+                if (rmsDb > -6)
+                {
+                    barColor = AppTheme.METER_MID;
+                }
+                if (rmsDb > 0)
+                {
+                    barColor = AppTheme.METER_HIGH;
+                }
 
                 // Draw the RMS bar.
                 using (Brush barBrush = new SolidBrush(barColor))
@@ -2072,14 +2132,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A string label for the channel.</returns>
         private string GetChannelLabel(int channelIndex, int totalChannels)
         {
-            if (totalChannels == 1) return "Mono";
-            if (totalChannels == 2) return (channelIndex == 0) ? "L" : "R";
-            if (totalChannels == 6) // 5.1 Surround
+            if (totalChannels == 1)
+            {
+                return "Mono";
+            }
+            if (totalChannels == 2)
+            {
+                return (channelIndex == 0) ? "L" : "R";
+            }
+
+            // 5.1 Surround.
+            if (totalChannels == 6)
             {
                 string[] labels = { "L", "R", "C", "LFE", "SL", "SR" };
                 return (channelIndex < labels.Length) ? labels[channelIndex] : $"Ch{channelIndex + 1}";
             }
-            if (totalChannels == 8) // 7.1 Surround
+
+            // 7.1 Surround.
+            if (totalChannels == 8)
             {
                 string[] labels = { "L", "R", "C", "LFE", "BL", "BR", "SL", "SR" };
                 return (channelIndex < labels.Length) ? labels[channelIndex] : $"Ch{channelIndex + 1}";
@@ -2126,23 +2196,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private Color GetColorForMagnitude(float magnitude)
         {
             // Convert linear magnitude to decibels and normalize it to a 0-1 range.
+            // Map -80dB to 0dB range.
             float db = 20 * (float)Math.Log10(magnitude + 1e-9);
-            float normalized = Math.Max(0, Math.Min(1, (db + 80) / 80)); // Map -80dB to 0dB range.
+            float normalized = Math.Max(0, Math.Min(1, (db + 80) / 80));
 
             // Use a gradient (Blue -> Cyan -> Green -> Yellow -> Red) for the heatmap.
             if (normalized < 0.25f)
             {
-                return Color.FromArgb(0, 0, (int)(normalized * 4 * 255)); // Blue
+                // Blue.
+                return Color.FromArgb(0, 0, (int)(normalized * 4 * 255));
             }
             if (normalized < 0.5f)
             {
-                return Color.FromArgb(0, (int)((normalized - 0.25f) * 4 * 255), 255); // Blue to Cyan
+                // Blue to Cyan.
+                return Color.FromArgb(0, (int)((normalized - 0.25f) * 4 * 255), 255);
             }
             if (normalized < 0.75f)
             {
-                return Color.FromArgb((int)((normalized - 0.5f) * 4 * 255), 255, (int)(255 - (normalized - 0.5f) * 4 * 255)); // Cyan to Green to Yellow
+                // Cyan to Green to Yellow.
+                return Color.FromArgb((int)((normalized - 0.5f) * 4 * 255), 255, (int)(255 - (normalized - 0.5f) * 4 * 255));
             }
-            return Color.FromArgb(255, (int)(255 - (normalized - 0.75f) * 4 * 255), 0); // Yellow to Red
+
+            // Yellow to Red.
+            return Color.FromArgb(255, (int)(255 - (normalized - 0.75f) * 4 * 255), 0);
         }
 
         #endregion

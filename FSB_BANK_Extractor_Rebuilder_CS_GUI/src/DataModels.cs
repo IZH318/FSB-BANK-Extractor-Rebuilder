@@ -376,6 +376,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             uint modeFlags = (uint)info.Mode;
 
             // Resolve human-readable encoding names based on FMOD types and flags.
+            // Using a standard if-else block instead of complex inline ternary operators to improve readability.
             if (info.Type == SOUND_TYPE.VORBIS)
             {
                 encodingDisplay = "Vorbis";
