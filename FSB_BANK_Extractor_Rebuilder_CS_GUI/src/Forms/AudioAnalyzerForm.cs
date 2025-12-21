@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -34,6 +34,9 @@ using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
+    /// <summary>
+    /// Represents the main window for visualizing audio data and analyzing loudness statistics.
+    /// </summary>
     public partial class AudioAnalyzerForm : Form
     {
         #region 1. Constants & Configuration
@@ -988,7 +991,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            int width = 2048, height = 200;
+            int width = 2048;
+            int height = 200;
             Bitmap bmp = new Bitmap(width, height);
 
             using (Graphics g = Graphics.FromImage(bmp))
@@ -1201,7 +1205,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 g.FillRectangle(panelBrush, bounds);
                 g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip; g.SetClip(bounds);
+                Region prev = g.Clip;
+                g.SetClip(bounds);
 
                 // Define the area below the control bar for rendering the tools.
                 int controlBarHeight = 30;
@@ -1285,7 +1290,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 g.FillRectangle(panelBrush, bounds);
                 g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip; g.SetClip(bounds);
+                Region prev = g.Clip;
+                g.SetClip(bounds);
 
                 // Calculate the rectangles for the three sub-panels: meters, stats, and loudness.
                 int metersPanelWidth = CalculateMetersPanelWidth(_lastChannelCount);
@@ -1317,10 +1323,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the spectrum will be drawn.</param>
         private void DrawSpectrum(Graphics g, Rectangle bounds)
         {
-            Region prev = g.Clip; g.SetClip(bounds);
+            Region prev = g.Clip;
+            g.SetClip(bounds);
 
             // Define graph dimensions, accounting for axes and padding.
-            int yAxisWidth = 35, xAxisHeight = 20, topPadding = 10, hPadding = 5;
+            int yAxisWidth = 35;
+            int xAxisHeight = 20;
+            int topPadding = 10;
+            int hPadding = 5;
             Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
 
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
@@ -1426,10 +1436,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="nyquist">The Nyquist frequency of the audio.</param>
         private void DrawSpectrogram(Graphics g, Rectangle bounds, float nyquist)
         {
-            Region prev = g.Clip; g.SetClip(bounds);
+            Region prev = g.Clip;
+            g.SetClip(bounds);
 
             // Define graph dimensions.
-            int yAxisWidth = 35, topPadding = 10, hPadding = 5;
+            int yAxisWidth = 35;
+            int topPadding = 10;
+            int hPadding = 5;
             Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - topPadding * 2);
 
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
@@ -1511,10 +1524,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the oscilloscope will be drawn.</param>
         private void DrawRealtimeOscilloscope(Graphics g, Rectangle bounds)
         {
-            Region prev = g.Clip; g.SetClip(bounds);
+            Region prev = g.Clip;
+            g.SetClip(bounds);
 
             // Define graph dimensions.
-            int yAxisWidth = 35, xAxisHeight = 20, topPadding = 10, hPadding = 5;
+            int yAxisWidth = 35;
+            int xAxisHeight = 20;
+            int topPadding = 10;
+            int hPadding = 5;
             Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
 
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
@@ -1752,7 +1769,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private int CalculateMetersPanelWidth(int channels)
         {
             int channelsToCalc = Math.Max(2, channels);
-            const int RULER_AREA_WIDTH = 35, METER_WIDTH = 20, METER_SPACING = 15, PANEL_HORIZONTAL_PADDING = 25;
+            const int RULER_AREA_WIDTH = 35;
+            const int METER_WIDTH = 20;
+            const int METER_SPACING = 15;
+            const int PANEL_HORIZONTAL_PADDING = 25;
             int totalMetersWidth = (channelsToCalc * METER_WIDTH) + Math.Max(0, channelsToCalc - 1) * METER_SPACING;
             return RULER_AREA_WIDTH + totalMetersWidth + PANEL_HORIZONTAL_PADDING;
         }
@@ -1779,7 +1799,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Define meter geometry.
             int meterAreaH = bounds.Height - 50;
             int meterAreaY = bounds.Y + 35;
-            int meterW = 20, meterSpacing = 15;
+            int meterW = 20;
+            int meterSpacing = 15;
             int totalMeterW = (channels * meterW) + ((channels - 1) * meterSpacing);
             int startX = bounds.X + (bounds.Width - totalMeterW - 35) / 2 + 25;
 

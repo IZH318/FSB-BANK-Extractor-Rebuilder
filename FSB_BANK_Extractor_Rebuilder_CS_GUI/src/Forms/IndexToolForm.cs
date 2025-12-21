@@ -15,7 +15,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -24,16 +24,13 @@ using System.Windows.Forms;
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     /// <summary>
-    /// A dialog form that allows users to select audio files by index.
+    /// Represents a dialog form that allows users to select audio files by index.
     /// </summary>
     public partial class IndexToolForm : Form
     {
         #region 1. Constants
 
-        // Defines the caption for the empty input validation message box.
         private const string MSG_EMPTY_INPUT_CAPTION = "Empty Input";
-
-        // Defines the text for the empty input validation message box.
         private const string MSG_EMPTY_INPUT_TEXT = "Please enter a value.";
 
         #endregion
@@ -90,7 +87,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void txtInput_TextChanged(object sender, EventArgs e)
         {
-            // Retrieve the current text from the input box.
             string text = txtInput.Text;
 
             // Check if the input suggests a multi-selection or range format (e.g., contains "," or "-").

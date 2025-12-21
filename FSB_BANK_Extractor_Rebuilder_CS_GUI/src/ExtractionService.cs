@@ -27,7 +27,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -102,8 +102,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Asynchronously extracts a list of audio nodes to the specified location.
+        /// Extracts a list of audio nodes asynchronously to the specified location.
         /// </summary>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Clear previous session logs and initialize counters.
+        ///  2) Iterate through the extraction list on a background thread.
+        ///  3) Determine output paths and ensure directories exist.
+        ///  4) Initialize verbose logging if enabled.
+        ///  5) Execute the extraction for the current file.
+        ///  6) Log the result and handle any exceptions.
+        /// </remarks>
         /// <param name="extractList">The list of TreeNodes containing AudioDataNode tags to extract.</param>
         /// <param name="userSelectedPath">The base output path. Can be a specific folder or "##SAME_AS_SOURCE##".</param>
         /// <param name="enableVerboseLog">A flag to indicate whether detailed logging should be enabled.</param>
@@ -118,7 +127,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             long totalExtractedBytes = 0;
             var failedExtractions = new ConcurrentBag<(string Context, Exception ex)>();
 
-            // Clear any loggers from previous sessions to ensure a clean start.
+            // Step 1: Clear previous session logs and initialize counters.
             _loggers.Clear();
 
             int totalFiles = extractList.Count;
@@ -127,6 +136,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // This entire block is executed on a background thread.
             await Task.Run(async () =>
             {
+                // Step 2: Iterate through the extraction list on a background thread.
                 foreach (var treeNode in extractList)
                 {
                     var audioNode = treeNode.Tag as AudioDataNode;
@@ -148,7 +158,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // Determine if the source is a standalone FSB or one embedded in a bank.
                         bool isStandaloneFsb = treeNode.Parent?.Parent == null;
 
-                        // Determine the correct output directory based on user settings and file structure.
+                        // Step 3: Determine output paths and ensure directories exist.
                         // This logic handles both saving to the source directory and a custom path,
                         // while creating a logical folder hierarchy.
                         if (userSelectedPath == "##SAME_AS_SOURCE##")
@@ -193,7 +203,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // Ensure the target directory exists before writing files.
                         Directory.CreateDirectory(finalDir);
 
-                        // If logging is enabled, create a thread-safe logger for the target output directory.
+                        // Step 4: Initialize verbose logging if enabled.
                         // The use of ConcurrentDictionary's GetOrAdd ensures that only one logger is created per directory.
                         if (enableVerboseLog)
                         {
@@ -208,7 +218,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 newLogger.WriteRaw($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
                                 newLogger.WriteRaw($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
                                 newLogger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                                newLogger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores (Parallel Processing)");
+                                newLogger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores (Sequential Processing)");
                                 newLogger.WriteRaw($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
                                 newLogger.WriteRaw($"[TARGET]  Output Root:     {path}");
                                 newLogger.WriteRaw($"[QUEUE]   Total Files:     {_totalFilesForSession}");
@@ -232,11 +242,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             progress?.Report(new ProgressReport(statusText, overallProgress));
                         });
 
+                        // Step 5: Execute the extraction for the current file.
                         // Call the core extraction method to decode and save the audio data.
                         long writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler);
 
                         sw.Stop();
 
+                        // Step 6: Log the result and handle any exceptions.
                         // If extraction succeeds and logging is enabled, record the detailed results.
                         if (writtenBytes >= 0 && enableVerboseLog && _loggers.TryGetValue(logDirectory, out var logger))
                         {
@@ -329,7 +341,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var sb = new StringBuilder();
 
             // Define the CSV header row.
-            sb.AppendLine("Type,Path,Name,Duration(ms),Source,Index,Encoding,Container,Channels,Bits,Frequency(Hz),LoopStart,LoopEnd,Mode,GUID");
+            sb.AppendLine("Type,Path,Name,Index,Source,Duration(ms),Length(pcm),Encoding,Container,Channels,Bits,Frequency(Hz),Priority,Mode,LoopStart,LoopEnd,3D_MinDistance,3D_MaxDistance,3D_ConeInsideAngle,3D_ConeOutsideAngle,3D_ConeOutsideVolume,Music_Channels,Music_Speed,Tags,SyncPoints,GUID");
 
             // Recursively process all nodes and append their data to the StringBuilder.
             ExportNodesRecursive(nodes, sb, "");
@@ -339,7 +351,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Asynchronously extracts a single audio stream to a .wav file.
+        /// Extracts a single audio stream asynchronously to a .wav file.
         /// </summary>
         /// <param name="info">The <see cref="AudioInfo"/> object describing the audio to extract.</param>
         /// <param name="outputPath">The full path of the output .wav file.</param>
@@ -396,7 +408,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
                                 // Write the decoded PCM data directly to the output file stream.
-                                // Corrected: Use FileOptions.Asynchronous and central constants
                                 using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                                 {
                                     // Create and write the WAV header first.
@@ -518,77 +529,104 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string currentPath = string.IsNullOrEmpty(path) ? node.Text : $"{path}/{node.Text}";
                 if (node.Tag is NodeData data)
                 {
-                    string type = data.Type.ToString();
-                    string name = Utilities.SanitizeCsvField(node.Text);
-                    string treePath = Utilities.SanitizeCsvField(currentPath);
+                    // Use a list to build the fields in the correct order.
+                    var fields = new List<string>(26);
 
-                    string duration = "", source = "", index = "", encoding = "", container = "";
-                    string channels = "", bits = "", loopStart = "", loopEnd = "", mode = "", guid = "", frequency = "";
+                    // Common fields.
+                    fields.Add(data.Type.ToString());
+                    fields.Add(Utilities.SanitizeCsvField(currentPath));
+                    fields.Add(Utilities.SanitizeCsvField(node.Text));
 
                     if (data is AudioDataNode audioNode)
                     {
-                        // For AudioDataNodes, we use the raw AudioInfo struct for maximum accuracy and safety.
-                        // This avoids parsing errors if the string format of GetDetails() changes.
                         AudioInfo info = audioNode.CachedAudio;
 
-                        source = Utilities.SanitizeCsvField(Path.GetFileName(info.SourcePath));
-                        index = info.Index.ToString();
-                        mode = Utilities.SanitizeCsvField(info.Mode.ToString());
-
-                        // Use raw values directly.
-                        channels = info.Channels.ToString();
-                        bits = info.Bits.ToString();
-                        frequency = info.Frequency.ToString();
-                        duration = info.LengthMs.ToString();
-                        loopStart = info.LoopStart.ToString();
-                        loopEnd = info.LoopEnd.ToString();
-
-                        // For encoding/container strings, we still use GetDetails() as it contains logic
-                        // to convert FMOD enums to human-readable names (e.g., "PCM 16-bit").
                         var details = audioNode.GetDetails();
-
                         string GetDetailValue(string group, string propName)
                         {
                             var detail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
-                            if (detail.Value == null)
-                            {
-                                return "";
-                            }
+                            if (detail.Value == null) return "";
                             var parts = detail.Value.Split(new[] { ':' }, 2);
                             return parts.Length > 1 ? parts[1].Trim() : "";
                         }
+                        string encoding = GetDetailValue("Format", "Encoding");
+                        string container = GetDetailValue("Format", "Container");
 
-                        encoding = GetDetailValue("Format", "Encoding");
-                        if (string.IsNullOrEmpty(encoding))
-                        {
-                            encoding = info.Type.ToString();
-                        }
+                        // Add fields in the exact order of the header.
+                        fields.Add(info.Index.ToString());
+                        fields.Add(Utilities.SanitizeCsvField(Path.GetFileName(info.SourcePath)));
+                        fields.Add(info.LengthMs.ToString());
+                        fields.Add(info.LengthPcm.ToString());
+                        fields.Add(encoding);
+                        fields.Add(container);
+                        fields.Add(info.Channels.ToString());
+                        fields.Add(info.Bits.ToString());
+                        fields.Add(info.Frequency.ToString());
+                        fields.Add(info.Priority.ToString());
+                        fields.Add(Utilities.SanitizeCsvField(info.Mode.ToString()));
+                        fields.Add(info.LoopStart.ToString());
+                        fields.Add(info.LoopEnd.ToString());
+                        fields.Add(info.MinDistance3D.ToString("F2"));
+                        fields.Add(info.MaxDistance3D.ToString("F2"));
+                        fields.Add(info.InsideConeAngle.ToString("F2"));
+                        fields.Add(info.OutsideConeAngle.ToString("F2"));
+                        fields.Add(info.OutsideVolume.ToString("F2"));
+                        fields.Add(info.MusicChannelCount > 0 ? info.MusicChannelCount.ToString() : "");
+                        fields.Add(info.MusicChannelCount > 0 ? info.MusicSpeed.ToString("F2") : "");
+                        fields.Add((info.Tags != null && info.Tags.Count > 0) ? Utilities.SanitizeCsvField(string.Join("; ", info.Tags)) : "");
+                        fields.Add((info.SyncPoints != null && info.SyncPoints.Count > 0) ? Utilities.SanitizeCsvField(string.Join("; ", info.SyncPoints)) : "");
+                        fields.Add(""); // GUID for AudioDataNode is empty.
+                    }
+                    else
+                    {
+                        string guid = "";
+                        string source = "";
+                        string duration = "";
 
-                        container = GetDetailValue("Format", "Container");
-                        if (string.IsNullOrEmpty(container))
+                        if (data is EventNode eventNode && eventNode.EventObject.isValid())
                         {
-                            container = info.Format.ToString();
-                        }
-                    }
-                    else if (data is EventNode eventNode && eventNode.EventObject.isValid())
-                    {
-                        eventNode.EventObject.getID(out GUID id);
-                        guid = Utilities.GuidToString(id);
-                        eventNode.EventObject.getLength(out int len);
-                        duration = len.ToString();
-                    }
-                    else if (data is BankNode bankNode)
-                    {
-                        if (bankNode.BankObject.isValid())
-                        {
-                            bankNode.BankObject.getID(out GUID id);
+                            eventNode.EventObject.getID(out GUID id);
                             guid = Utilities.GuidToString(id);
+                            eventNode.EventObject.getLength(out int len);
+                            duration = len.ToString();
                         }
-                        source = Utilities.SanitizeCsvField(data.ExtraInfo);
+                        else if (data is BankNode bankNode)
+                        {
+                            if (bankNode.BankObject.isValid())
+                            {
+                                bankNode.BankObject.getID(out GUID id);
+                                guid = Utilities.GuidToString(id);
+                            }
+                            source = Utilities.SanitizeCsvField(data.ExtraInfo);
+                        }
+
+                        // Correctly pad with empty fields for non-audio nodes to align the GUID.
+                        fields.Add(""); // Index
+                        fields.Add(source); // Source
+                        fields.Add(duration); // Duration
+                        fields.Add(""); // Length(pcm)
+                        fields.Add(""); // Encoding
+                        fields.Add(""); // Container
+                        fields.Add(""); // Channels
+                        fields.Add(""); // Bits
+                        fields.Add(""); // Frequency(Hz)
+                        fields.Add(""); // Priority
+                        fields.Add(""); // Mode
+                        fields.Add(""); // LoopStart
+                        fields.Add(""); // LoopEnd
+                        fields.Add(""); // 3D_MinDistance
+                        fields.Add(""); // 3D_MaxDistance
+                        fields.Add(""); // 3D_ConeInsideAngle
+                        fields.Add(""); // 3D_ConeOutsideAngle
+                        fields.Add(""); // 3D_ConeOutsideVolume
+                        fields.Add(""); // Music_Channels
+                        fields.Add(""); // Music_Speed
+                        fields.Add(""); // Tags
+                        fields.Add(""); // SyncPoints
+                        fields.Add(guid); // GUID
                     }
 
-                    // Append the formatted line to the CSV.
-                    sb.AppendLine($"{type},{treePath},{name},{duration},{source},{index},{encoding},{container},{channels},{bits},{frequency},{loopStart},{loopEnd},{mode},{guid}");
+                    sb.AppendLine(string.Join(",", fields));
                 }
 
                 // Continue the recursion for child nodes.

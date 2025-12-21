@@ -26,7 +26,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -170,7 +170,68 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Extracts summary information for an entire FSB container Sound object.
+        /// </summary>
+        /// <param name="containerSound">The FMOD Sound object representing the FSB container.</param>
+        /// <returns>An <see cref="FsbContainerInfo"/> struct populated with container-level details.</returns>
+        public static FsbContainerInfo GetFsbContainerInfo(Sound containerSound)
+        {
+            var info = new FsbContainerInfo();
+
+            if (!containerSound.hasHandle())
+            {
+                return info;
+            }
+
+            // Get basic container properties.
+            containerSound.getNumSubSounds(out info.NumSubSounds);
+            containerSound.getLength(out info.LengthMs, TIMEUNIT.MS);
+            containerSound.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
+            containerSound.getMode(out info.Mode);
+
+            // Get defaults.
+            containerSound.getDefaults(out float frequency, out int priority);
+            info.Frequency = (int)frequency;
+            info.Priority = priority;
+
+            // Get metadata tags for the container.
+            info.Tags = new List<string>();
+            containerSound.getNumTags(out int numTags, out _);
+            for (int i = 0; i < numTags; i++)
+            {
+                if (containerSound.getTag(null, i, out TAG tag) == RESULT.OK)
+                {
+                    string tagName = tag.name;
+                    string tagVal = $"[{tag.type}] {tagName} ({tag.datatype}, {tag.datalen} bytes)";
+                    if ((tag.datatype == TAGDATATYPE.STRING || tag.datatype == TAGDATATYPE.STRING_UTF8) && tag.data != IntPtr.Zero)
+                    {
+                        string content = Marshal.PtrToStringAnsi(tag.data);
+                        tagVal = $"[{tagName}]: {content}";
+                    }
+                    info.Tags.Add(tagVal);
+                }
+            }
+
+            // Get sync points for the container.
+            info.SyncPoints = new List<string>();
+            containerSound.getNumSyncPoints(out int numSyncPoints);
+            for (int i = 0; i < numSyncPoints; i++)
+            {
+                if (containerSound.getSyncPoint(i, out IntPtr pointPtr) == RESULT.OK)
+                {
+                    if (containerSound.getSyncPointInfo(pointPtr, out string syncName, 256, out uint offset, TIMEUNIT.MS) == RESULT.OK)
+                    {
+                        info.SyncPoints.Add($"[{i}] {syncName} @ {offset}ms");
+                    }
+                }
+            }
+
+            return info;
+        }
+
+        /// <summary>
         /// Extracts detailed audio information from an FMOD Sound object.
+        /// Updated to retrieve extended metadata (3D, Tags, SyncPoints).
         /// </summary>
         /// <param name="sub">The FMOD Sound object representing a sub-sound.</param>
         /// <param name="index">The index of the sub-sound within its parent container.</param>
@@ -180,18 +241,68 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
             var info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
+
+            // Get basic properties.
             sub.getName(out info.Name, 256);
             sub.getLength(out info.LengthMs, TIMEUNIT.MS);
             sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
             sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
-            sub.getDefaults(out float frequency, out _);
-            info.Frequency = (int)frequency;
-            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
             sub.getMode(out info.Mode);
+
+            // Get defaults.
+            sub.getDefaults(out float frequency, out int priority);
+            info.Frequency = (int)frequency;
+            info.Priority = priority;
+
+            // Get loop points.
+            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
+
+            // Get 3D settings.
+            sub.get3DMinMaxDistance(out info.MinDistance3D, out info.MaxDistance3D);
+            sub.get3DConeSettings(out info.InsideConeAngle, out info.OutsideConeAngle, out info.OutsideVolume);
+
+            // Get music info for module formats.
+            sub.getMusicNumChannels(out info.MusicChannelCount);
+            if (info.MusicChannelCount > 0)
+            {
+                sub.getMusicSpeed(out info.MusicSpeed);
+            }
+
+            // Get metadata tags.
+            info.Tags = new List<string>();
+            sub.getNumTags(out int numTags, out _);
+            for (int i = 0; i < numTags; i++)
+            {
+                if (sub.getTag(null, i, out TAG tag) == RESULT.OK)
+                {
+                    string tagName = tag.name;
+                    string tagVal = $"[{tag.type}] {tagName} ({tag.datatype}, {tag.datalen} bytes)";
+                    if ((tag.datatype == TAGDATATYPE.STRING || tag.datatype == TAGDATATYPE.STRING_UTF8) && tag.data != IntPtr.Zero)
+                    {
+                        string content = Marshal.PtrToStringAnsi(tag.data);
+                        tagVal = $"[{tagName}]: {content}";
+                    }
+                    info.Tags.Add(tagVal);
+                }
+            }
+
+            // Get sync points.
+            info.SyncPoints = new List<string>();
+            sub.getNumSyncPoints(out int numSyncPoints);
+            for (int i = 0; i < numSyncPoints; i++)
+            {
+                if (sub.getSyncPoint(i, out IntPtr pointPtr) == RESULT.OK)
+                {
+                    if (sub.getSyncPointInfo(pointPtr, out string syncName, 256, out uint offset, TIMEUNIT.MS) == RESULT.OK)
+                    {
+                        info.SyncPoints.Add($"[{i}] {syncName} @ {offset}ms");
+                    }
+                }
+            }
+
+            // Get data layout information.
             sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
 
-            // Attempt to get more precise data offset and length by parsing the FSB5 header.
-            // This is more reliable than relying solely on FMOD's reported raw byte length.
             var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
             info.DataOffset = dataOffset;
             if (dataLength > 0)

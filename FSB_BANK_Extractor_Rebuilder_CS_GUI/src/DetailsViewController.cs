@@ -16,7 +16,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System.Collections.Generic;
@@ -49,7 +49,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        ///** Updates the details view based on the selected NodeData object.
+        /// Updates the details view based on the selected NodeData object.
         /// </summary>
         /// <param name="selection">The NodeData object containing the data to display. If null, the view is cleared.</param>
         public void UpdateDetails(NodeData selection)
@@ -69,7 +69,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Retrieve the structured details from the selected data node.
             List<KeyValuePair<string, string>> details = selection.GetDetails();
 
-            // Iterate through each detail and add it to the ListView.
+            // Parse each key-value pair and format it for display in the list.
             foreach (var detail in details)
             {
                 string groupName = detail.Key;

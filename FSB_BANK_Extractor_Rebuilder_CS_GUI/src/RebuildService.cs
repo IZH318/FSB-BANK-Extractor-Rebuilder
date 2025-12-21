@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: Newtonsoft.Json, FMOD Core API
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -115,7 +115,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="batchReplacements">A list of batch items containing replacement details.</param>
         /// <param name="finalSavePath">The full path where the rebuilt file will be saved.</param>
         /// <param name="options">Configuration options for the rebuild process.</param>
-        /// <param name="progress">An object to report progress updates to the UI.</param>
+        /// <param name="progress">An object to report progress updates to the UI. Can be null.</param>
         /// <param name="forceOversize">If set to <c>true</c>, proceeds even if the file size exceeds the original.</param>
         /// <param name="previousResult">The result of a previous attempt to allow workspace reuse.</param>
         /// <returns>A <see cref="RebuildResult"/> indicating success or failure.</returns>

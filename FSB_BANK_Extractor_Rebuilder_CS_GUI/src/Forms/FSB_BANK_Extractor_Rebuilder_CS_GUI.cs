@@ -31,7 +31,7 @@
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: Newtonsoft.Json
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -82,7 +82,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Defines application metadata constants for display in the 'About' dialog.
         /// </summary>
         public const string AppVersion = "3.3.0";
-        public const string AppLastUpdate = "2025-12-18";
+        public const string AppLastUpdate = "2025-12-22";
         public const string AppDeveloper = "(GitHub) IZH318";
         public const string AppWebsite = "https://github.com/IZH318";
 
@@ -1428,7 +1428,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // Delegate the export task to the ExtractionService.
                         await _extractionService.ExportToCsvAsync(treeViewInfo.Nodes, sfd.FileName);
-                        MessageBox.Show("Export Completed Successfully.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                        // Show a detailed success message with the standardized format.
+                        string successMessage = $"CSV Export Complete!\n\nSaved to: {sfd.FileName}";
+                        MessageBox.Show(successMessage, "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
             }

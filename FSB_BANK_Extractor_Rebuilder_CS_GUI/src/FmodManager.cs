@@ -20,7 +20,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Studio API, FMOD Core API
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System;
@@ -281,6 +281,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="volume">The initial volume for playback (0.0 to 1.0).</param>
         /// <param name="isLooping">Indicates whether the sound should loop.</param>
         /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts.</param>
+        /// <remarks>
+        /// Playback workflow:
+        ///  1) Cancel any existing playback tasks and stop current audio.
+        ///  2) Identify the selection type (Direct Audio or FMOD Event).
+        ///  3) [Audio] Determine loading strategy based on FSB version and format.
+        ///  4) [Audio] Load sound data (prefer streaming, fallback to memory).
+        ///  5) [Audio] Configure channel (Volume, Loop) and start playback.
+        ///  6) [Event] Initialize and start the Event Instance.
+        ///  7) Update the active session state and commit changes.
+        /// </remarks>
         public async Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
             if (selection == null)
@@ -288,20 +298,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // Cancel any previously running playback task.
+            // Step 1: Cancel any existing playback tasks and stop current audio.
+            // This ensures we have a clean slate before starting a new session.
             _playCts?.Cancel();
             _playCts?.Dispose();
             _playCts = new CancellationTokenSource();
             CancellationToken token = _playCts.Token;
 
-            // Stop any currently active sound.
             Stop();
 
             PlaybackSession newSession = null;
 
             try
             {
-                // Handle playback for an AudioDataNode (a direct sound).
+                // Step 2: Identify whether the selection is a direct Audio file or an FMOD Event.
                 if (selection is AudioDataNode audioNode)
                 {
                     newSession = new PlaybackSession();
@@ -311,7 +321,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Execute the sound loading and playback on a background thread.
                     await Task.Run(() =>
                     {
-                        // Ensure all FMOD calls are synchronized.
                         lock (SyncLock)
                         {
                             if (token.IsCancellationRequested)
@@ -319,7 +328,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 return;
                             }
 
-                            // Determine the best loading strategy based on FSB version and format.
+                            // Step 3: Determine the best loading strategy based on FSB version and format.
                             // Legacy formats (e.g., MPEG, IMA ADPCM) often require an in-memory fallback.
                             char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
                             bool isLegacyContainer = (fsbVersion != '5' && fsbVersion != '0');
@@ -334,6 +343,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                             RESULT res = RESULT.ERR_FORMAT;
 
+                            // Step 4: Load sound data securely.
                             // Attempt to create a stream directly from the file first for performance.
                             if (!useInMemoryFallback)
                             {
@@ -384,10 +394,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                             }
 
-                            // If the sound was successfully loaded, proceed to play it.
+                            // Step 5: Configure the channel and start playback.
+                            // Ensure the sound was successfully loaded before attempting playback.
                             if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
                             {
-                                // Determine if we need to play a sub-sound or the main sound.
                                 Sound soundToPlay;
                                 newSession.LoadedSound.getNumSubSounds(out int numSub);
 
@@ -402,7 +412,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 newSession.PlayableSound = soundToPlay;
 
-                                // Play the sound and configure the channel.
                                 Utilities.CheckFmodResult(_coreSystem.playSound(newSession.PlayableSound, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
 
                                 if (newSession.Channel.hasHandle())
@@ -415,7 +424,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }, token);
                 }
-                // Handle playback for an EventNode.
+                // Step 6: Initialize and start the Event Instance if the selection is an event.
                 else if (selection is EventNode eventNode)
                 {
                     newSession = new PlaybackSession(isEvent: true);
@@ -425,17 +434,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         evt.getLength(out int len);
                         newSession.TotalLengthMs = (uint)len;
 
-                        // Create and start the event instance.
                         evt.createInstance(out newSession.EventInstance);
                         newSession.EventInstance.setVolume(volume);
                         newSession.EventInstance.start();
                     }
                 }
 
-                // If the task was cancelled, throw to prevent session assignment.
                 token.ThrowIfCancellationRequested();
 
-                // If playback started successfully, assign the new session as the current one.
+                // Step 7: Update the active session state and commit changes.
                 if (newSession != null && newSession.IsValid())
                 {
                     lock (SyncLock)
@@ -450,12 +457,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     newSession?.Dispose();
                 }
             }
-            // If the task was cancelled, clean up the session.
             catch (OperationCanceledException)
             {
                 newSession?.Dispose();
             }
-            // If any other exception occurs, clean up and re-throw.
             catch (Exception ex)
             {
                 newSession?.Dispose();
@@ -565,9 +570,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
 
-                        // Manually check if a non-looping sound has finished.
+                        // Manually check if a non-looping sound has finished playback.
                         _currentSession.Channel.getMode(out MODE mode);
-                        if ((mode & MODE.LOOP_NORMAL) == 0 && _currentTotalLengthMs > 0 && currentPos >= _currentTotalLengthMs)
+
+                        bool isOneShot = (mode & MODE.LOOP_NORMAL) == 0;
+                        bool hasDuration = _currentTotalLengthMs > 0;
+                        bool isFinished = currentPos >= _currentTotalLengthMs;
+
+                        if (isOneShot && hasDuration && isFinished)
                         {
                             playing = false;
                         }

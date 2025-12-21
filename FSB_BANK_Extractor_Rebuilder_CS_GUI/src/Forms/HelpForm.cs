@@ -11,7 +11,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 using System.Windows.Forms;
@@ -132,7 +132,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "    * 상세 통계: 샘플 피크(Sample Peak), 최대/최소 RMS, DC 오프셋(DC Offset) 등의 수치를 정밀하게 추적하여 표시합니다.\n" +
                 "    * 미터 설정 조정: 상단의 설정 패널에서 미터의 반응 속도('Meter Response')와 피크 레벨이 표시되는 유지 시간('Peak Hold')을 슬라이더로 직접 조절하여 시각적 피드백을 개인화할 수 있습니다.\n" +
                 "  - 라우드니스(Loudness) 및 표준:\n" +
-                "    * 표준 규격: 표준 규격: EBU R 128 (-23 LUFS), ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770와 같은 방송 표준을 선택하여 라우드니스 규정 준수 여부를 검사할 수 있습니다.\n" +
+                "    * 표준 규격: EBU R 128 (-23 LUFS), ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770와 같은 방송 표준을 선택하여 라우드니스 규정 준수 여부를 검사할 수 있습니다.\n" +
                 "      (분석기는 선택한 표준의 목표치에 대한 편차를 실시간으로 표시하여 직관적인 모니터링을 돕습니다.)\n" +
                 "    * 측정 항목: 전체 누적 음량(Integrated LUFS), 단기(Short-term), 순간(Momentary) 라우드니스뿐만 아니라, 일반적인 디지털 미터가 놓칠 수 있는 샘플 간 피크(Inter-sample Peak)를 감지하는 트루 피크(True Peak, dBTP)를 정밀하게 측정합니다.\n" +
                 "    * 'Reset' 버튼: 누적 음량은 재생하는 동안 계속 누적되므로, 새로운 구간을 측정할 때는 'Reset' 버튼을 눌러 초기화해야 합니다.\n" +

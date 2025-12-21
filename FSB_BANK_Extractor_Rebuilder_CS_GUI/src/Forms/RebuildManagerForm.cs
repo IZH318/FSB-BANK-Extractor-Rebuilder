@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-18
+ *  - Last Update: 2025-12-22
  */
 
 
@@ -272,7 +272,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 dgvItems.RowCount = _sourceList.Count;
             }
 
-            // Iterate through the source audio list and create a row for each item.
+            // Build the grid rows based on the source audio list.
+            // The initial state is set to 'Original' until the user supplies a replacement.
             for (int i = 0; i < _sourceList.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -484,9 +485,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        /// <remarks>
+        /// Execution Flow:
+        /// 1) Confirm the scan intent with the user.
+        /// 2) Select the source directory via a FolderBrowserDialog.
+        /// 3) Scan the folder asynchronously for exact and smart matches.
+        /// 4) Present the results and determine the application strategy.
+        /// 5) Apply the selected matches to the grid items.
+        /// </remarks>
         private async void btnAutoMatch_Click(object sender, EventArgs e)
         {
-            // Confirm with the user before starting a potentially long-running scan.
+            // Step 1: Confirm the scan intent with the user.
+            // This prevents accidental starts of the potentially long-running scan process.
             string confirmMessage = "This will automatically search for replacement files in a selected folder.\n\n" +
                                     "It supports two modes:\n" +
                                     "1. Exact Match (e.g., Sound_1 -> Sound_1.wav)\n" +
@@ -499,7 +509,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // Open a folder browser dialog for the user to select the source directory.
+            // Step 2: Select the source directory via a FolderBrowserDialog.
             using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
             {
                 if (fbd.ShowDialog() != DialogResult.OK)
@@ -512,23 +522,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 try
                 {
-                    // Report progress of the scan back to the form's title bar.
+                    // Step 3: Scan the folder asynchronously for exact and smart matches.
+                    // Progress is reported to the window title to keep the UI responsive.
                     var progress = new Progress<int>(percent =>
                     {
                         this.Text = $"{originalTitle} - [SCANNING] {percent}%";
                     });
 
-                    // Asynchronously scan the folder and find potential matches.
                     var (exactMatches, smartMatches) = await ScanAndMatchFilesAsync(fbd.SelectedPath, progress, _cts.Token);
 
-                    // If no matches are found, inform the user and exit.
+                    // Step 4: Present the results and determine the application strategy.
+                    // If no matches are found, inform the user and exit early.
                     if (exactMatches.Count == 0 && smartMatches.Count == 0)
                     {
                         MessageBox.Show("No matching files found in the selected folder.", "Result", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     }
 
-                    // Construct a confirmation dialog message based on the types of matches found.
                     var finalApplyList = new List<(DataGridViewRow Row, string Path)>();
                     StringBuilder msg = new StringBuilder("Scan Complete.\n\n");
                     msg.AppendLine($"• Exact Matches Found: {exactMatches.Count}");
@@ -536,7 +546,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     DialogResult result;
 
-                    // Present the user with choices on how to apply the found matches.
+                    // Differentiate between simple exact matches and mixed matches requiring user decision.
                     if (smartMatches.Count > 0)
                     {
                         msg.AppendLine("Smart Match allows using a single file (e.g., 'Sound.wav') for multiple variations (e.g., 'Sound_1', 'Sound_2').\n");
@@ -545,6 +555,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         msg.AppendLine("- No: Apply Exact Matches Only");
                         msg.AppendLine("- Cancel: Do nothing");
                         result = MessageBox.Show(msg.ToString(), "Select Match Strategy", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+
                         if (result == DialogResult.Cancel)
                         {
                             return;
@@ -560,6 +571,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         msg.AppendLine("Do you want to apply these exact matches?");
                         result = MessageBox.Show(msg.ToString(), "Confirm Match", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+
                         if (result == DialogResult.No)
                         {
                             return;
@@ -567,10 +579,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         finalApplyList.AddRange(exactMatches);
                     }
 
-                    // Apply the selected matches to the grid.
+                    // Step 5: Apply the selected matches to the grid items.
                     if (finalApplyList.Count > 0)
                     {
                         SetWorkingState(true, $"[APPLYING] Updating {finalApplyList.Count} items...");
+
                         for (int i = 0; i < finalApplyList.Count; i++)
                         {
                             _cts.Token.ThrowIfCancellationRequested();
