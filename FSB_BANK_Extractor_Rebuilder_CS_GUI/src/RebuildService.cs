@@ -9,16 +9,17 @@
  * external 'fsbankcl.exe' tool to generate a new FSB file.
  *
  * Key Features:
+ *  - Comprehensive Logging: Records all operational steps (Prepare, Extract, Build, Patch) to the log file.
  *  - Memory Optimization: Uses stream-based processing to handle large files (GB+) without high RAM usage.
  *  - Multi-FSB Support: Correctly handles .bank files containing multiple concatenated FSB containers.
- *  - Binary Search: Optimizes Vorbis quality by finding the best value that fits within the original file size, reusing successful builds to enhance performance.
+ *  - Binary Search: Optimizes Vorbis quality by finding the best value that fits within the original file size.
  *  - Parallel Processing: Utilizes multi-threading with oversubscription to maximize CPU and Disk I/O usage.
  *  - Process Management: Tracks and manages the external fsbankcl.exe process lifecycle.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: Newtonsoft.Json, FMOD Core API
- *  - Last Update: 2025-12-22
+ *  - Last Update: 2025-12-24
  */
 
 using System;
@@ -41,20 +42,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants and Fields
 
-        // File and Directory Names
+        // File and Directory Names.
         private const string TEMP_ROOT_FOLDER_NAME = "FsbRebuildTool";
         private const string AUDIO_SOURCE_FOLDER_NAME = "AudioSource";
         private const string SOURCE_FSB_FILE_NAME = "source.fsb";
         private const string REBUILT_FSB_FILE_NAME = "rebuilt.fsb";
         private const string MANIFEST_FILE_NAME = "manifest.json";
         private const string BUILD_LIST_FILE_NAME = "buildlist.txt";
+        private const string EXTENSION_TEMP = ".tmp";
+        private const string EXTENSION_GOOD = ".good";
 
-        // Configuration
+        // Configuration Constants.
         /// <summary>
         /// Multiplier for thread allocation to allow oversubscription in I/O bound tasks.
         /// </summary>
         private const int THREAD_MULTIPLIER = 4;
 
+        /// <summary>
+        /// Maximum number of iterations for the binary search quality optimization.
+        /// </summary>
+        private const int BINARY_SEARCH_MAX_ATTEMPTS = 8;
+
+        /// <summary>
+        /// Minimum interval in milliseconds between UI progress updates to prevent freezing.
+        /// </summary>
+        private const long UI_THROTTLE_INTERVAL_MS = 33;
+
+        /// <summary>
+        /// Minimum byte size required to parse an FSB header.
+        /// </summary>
+        private const int MIN_FSB_HEADER_SIZE = 24;
+
+        // Progress Calculation Weights & Offsets.
+        private const double PROGRESS_WEIGHT_PREPARE = 0.30;
+        private const double PROGRESS_WEIGHT_BUILD = 0.60;
+        private const int PROGRESS_OFFSET_BUILD = 30;
+        private const int PROGRESS_OFFSET_PATCH = 95;
+        private const int PROGRESS_OFFSET_CLEANUP = 99;
+
+        // Binary Signatures.
+        /// <summary>
+        /// The "FSB5" signature bytes used for scanning stream boundaries.
+        /// </summary>
+        private static readonly byte[] FSB5_SIGNATURE_BYTES = { 0x46, 0x53, 0x42, 0x35 };
+
+        // FMOD System references.
         private readonly FMOD.System _coreSystem;
         private readonly object _coreSystemLock;
         private readonly ExtractionService _extractionService;
@@ -63,6 +95,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Tracks the currently running external process (fsbankcl.exe) to allow forced termination.
         /// </summary>
         private volatile Process _activeChildProcess;
+
+        /// <summary>
+        /// Occurs when a log line is received from the external fsbankcl process or internal status updates.
+        /// </summary>
+        public event Action<string> OnLogReceived;
 
         #endregion
 
@@ -138,12 +175,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             string workspacePath = previousResult?.WorkspacePath;
 
+            // Local helper function to broadcast logs and update UI simultaneously.
+            // This ensures every status update is recorded in the log file with a timestamp.
+            void LogAndReport(string status, int percentage)
+            {
+                // Format the log entry with a timestamp to match the user's expected format.
+                string logEntry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | [STATUS] {status}";
+                OnLogReceived?.Invoke(logEntry);
+
+                // Update the UI via the progress interface.
+                progress?.Report(new ProgressReport(status, percentage));
+            }
+
             try
             {
                 string rebuiltFsbPath;
                 long originalFsbSize = 0;
 
-                // Step 1: Calculate the exact size of the original FSB chunk using a robust stream calculator.
+                // Step 1: Calculate the exact size of the original FSB chunk.
+                // We perform this first to ensure we have a valid target size for optimization.
                 using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
                     originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
@@ -151,39 +201,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (previousResult == null || string.IsNullOrEmpty(previousResult.TemporaryFsbPath))
                 {
-                    progress?.Report(new ProgressReport("[1/4 PREPARING] Creating temporary workspace...", 0));
+                    LogAndReport("[1/4 PREPARING] Creating temporary workspace...", 0);
 
+                    // Create a specialized progress handler for the preparation phase.
+                    // This handler wraps the main logging logic to capture internal steps of SetupWorkspaceAsync.
                     var prepareProgressHandler = new Progress<ProgressReport>(report =>
                     {
-                        int overallProgress = (int)(report.Percentage * 0.30);
-                        progress?.Report(new ProgressReport($"[1/4 PREPARING] {report.Status}", overallProgress));
+                        string phaseStatus = $"[1/4 PREPARING] {report.Status}";
+                        int overallProgress = (int)(report.Percentage * PROGRESS_WEIGHT_PREPARE);
+                        LogAndReport(phaseStatus, overallProgress);
                     });
 
                     // Step 2: Initialize the workspace and extract original audio assets.
+                    // This involves reading the source FSB and extracting all WAVs to disk.
                     workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
 
-                    progress?.Report(new ProgressReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", 30));
+                    LogAndReport($"[1/4 PREPARING] Replacing {batchReplacements.Count} audio files in workspace...", PROGRESS_OFFSET_BUILD);
                     await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options);
 
                     rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
                     string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
 
+                    // Explicitly call garbage collection to free memory before the heavy build process.
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
 
                     if (originalFsbSize <= 0)
                     {
-                        progress?.Report(new ProgressReport("[ERROR] Could not determine original FSB size.", 30));
+                        LogAndReport("[ERROR] Could not determine original FSB size.", PROGRESS_OFFSET_BUILD);
                         return new RebuildResult { Status = RebuildStatus.Failed, Message = "Could not determine original FSB size.", WorkspacePath = workspacePath };
                     }
 
+                    // Create a specialized progress handler for the build phase.
                     var buildProgressHandler = new Progress<ProgressReport>(report =>
                     {
-                        int overallProgress = 30 + (int)((report.Percentage / 100.0) * 60.0);
-                        progress?.Report(new ProgressReport($"[2/4 BUILDING] {report.Status}", overallProgress));
+                        string phaseStatus = $"[2/4 BUILDING] {report.Status}";
+                        int overallProgress = PROGRESS_OFFSET_BUILD + (int)((report.Percentage / 100.0) * (PROGRESS_WEIGHT_BUILD * 100));
+                        LogAndReport(phaseStatus, overallProgress);
                     });
 
-                    // Step 3: Run the build tool with binary search optimization to fit the target size.
+                    // Step 3: Run the build tool with binary search optimization.
+                    // This process tries multiple quality settings to fit the FSB within the original size.
                     var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
                         buildListPath,
                         rebuiltFsbPath,
@@ -202,17 +260,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else
                 {
-                    progress?.Report(new ProgressReport("[SKIPPED] Reusing previously built file.", 30));
+                    LogAndReport("[SKIPPED] Reusing previously built file.", PROGRESS_OFFSET_BUILD);
                     rebuiltFsbPath = previousResult.TemporaryFsbPath;
                     workspacePath = previousResult.WorkspacePath;
                 }
 
                 // Step 4: Patch the newly built FSB data back into the final container file.
-                progress?.Report(new ProgressReport("[3/4 PATCHING] Writing new FSB data into the final file...", 95));
+                LogAndReport("[3/4 PATCHING] Writing new FSB data into the final file...", PROGRESS_OFFSET_PATCH);
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
 
                 // Step 5: Finalize the operation and perform cleanup.
-                progress?.Report(new ProgressReport("[4/4 CLEANUP] Finalizing operation...", 99));
+                LogAndReport("[4/4 CLEANUP] Finalizing operation...", PROGRESS_OFFSET_CLEANUP);
 
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
@@ -221,7 +279,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                progress?.Report(new ProgressReport($"[ERROR] {ex.Message}", 100));
+                LogAndReport($"[ERROR] {ex.Message}", 100);
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
             }
         }
@@ -250,7 +308,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("Initializing workspace...", 5));
             if (Directory.Exists(workspacePath))
             {
-                await Task.Run(() => Directory.Delete(workspacePath, true));
+                // Use ConfigureAwait(false) to prevent blocking the UI thread.
+                await Task.Run(() => Directory.Delete(workspacePath, true)).ConfigureAwait(false);
             }
             Directory.CreateDirectory(workspacePath);
 
@@ -264,7 +323,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
             using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, true))
             {
-                long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset);
+                long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
                 sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
 
                 byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
@@ -272,12 +331,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 while (totalCopied < lengthToRead)
                 {
                     int toRead = (int)Math.Min(buffer.Length, lengthToRead - totalCopied);
-                    int read = await sourceFs.ReadAsync(buffer, 0, toRead);
+
+                    // Use ConfigureAwait(false) to enforce execution on the thread pool, avoiding UI freezes during heavy I/O.
+                    int read = await sourceFs.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
                     if (read == 0)
                     {
                         break;
                     }
-                    await destFs.WriteAsync(buffer, 0, read);
+                    await destFs.WriteAsync(buffer, 0, read).ConfigureAwait(false);
                     totalCopied += read;
                 }
             }
@@ -457,16 +518,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 finalPaths.AddRange(sortedResults.Select(r => r.Path));
 
                 return new { Manifest = finalManifest, Paths = finalPaths };
-            });
+            }).ConfigureAwait(false);
 
             // Step 4: Generate build configuration files.
             progress?.Report(new ProgressReport("Generating build files...", 95));
 
             string buildListFile = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
-            await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildData.Paths));
+            await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildData.Paths)).ConfigureAwait(false);
 
             string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
-            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(buildData.Manifest, Formatting.Indented));
+            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(buildData.Manifest, Formatting.Indented)).ConfigureAwait(false);
 
             progress?.Report(new ProgressReport("Workspace ready.", 100));
             return workspacePath;
@@ -592,7 +653,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int bestKnownQuality = -1;
             string bestKnownGoodFilePath = null; // Path to the best valid FSB built so far.
             int attempts = 0;
-            const int maxAttempts = 8; // A reasonable number of iterations for a 0-100 range.
+
+            // Limit the number of binary search iterations to prevent infinite loops.
+            const int maxAttempts = BINARY_SEARCH_MAX_ATTEMPTS;
 
             progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
 
@@ -601,7 +664,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 attempts++;
                 int overallSearchProgress = (int)((float)attempts / maxAttempts * 90);
                 int midQuality = minQuality + (maxQuality - minQuality) / 2;
-                string tempBuildPath = outputPath + ".tmp";
+                string tempBuildPath = outputPath + EXTENSION_TEMP;
 
                 var trialProgress = new Progress<ProgressReport>(report =>
                 {
@@ -627,7 +690,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Define the path for the new "best" file and move the temporary build to it.
-                        bestKnownGoodFilePath = outputPath + ".good";
+                        bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
                         File.Move(tempBuildPath, bestKnownGoodFilePath);
                     }
                     catch (IOException ex)
@@ -736,21 +799,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Copy data from the source file before the FSB chunk.
                 if (fsbOffset > 0)
                 {
-                    await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset);
+                    await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset).ConfigureAwait(false);
                 }
 
                 // Write the new FSB data.
-                await newFsbFs.CopyToAsync(destFs);
+                await newFsbFs.CopyToAsync(destFs).ConfigureAwait(false);
 
                 // Calculate where the original FSB chunk ended.
-                long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset);
+                long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
                 long suffixStart = fsbOffset + oldFsbLength;
 
                 // Copy data from the source file that appeared after the original FSB chunk.
                 if (suffixStart < sourceFs.Length)
                 {
                     sourceFs.Seek(suffixStart, SeekOrigin.Begin);
-                    await sourceFs.CopyToAsync(destFs);
+                    await sourceFs.CopyToAsync(destFs).ConfigureAwait(false);
                 }
             }
         }
@@ -767,12 +830,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             while (totalRead < bytesToCopy)
             {
                 int toRead = (int)Math.Min(buffer.Length, bytesToCopy - totalRead);
-                read = await input.ReadAsync(buffer, 0, toRead);
+
+                // Use ConfigureAwait(false) to ensure the continuation runs on the thread pool.
+                // This is critical to prevent UI freezes when processing large files.
+                read = await input.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
                 if (read == 0)
                 {
                     break;
                 }
-                await output.WriteAsync(buffer, 0, read);
+                await output.WriteAsync(buffer, 0, read).ConfigureAwait(false);
                 totalRead += read;
             }
         }
@@ -825,13 +891,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             string line;
 
-            // Read the stream line by line until the end is reached.
+            // Initialize the stopwatch to manage the throttling of UI updates.
+            // Updates are limited to occur approximately every 33ms to prevent UI freezing.
+            var stopwatch = Stopwatch.StartNew();
+            long lastReportTime = 0;
+            const long ReportIntervalMs = UI_THROTTLE_INTERVAL_MS;
+
+            // Read the output stream line by line until the end of the stream.
+            // Note: The Task.Delay(1) has been removed to maximize processing speed.
             while ((line = await reader.ReadLineAsync()) != null)
             {
-                // Capture the raw output for the full log.
+                // Capture the raw output for the full log history.
                 fullOutput.AppendLine(line);
 
-                // Skip UI updates if no progress reporter is provided or total files is invalid.
+                // Trigger the external log event to ensure all lines are recorded in the file.
+                // This ensures comprehensive logging even when UI updates are skipped.
+                OnLogReceived?.Invoke(line);
+
+                // Validate the progress reporter and total file count before processing.
                 if (progress == null || totalFiles <= 0)
                 {
                     continue;
@@ -839,7 +916,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 line = line.Trim();
 
-                // Parse the specific output format of fsbankcl.exe (e.g., "[1/10]: Compressing...").
+                // Initialize report variables using default values to avoid struct nullability issues.
+                ProgressReport currentReport = default;
+                bool hasValidReport = false;
+
+                // Attempt to parse the specific progress format used by fsbankcl.exe (e.g., "[1/10]: Compressing...").
                 if (line.StartsWith("[") && line.Contains("]:"))
                 {
                     try
@@ -853,26 +934,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             int percentage = (int)(((double)currentIndex + 1) / totalFiles * 100);
                             string status = $"[{currentIndex + 1}/{totalFiles}] {line.Substring(endIndex + 2).Trim()}";
-                            progress.Report(new ProgressReport(status, percentage));
+
+                            currentReport = new ProgressReport(status, percentage);
+                            hasValidReport = true;
                         }
                     }
                     catch
                     {
                         // Fallback to reporting the raw line if parsing fails.
-                        progress.Report(new ProgressReport(line, -1));
+                        currentReport = new ProgressReport(line, -1);
+                        hasValidReport = true;
                     }
                 }
                 else
                 {
                     // Report standard output lines without updating the percentage.
-                    progress.Report(new ProgressReport(line, -1));
+                    currentReport = new ProgressReport(line, -1);
+                    hasValidReport = true;
                 }
 
-                // Introduce a tiny delay to allow the UI thread to process the update message.
-                // This prevents the UI message pump from being flooded, ensuring smooth text updates
-                // instead of chunked rendering.
-                await Task.Delay(1);
+                // Report the latest status to the UI if the time interval has elapsed.
+                if (hasValidReport)
+                {
+                    long currentTime = stopwatch.ElapsedMilliseconds;
+
+                    // Update the UI only if enough time has passed since the last report or the operation is complete.
+                    // This uses 'currentReport', which contains the data from the most recently read line.
+                    if ((currentTime - lastReportTime >= ReportIntervalMs) || (currentReport.Percentage == 100))
+                    {
+                        progress.Report(currentReport);
+                        lastReportTime = currentTime;
+                    }
+                }
             }
+
+            stopwatch.Stop();
         }
 
         /// <summary>
@@ -968,9 +1064,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             stream.Seek(startOffset, SeekOrigin.Begin);
             byte[] header = new byte[AppConstants.BufferSizeLarge];
-            int read = await stream.ReadAsync(header, 0, header.Length);
 
-            if (read < 24)
+            // Use ConfigureAwait(false) to prevent blocking the UI context during the read operation.
+            int read = await stream.ReadAsync(header, 0, header.Length).ConfigureAwait(false);
+
+            if (read < MIN_FSB_HEADER_SIZE)
             {
                 // Not enough data for header.
                 return stream.Length - startOffset;
@@ -998,13 +1096,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Fallback: Scan for the next FSB5 header.
             long currentPos = startOffset + FsbSpecs.SignatureLength; // Start scanning after the current "FSB5" signature.
             byte[] buffer = new byte[AppConstants.BufferSizeLarge]; // 64KB buffer.
-            byte[] signature = { 0x46, 0x53, 0x42, 0x35 }; // "FSB5"
+
+            // Use the predefined signature constant for scanning.
+            byte[] signature = FSB5_SIGNATURE_BYTES;
 
             stream.Seek(currentPos, SeekOrigin.Begin);
 
             while (currentPos < stream.Length)
             {
-                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length);
+                // Use ConfigureAwait(false) inside the loop to ensure the UI remains responsive during long scans.
+                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
                 if (bytesRead == 0)
                 {
                     break;

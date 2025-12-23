@@ -27,7 +27,7 @@
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Last Update: 2025-12-22
+ *  - Last Update: 2025-12-24
  */
 
 using System;

@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-22
+ *  - Last Update: 2025-12-24
  */
 
 
@@ -161,6 +161,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _cts.Cancel();
                     _cts.Dispose();
                     _cts = null;
+                }
+
+                // Explicitly clear DataGridView resources to prevent memory leaks.
+                // The DataGridView maintains strong references to its rows, preventing Garbage Collection
+                // even after the form is closed. Clearing them manually resolves the RAM accumulation issue.
+                if (dgvItems != null)
+                {
+                    dgvItems.DataSource = null;
+                    dgvItems.Rows.Clear();
+                    dgvItems.Columns.Clear();
                 }
 
                 if (components != null)
