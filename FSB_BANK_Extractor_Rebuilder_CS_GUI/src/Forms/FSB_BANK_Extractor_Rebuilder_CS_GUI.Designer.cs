@@ -9,7 +9,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-24
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -50,6 +50,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.splitContainer1 = new System.Windows.Forms.SplitContainer();
             this.groupBoxTree = new System.Windows.Forms.GroupBox();
             this.lvSearchResults = new System.Windows.Forms.ListView();
+            this.colEmpty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colType = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colPath = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
@@ -278,6 +279,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.lvSearchResults.CheckBoxes = true;
             this.lvSearchResults.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
+            this.colEmpty,
             this.colName,
             this.colType,
             this.colPath});
@@ -295,6 +297,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lvSearchResults.UseCompatibleStateImageBehavior = false;
             this.lvSearchResults.View = System.Windows.Forms.View.Details;
             this.lvSearchResults.Visible = false;
+            // 
+            // colEmpty
+            // 
+            this.colEmpty.Text = "";
+            this.colEmpty.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.colEmpty.Width = 20;
             // 
             // colName
             // 
@@ -418,7 +426,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.txtSearch.Name = "txtSearch";
             this.txtSearch.Size = new System.Drawing.Size(164, 21);
             this.txtSearch.TabIndex = 1;
-            this.txtSearch.TextChanged += new System.EventHandler(this.txtSearch_TextChanged);
             // 
             // labelSearch
             // 
@@ -685,6 +692,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.GroupBox groupBoxTree;
         private System.Windows.Forms.TreeView treeViewInfo;
         private System.Windows.Forms.ListView lvSearchResults;
+        private System.Windows.Forms.ColumnHeader colEmpty;
         private System.Windows.Forms.ColumnHeader colName;
         private System.Windows.Forms.ColumnHeader colType;
         private System.Windows.Forms.ColumnHeader colPath;

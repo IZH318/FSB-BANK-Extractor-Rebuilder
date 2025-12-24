@@ -9,7 +9,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-13
+ *  - Last Update: 2025-12-24
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -42,6 +42,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void InitializeComponent()
         {
+            System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(IndexToolForm));
             this.lblGuide = new System.Windows.Forms.Label();
             this.txtInput = new System.Windows.Forms.TextBox();
             this.grpMode = new System.Windows.Forms.GroupBox();
@@ -122,6 +123,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.Controls.Add(this.txtInput);
             this.Controls.Add(this.lblGuide);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+            this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.Name = "IndexToolForm";
