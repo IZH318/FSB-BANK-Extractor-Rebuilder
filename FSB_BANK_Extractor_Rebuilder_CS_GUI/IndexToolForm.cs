@@ -9,13 +9,13 @@
  * The form's logic dynamically adjusts UI options based on the input format.
  *
  * Key Features:
- *  - Single Index Input: Supports numeric input for "Jump to Index" functionality.
- *  - Range and List Input: Supports range ("5-10") and list ("15, 20") formats for "Select Indices" functionality.
- *  - Dynamic UI Logic: Automatically disables the "Jump" option when a multi-selection format is detected.
+ *  - Supports single index input for "Jump" functionality.
+ *  - Supports range and list input (e.g., "5-10, 15") for "Select" functionality.
+ *  - Dynamically disables the "Jump" option when a multi-selection format is detected.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-24
+ *  - Last Update: 2025-12-13
  */
 
 using System;
@@ -23,51 +23,23 @@ using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
-    /// <summary>
-    /// Represents a dialog form that allows users to select audio files by index.
-    /// </summary>
     public partial class IndexToolForm : Form
     {
-        #region 1. Constants
-
+        // Define constants for UI messages to improve maintainability.
         private const string MSG_EMPTY_INPUT_CAPTION = "Empty Input";
         private const string MSG_EMPTY_INPUT_TEXT = "Please enter a value.";
 
-        #endregion
-
-        #region 2. Public Properties
-
-        /// <summary>
-        /// Gets the user-provided input string from the text box.
-        /// </summary>
-        /// <value>
-        /// The string containing the index or range of indices to be processed.
-        /// </value>
+        // Public properties to pass data back to the main form.
         public string InputString { get; private set; }
-
-        /// <summary>
-        /// Gets a value indicating whether the user selected the "Jump to Index" mode.
-        /// </summary>
-        /// <value>
-        /// <c>true</c> if the jump mode is selected; otherwise, <c>false</c> if select mode is chosen.
-        /// </value>
         public bool IsJumpMode { get; private set; }
 
-        #endregion
-
-        #region 3. Initialization
-
         /// <summary>
-        /// Initializes a new instance of the <see cref="IndexToolForm"/> class.
+        /// Initializes a new instance of the IndexToolForm class.
         /// </summary>
         public IndexToolForm()
         {
             InitializeComponent();
         }
-
-        #endregion
-
-        #region 4. UI Event Handlers
 
         /// <summary>
         /// Handles the Load event of the IndexToolForm control.
@@ -76,7 +48,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void IndexToolForm_Load(object sender, EventArgs e)
         {
-            // Set the initial focus to the input text box for immediate user input.
+            // Set initial focus to the input text box.
             txtInput.Focus();
         }
 
@@ -89,15 +61,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             string text = txtInput.Text;
 
-            // Check if the input suggests a multi-selection or range format (e.g., contains "," or "-").
+            // Check if the input suggests a multi-selection or range format.
             bool isMultiRange = text.Contains(",") || text.Contains("-");
 
-            // The 'Jump to Index' option is only available for single, numeric inputs.
-            // Disable it if the format indicates a range or list.
+            // Directly set the enabled state based on whether it's a multi-range input.
+            // 'Jump to Index' is only available for single index inputs.
             rdoJump.Enabled = !isMultiRange;
 
-            // If the jump option becomes disabled, automatically switch to the select option
-            // to provide a more intuitive user experience.
+            // If the jump option becomes disabled, automatically switch to the select option.
             if (isMultiRange)
             {
                 rdoSelect.Checked = true;
@@ -111,14 +82,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void btnOk_Click(object sender, EventArgs e)
         {
-            // Validate that the input text box is not empty before proceeding.
+            // Validate that the input text box is not empty.
             if (string.IsNullOrWhiteSpace(txtInput.Text))
             {
                 MessageBox.Show(MSG_EMPTY_INPUT_TEXT, MSG_EMPTY_INPUT_CAPTION, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            // Store the user's input and selected mode in public properties for the calling form to access.
+            // Store the user's input and selected mode in public properties.
             InputString = txtInput.Text;
             IsJumpMode = rdoJump.Checked;
 
@@ -126,7 +97,5 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.DialogResult = DialogResult.OK;
             this.Close();
         }
-
-        #endregion
     }
 }
