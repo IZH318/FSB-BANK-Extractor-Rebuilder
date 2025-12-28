@@ -692,7 +692,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                var assetLoader = new AssetLoader(_fmodManager.StudioSystem, _fmodManager.CoreSystem, _fmodManager.SyncLock);
+                var assetLoader = new AssetLoader(_fmodManager);
                 var cts = new CancellationTokenSource();
 
                 // Set up a progress handler to receive updates from the background task.
