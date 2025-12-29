@@ -1,38 +1,38 @@
 ﻿/**
- * @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
- * @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This file contains the primary UI form and logic for the application. It orchestrates user interactions,
- * manages the overall application state, and delegates complex tasks like file parsing, audio playback,
- * extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
- * other components of the application.
- *
- * Key Features:
- *  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
- *  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
- *  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state.
- *  - Event Orchestration: Connects UI events to backend services (FmodManager, ExtractionService, RebuildService).
- *  - Data Display: Manages TreeView for hierarchy, ListView for search results, and details panel.
- *  - User Convenience Tools: Implements keyword search, index-based selection, and CSV export.
- *
- * @acknowledgements
- * This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
- * The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
- *
- *  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
- *    
- * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
- *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Key Dependencies: Newtonsoft.Json
- *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-12-24
- */
+* @file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs
+* @brief Provides the main graphical user interface for browsing, playing, extracting, and rebuilding FMOD audio containers.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This file contains the primary UI form and logic for the application. It orchestrates user interactions,
+* manages the overall application state, and delegates complex tasks like file parsing, audio playback,
+* extraction, and rebuilding to dedicated service classes. It serves as the central hub connecting all
+* other components of the application.
+*
+* Key Features:
+*  - Main Application Window: Implements the primary user interface including menus, playback controls, and data views.
+*  - File and Folder Loading: Handles user input for loading .bank and .fsb files via menus or Drag & Drop.
+*  - UI State Management: Controls the enabled/disabled state of UI elements based on the application's operational state.
+*  - Event Orchestration: Connects UI events to backend services (FmodManager, ExtractionService, RebuildService).
+*  - Data Display: Manages TreeView for hierarchy, ListView for search results, and details panel.
+*  - User Convenience Tools: Implements keyword search, index-based selection, and CSV export.
+*
+* @acknowledgements
+* This project was originally inspired by 'fsb_aud_extr.exe' from id-daemon (zenhax.com) and was re-implemented in C#.
+* The implementation of the legacy FSB parser was also heavily guided by the logic of 'fsbext' v0.3.5 by Luigi Auriemma.
+*
+*  - Initial Inspiration: id-daemon (https://zenhax.com/viewtopic.php?t=1901)
+*  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
+*    - GitHub Mirror: https://github.com/gdawg/fsbext
+*    
+* Technical Environment:
+*  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+*  - Target Framework: .NET Framework 4.8
+*  - Architecture: Any CPU (Tested primarily on x64)
+*  - Key Dependencies: Newtonsoft.Json
+*  - Primary Test Platform: Windows 10 64-bit
+*  - Last Update: 2025-12-29
+*/
 
 using System;
 using System.Collections.Concurrent;
@@ -115,8 +115,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Defines application metadata constants for display in the 'About' dialog.
         /// </summary>
-        public const string AppVersion = "3.3.0";
-        public const string AppLastUpdate = "2025-12-24";
+        public const string AppVersion = "3.3.1";
+        public const string AppLastUpdate = "2025-12-29";
         public const string AppDeveloper = "(GitHub) IZH318";
         public const string AppWebsite = "https://github.com/IZH318";
 
@@ -151,6 +151,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         // Timers and diagnostics.
         private readonly System.Windows.Forms.Timer _mainUpdateTimer;
+        private readonly System.Windows.Forms.Timer _autoPlayDebounceTimer;
         private readonly Stopwatch _scanStopwatch = new Stopwatch();
 
         // Application state management.
@@ -209,9 +210,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Set up timers and event handlers for UI updates and interactions.
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
+
+            // Main UI update timer (approx. 30fps).
             _mainUpdateTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _mainUpdateTimer.Tick += MainUpdateTimer_Tick;
             _mainUpdateTimer.Start();
+
+            // Auto-play debounce timer (approx. 250ms delay).
+            // This prevents rapid playback triggering when scrolling or clicking quickly through the list.
+            _autoPlayDebounceTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _autoPlayDebounceTimer.Tick += AutoPlayDebounceTimer_Tick;
 
             // Configure Drag & Drop functionality for the main form.
             this.AllowDrop = true;
@@ -275,8 +283,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Dispose of other managed resources.
                 _searchController?.Dispose();
+
+                // Stop and dispose timers.
                 _mainUpdateTimer?.Stop();
                 _mainUpdateTimer?.Dispose();
+
+                _autoPlayDebounceTimer?.Stop();
+                _autoPlayDebounceTimer?.Dispose();
             }
             catch
             {
@@ -561,6 +574,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 TimeSpan ts = _scanStopwatch.Elapsed;
                 lblElapsedTime.Text = $"Elapsed: {ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 10:D2}";
+            }
+        }
+
+        /// <summary>
+        /// Handles the Tick event of the _autoPlayDebounceTimer control.
+        /// Executes playback after the user has stopped changing selection for a short period.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        private void AutoPlayDebounceTimer_Tick(object sender, EventArgs e)
+        {
+            _autoPlayDebounceTimer.Stop();
+
+            if (_isClosing || this.IsDisposed)
+            {
+                return;
+            }
+
+            // Force stop any existing playback before starting the new one.
+            // This ensures FMOD resources are cleared and prevents "ERR_NOTREADY" during rapid switching.
+            _fmodManager.Stop();
+
+            if (_currentState == ApplicationState.Idle && chkAutoPlay.Checked && _currentSelection != null)
+            {
+                PlaySelection();
             }
         }
 
@@ -1127,8 +1165,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // Stop playback, update selection, and refresh the details view.
-            _fmodManager.Stop();
+            // Do NOT call Stop() immediately.
+            // The logic inside FmodManager's PlaySelectionAsync handles cleanup, and calling Stop() here
+            // can cause race conditions during rapid selection changes.
             _currentSelection = e.Node.Tag as NodeData;
             UpdateDetailsView();
         }
@@ -1431,9 +1470,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lblTime.Text = $"00:00.000 / {TimeSpan.FromMilliseconds(len):mm\\:ss\\.fff}";
 
             // Automatically start playback if the auto-play option is enabled.
+            // This is implemented with a debounce timer to handle rapid selection changes gracefully.
             if (chkAutoPlay.Checked)
             {
-                PlaySelection();
+                // Reset the timer to delay playback until the selection has settled.
+                _autoPlayDebounceTimer.Stop();
+                _autoPlayDebounceTimer.Start();
+            }
+            else
+            {
+                _autoPlayDebounceTimer.Stop();
             }
         }
 
@@ -2009,7 +2055,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception ex)
             {
                 // Capture and log any unexpected errors during the process.
-                localLogger?.WriteRaw($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
+                if (localLogger != null)
+                {
+                    localLogger.WriteRaw($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
+                }
 
                 string context = $"Single file extraction of '{(selectedNode != null ? selectedNode.FullPath : "Unknown")}' to '{(string.IsNullOrEmpty(finalFilePath) ? "N/A" : finalFilePath)}'";
                 string logFilePath = await LogOperationErrorAsync("Single File Extraction", new[] { (context, ex) });
@@ -2288,7 +2337,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             finally
             {
                 // Step 4: Finalize and cleanup.
-
                 // Unsubscribe from the log event to prevent memory leaks.
                 if (_logger != null)
                 {
@@ -2304,15 +2352,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch (Exception cleanupEx)
                     {
+                        // Silently ignore cleanup errors to prevent issues if a file is locked or permissions are denied.
                         System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{result.WorkspacePath}': {cleanupEx.Message}");
                     }
                 }
 
                 // Force garbage collection to release memory used by large byte arrays during the build.
-                _logger?.WriteRaw("[INFO] Forcing garbage collection to release memory...");
+                if (_logger != null)
+                {
+                    _logger.WriteRaw("[INFO] Forcing garbage collection to release memory...");
+                }
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
-                _logger?.WriteRaw("[INFO] Memory released.");
+                if (_logger != null)
+                {
+                    _logger.WriteRaw("[INFO] Memory released.");
+                }
 
                 // Update the UI based on the final result of the operation.
                 progressBar.Value = success ? progressBar.Maximum : 0;

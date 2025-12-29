@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
- *  - Last Update: 2025-01-04
+ *  - Last Update: 2025-12-29
  */
 
 using System;
@@ -1163,7 +1163,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
-                string line = $"{timestamp}\t{level}\t{string.Join("\t", values)}";
+                string line = $"{timestamp} | {level}\t{string.Join("\t", values)}";
 
                 lock (_lock)
                 {

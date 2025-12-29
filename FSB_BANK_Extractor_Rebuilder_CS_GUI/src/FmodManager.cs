@@ -1,28 +1,28 @@
-﻿﻿/**
- * @file FmodManager.cs
- * @brief Provides a high-level abstraction layer for managing FMOD Studio and Core API interactions.
- * @author (Github) IZH318 (https://github.com/IZH318)
- *
- * @details
- * This class acts as a facade for the FMOD engine, simplifying audio playback and system management.
- * It handles the initialization and cleanup of FMOD systems, manages the playback lifecycle of sounds
- * and events, and provides a thread-safe interface for UI components to interact with the audio engine.
- * The use of a PlaybackSession internal class helps to manage the state of the currently playing audio.
- *
- * Key Features:
- *  - FMOD System Initialization: Manages the setup and release of FMOD Studio and Core systems.
- *  - Unified Playback Control: Provides simple methods (Play, Stop, Pause) for both audio files and FMOD events.
- *  - Asynchronous Playback: Initiates audio playback on a background thread to keep the UI responsive.
- *  - Global Container Caching: Maintains a registry of open FMOD containers populated by AssetLoader,
- *    enabling instant playback by eliminating repeated file header parsing.
- *  - State Management: Tracks the current playback state, including position, total length, and looping status.
- *  - Thread Safety: Uses a lock object to ensure that all FMOD API calls are synchronized.
- *
- * Technical Environment:
- *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Studio API, FMOD Core API
- *  - Last Update: 2025-01-08
- */
+﻿/**
+* @file FmodManager.cs
+* @brief Provides a high-level abstraction layer for managing FMOD Studio and Core API interactions.
+* @author (Github) IZH318 (https://github.com/IZH318)
+*
+* @details
+* This class acts as a facade for the FMOD engine, simplifying audio playback and system management.
+* It handles the initialization and cleanup of FMOD systems, manages the playback lifecycle of sounds
+* and events, and provides a thread-safe interface for UI components to interact with the audio engine.
+* The use of a PlaybackSession internal class helps to manage the state of the currently playing audio.
+*
+* Key Features:
+*  - FMOD System Initialization: Manages the setup and release of FMOD Studio and Core systems.
+*  - Unified Playback Control: Provides simple methods (Play, Stop, Pause) for both audio files and FMOD events.
+*  - Asynchronous Playback: Initiates audio playback on a background thread to keep the UI responsive.
+*  - Global Container Caching: Maintains a registry of open FMOD containers populated by AssetLoader,
+*    enabling instant playback by eliminating repeated file header parsing.
+*  - State Management: Tracks the current playback state, including position, total length, and looping status.
+*  - Thread Safety: Uses a lock object to ensure that all FMOD API calls are synchronized.
+*
+* Technical Environment:
+*  - Target Framework: .NET Framework 4.8
+*  - Key Dependencies: FMOD Studio API, FMOD Core API
+*  - Last Update: 2025-12-29
+*/
 
 using System;
 using System.Collections.Concurrent;
@@ -95,13 +95,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private CancellationTokenSource _playCts;
 
-        // --- Container Cache Fields ---
-
         /// <summary>
         /// Stores open FMOD Sound handles representing FSB containers.
+        /// </summary>
+        /// <remarks>
         /// Key: Combined string of "FilePath|Offset"
         /// Value: Open FMOD Sound handle
-        /// </summary>
+        /// </remarks>
         private ConcurrentDictionary<string, FMOD.Sound> _containerCache = new ConcurrentDictionary<string, FMOD.Sound>();
 
         /// <summary>
@@ -203,12 +203,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// </summary>
             public void Dispose()
             {
+                // Stop and release the channel if it's in use.
                 if (Channel.hasHandle())
                 {
                     Channel.stop();
                     Channel.clearHandle();
                 }
 
+                // Stop and release the event instance if it's in use.
                 if (EventInstance.isValid())
                 {
                     EventInstance.stop(STOP_MODE.IMMEDIATE);
@@ -216,7 +218,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     EventInstance.clearHandle();
                 }
 
-                // Only release the loaded sound if we own it (i.e., it wasn't a cached container).
+                // Only release the loaded sound if this session owns it.
+                // If the sound came from the cache, its lifecycle is managed by the FmodManager.
                 if (OwnsSoundAsset)
                 {
                     Sound tempLoadedSound = LoadedSound;
@@ -224,6 +227,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     LoadedSound = tempLoadedSound;
                 }
 
+                // Clear the handle for the playable sound if it's different from the loaded sound.
+                // This prevents double-release issues if they share the same handle.
                 if (PlayableSound.hasHandle() && PlayableSound.handle != LoadedSound.handle)
                 {
                     PlayableSound.clearHandle();
@@ -238,16 +243,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Initializes the FMOD Studio and Core systems.
         /// </summary>
+        /// <exception cref="Exception">Thrown if FMOD initialization fails.</exception>
         public void Initialize()
         {
             try
             {
+                // Create and initialize the FMOD Studio and Core System instances.
                 Utilities.CheckFmodResult(FMOD.Studio.System.create(out _studioSystem));
                 Utilities.CheckFmodResult(_studioSystem.getCoreSystem(out _coreSystem));
                 Utilities.CheckFmodResult(_studioSystem.initialize(MAX_VIRTUAL_CHANNELS, STUDIO_INIT_FLAGS, CORE_INIT_FLAGS, IntPtr.Zero));
             }
             catch (Exception ex)
             {
+                // Wrap FMOD-specific exceptions in a more informative general exception.
                 throw new Exception($"FMOD Initialization Error: {ex.Message}", ex);
             }
         }
@@ -257,13 +265,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public void Dispose()
         {
+            // Stop any active playback and cancel pending tasks.
             Stop();
             _playCts?.Cancel();
             _playCts?.Dispose();
 
+            // Thread-safely release the FMOD systems and all cached assets.
             lock (SyncLock)
             {
-                // Release all cached containers
+                // Release all cached containers.
                 ClearCache();
 
                 if (_studioSystem.isValid())
@@ -275,6 +285,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (_coreSystem.hasHandle())
                 {
+                    // Core system is owned by Studio system, so we only clear the handle.
                     _coreSystem.clearHandle();
                 }
             }
@@ -286,22 +297,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Registers an open FMOD Sound container into the cache.
-        /// This allows subsequent playback or extraction requests to reuse the handle.
         /// </summary>
+        /// <remarks>
+        /// This allows subsequent playback or extraction requests to reuse the handle,
+        /// which is critical for instant playback of sounds within large FSB files.
+        /// </remarks>
         /// <param name="path">The source file path.</param>
         /// <param name="offset">The file offset.</param>
         /// <param name="sound">The open FMOD Sound handle.</param>
         public void RegisterContainer(string path, long offset, Sound sound)
         {
-            if (!sound.hasHandle()) return;
-            string key = $"{path}|{offset}";
-            // Use TryAdd to ensure we don't overwrite if it already exists (though duplicate checking handles this upstream)
-            _containerCache.TryAdd(key, sound);
+            if (sound.hasHandle())
+            {
+                string key = $"{path}|{offset}";
+                _containerCache.TryAdd(key, sound);
+            }
         }
 
         /// <summary>
         /// Attempts to retrieve an open container handle from the cache.
         /// </summary>
+        /// <param name="path">The source file path.</param>
+        /// <param name="offset">The file offset.</param>
+        /// <param name="sound">The retrieved FMOD Sound handle, if found.</param>
+        /// <returns><c>true</c> if a cached handle was found; otherwise, <c>false</c>.</returns>
         public bool TryGetCachedContainer(string path, long offset, out Sound sound)
         {
             string key = $"{path}|{offset}";
@@ -325,12 +344,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 6. Core Engine Loop
 
+        /// <summary>
+        /// Updates the FMOD systems. This should be called regularly (e.g., in a timer tick).
+        /// </summary>
         public void Update()
         {
+            // Update both FMOD systems within a lock to ensure thread safety.
             lock (SyncLock)
             {
-                if (_studioSystem.isValid()) _studioSystem.update();
-                if (_coreSystem.hasHandle()) _coreSystem.update();
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.update();
+                }
+
+                if (_coreSystem.hasHandle())
+                {
+                    _coreSystem.update();
+                }
             }
         }
 
@@ -340,12 +370,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Asynchronously starts playback for the selected audio or event node.
-        /// Uses the container cache to ensure instant playback.
         /// </summary>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Cancel existing playback tasks and stop current audio to ensure a clean state.
+        ///  2) Identify the selection type (Direct Audio or FMOD Event).
+        ///  3) For audio, determine the optimal loading method (Cache > Streaming > In-Memory Fallback).
+        ///  4) Load the sound data using the chosen method.
+        ///  5) Configure the playback channel (volume, loop) and start the sound.
+        ///  6) For events, create and start the event instance.
+        ///  7) Update the active session state to reflect the new playback.
+        /// </remarks>
+        /// <param name="selection">The <see cref="NodeData"/> to play.</param>
+        /// <param name="volume">The initial volume for playback (0.0 to 1.0).</param>
+        /// <param name="isLooping">Indicates whether the sound should loop.</param>
+        /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts.</param>
         public async Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
-            if (selection == null) return;
+            if (selection == null)
+            {
+                return;
+            }
 
+            // Step 1: Cancel any existing playback tasks and stop current audio.
             _playCts?.Cancel();
             _playCts?.Dispose();
             _playCts = new CancellationTokenSource();
@@ -353,22 +400,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             Stop();
 
+            // Add a small delay to allow FMOD streams to fully release their resources.
+            // This prevents "ERR_NOTREADY" when switching between sub-sounds of the same container rapidly.
+            try
+            {
+                await Task.Delay(50, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
             PlaybackSession newSession = null;
 
             try
             {
+                // Step 2: Identify whether the selection is a direct Audio file or an FMOD Event.
                 if (selection is AudioDataNode audioNode)
                 {
                     newSession = new PlaybackSession();
                     AudioInfo info = audioNode.CachedAudio;
                     newSession.TotalLengthMs = info.LengthMs;
 
+                    // Execute the sound loading and playback on a background thread.
                     await Task.Run(() =>
                     {
                         lock (SyncLock)
                         {
-                            if (token.IsCancellationRequested) return;
+                            if (token.IsCancellationRequested)
+                            {
+                                return;
+                            }
 
+                            // Step 3: Determine the best loading method based on format and cache availability.
                             char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
                             bool isLegacyContainer = (fsbVersion != '5' && fsbVersion != '0');
                             bool isLegacyFormat = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0 || info.Format == SOUND_FORMAT.BITSTREAM;
@@ -376,16 +440,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             bool isStandaloneWav = false;
                             RESULT res = RESULT.ERR_FORMAT;
 
-                            // STRATEGY 1: CACHE LOOKUP
-                            // Check if the container is already open in the cache (populated by AssetLoader).
+                            // Step 4: Load the sound data using the determined method.
+                            // First, check if the container is already open in the cache for instant access.
                             if (!useInMemoryFallback && TryGetCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound))
                             {
                                 newSession.LoadedSound = cachedSound;
-                                // Important: Do NOT release this sound when the session stops. It belongs to the cache.
                                 newSession.OwnsSoundAsset = false;
                                 res = RESULT.OK;
                             }
-                            // STRATEGY 2: STANDARD LOAD (Fallback if not cached)
+                            // If not cached, attempt to create a new stream from the file.
                             else if (!useInMemoryFallback)
                             {
                                 CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
@@ -397,7 +460,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 newSession.OwnsSoundAsset = true;
                             }
 
-                            // STRATEGY 3: IN-MEMORY FALLBACK (Legacy formats)
+                            // For legacy or problematic formats, decode to an in-memory WAV buffer as a fallback.
                             if ((res != RESULT.OK || useInMemoryFallback) && !token.IsCancellationRequested)
                             {
                                 byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
@@ -419,16 +482,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                             }
 
-                            // START PLAYBACK
+                            // Step 5: Configure the channel and start playback if the sound was loaded successfully.
                             if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
                             {
                                 Sound soundToPlay;
                                 newSession.LoadedSound.getNumSubSounds(out int numSub);
 
                                 if (!isStandaloneWav && numSub > 0 && info.Index < numSub)
+                                {
                                     Utilities.CheckFmodResult(newSession.LoadedSound.getSubSound(info.Index, out soundToPlay));
+                                }
                                 else
+                                {
                                     soundToPlay = newSession.LoadedSound;
+                                }
 
                                 newSession.PlayableSound = soundToPlay;
                                 Utilities.CheckFmodResult(_coreSystem.playSound(newSession.PlayableSound, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
@@ -443,6 +510,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }, token);
                 }
+                // Step 6: Initialize and start the Event Instance if the selection is an event.
                 else if (selection is EventNode eventNode)
                 {
                     newSession = new PlaybackSession(isEvent: true);
@@ -459,6 +527,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 token.ThrowIfCancellationRequested();
 
+                // Step 7: Update the active session state to reflect the new playback.
                 if (newSession != null && newSession.IsValid())
                 {
                     lock (SyncLock)
@@ -485,6 +554,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Stops any currently playing audio and releases the active session.
+        /// </summary>
         public void Stop()
         {
             lock (SyncLock)
@@ -495,13 +567,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Toggles the pause state of the currently playing audio.
+        /// </summary>
+        /// <returns><c>true</c> if a valid session was paused or unpaused; otherwise, <c>false</c>.</returns>
         public bool TogglePause()
         {
             lock (SyncLock)
             {
-                if (_currentSession == null) return false;
+                if (_currentSession == null)
+                {
+                    return false;
+                }
+
                 bool playing = false, paused = false;
 
+                // Get the current playing and paused state for either a channel or an event.
                 if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
                 {
                     _currentSession.Channel.isPlaying(out playing);
@@ -514,18 +595,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _currentSession.EventInstance.getPaused(out paused);
                 }
 
+                // Toggle the paused state based on the current state.
                 if (playing && !paused)
                 {
-                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPaused(true);
-                    if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setPaused(true);
+                    if (_currentSession.Channel.hasHandle())
+                    {
+                        _currentSession.Channel.setPaused(true);
+                    }
+                    if (_currentSession.EventInstance.isValid())
+                    {
+                        _currentSession.EventInstance.setPaused(true);
+                    }
                     return true;
                 }
                 else if (paused)
                 {
-                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPaused(false);
-                    if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setPaused(false);
+                    if (_currentSession.Channel.hasHandle())
+                    {
+                        _currentSession.Channel.setPaused(false);
+                    }
+                    if (_currentSession.EventInstance.isValid())
+                    {
+                        _currentSession.EventInstance.setPaused(false);
+                    }
                     return true;
                 }
+
                 return false;
             }
         }
@@ -534,10 +629,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 8. Playback State & Configuration
 
+        /// <summary>
+        /// Gets the current playback status, including position and total length.
+        /// </summary>
+        /// <returns>A tuple containing the playing state, current position in ms, and total length in ms.</returns>
         public (bool IsPlaying, uint CurrentPosition, uint TotalLength) GetPlaybackStatus()
         {
             lock (SyncLock)
             {
+                // If there's no active session, return the last known state.
                 if (_currentSession == null || !_currentSession.IsValid())
                 {
                     _isPlaying = false;
@@ -547,17 +647,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bool playing = false;
                 uint currentPos = 0;
 
+                // Retrieve position and state from either the channel or event instance.
                 if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
                 {
                     _currentSession.Channel.isPlaying(out playing);
                     if (playing)
                     {
                         _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
+
+                        // Manually check if a non-looping sound has finished playback.
+                        // FMOD sometimes reports 'isPlaying' as true for a short time after completion.
                         _currentSession.Channel.getMode(out MODE mode);
                         bool isOneShot = (mode & MODE.LOOP_NORMAL) == 0;
                         bool hasDuration = _currentTotalLengthMs > 0;
                         bool isFinished = currentPos >= _currentTotalLengthMs;
-                        if (isOneShot && hasDuration && isFinished) playing = false;
+                        if (isOneShot && hasDuration && isFinished)
+                        {
+                            playing = false;
+                        }
                     }
                 }
                 else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
@@ -571,44 +678,84 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                if (_isPlaying && !playing) Stop();
-                else _isPlaying = playing;
+                // If FMOD reports not playing but our state is playing, update and clean up.
+                if (_isPlaying && !playing)
+                {
+                    Stop();
+                }
+                else
+                {
+                    _isPlaying = playing;
+                }
 
                 return (_isPlaying, currentPos, _currentTotalLengthMs);
             }
         }
 
+        /// <summary>
+        /// Sets the volume for the current playback session.
+        /// </summary>
+        /// <param name="volume">The new volume level (0.0 to 1.0).</param>
         public void SetVolume(float volume)
         {
             lock (SyncLock)
             {
-                if (_currentSession == null) return;
-                if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setVolume(volume);
-                if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setVolume(volume);
+                if (_currentSession == null)
+                {
+                    return;
+                }
+                if (_currentSession.Channel.hasHandle())
+                {
+                    _currentSession.Channel.setVolume(volume);
+                }
+                if (_currentSession.EventInstance.isValid())
+                {
+                    _currentSession.EventInstance.setVolume(volume);
+                }
             }
         }
 
+        /// <summary>
+        /// Sets the looping mode for the current playback session.
+        /// </summary>
+        /// <param name="isLooping">A flag to enable or disable looping.</param>
         public void SetLooping(bool isLooping)
         {
             lock (SyncLock)
             {
                 if (_currentSession != null && _currentSession.Channel.hasHandle())
+                {
                     _currentSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                }
             }
         }
 
+        /// <summary>
+        /// Sets the playback position for the current session.
+        /// </summary>
+        /// <param name="positionMs">The new position in milliseconds.</param>
         public void SetPosition(uint positionMs)
         {
             lock (SyncLock)
             {
                 if (_currentTotalLengthMs > 0 && _currentSession != null)
                 {
-                    if (_currentSession.Channel.hasHandle()) _currentSession.Channel.setPosition(positionMs, TIMEUNIT.MS);
-                    else if (_currentSession.EventInstance.isValid()) _currentSession.EventInstance.setTimelinePosition((int)positionMs);
+                    if (_currentSession.Channel.hasHandle())
+                    {
+                        _currentSession.Channel.setPosition(positionMs, TIMEUNIT.MS);
+                    }
+                    else if (_currentSession.EventInstance.isValid())
+                    {
+                        _currentSession.EventInstance.setTimelinePosition((int)positionMs);
+                    }
                 }
             }
         }
 
+        /// <summary>
+        /// Sets the total length for the currently loaded sound, used for UI display.
+        /// </summary>
+        /// <param name="length">The total length in milliseconds.</param>
         public void SetCurrentTotalLength(uint length)
         {
             _currentTotalLengthMs = length;
