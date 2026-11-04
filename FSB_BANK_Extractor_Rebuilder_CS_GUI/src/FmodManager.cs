@@ -453,10 +453,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
 
                             // Step 3: Determine the best loading method based on format and cache availability.
-                            char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
-                            bool isLegacyContainer = (fsbVersion != '5' && fsbVersion != '0');
-                            bool isLegacyFormat = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0 || info.Format == SOUND_FORMAT.BITSTREAM;
-                            bool useInMemoryFallback = isLegacyContainer || isLegacyFormat;
+                            // Legacy/MPEG/IMA content is decoded in memory (same decision as extraction); the
+                            // in-memory WAV then yields complete playback instead of a truncated stream.
+                            bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
                             bool isStandaloneWav = false;
                             RESULT res = RESULT.ERR_FORMAT;
 

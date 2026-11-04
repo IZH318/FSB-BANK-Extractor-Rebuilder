@@ -335,7 +335,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 });
 
                                 // Step 5: Extract the sub-sound using the open container handle.
-                                if (parentLoaded)
+                                // Legacy/MPEG/IMA items must use the same in-memory strategy as single-item
+                                // extraction (Utilities.RequiresInMemoryDecoding); streaming them through the shared
+                                // container handle would write truncated PCM, so they fall through to
+                                // ExtractSingleWavAsync below instead.
+                                if (parentLoaded && !Utilities.RequiresInMemoryDecoding(audioInfo))
                                 {
                                     Sound subSound = new Sound();
                                     bool subRetrieved = false;
@@ -492,8 +496,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Sound sub = new Sound();
                 bool streamSuccess = false;
 
-                // Determine the extraction strategy.
-                bool useInMemoryFallback = info.Type == SOUND_TYPE.MPEG || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+                // Determine the extraction strategy. This decision is shared with playback and with the
+                // batch processor so that legacy/MPEG/IMA content is always decoded in memory.
+                bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
 
                 // Attempt the primary, high-performance stream-to-disk method first.
                 if (!useInMemoryFallback)

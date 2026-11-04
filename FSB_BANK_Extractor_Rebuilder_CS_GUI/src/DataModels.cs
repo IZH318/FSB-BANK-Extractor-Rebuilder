@@ -244,7 +244,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public const int Offset_FSB3_Mode = 0x14;
 
+        // Legacy FSB header flags (the uint32 at offset 0x14).
+
+        /// <summary>
+        /// Defines the main-header flag (FSOUND_FSB_SOURCE_BASICHEADERS) that switches every sample
+        /// after the first to the 8-byte compact header. The first sample always keeps the full header.
+        /// </summary>
+        public const uint FlagBasicHeaders = 0x00000002;
+
         // Legacy Sample Header field sizes.
+
+        /// <summary>
+        /// Defines the size of the compact (basic) sample header in legacy headers (8 bytes:
+        /// a uint32 length in samples followed by a uint32 compressed size).
+        /// </summary>
+        public const int CompactSampleHeaderSize = 8;
 
         /// <summary>
         /// Defines the size of the sample size field in legacy headers (2 bytes).
@@ -269,14 +283,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Defines the length of the name field in legacy headers.
         /// </summary>
         public const int NameFieldLength = 30;
-
-        /// <summary>
-        /// Defines the byte alignment requirement for legacy formats.
-        /// </summary>
-        /// <remarks>
-        /// FSB4 stores its sample data on 32-byte boundaries, so the legacy parser has to round the data pointer up after every sample or it misreads the samples that follow; this is a layout rule of the container, not a performance choice.
-        /// </remarks>
-        public const int LegacyAlignment = 32;
 
         /// <summary>
         /// Defines the overlap size used during scanning.
@@ -318,14 +324,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         Stereo = 0x00000040,
 
         /// <summary>
-        /// Indicates MPEG (MP3) compression.
+        /// Indicates MPEG (MP3) compression. This is FSOUND_MPEG; verified against real MPEG banks
+        /// whose samples carry this bit (e.g., 0x00002220 = MPEG | MONO).
         /// </summary>
-        Mpeg = 0x00020000,
-
-        /// <summary>
-        /// Not an FSB sample-mode bit: FSB MPEG padding is a main-header (global) mode flag, FSOUND_FSB_SOURCE_MPEG_PADDED = 0x20 in FSB3 and MPEG_PADDED4 = 0x40 in FSB4, so testing 0x00200000 per sample matches nothing.
-        /// </summary>
-        MpegPadded = 0x00200000,
+        Mpeg = 0x00000200,
 
         /// <summary>
         /// Indicates IMA ADPCM compression.

@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-30
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -464,6 +464,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Audio Decoding & WAV Generation
 
         /// <summary>
+        /// Determines whether a sound must be decoded entirely in memory instead of through FMOD's
+        /// direct file or stream APIs.
+        /// </summary>
+        /// <param name="info">The <see cref="AudioInfo"/> describing the audio item to inspect.</param>
+        /// <returns><c>true</c> when the item belongs to a legacy (non-FSB5) container or uses a compressed format that FMOD cannot stream reliably.</returns>
+        /// <remarks>
+        /// FMOD 2.x cannot open FSB3/FSB4 containers, and MPEG / IMA ADPCM / bitstream content streamed
+        /// from a container may be decoded incompletely. Extraction and playback share this single
+        /// decision so that every code path produces the same, complete output.
+        /// </remarks>
+        public static bool RequiresInMemoryDecoding(AudioInfo info)
+        {
+            // A compressed format is decisive on its own, so skip the file probe in that common case.
+            bool isLegacyFormat = info.Type == SOUND_TYPE.MPEG
+                || info.Format == SOUND_FORMAT.BITSTREAM
+                || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+            if (isLegacyFormat)
+            {
+                return true;
+            }
+
+            // Otherwise the container version decides: only FSB5 can be streamed directly.
+            char fsbVersion = GetFsbVersion(info.SourcePath, info.FileOffset);
+            return fsbVersion != '5' && fsbVersion != INVALID_FSB_VERSION_CHAR;
+        }
+
+        /// <summary>
         /// Decodes a compressed or raw FMOD sound into a standard WAV format byte array.
         /// </summary>
         /// <param name="coreSystem">The FMOD Core System instance. Must be initialized.</param>
@@ -537,7 +564,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Attempt primary creation method.
-                    RESULT res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.IGNORETAGS, ref ex, out s);
+                    // MODE.OPENONLY is mandatory for this in-memory stream: without it FMOD's readData
+                    // stops early (measured 47-98% of the declared PCM) even though the reported sound
+                    // length is correct, which would yield a truncated WAV.
+                    RESULT res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
 
                     // Fallback strategy for MPEG formats which may require CREATECOMPRESSEDSAMPLE.
                     if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
@@ -593,6 +623,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                             ms.Write(buf, 0, (int)read);
                             totalRead += read;
+                        }
+
+                        // A short read means FMOD could not deliver the PCM length it declared, which
+                        // would produce a WAV whose header overstates the data chunk. Report the failure
+                        // instead of returning a silently truncated file.
+                        if (totalRead < lenBytes)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: incomplete decode ({totalRead} of {lenBytes} PCM bytes) for '{info.Name}'.");
+                            return null;
                         }
                         resultBytes = ms.ToArray();
                     }

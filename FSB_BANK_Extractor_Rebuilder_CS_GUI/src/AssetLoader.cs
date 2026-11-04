@@ -482,32 +482,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
                 progressReporter($"[ANALYZING] Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
 
-                // Attempt to retrieve the internal name stored within the FSB header.
+                // Attempt to retrieve the internal name stored within the FSB header. FMOD 2.x cannot
+                // open legacy FSB3/FSB4 containers, so it returns null for them even though the chunk is
+                // valid; those versions are therefore parsed without going through FMOD. Every other
+                // version keeps the previous behaviour, where a chunk FMOD cannot open is discarded so
+                // that stray signature matches inside audio data never reach the tree.
                 string rawName = GetFsbInternalName(path, offset);
+                char fsbVersion = Utilities.GetFsbVersion(path, offset);
+                bool isLegacyContainer = fsbVersion == '3' || fsbVersion == '4';
 
-                if (rawName != null)
+                if (rawName == null && !isLegacyContainer)
                 {
-                    string baseName = !string.IsNullOrEmpty(rawName)
-                        ? Path.GetFileNameWithoutExtension(rawName)
-                        : $"{Path.GetFileNameWithoutExtension(path)}_{offset:X}";
-
-                    // Ensure unique names for UI display.
-                    string finalName = baseName + FilePatterns.FsbExtension;
-                    int dupeCounter = 1;
-                    while (usedNames.Contains(finalName))
-                    {
-                        finalName = $"{baseName}_{dupeCounter++}{FilePatterns.FsbExtension}";
-                    }
-                    usedNames.Add(finalName);
-
-                    TreeNode fsbNode = new TreeNode(finalName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
-                    {
-                        Tag = new FsbFileNode(path, offset)
-                    };
-                    root.Nodes.Add(fsbNode);
-
-                    ParseFsbFromSource(path, offset, fsbNode, progressReporter);
+                    continue;
                 }
+
+                string baseName = !string.IsNullOrEmpty(rawName)
+                    ? Path.GetFileNameWithoutExtension(rawName)
+                    : $"{Path.GetFileNameWithoutExtension(path)}_{offset:X}";
+
+                // Ensure unique names for UI display.
+                string finalName = baseName + FilePatterns.FsbExtension;
+                int dupeCounter = 1;
+                while (usedNames.Contains(finalName))
+                {
+                    finalName = $"{baseName}_{dupeCounter++}{FilePatterns.FsbExtension}";
+                }
+                usedNames.Add(finalName);
+
+                TreeNode fsbNode = new TreeNode(finalName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
+                {
+                    Tag = new FsbFileNode(path, offset)
+                };
+                root.Nodes.Add(fsbNode);
+
+                ParseFsbFromSource(path, offset, fsbNode, progressReporter);
             }
         }
 
@@ -563,10 +571,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // The sample-header table only has to be large enough for the smallest per-sample entry: shdrSize
-                    // can carry up to 15 bytes of trailing 16-byte alignment padding, so it is not required to be a
-                    // multiple of numSamples.
-                    if (shdrSize % numSamples != 0)
+                    // The sample-header table must be large enough for at least the smallest entry
+                    // (the 8-byte compact header) per sample. shdrSize also carries up to 15 bytes of
+                    // trailing 16-byte alignment padding, so it is not required to be a multiple of numSamples.
+                    if (shdrSize < (long)numSamples * FsbSpecs.CompactSampleHeaderSize)
                     {
                         return false;
                     }
@@ -977,15 +985,71 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     long currentDataPointer = dataStartOffset;
 
+                    // The FSOUND_FSB_SOURCE_BASICHEADERS flag switches every sample after the first to the
+                    // 8-byte compact header (no size field, name, mode, rate, channels or loop). Sample 0
+                    // always keeps the full header; its playback attributes are inherited by the compact
+                    // entries, which store no name of their own.
+                    bool hasBasicHeaders = (globalMode & FsbSpecs.FlagBasicHeaders) != 0;
+
+                    uint inheritedMode = 0;
+                    int inheritedFrequency = DEFAULT_FREQUENCY;
+                    ushort inheritedChannels = 1;
+                    uint inheritedLoopStart = 0;
+                    uint inheritedLoopEnd = 0;
+
                     // Step 2: Iterate through all sample headers.
                     // Legacy formats store all headers contiguously before the audio data block.
                     for (int i = 0; i < numSamples; i++)
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
 
-                        var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
-                        int nextHeaderOffset = (int)fs.Position - Marshal.SizeOf(typeof(LegacySampleHeader)) + sampleHeader.Size;
-                        string name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
+                        uint lengthSamples;
+                        uint lengthCompressedBytes;
+                        string name;
+                        uint mode;
+                        int frequency;
+                        ushort channels;
+                        uint loopStart;
+                        uint loopEnd;
+                        long nextHeaderOffset;
+
+                        if (hasBasicHeaders && i > 0)
+                        {
+                            // Compact header: only the two length fields are stored on disk.
+                            lengthSamples = br.ReadUInt32();
+                            lengthCompressedBytes = br.ReadUInt32();
+
+                            name = null;
+                            mode = inheritedMode;
+                            frequency = inheritedFrequency;
+                            channels = inheritedChannels;
+                            loopStart = inheritedLoopStart;
+                            loopEnd = inheritedLoopEnd;
+                            nextHeaderOffset = sampleHeaderStart + FsbSpecs.CompactSampleHeaderSize;
+                        }
+                        else
+                        {
+                            // Full header, prefixed with a uint16 size field that is the entry stride.
+                            var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
+
+                            lengthSamples = sampleHeader.LengthSamples;
+                            lengthCompressedBytes = sampleHeader.LengthCompressedBytes;
+                            name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
+                            mode = sampleHeader.Mode;
+                            frequency = sampleHeader.DefFreq > 0 ? sampleHeader.DefFreq : DEFAULT_FREQUENCY;
+                            channels = sampleHeader.NumChannels > 0 ? sampleHeader.NumChannels : (ushort)1;
+                            loopStart = sampleHeader.LoopStart;
+                            loopEnd = sampleHeader.LoopEnd;
+                            nextHeaderOffset = sampleHeaderStart + sampleHeader.Size;
+
+                            // Cache this full header for the compact entries that follow, which carry no
+                            // playback attributes of their own.
+                            inheritedMode = mode;
+                            inheritedFrequency = frequency;
+                            inheritedChannels = channels;
+                            inheritedLoopStart = loopStart;
+                            inheritedLoopEnd = loopEnd;
+                        }
 
                         // Construct the AudioInfo object from the raw header data.
                         var info = new AudioInfo
@@ -995,28 +1059,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             SourcePath = path,
                             FileOffset = offset,
                             DataOffset = (uint)(currentDataPointer - offset),
-                            DataLength = sampleHeader.LengthCompressedBytes,
-                            Channels = sampleHeader.NumChannels > 0 ? sampleHeader.NumChannels : 1,
-                            LengthPcm = sampleHeader.LengthSamples,
+                            DataLength = lengthCompressedBytes,
+                            Channels = channels,
+                            LengthPcm = lengthSamples,
                             Bits = 16,
-                            Frequency = sampleHeader.DefFreq > 0 ? sampleHeader.DefFreq : DEFAULT_FREQUENCY,
+                            Frequency = frequency,
                             Type = SOUND_TYPE.RAW,
                             Format = SOUND_FORMAT.NONE,
-                            Mode = (MODE)sampleHeader.Mode,
-                            LoopStart = sampleHeader.LoopStart,
-                            LoopEnd = sampleHeader.LoopEnd > sampleHeader.LengthSamples ? sampleHeader.LengthSamples : sampleHeader.LoopEnd
+                            Mode = (MODE)mode,
+                            LoopStart = loopStart,
+                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
                         };
 
                         // Decode flag bits to determine audio properties.
-                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Bits8) != 0)
+                        if ((mode & (uint)FsbModeFlags.Bits8) != 0)
                         {
                             info.Bits = 8;
                         }
-                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Mono) != 0)
+                        if ((mode & (uint)FsbModeFlags.Mono) != 0)
                         {
                             info.Channels = 1;
                         }
-                        if ((sampleHeader.Mode & (uint)FsbModeFlags.Stereo) != 0)
+                        if ((mode & (uint)FsbModeFlags.Stereo) != 0)
                         {
                             info.Channels = 2;
                         }
@@ -1034,21 +1098,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Determine the specific audio format (e.g., MPEG, ADPCM, XMA).
-                        if ((sampleHeader.Mode & (uint)FsbModeFlags.MpegPadded) != 0 || (sampleHeader.Mode & (uint)FsbModeFlags.Mpeg) != 0)
+                        if ((mode & (uint)FsbModeFlags.Mpeg) != 0)
                         {
                             info.Type = SOUND_TYPE.MPEG;
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
-                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+                        else if ((mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
                         {
                             info.Type = SOUND_TYPE.RAW;
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
-                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.Xma) != 0)
+                        else if ((mode & (uint)FsbModeFlags.Xma) != 0)
                         {
                             info.Type = SOUND_TYPE.XMA;
                         }
-                        else if ((sampleHeader.Mode & (uint)FsbModeFlags.Vag) != 0)
+                        else if ((mode & (uint)FsbModeFlags.Vag) != 0)
                         {
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
@@ -1071,19 +1135,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         parentNode.Nodes.Add(node);
 
                         // Advance pointers for the next iteration.
+                        // The compressed sample data is contiguous: the data pointer simply follows the
+                        // accumulated compressed sizes, with no per-sample alignment padding.
                         sampleHeaderStart = nextHeaderOffset;
-                        currentDataPointer += sampleHeader.LengthCompressedBytes;
-
-                        // Step 3: Data alignment. For an FSB4 container, and for any container whose global mode
-                        // carries the Stereo flag, the pointer is advanced to the next FsbSpecs.LegacyAlignment
-                        // boundary; every other container keeps the pointer the compressed length produced.
-                        if (version == FSB_VERSION_4 || (globalMode & (uint)FsbModeFlags.Stereo) != 0)
-                        {
-                            if ((currentDataPointer % FsbSpecs.LegacyAlignment) != 0)
-                            {
-                                currentDataPointer += FsbSpecs.LegacyAlignment - (currentDataPointer % FsbSpecs.LegacyAlignment);
-                            }
-                        }
+                        currentDataPointer += lengthCompressedBytes;
                     }
                 }
 
