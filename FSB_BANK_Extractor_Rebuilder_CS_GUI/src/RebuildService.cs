@@ -18,8 +18,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: Newtonsoft.Json, FMOD Core API
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -68,11 +68,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Minimum interval in milliseconds between UI progress updates to prevent freezing.
         /// </summary>
         private const long UI_THROTTLE_INTERVAL_MS = 33;
-
-        /// <summary>
-        /// Minimum byte size required to parse an FSB header.
-        /// </summary>
-        private const int MIN_FSB_HEADER_SIZE = 24;
 
         // Audio Processing Constants.
         private const int MAX_NAME_LENGTH = 256;
@@ -227,6 +222,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string rebuiltFsbPath;
                 long originalFsbSize = 0;
 
+                // Fail fast when the destination is the source container; the patch step refuses this later anyway.
+                if (string.Equals(Path.GetFullPath(targetNode.CachedAudio.SourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
+                {
+                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "The rebuilt file cannot overwrite the source container. Choose a different output path.", WorkspacePath = workspacePath };
+                }
+
                 // Step 1: Calculate the exact size of the original FSB chunk.
                 using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
@@ -301,6 +302,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     workspacePath = previousResult.WorkspacePath;
                 }
 
+                // Verify that the rebuilt FSB declares the same number of sub-sounds as the original chunk,
+                // so a silently dropped sub-sound cannot shift every later index.
+                if (!string.IsNullOrEmpty(workspacePath))
+                {
+                    string sourceChunkPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
+                    int originalSampleCount = GetFsb5SampleCount(sourceChunkPath);
+                    int rebuiltSampleCount = GetFsb5SampleCount(rebuiltFsbPath);
+
+                    if (originalSampleCount > 0 && rebuiltSampleCount != originalSampleCount)
+                    {
+                        LogAndReport($"[ERROR] Sub-sound count mismatch: rebuilt {rebuiltSampleCount}, original {originalSampleCount}.", 100);
+                        return new RebuildResult
+                        {
+                            Status = RebuildStatus.Failed,
+                            Message = $"Rebuilt FSB sub-sound count mismatch ({rebuiltSampleCount} != {originalSampleCount}).",
+                            WorkspacePath = workspacePath
+                        };
+                    }
+                }
+
                 // Step 4: Patch the newly built FSB data back into the final container file.
                 LogAndReport(PHASE_PATCHING + " " + MSG_PATCHING_FILE, PROGRESS_OFFSET_PATCH);
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
@@ -342,7 +363,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string sourcePath = audioInfo.SourcePath;
             long fsbOffset = targetNode.FsbChunkOffset;
 
-            // Generate a unique workspace name based on the file name and offset.
+            // Name the workspace after the sanitized file name and offset; the directory is not part of the name,
+            // so containers with the same file name in different folders map to the same workspace folder.
             string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
             string workspacePath = Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
 
@@ -721,10 +743,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Inserts the newly built FSB data back into the original container file.
         /// </summary>
+        /// <remarks>
+        /// The patched container is written to a temporary file next to the destination and moved into place only
+        /// after the copy completes, so an interrupted or failed patch never truncates an existing output file.
+        /// </remarks>
         /// <param name="targetNode">The target audio node. Must not be null.</param>
         /// <param name="newFsbPath">The path to the new FSB file. Must not be null or empty.</param>
         /// <param name="finalSavePath">The output file path. Must not be null or empty.</param>
         /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the destination equals the source container.</exception>
+        /// <exception cref="InvalidDataException">Thrown when the rebuilt file is not a valid FSB5 file.</exception>
         private async Task PatchFileWithNewFsbAsync(AudioDataNode targetNode, string newFsbPath, string finalSavePath)
         {
             string sourcePath = targetNode.CachedAudio.SourcePath;
@@ -735,29 +763,116 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 throw new FileNotFoundException("Rebuilt FSB file not found.", newFsbPath);
             }
 
-            using (FileStream sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (FileStream newFsbFs = new FileStream(newFsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (FileStream destFs = new FileStream(finalSavePath, FileMode.Create, FileAccess.Write, FileShare.None))
+            // Patching over the source container is never allowed: the source is still open for reading.
+            if (string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
             {
-                // Copy data from the source file before the FSB chunk.
-                if (fsbOffset > 0)
+                throw new InvalidOperationException("The rebuilt file cannot overwrite the source container. Choose a different output path.");
+            }
+
+            ValidateRebuiltFsb(newFsbPath);
+
+            string finalDirectory = Path.GetDirectoryName(finalSavePath);
+            if (string.IsNullOrEmpty(finalDirectory))
+            {
+                finalDirectory = Directory.GetCurrentDirectory();
+            }
+            Directory.CreateDirectory(finalDirectory);
+
+            string tempPath = Path.Combine(finalDirectory, Path.GetFileName(finalSavePath) + EXTENSION_TEMP);
+
+            try
+            {
+                using (FileStream sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream newFsbFs = new FileStream(newFsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream destFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
-                    await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset).ConfigureAwait(false);
+                    // Copy data from the source file before the FSB chunk.
+                    if (fsbOffset > 0)
+                    {
+                        await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset).ConfigureAwait(false);
+                    }
+
+                    // Write the new FSB data.
+                    await newFsbFs.CopyToAsync(destFs).ConfigureAwait(false);
+
+                    // Calculate where the original FSB chunk ended.
+                    long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+                    long suffixStart = fsbOffset + oldFsbLength;
+
+                    // Copy data from the source file that appeared after the original FSB chunk.
+                    if (suffixStart < sourceFs.Length)
+                    {
+                        sourceFs.Seek(suffixStart, SeekOrigin.Begin);
+                        await sourceFs.CopyToAsync(destFs).ConfigureAwait(false);
+                    }
+
+                    // Flush the buffered data to the underlying file before it is moved into place.
+                    destFs.Flush(true);
                 }
 
-                // Write the new FSB data.
-                await newFsbFs.CopyToAsync(destFs).ConfigureAwait(false);
+                ReplaceOutputFile(tempPath, finalSavePath);
+            }
+            catch
+            {
+                TryDeleteFile(tempPath);
+                throw;
+            }
+        }
 
-                // Calculate where the original FSB chunk ended.
-                long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
-                long suffixStart = fsbOffset + oldFsbLength;
+        /// <summary>
+        /// Verifies that a rebuilt file starts with a structurally valid FSB5 header.
+        /// </summary>
+        /// <param name="path">The path to the rebuilt FSB file. Must not be null.</param>
+        /// <exception cref="InvalidDataException">Thrown when the file does not contain a valid FSB5 header.</exception>
+        private static void ValidateRebuiltFsb(string path)
+        {
+            byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
 
-                // Copy data from the source file that appeared after the original FSB chunk.
-                if (suffixStart < sourceFs.Length)
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                int read = fs.Read(header, 0, header.Length);
+                long declaredLength = GetDeclaredFsb5Length(header, 0, read);
+
+                if (declaredLength <= 0 || declaredLength > fs.Length)
                 {
-                    sourceFs.Seek(suffixStart, SeekOrigin.Begin);
-                    await sourceFs.CopyToAsync(destFs).ConfigureAwait(false);
+                    throw new InvalidDataException("The rebuilt file does not contain a valid FSB5 header.");
                 }
+            }
+        }
+
+        /// <summary>
+        /// Moves a completed temporary file onto the final destination path.
+        /// </summary>
+        /// <param name="tempPath">The path of the fully written temporary file. Must exist.</param>
+        /// <param name="finalPath">The destination path. Must not be null.</param>
+        private static void ReplaceOutputFile(string tempPath, string finalPath)
+        {
+            if (File.Exists(finalPath))
+            {
+                File.Replace(tempPath, finalPath, null);
+            }
+            else
+            {
+                File.Move(tempPath, finalPath);
+            }
+        }
+
+        /// <summary>
+        /// Deletes a file if it exists, ignoring any I/O errors.
+        /// </summary>
+        /// <param name="path">The path of the file to delete. Can be null or empty.</param>
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                // A locked file is left in place; the caller reports the failure instead.
             }
         }
 
@@ -794,7 +909,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
         /// <param name="quality">The encoding quality to use for the build (0-100).</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the size of the output file in bytes, or -1 if the build fails.</returns>
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the size of the output file in bytes, or -1 when fsbankcl exited cleanly but no output file was produced; a failed build throws instead.</returns>
         private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress)
         {
             var tempOptions = new RebuildOptions
@@ -858,11 +973,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Executes the external fsbankcl.exe tool to compile the audio files.
         /// </summary>
-        /// <param name="sourceAudioPath">The path to the input file list or directory. Must not be null.</param>
+        /// <param name="sourceAudioPath">The path to the input file list. Must not be null.</param>
         /// <param name="outputPath">The target output path for the .fsb file. Must not be null.</param>
         /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is <c>true</c> if the process completes successfully; otherwise, <c>false</c>.</returns>
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is always <c>true</c>: a failure (a non-zero exit code or a failed Start) throws instead of returning <c>false</c>.</returns>
         private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress)
         {
             string formatArg;
@@ -921,14 +1036,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Calculates the accurate length of an FSB chunk within a stream.
-        /// If header parsing fails, it scans for the next 'FSB5' signature to find the boundary.
         /// </summary>
         /// <param name="stream">The file stream to read from. Must be readable and seekable.</param>
         /// <param name="startOffset">The starting offset of the FSB chunk within the stream.</param>
         /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the calculated length of the FSB chunk in bytes.</returns>
         /// <remarks>
-        /// This method first attempts to read the size directly from the FSB5 header fields for efficiency.
-        /// As a fallback, it scans the stream for the next "FSB5" signature. This fallback is crucial for correctly handling concatenated .bank files where multiple FSBs are stored sequentially and header size fields may not be reliable for determining boundaries.
+        /// The length is derived from the FSB5 header fields (fixed header, sample headers, name table and data
+        /// section) so that a rebuild patches exactly the original byte range. The signature scan is retained only
+        /// as a fallback for headers that cannot be parsed, and every scanned candidate is validated before use.
         /// </remarks>
         private async Task<long> CalculateFsbLengthAsync(FileStream stream, long startOffset)
         {
@@ -943,31 +1058,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Use ConfigureAwait(false) to prevent blocking the UI context during the read operation.
             int read = await stream.ReadAsync(header, 0, header.Length).ConfigureAwait(false);
 
-            if (read < MIN_FSB_HEADER_SIZE)
+            if (read < FsbSpecs.HeaderSize_FSB5)
             {
                 // Not enough data for a valid header, so assume the chunk extends to the end of the file.
                 return stream.Length - startOffset;
             }
 
-            // Attempt to parse the size directly from the FSB5 header first.
-            try
+            long declaredLength = GetDeclaredFsb5Length(header, 0, read);
+            if (declaredLength > 0 && startOffset + declaredLength <= stream.Length)
             {
-                uint totalChunkSize = BitConverter.ToUInt32(header, 8);
-                uint sampleHeadersSize = BitConverter.ToUInt32(header, 12);
-                uint dataSize = BitConverter.ToUInt32(header, 16);
-
-                bool isValidSize = totalChunkSize > 0 &&
-                                   totalChunkSize >= FsbSpecs.HeaderSize_FSB5 + sampleHeadersSize + dataSize &&
-                                   startOffset + totalChunkSize <= stream.Length;
-
-                if (isValidSize)
-                {
-                    return totalChunkSize;
-                }
-            }
-            catch
-            {
-                // Silently fall back to manual scanning if standard header parsing fails.
+                return declaredLength;
             }
 
             // As a fallback, scan for the next "FSB5" signature to determine the chunk boundary.
@@ -983,23 +1083,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
                 if (bytesRead == 0) break;
 
-                // Scan the currently read buffer for the signature.
+                // Scan the currently read buffer for a structurally valid signature.
                 for (int i = 0; i < bytesRead - (signature.Length - 1); i++)
                 {
-                    if (buffer[i] == signature[0] &&
-                        buffer[i + 1] == signature[1] &&
-                        buffer[i + 2] == signature[2] &&
-                        buffer[i + 3] == signature[3])
+                    if (buffer[i] != signature[0] ||
+                        buffer[i + 1] != signature[1] ||
+                        buffer[i + 2] != signature[2] ||
+                        buffer[i + 3] != signature[3])
+                    {
+                        continue;
+                    }
+
+                    long candidateLength = GetDeclaredFsb5Length(buffer, i, bytesRead - i);
+                    if (candidateLength > 0 && currentPos + i + candidateLength <= stream.Length)
                     {
                         // Found the start of the next FSB chunk. The length is the distance from the start to this point.
                         return (currentPos + i) - startOffset;
                     }
                 }
 
-                // Handle cases where the signature might span across two buffer reads.
+                // Handle cases where the signature or the header that follows it might span across two buffer reads.
                 if (bytesRead == buffer.Length)
                 {
-                    currentPos += bytesRead - (signature.Length - 1);
+                    int overlap = Math.Max(signature.Length - 1, FsbSpecs.HeaderSize_FSB5 - 1);
+                    currentPos += bytesRead - overlap;
                     stream.Seek(currentPos, SeekOrigin.Begin);
                 }
                 else
@@ -1010,6 +1117,88 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // If no subsequent "FSB5" header is found, assume this chunk extends to the end of the file.
             return stream.Length - startOffset;
+        }
+
+        /// <summary>
+        /// Reads the declared FSB5 chunk length from a header buffer.
+        /// </summary>
+        /// <param name="buffer">The buffer containing the header bytes.</param>
+        /// <param name="index">The index of the 'F' signature byte within the buffer.</param>
+        /// <param name="available">The number of valid bytes available from <paramref name="index"/>.</param>
+        /// <returns>The declared chunk length in bytes, or 0 when the header is not a structurally valid FSB5 header.</returns>
+        private static long GetDeclaredFsb5Length(byte[] buffer, int index, int available)
+        {
+            if (available < FsbSpecs.HeaderSize_FSB5)
+            {
+                return 0;
+            }
+
+            if (buffer[index] != 'F' || buffer[index + 1] != 'S' || buffer[index + 2] != 'B' || buffer[index + 3] != '5')
+            {
+                return 0;
+            }
+
+            try
+            {
+                uint version = BitConverter.ToUInt32(buffer, index + 0x04);
+
+                // FSB5 only defines sub-versions 0 and 1; anything else is not a usable header.
+                if (version != 0 && version != 1)
+                {
+                    return 0;
+                }
+
+                uint numSamples = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x08);
+                uint sampleHeadersSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x0C);
+                uint nameTableSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x10);
+                uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x14);
+
+                if (numSamples == 0 || sampleHeadersSize == 0)
+                {
+                    return 0;
+                }
+
+                return FsbSpecs.GetFsb5HeaderSize(version) + (long)sampleHeadersSize + nameTableSize + dataSize;
+            }
+            catch (Exception)
+            {
+                // Any exception during parsing indicates an invalid header.
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Reads the number of sub-sounds declared by an FSB5 header.
+        /// </summary>
+        /// <param name="path">The path to the FSB file. Must not be null.</param>
+        /// <returns>The declared sub-sound count, or 0 when the file is missing or the header is invalid.</returns>
+        private static int GetFsb5SampleCount(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    return 0;
+                }
+
+                byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    int read = fs.Read(header, 0, header.Length);
+                    if (read < FsbSpecs.HeaderSize_FSB5)
+                    {
+                        return 0;
+                    }
+                }
+
+                return GetDeclaredFsb5Length(header, 0, header.Length) > 0
+                    ? BitConverter.ToInt32(header, FsbSpecs.Offset_0x08)
+                    : 0;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
         }
 
         #endregion

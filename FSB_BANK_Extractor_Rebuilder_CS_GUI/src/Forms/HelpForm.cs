@@ -7,11 +7,12 @@
  * This form uses a TabControl to separate help content by language (Korean and English).
  * The content has been thoroughly revised based on a deep analysis of the application's codebase.
  * It now accurately reflects features like the Hybrid Parsing Engine, FSB5-exclusive rebuilding,
- * and Smart Cleanup, ensuring users have precise technical information.
+ * and the automatic temp-file cleanup, ensuring users have precise technical information.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-05
  */
 
 using System.Windows.Forms;
@@ -20,6 +21,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     public partial class HelpForm : Form
     {
+        #region Dialog Construction
         /// <summary>
         /// Initializes a new instance of the HelpForm class.
         /// </summary>
@@ -29,6 +31,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             LoadHelpContent();
         }
 
+        #endregion
+        #region Language Selection & Text Loading
         /// <summary>
         /// Loads and assigns the help and license content to the form's controls.
         /// </summary>
@@ -296,5 +300,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             richTextBoxKorean.Select(0, 0);
             richTextBoxEnglish.Select(0, 0);
         }
+        #endregion
     }
 }

@@ -174,7 +174,8 @@
     <Content Include="Qt6Widgets.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="README.txt">
+    <Content Include="..\README.txt">
+      <Link>README.txt</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="unboxing_Edit.ico" />

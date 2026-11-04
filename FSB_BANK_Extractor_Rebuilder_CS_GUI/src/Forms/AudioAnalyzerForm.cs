@@ -19,9 +19,10 @@
  *  - Per-Channel Statistics: Provides detailed stats including RMS, Peak, and Clip detection for each channel.
  *
  * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -41,6 +42,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants & Configuration
 
+        #region Analysis Settings
         /// <summary>
         /// Contains constants related to audio analysis parameters and visual thresholds.
         /// </summary>
@@ -49,7 +51,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <summary>
             /// The size of the FFT window used for spectrum analysis.
             /// Higher values provide better frequency resolution but lower time resolution.
-            /// This is also the size of the buffer for the oscilloscope wave data.
+            /// The oscilloscope does not read this buffer: it draws published PCM frames instead, of which
+            /// <see cref="VECTORSCOPE_WINDOW_FRAMES"/> are published per snapshot.
             /// </summary>
             public const int FFT_WINDOW_SIZE = 4096;
 
@@ -79,6 +82,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const float SPECTRUM_MAX_DB = 6.0f;
         }
 
+        #endregion
+        #region Layout & Analyzer Constants
         /// <summary>
         /// Contains constants related to the visual layout of the form.
         /// </summary>
@@ -110,6 +115,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int LOUDNESS_PANEL_WIDTH = 200;
         }
 
+        #endregion
+        #region Theme Color Palette
         /// <summary>
         /// Defines the color palette and fonts used throughout the application theme.
         /// </summary>
@@ -150,9 +157,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #endregion
 
         #region 2. Enums & Structs
 
+        #region Analysis Tool & Loudness Standard
         /// <summary>
         /// Defines the available analysis tools for the dynamic view panels.
         /// </summary>
@@ -186,9 +195,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #endregion
 
         #region 3. Fields & State
 
+        #region Fonts, Render Resources & Panel Selection
         // GDI+ font objects for rendering text.
         private Font _fontLabel;
         private Font _fontValue;
@@ -202,6 +213,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Range: 0.0 to 1.0.
         private float _splitRatio = 0.5f;
 
+        #endregion
+        #region FMOD Handles & DSP State
         // FMOD system objects.
         private FMOD.System _coreSystem;
         private FMOD.Channel _activeChannel;
@@ -217,19 +230,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
 
-        // Buffer for time-domain wave data from the FFT DSP.
+        // Buffer that receives raw FFT spectrum magnitude values copied out of the DSP parameter block, not
+        // time-domain PCM; the oscilloscope and vectorscope still draw it as a waveform and as L/R pairs.
         private float[] _waveData;
 
+        #endregion
+        #region Static Waveform & Spectrogram State
         // State variables for visualization.
         private Bitmap _staticWaveformBitmap;
         private Bitmap _spectrogramBitmap;
         private List<float[]> _spectrumHistory;
+        #endregion
+        #region Audio Info & Session State
         private bool _isInitialized = false;
         private uint _totalLengthMs = 0;
         private float _currentSampleRate = 48000;
         private int _lastChannelCount = 0;
         private string _audioInfoString = "";
 
+        #endregion
+        #region Metering, Peak Hold & Statistics
         // State variables for metering ballistics (smoothing and peak hold).
         private float[] _smoothedRMS;
         private float[] _smoothedPeak;
@@ -247,6 +267,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private float _statMaxTruePeak = -100.0f;
         private float _statDcOffset = 0.0f;
 
+        #endregion
+        #region Loudness Standards State
         // Variables for managing loudness standards.
         private List<LoudnessStandard> _loudnessStandards;
         private LoudnessStandard _selectedStandard;
@@ -255,9 +277,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private float _lastKnownVolume = -1.0f;
 
         #endregion
+        #endregion
 
         #region 4. Initialization & Cleanup
 
+        #region Construction & Saved Settings
         /// <summary>
         /// Initializes a new instance of the AudioAnalyzerForm class.
         /// </summary>
@@ -296,6 +320,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             UpdateControlLayout();
         }
 
+        #endregion
+        #region Initialization Helpers
         /// <summary>
         /// Sets up GDI+ resources and drawing styles.
         /// </summary>
@@ -358,6 +384,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             comboBoxStandards.SelectedIndexChanged += ComboBoxStandards_SelectedIndexChanged;
         }
 
+        #endregion
+        #region Audio Attachment
         /// <summary>
         /// Attaches the analyzer to the currently playing audio stream and initializes DSP units.
         /// </summary>
@@ -385,7 +413,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Retrieve sample rate to configure analysis parameters.
             sound.getDefaults(out _currentSampleRate, out _);
 
-            // Create and attach the Metering DSP to the channel head for RMS and Peak analysis.
+            // Create and attach a Loudness Meter DSP to the channel head and use its metering output for RMS and Peak analysis.
             _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
             if (_meteringDsp.hasHandle())
             {
@@ -430,7 +458,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _audioInfoString = $"{_currentSampleRate / 1000:F1} kHz, {bits}-bit{formatType}, {channelStr}";
 
             // Initialize statistics arrays based on the channel count.
-            // Use a safe maximum of 8 channels to prevent out-of-bounds errors with high channel counts.
+            // Use a safe minimum of 8 channels: the arrays then cover the reported channel count and keep room for
+            // the statistics code that indexes up to 8 channels.
             int safeChannels = Math.Max(numChannels, 8);
             _statMaxPeak = new float[safeChannels];
             _statMaxRMS = new float[safeChannels];
@@ -465,6 +494,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             renderTimer.Start();
         }
 
+        #endregion
+        #region Analysis & Loudness Reset
         /// <summary>
         /// Resets the analyzer state and releases FMOD DSP resources.
         /// </summary>
@@ -546,6 +577,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             panelDrawingSurface.Invalidate();
         }
 
+        #endregion
         #endregion
 
         #region 5. UI Events & Layout
@@ -920,19 +952,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 _spectrumHistory.RemoveAt(0);
                             }
 
-                            // The first bin (index 0) of the spectrum represents the DC offset.
+                            // FFT bin 0 holds the magnitude of the DC component: non-negative and not normalised to
+                            // sample units, so this value is a magnitude rather than a signed DC offset.
                             _statDcOffset = currentSpectrum[0];
 
                             // --- Time-Domain Data for Oscilloscope & Vectorscope ---
-                            // The raw 'spectrum' field in the FFT structure contains the time-domain data
-                            // before it is processed by the getSpectrum() function.
+                            // The 'spectrum' array of the FFT DSP holds the frequency-domain magnitude of each fft bin;
+                            // getSpectrum() only copies that same array, so the values copied below are not time-domain data.
                             if (_waveData != null)
                             {
                                 // Get a pointer to the start of the native spectrum data array.
                                 IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
                                 IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
 
-                                // Copy the time-domain data for all channels directly into our wave buffer.
+                                // Copy the raw FFT spectrum values of every channel directly into our wave buffer.
                                 int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
                                 Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
                             }
@@ -1563,7 +1596,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, new StringFormat { Alignment = StringAlignment.Center });
             }
 
-            // Draw the waveform using the time-domain data from the _waveData buffer.
+            // Draw the waveform from the _waveData buffer, which holds FFT spectrum magnitudes copied from the
+            // DSP rather than time-domain samples.
             if (_waveData != null && _fftData.length > 0)
             {
                 int samplesPerChannel = _fftData.length;

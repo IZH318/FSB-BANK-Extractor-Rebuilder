@@ -7,7 +7,7 @@
  * This class acts as a facade for the FMOD engine, simplifying audio playback and system management.
  * It handles the initialization and cleanup of FMOD systems, manages the playback lifecycle of sounds
  * and events, and provides a thread-safe interface for UI components to interact with the audio engine.
- * The use of a PlaybackSession internal class helps to manage the state of the currently playing audio.
+ * The use of a private nested PlaybackSession class helps to manage the state of the currently playing audio.
  *
  * Key Features:
  *  - FMOD System Initialization: Manages the setup and release of FMOD Studio and Core systems.
@@ -20,8 +20,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Studio API, FMOD Core API
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core/Studio API
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -92,7 +92,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private bool _isPlaying = false;
 
         /// <summary>
-        /// The total length in milliseconds of the currently loaded sound or event.
+        /// The total length in milliseconds of the item the user last selected in the UI; also used by the finish test and the seek gate.
         /// </summary>
         private uint _currentTotalLengthMs = 0;
 
@@ -142,7 +142,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
 
-        #region 3. Internal Playback Session Class
+        #region 3. Private Playback Session Class
 
         private class PlaybackSession : IDisposable
         {
@@ -233,7 +233,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Clear the handle for the playable sound if it's different from the loaded sound.
-                // This prevents double-release issues if they share the same handle.
+                // PlayableSound is a borrowed view of LoadedSound or a sub-sound and is never released here; only its wrapper handle is cleared.
                 if (PlayableSound.hasHandle() && PlayableSound.handle != LoadedSound.handle)
                 {
                     PlayableSound.clearHandle();
@@ -315,7 +315,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Registers an open FMOD Sound container into the cache for reuse.
         /// </summary>
         /// <remarks>
-        /// This allows subsequent playback or extraction requests to reuse the handle,
+        /// This allows subsequent playback requests to reuse the handle,
         /// which is critical for instant playback of sounds within large FSB files.
         /// </remarks>
         /// <param name="path">The source file path, used as part of the cache key. Must not be null.</param>
@@ -365,7 +365,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// This method must be called regularly (e.g., in a UI timer tick) for FMOD to function correctly.
-        /// All FMOD API calls are wrapped in a lock to ensure thread safety.
+        /// The FMOD calls made by this method run under the lock shared with the rest of the engine.
         /// </remarks>
         public void Update()
         {
@@ -402,7 +402,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  7) Update the active session state to reflect the new playback.
         /// </remarks>
         /// <param name="selection">The <see cref="NodeData"/> to play. Must not be null.</param>
-        /// <param name="volume">The initial volume for playback, clamped between 0.0 and 1.0.</param>
+        /// <param name="volume">The initial volume for playback, passed to the engine as given.</param>
         /// <param name="isLooping">Indicates whether the sound should loop continuously.</param>
         /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts. Can be null.</param>
         public async Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
@@ -658,7 +658,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             lock (SyncLock)
             {
-                // If there's no active session, return the last known state.
+                // If there's no active session, report a non-playing status and keep the last total length.
                 if (_currentSession == null || !_currentSession.IsValid())
                 {
                     _isPlaying = false;
@@ -716,7 +716,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Sets the volume for the current playback session.
         /// </summary>
-        /// <param name="volume">The new volume level, clamped between 0.0 (silent) and 1.0 (full).</param>
+        /// <param name="volume">The new volume level, where 0.0 is silent and 1.0 is full. The value is passed to the engine as given.</param>
         public void SetVolume(float volume)
         {
             lock (SyncLock)
@@ -754,7 +754,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Sets the playback position for the current session.
         /// </summary>
-        /// <param name="positionMs">The new position in milliseconds. Must be less than the total length.</param>
+        /// <param name="positionMs">The new position in milliseconds. The value is not range-checked; it is passed to the engine as given when a session with a non-zero total length is active.</param>
         public void SetPosition(uint positionMs)
         {
             lock (SyncLock)
@@ -774,7 +774,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Sets the total length for the currently loaded sound, used primarily for UI display.
+        /// Sets the cached total length in milliseconds from the selected item; it also feeds the finish test in GetPlaybackStatus and the seek gate in SetPosition.
         /// </summary>
         /// <param name="length">The total length in milliseconds.</param>
         public void SetCurrentTotalLength(uint length)

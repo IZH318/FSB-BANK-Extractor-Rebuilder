@@ -9,7 +9,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-05
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI

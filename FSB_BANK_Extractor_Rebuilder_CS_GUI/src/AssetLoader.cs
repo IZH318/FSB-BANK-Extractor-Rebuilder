@@ -10,18 +10,21 @@
  * suitable for display in a TreeView control.
  *
  * Key Features:
- *  - Asynchronous Loading: Performs all file I/O and parsing on background threads to prevent UI freezing.
+ *  - Asynchronous Loading: Runs file discovery, encrypted-container probing and parallel analysis on background
+ *    threads to keep the UI responsive.
  *  - Parallel Analysis: Utilizes parallel processing to scan multiple files concurrently.
- *  - Hybrid Parsing Engine: Dispatches parsing logic between FMOD API (FSB5) and manual binary reading (FSB3/4).
+ *  - Hybrid Parsing Engine: Dispatches parsing logic between the FMOD API and the in-house binary parsers for
+ *    legacy FSB1-FSB4 containers and the FSB5 codecs the bundled FMOD build cannot open.
  *  - Pre-Caching Strategy: Keeps FMOD container handles open after analysis and registers them with FmodManager
  *    to ensure instant playback without re-parsing headers.
  *  - Recursive Discovery: Scans directories recursively to find all compatible audio containers.
  *
  * Technical Environment:
- *  - FMOD Engine Version: v2.03.11
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core/Studio API
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -541,7 +544,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     uint sampleHeadersSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x0C);
-                    uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x10);
+                    uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x14);
 
                     if (sampleHeadersSize == 0 || dataSize == 0)
                     {
@@ -560,7 +563,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // FSB3/4 requires sample headers to be aligned.
+                    // The sample-header table only has to be large enough for the smallest per-sample entry: shdrSize
+                    // can carry up to 15 bytes of trailing 16-byte alignment padding, so it is not required to be a
+                    // multiple of numSamples.
                     if (shdrSize % numSamples != 0)
                     {
                         return false;
@@ -1069,8 +1074,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sampleHeaderStart = nextHeaderOffset;
                         currentDataPointer += sampleHeader.LengthCompressedBytes;
 
-                        // Step 3: Handle data alignment.
-                        // Some legacy formats enforce alignment boundaries (e.g., 32-byte) for data chunks.
+                        // Step 3: Data alignment. For an FSB4 container, and for any container whose global mode
+                        // carries the Stereo flag, the pointer is advanced to the next FsbSpecs.LegacyAlignment
+                        // boundary; every other container keeps the pointer the compressed length produced.
                         if (version == FSB_VERSION_4 || (globalMode & (uint)FsbModeFlags.Stereo) != 0)
                         {
                             if ((currentDataPointer % FsbSpecs.LegacyAlignment) != 0)

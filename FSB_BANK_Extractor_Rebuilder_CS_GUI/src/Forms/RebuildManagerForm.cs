@@ -19,9 +19,10 @@
  *  - Format Configuration: Allows the user to select the target encoding format for the rebuilt FSB.
  *
  * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -133,11 +134,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 3. Initialization & Cleanup
 
+        #region Constructor & Initialization
         /// <summary>
         /// Initializes a new instance of the <see cref="RebuildManagerForm"/> class.
         /// </summary>
         /// <param name="containerName">The display name of the container being rebuilt.</param>
-        /// <param name="audioItems">A list of <see cref="AudioInfo"/> objects representing the original sub-sounds.</param>
+        /// <param name="audioItems">A list of <see cref="AudioInfo"/> values representing the original sub-sounds.</param>
         /// <param name="sharedCoreSystem">The shared FMOD Core System instance for audio analysis.</param>
         /// <param name="syncLock">The lock object for synchronizing FMOD API calls.</param>
         public RebuildManagerForm(string containerName, List<AudioInfo> audioItems, FMOD.System sharedCoreSystem, object syncLock)
@@ -163,6 +165,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             UpdateWarningPanels();
         }
 
+        #endregion
+        #region Load & Teardown
         /// <summary>
         /// Handles the Load event of the RebuildManagerForm control.
         /// </summary>
@@ -215,6 +219,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             base.Dispose(disposing);
         }
 
+        #endregion
+        #region Replacement Grid Construction
         /// <summary>
         /// Configures the structure and properties of the DataGridView control.
         /// </summary>
@@ -280,6 +286,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             });
         }
 
+        #endregion
+        #region Format Selector Population
         /// <summary>
         /// Populates the format selection ComboBox with supported FMOD sound types.
         /// </summary>
@@ -299,6 +307,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             CmbFormat_SelectedIndexChanged(null, null);
         }
 
+        #endregion
         #endregion
 
         #region 4. Core Logic & State Management
@@ -453,7 +462,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     row.DefaultCellStyle.BackColor = ColorBgNew;
                 }
 
-                // Append a specific warning if the audio has loop points and the duration has changed.
+                // Append a specific warning if the audio has loop points and the duration check is not 0, which also covers [ERR]: no duration was measured there because the replacement could not be opened.
                 if (hasLoop && durationCheck != 0)
                 {
                     if (tooltipBuilder.Length > 0)
@@ -804,7 +813,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Provide a final backup reminder to the user before proceeding with the irreversible build process.
+            // Provide the final confirmation that carries the backup reminder. The rebuild writes a separate output
+            // file and RebuildService refuses an output path that equals the loaded source container, so the original
+            // file is not overwritten; only the file at the chosen output path can be.
             if (MessageBox.Show(MSG_BACKUP_WARNING, "Final Confirmation: Backup Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
             {
                 this.DialogResult = DialogResult.None;
@@ -866,7 +877,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region 6. UI Helper Methods
 
         /// <summary>
-        /// Updates the warning panels at the bottom of the form based on the current state of the grid.
+        /// Updates the warning panels at the top of the form based on the current state of the grid.
         /// </summary>
         private void UpdateWarningPanels()
         {
@@ -925,7 +936,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Sets the UI to a working or idle state to provide feedback and prevent user interaction during long operations.
         /// </summary>
         /// <param name="isWorking">A value indicating whether to enter the working state.</param>
-        /// <param name="status">The status message to display.</param>
+        /// <param name="status">Not displayed in this version: the method only switches the cursor and the enabled state of the grid and both panels, so the status string the caller passes is never shown anywhere.</param>
         private void SetWorkingState(bool isWorking, string status)
         {
             // Ensure UI updates are performed on the UI thread.

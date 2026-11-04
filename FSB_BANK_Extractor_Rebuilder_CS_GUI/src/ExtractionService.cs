@@ -12,7 +12,7 @@
  * Key Features:
  *  - Batch Extraction: Processes a list of audio nodes and saves them as .wav files.
  *  - Single File Extraction: Provides a method to save a single audio stream to a specified path.
- *  - Container Reuse Strategy: Optimizes batch extraction by opening the parent FSB container once
+ *  - Container Reuse Strategy: Optimizes batch extraction by opening the parent FSB container once per shard
  *    and retrieving sub-sounds, significantly reducing overhead for formats like Vorbis.
  *  - Dynamic Path Generation: Automatically creates a logical folder structure for extracted files.
  *  - Fallback Decoding: Uses a robust in-memory decoding strategy for legacy or problematic audio formats.
@@ -29,7 +29,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2025-12-30
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -119,6 +119,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private int _totalFilesForSession;
 
+        /// <summary>
+        /// A lock object guarding access to the per-session set of reserved output paths.
+        /// </summary>
+        private readonly object _outputPathsLock = new object();
+
+        /// <summary>
+        /// Tracks the output paths already assigned during the current extraction session so that
+        /// sub-sounds sharing a name never overwrite each other's Waveform Audio file.
+        /// </summary>
+        private readonly HashSet<string> _reservedOutputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         #endregion
 
         #region 3. Initialization
@@ -167,7 +178,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progress">An IProgress instance to report progress back to the UI. Can be null if progress reporting is not required.</param>
         /// <returns>
         /// A task that represents the asynchronous operation. The task result contains a tuple with the count of successful extractions,
-        /// the count of failed extractions, and the total bytes written to disk.
+        /// the count of failed extractions, and the total bytes written to disk. The byte total is only accumulated while
+        /// verbose logging is enabled, so it stays 0 when verbose logging is off.
         /// </returns>
         public async Task<(int SuccessCount, int FailCount, long TotalBytes)> ExtractAsync(
             List<TreeNode> extractList,
@@ -180,6 +192,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Reset state for the new extraction session.
             _loggers.Clear();
+            _reservedOutputPaths.Clear();
             int totalFiles = extractList.Count;
             int processedCount = 0;
 
@@ -273,9 +286,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         logDirectory = bankFolder;
                                     }
                                 }
-                                outputFileName = Utilities.SanitizeFileName(audioInfo.Name) + WAV_EXTENSION;
-                                string outputPath = Path.Combine(finalDir, outputFileName);
+                                // Sub-sounds can share a name, so a unique base name is required to avoid
+                                // overwriting a previously extracted file in the same directory.
+                                string outputBaseName = string.IsNullOrWhiteSpace(audioInfo.Name)
+                                    ? $"Sub_{audioInfo.Index}"
+                                    : Utilities.SanitizeFileName(audioInfo.Name);
+                                outputFileName = outputBaseName + WAV_EXTENSION;
                                 Directory.CreateDirectory(finalDir);
+                                string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName);
 
                                 // Initialize a logger for the target directory if verbose logging is enabled.
                                 if (enableVerboseLog)
@@ -334,7 +352,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     {
                                         try
                                         {
-                                            writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler);
+                                            writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler, false);
                                         }
                                         finally
                                         {
@@ -349,7 +367,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 // Step 6: Fallback to individual file extraction if container reuse fails.
                                 if (writtenBytes < 0)
                                 {
-                                    writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler);
+                                    // Remove any partially written file so the fallback can claim the reserved path.
+                                    TryDeleteFile(outputPath);
+                                    writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false);
                                 }
 
                                 sw.Stop();
@@ -454,12 +474,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A fallback to in-memory decoding is used for legacy formats (e.g., MPEG, IMA ADPCM) that may not
         /// stream correctly via FMOD's file-to-file API, ensuring maximum compatibility.
         /// </remarks>
-        /// <param name="info">The <see cref="AudioInfo"/> object describing the audio to extract. Must not be null.</param>
+        /// <param name="info">The <see cref="AudioInfo"/> value describing the audio to extract.</param>
         /// <param name="outputPath">The full path of the output .wav file. Must not be null or empty.</param>
         /// <param name="progress">An optional IProgress instance to report sub-progress. Can be null.</param>
+        /// <param name="overwriteExisting">
+        /// <c>true</c> to overwrite an existing file at <paramref name="outputPath"/>; <c>false</c> to fail when the file already exists.
+        /// </param>
         /// <returns>A task that represents the asynchronous operation. The task result contains the total number of bytes written to the file.</returns>
         /// <exception cref="Exception">Thrown when both primary and fallback extraction methods fail.</exception>
-        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null)
+        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null, bool overwriteExisting = true)
         {
             long bytesWritten = -1;
 
@@ -503,7 +526,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (sub.hasHandle())
                         {
-                            bytesWritten = await ExtractSoundDataAsync(sub, info, outputPath, progress);
+                            bytesWritten = await ExtractSoundDataAsync(sub, info, outputPath, progress, overwriteExisting);
                             streamSuccess = (bytesWritten >= 0);
                         }
                     }
@@ -542,7 +565,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             double sizeMb = wavData.Length / AppConstants.BytesToMegabytes;
                             progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
 
-                            using (var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
+                            FileMode fallbackFileMode = overwriteExisting ? FileMode.Create : FileMode.CreateNew;
+                            using (var fs = new FileStream(outputPath, fallbackFileMode, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
                             {
                                 await fs.WriteAsync(wavData, 0, wavData.Length);
                             }
@@ -573,11 +597,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Extracts decoded PCM audio data from a given FMOD Sound handle and writes it to a WAV file.
         /// </summary>
         /// <param name="sound">The FMOD Sound handle (typically a subsound) to extract. Must be a valid handle.</param>
-        /// <param name="info">Metadata about the audio, used for fallback values like frequency. Must not be null.</param>
+        /// <param name="info">Metadata about the audio, used for fallback values like frequency.</param>
         /// <param name="outputPath">The destination path for the WAV file. Must not be null.</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <param name="overwriteExisting">
+        /// <c>true</c> to overwrite an existing file at <paramref name="outputPath"/>; <c>false</c> to fail when the file already exists.
+        /// </param>
         /// <returns>The number of bytes written to the file, or -1 on failure.</returns>
-        private async Task<long> ExtractSoundDataAsync(Sound sound, AudioInfo info, string outputPath, IProgress<ProgressReport> progress)
+        private async Task<long> ExtractSoundDataAsync(Sound sound, AudioInfo info, string outputPath, IProgress<ProgressReport> progress, bool overwriteExisting = true)
         {
             long bytesWritten = 0;
             try
@@ -595,7 +622,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
-                using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
+                FileMode fileMode = overwriteExisting ? FileMode.Create : FileMode.CreateNew;
+                using (FileStream fs = new FileStream(outputPath, fileMode, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
                     // Create and write the WAV header first.
                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
@@ -644,6 +672,52 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync Error: {ex.Message}");
                 return -1;
+            }
+        }
+
+        /// <summary>
+        /// Reserves a unique output path for an extracted Waveform Audio file within the current session.
+        /// </summary>
+        /// <remarks>
+        /// Sub-sounds can share the same internal name, and name sanitization can also collapse distinct names
+        /// into the same value. Appending an incremental numeric suffix (e.g. "_1", "_2") when a path is already
+        /// reserved or already exists on disk prevents one extracted sound from silently overwriting another.
+        /// </remarks>
+        /// <param name="directory">The target directory for the output file. Must not be null.</param>
+        /// <param name="baseName">The sanitized base name of the sound, without an extension. Must not be null.</param>
+        /// <returns>A path that has been reserved for this session and does not exist on disk.</returns>
+        private string ReserveUniqueOutputPath(string directory, string baseName)
+        {
+            lock (_outputPathsLock)
+            {
+                string candidate = Path.Combine(directory, baseName + WAV_EXTENSION);
+                int suffix = 1;
+
+                while (!_reservedOutputPaths.Add(candidate) || File.Exists(candidate))
+                {
+                    candidate = Path.Combine(directory, $"{baseName}_{suffix++}{WAV_EXTENSION}");
+                }
+
+                return candidate;
+            }
+        }
+
+        /// <summary>
+        /// Deletes a file if it exists, ignoring any I/O errors.
+        /// </summary>
+        /// <param name="path">The path of the file to delete. Can be null or empty.</param>
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                // A locked or partially written file is left in place; the caller reports the failure instead.
             }
         }
 

@@ -1,25 +1,22 @@
 ﻿/**
  * @file DataModels.cs
- * @brief Contains all data structures, enumerations, and node classes used throughout the application.
+ * @brief Contains the shared specifications, enumerations and rebuild format profile used throughout the application.
  * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
- * This file centralizes the definitions of core data models, including FMOD-related specifications,
- * file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
- * approach for TreeView nodes to store FMOD objects and metadata efficiently.
+ * This file is the shared part of the DataModels split. It holds the application-wide constants, the FSB
+ * format specifications, the enumerations and data structures, and the rebuild format profile; the
+ * TreeView node classes, manifest schema and helper types live in the other DataModels files.
  *
  * Key Features:
- *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
- *  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
- *  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
- *  - Progress Tracking: Includes structures for reporting asynchronous operation status.
- *  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
- *  - Search Data Model: Defines a pure data class for search results, decoupling logic from UI controls.
+ *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, FSB3, FSB2 and FSB1 headers.
+ *  - Shared Constants: Defines I/O buffer sizes, unit conversions and progress weights.
+ *  - Rebuild Profile: Derives the valid rebuild path and selectable target formats for a source container.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
- *  - Last Update: 2025-12-30
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -33,6 +30,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     #region 1. Shared Specs & Enums
 
+    #region App Constants & Buffer Sizes
     /// <summary>
     /// Contains application-wide constants for buffer sizes, units, and algorithm weights.
     /// </summary>
@@ -91,6 +89,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const string FsBankExecutable = "fsbankcl.exe";
     }
 
+    #endregion
+    #region FSB Header Layout Specs
     /// <summary>
     /// Contains constant values and offsets related to FMOD Sound Bank (FSB) file structures.
     /// </summary>
@@ -131,14 +131,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int Offset_0x0C = 0x0C;
 
         /// <summary>
-        /// Defines the offset 0x10 in the FSB5 header.
+        /// Defines the offset 0x10 in the FSB5 header, which holds the size of the name table.
         /// </summary>
         public const int Offset_0x10 = 0x10;
+
+        /// <summary>
+        /// Defines the offset 0x14 in the FSB5 header, which holds the size of the sample data section.
+        /// </summary>
+        public const int Offset_0x14 = 0x14;
 
         /// <summary>
         /// Defines the standard size of the FSB5 header (0x40 bytes).
         /// </summary>
         public const int HeaderSize_FSB5 = 0x40;
+
+        /// <summary>
+        /// Defines the size of the FSB5 version 0 header (0x40 bytes).
+        /// </summary>
+        public const int HeaderSize_FSB5_V0 = 0x40;
+
+        /// <summary>
+        /// Defines the size of the FSB5 version 1 header (0x3C bytes).
+        /// </summary>
+        public const int HeaderSize_FSB5_V1 = 0x3C;
+
+        /// <summary>
+        /// Gets the fixed header size for the specified FSB5 sub-version.
+        /// </summary>
+        /// <param name="version">The FSB5 sub-version stored at offset 0x04 of the header.</param>
+        /// <returns>The header size in bytes for version 0 or 1; the version 0 size for any other value.</returns>
+        public static int GetFsb5HeaderSize(uint version)
+        {
+            return version == 1 ? HeaderSize_FSB5_V1 : HeaderSize_FSB5_V0;
+        }
 
         // FSB5 Sample Header Versioning.
 
@@ -231,7 +256,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Defines the minimum allowed size for a sample header.
         /// </summary>
-        /// <remarks>This constraint prevents buffer overflows when parsing potentially malformed legacy FSB files.</remarks>
+        /// <remarks>Declared for reference only: no parsing code reads this constant, so it does not bound any sample header.</remarks>
         public const int MinSampleHeaderSize = 24;
 
         /// <summary>
@@ -249,7 +274,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Defines the byte alignment requirement for legacy formats.
         /// </summary>
         /// <remarks>
-        /// Legacy audio hardware and file formats often required data chunks to be aligned to 32-byte boundaries for optimal read performance.
+        /// FSB4 stores its sample data on 32-byte boundaries, so the legacy parser has to round the data pointer up after every sample or it misreads the samples that follow; this is a layout rule of the container, not a performance choice.
         /// </remarks>
         public const int LegacyAlignment = 32;
 
@@ -259,6 +284,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int ScanOverlapSize = 64;
     }
 
+    #endregion
+    #region FSB Mode Flags & Node Types
     /// <summary>
     /// Defines flags for FMOD Sound Bank playback and encoding modes.
     /// </summary>
@@ -296,7 +323,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         Mpeg = 0x00020000,
 
         /// <summary>
-        /// Indicates MPEG compression with padding.
+        /// Not an FSB sample-mode bit: FSB MPEG padding is a main-header (global) mode flag, FSOUND_FSB_SOURCE_MPEG_PADDED = 0x20 in FSB3 and MPEG_PADDED4 = 0x40 in FSB4, so testing 0x00200000 per sample matches nothing.
         /// </summary>
         MpegPadded = 0x00200000,
 
@@ -373,6 +400,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         AudioData
     }
 
+    #endregion
+    #region Batch & Audio Data Structs
     /// <summary>
     /// Represents a single audio replacement task in a batch rebuild operation.
     /// </summary>
@@ -445,12 +474,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Looping.
 
         /// <summary>
-        /// The loop start point in PCM samples.
+        /// The loop start point in milliseconds, converted from the container's PCM sample position when the sound is parsed.
         /// </summary>
         public uint LoopStart;
 
         /// <summary>
-        /// The loop end point in PCM samples.
+        /// The loop end point in milliseconds, converted from the container's PCM sample position when the sound is parsed.
         /// </summary>
         public uint LoopEnd;
 
@@ -534,6 +563,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public List<string> SyncPoints;
     }
 
+    #endregion
+    #region FSB Container Info
     /// <summary>
     /// Contains summary metadata for an entire FSB container.
     /// </summary>
@@ -595,6 +626,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public List<string> SyncPoints;
     }
 
+    #endregion
+    #region Rebuild Options
     /// <summary>
     /// Defines the configuration settings for the FMOD Sound Bank rebuilding process.
     /// </summary>
@@ -619,6 +652,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
     }
 
+    #endregion
     #endregion
 
     #region 2. Node Data Models
@@ -712,7 +746,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Initializes a new instance of the <see cref="AudioDataNode"/> class.
         /// </summary>
-        /// <param name="audioInfo">The metadata associated with the audio stream. Must not be null.</param>
+        /// <param name="audioInfo">The metadata associated with the audio stream.</param>
         /// <param name="fsbOffset">The offset of the parent FSB container within its source file.</param>
         /// <param name="sourcePath">The path to the source file containing this audio.</param>
         public AudioDataNode(AudioInfo audioInfo, long fsbOffset, string sourcePath)

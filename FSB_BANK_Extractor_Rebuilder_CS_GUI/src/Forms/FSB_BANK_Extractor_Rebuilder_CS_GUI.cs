@@ -25,12 +25,12 @@
  *    - GitHub Mirror: https://github.com/gdawg/fsbext
  *    
  * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Key Dependencies: Newtonsoft.Json
+ *  - Key Dependencies: FMOD Core/Studio API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2025-12-30
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -199,6 +199,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// The maximum value for the playback seek bar, providing a consistent range for position calculation.
             /// </summary>
             public const int SeekBarMax = 1000;
+            /// <summary>
+            /// The maximum number of indices that a single index-range input may expand to.
+            /// </summary>
+            public const int MaxIndexSelectionCount = 100000;
         }
 
         /// <summary>
@@ -373,6 +377,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 3. Initialization & Cleanup
 
+        #region Constructor & Control Wiring
         /// <summary>
         /// Initializes a new instance of the <see cref="FSB_BANK_Extractor_Rebuilder_CS_GUI"/> class.
         /// </summary>
@@ -461,6 +466,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetApplicationState(ApplicationState.Idle);
         }
 
+        #endregion
+        #region Shutdown Guard & Close Sequence
         /// <summary>
         /// Handles the FormClosing event of the Form control.
         /// </summary>
@@ -513,6 +520,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        #endregion
+        #region UI Initialization (Runtime Menus & Cancel Button)
         /// <summary>
         /// Initializes custom UI elements like context menus and menu strip items.
         /// </summary>
@@ -524,6 +533,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetupAnalyzerMenu();
         }
 
+        #endregion
+        #region Runtime Menu Wiring
         /// <summary>
         /// Configures additional items for the TreeView's context menu.
         /// </summary>
@@ -555,6 +566,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        #endregion
+        #region Menu Commands & Handlers
         /// <summary>
         /// Adds a menu item for manually loading a strings.bank file.
         /// </summary>
@@ -641,6 +654,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             toolsMenu.DropDownItems.Add(analyzerItem);
         }
 
+        #endregion
+        #region Audio Analyzer Window
         /// <summary>
         /// Shows the Audio Analyzer window, creating a new instance if necessary, or brings it to the front.
         /// </summary>
@@ -669,6 +684,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        #endregion
         #endregion
 
         #region 4. UI Interaction & Input
@@ -1488,6 +1504,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         rebuildItem.Click += (s, args) =>
                         {
+                            treeViewInfo.SelectedNode = targetNode;
                             _currentSelection = data;
                             RebuildManagerContextMenuItem_Click(s, args);
                         };
@@ -2357,6 +2374,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // A rebuild patches exactly one FSB container. When the selection spans multiple containers, the
+            // index-keyed replacement list would be applied to the wrong sounds, so such selections are rejected.
+            var containerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (AudioInfo collectedAudio in audioList)
+            {
+                containerKeys.Add($"{collectedAudio.SourcePath}|{collectedAudio.FileOffset}");
+            }
+
+            if (containerKeys.Count > 1)
+            {
+                MessageBox.Show("The selection contains more than one FSB container.\nPlease select a single FSB node before rebuilding.", UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             // Rebuilding is only supported for FSB5 format.
             char fsbVersion = Utilities.GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
             if (fsbVersion != '5')
@@ -2397,10 +2428,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Prompt for save location and execute the rebuild process.
                     using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterFmodFiles, FileName = bankName })
                     {
-                        if (sfd.ShowDialog(this) == DialogResult.OK)
+                        string selectedPath = null;
+
+                        // Keep asking until the user picks a destination that is not the loaded source container.
+                        while (true)
                         {
-                            ExecuteBatchRebuild(refNodeData, batchList, sfd.FileName, options);
+                            if (sfd.ShowDialog(this) != DialogResult.OK)
+                            {
+                                return;
+                            }
+
+                            if (!string.Equals(Path.GetFullPath(refNodeData.CachedAudio.SourcePath), Path.GetFullPath(sfd.FileName), StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedPath = sfd.FileName;
+                                break;
+                            }
+
+                            MessageBox.Show(
+                                this,
+                                "The rebuilt file cannot overwrite the source container.\n\nPlease choose a different output path.",
+                                UiConstants.MsgInvalidSelection,
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
                         }
+
+                        ExecuteBatchRebuild(refNodeData, batchList, selectedPath, options);
                     }
                 }
             }
@@ -2677,6 +2729,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // Select multiple items based on a range string.
                         HashSet<int> targets = ParseRangeString(input);
+                        if (targets == null)
+                        {
+                            MessageBox.Show(
+                                $"The range expands to more than {ControlConstants.MaxIndexSelectionCount:N0} indices.\n\nPlease narrow the range.",
+                                UiConstants.MsgInvalidSelection,
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                            return;
+                        }
                         PerformSmartSelect(targetNode, targets);
                     }
                 }
@@ -2706,7 +2767,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Parses a string containing numbers and ranges (e.g., "1, 3, 5-10") into a set of integers.
         /// </summary>
         /// <param name="input">The string to parse.</param>
-        /// <returns>A <see cref="HashSet{T}"/> containing all parsed integers.</returns>
+        /// <returns>
+        /// A <see cref="HashSet{T}"/> containing all parsed integers, or <c>null</c> when a single range would expand
+        /// to more than <c>MaxIndexSelectionCount</c> indices in one go (several ranges may still add up to more).
+        /// </returns>
         private HashSet<int> ParseRangeString(string input)
         {
             HashSet<int> result = new HashSet<int>();
@@ -2730,9 +2794,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         int min = Math.Min(start, end);
                         int max = Math.Max(start, end);
-                        for (int i = min; i <= max; i++)
+
+                        // Reject input that would expand to an unreasonably large set instead of stalling the UI.
+                        long count = (long)max - min + 1;
+                        if (count > ControlConstants.MaxIndexSelectionCount)
                         {
-                            result.Add(i);
+                            return null;
+                        }
+
+                        // Use a 64-bit counter so a range ending at int.MaxValue cannot overflow and loop forever.
+                        for (long i = min; i <= max; i++)
+                        {
+                            result.Add((int)i);
                         }
                     }
                 }

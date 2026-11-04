@@ -36,7 +36,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// Provides a collection of static utility methods for FMOD, file I/O, and string manipulation.
     /// </summary>
     /// <remarks>
-    /// This class is static because its methods are stateless, pure functions that operate on their input parameters.
+    /// This class is static because its helpers do not need an instance: they operate on the parameters they are given.
     /// Centralizing these helpers here prevents code duplication and ensures consistent implementation of complex logic
     /// like FMOD interaction and binary parsing across the application.
     /// </remarks>
@@ -148,19 +148,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="g">The FMOD GUID to convert.</param>
         /// <returns>A string in the format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".</returns>
         /// <remarks>
-        /// This conversion is necessary because FMOD's <see cref="FMOD.GUID"/> structure uses a <c>ulong</c> for the `Data4` field,
-        /// while a standard .NET <see cref="System.Guid"/> splits this into two smaller fields. This method manually
-        /// reconstructs the standard format and handles potential endianness issues.
+        /// In this binding <see cref="FMOD.GUID"/> declares <c>Data4</c> as a 32-bit <c>int</c>, so
+        /// <c>BitConverter.GetBytes</c> returns four bytes, which are copied into an 8-byte buffer whose tail stays
+        /// zero. On little-endian the whole buffer is then reversed, moving the zeros to the front: the fourth group
+        /// is always <c>0000</c> and the fifth is <c>0000</c> plus the reversed four bytes instead of the real
+        /// six-byte tail. <c>Data2</c> and <c>Data3</c> are ints spanning the native ushorts, so their groups can
+        /// print more than four hex digits.
         /// </remarks>
         public static string GuidToString(FMOD.GUID g)
         {
-            // FMOD's GUID.Data4 is a ulong, but standard GUIDs use two separate fields.
-            // This logic manually reconstructs the standard format.
+            // FMOD.GUID.Data4 is a 32-bit int in this binding, so GetBytes returns four bytes and the last
+            // four bytes of this 8-byte buffer stay zero.
             byte[] rawBytes = BitConverter.GetBytes(g.Data4);
             byte[] data4Bytes = new byte[GUID_DATA4_BYTE_SIZE];
             Array.Copy(rawBytes, data4Bytes, Math.Min(rawBytes.Length, GUID_DATA4_BYTE_SIZE));
 
-            // Ensure correct byte order (big-endian for GUID display) regardless of system architecture.
+            // On little-endian the whole 8-byte buffer is reversed: the four zero bytes move to the front and
+            // the four Data4 bytes are byte-swapped behind them.
             if (BitConverter.IsLittleEndian)
             {
                 Array.Reverse(data4Bytes);
@@ -535,7 +539,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Attempt primary creation method.
                     RESULT res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.IGNORETAGS, ref ex, out s);
 
-                    // Fallback strategy for MPEG formats which may require CREATESAMPLE.
+                    // Fallback strategy for MPEG formats which may require CREATECOMPRESSEDSAMPLE.
                     if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
                     {
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
@@ -820,7 +824,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 .Replace('"', '＂').Replace('<', '〈').Replace('>', '〉')
                 .Replace('|', '｜').Replace('/', '／').Replace('\\', '＼');
 
-            // Remove any remaining invalid characters as defined by the OS.
+            // Replace any remaining invalid characters as defined by the OS with the replacement character.
             var invalidChars = Path.GetInvalidFileNameChars();
             var sb = new StringBuilder(sanitized.Length);
             foreach (char c in sanitized)

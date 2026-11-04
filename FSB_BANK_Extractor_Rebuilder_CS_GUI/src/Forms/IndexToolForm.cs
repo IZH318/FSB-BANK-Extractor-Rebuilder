@@ -15,7 +15,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -40,7 +41,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
 
-        #region 2. Public Properties
+        #region 2. Public Properties & Private State
 
         /// <summary>
         /// Gets the user-provided input string from the text box.
@@ -51,11 +52,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public string InputString { get; private set; }
 
         /// <summary>
-        /// Gets a value indicating whether the user selected the "Jump to Index" mode.
+        /// Gets a value indicating whether the "Jump to Index" mode was active when the dialog was accepted.
         /// </summary>
         /// <value>
-        /// <c>true</c> if the jump mode is selected; otherwise, <c>false</c> if select mode is chosen.
+        /// <c>true</c> when the jump radio button is checked; otherwise, <c>false</c> for the "Select Range" mode.
         /// </value>
+        /// <remarks>
+        /// The value is read from <c>rdoJump</c> in btnOk_Click and is not necessarily a user choice: on a comma or
+        /// dash the text handler checks rdoSelect itself, and it checks rdoJump again once the input is a single
+        /// index (see <see cref="txtInput_TextChanged"/> and <see cref="btnOk_Click"/>).
+        /// </remarks>
         public bool IsJumpMode { get; private set; }
 
         #endregion
@@ -101,8 +107,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // as jumping is strictly for single numeric indices.
             rdoJump.Enabled = !isMultiRange;
 
-            // Automatically switch to the 'Select' mode if the input requires it,
-            // ensuring the UI state matches the user's intent.
+            // A range or list input switches to the 'Select' mode automatically, and a single index switches back to
+            // 'Jump' while the automatic switch is still recorded in _autoSwitchedToSelect; a Select the user picked
+            // while that flag was already clear is kept.
             if (isMultiRange)
             {
                 rdoSelect.Checked = true;

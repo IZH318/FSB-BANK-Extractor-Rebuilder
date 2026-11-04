@@ -5,19 +5,20 @@
  *
  * @details
  * This class encapsulates the logic for real-time search within the application. It decouples search-related
- * responsibilities from the main form, handling user input, debouncing, asynchronous searching, and updating
+ * responsibilities from the main form, handling user input, debouncing, synchronous searching, and updating
  * the search results data model. This approach improves code organization and maintains UI responsiveness
  * by employing an event-driven architecture.
  *
  * Key Features:
  *  - Decoupled Logic: Isolates search functionality from specific UI controls (MVVM-style).
  *  - Debounced Input: Uses a timer to delay search execution, preventing performance issues from rapid typing.
- *  - Asynchronous Searching: Performs search operations to keep the UI responsive.
+ *  - Synchronous Search: The debounced search walks the TreeNodes inline on the UI thread, because reading TreeNode properties from a worker thread raises cross-thread exceptions.
  *  - Event Notifications: Notifies the view layer via events when results, status, or progress change.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-05
  */
 
 using System;
@@ -195,7 +196,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Performs an asynchronous search based on the provided query and notifies listeners of the results.
+        /// Performs the search for the provided query and notifies listeners of the results.
         /// </summary>
         /// <param name="query">The search string entered by the user. Can be <c>null</c> or whitespace, which will clear the results.</param>
         private async Task PerformSearchAsync(string query)
@@ -247,7 +248,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Notify listeners that the results list has been updated.
             OnResultsUpdated?.Invoke();
 
-            // Yield execution to ensure the UI remains responsive during the update cycle.
+            // Task.CompletedTask is already complete, so this await returns synchronously and never yields to the message loop; the search above ran on the UI thread.
             await Task.CompletedTask;
         }
 
