@@ -204,7 +204,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// Releases all FMOD resources associated with this playback session.
             /// </summary>
             /// <remarks>
-            /// This method correctly handles resource lifetimes by only releasing the main LoadedSound if OwnsSoundAsset is true. This prevents premature release of cached sounds.
+            /// Ownership rule (matching FMOD's documented semantics): only the top-level sound created with
+            /// <c>System.createSound</c> / <c>System.createStream</c> is released (see <see cref="OwnsSoundAsset"/>).
+            /// A handle obtained from <c>Sound.getSubSound</c> is a child of its parent sound, and a cached container
+            /// is owned by the <see cref="FmodManager"/> cache, so neither is released here - only the wrapper handle
+            /// is cleared to drop this session's reference.
             /// </remarks>
             public void Dispose()
             {
@@ -223,8 +227,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     EventInstance.clearHandle();
                 }
 
-                // Only release the loaded sound if this session owns it.
-                // If the sound came from the cache, its lifecycle is managed by the FmodManager.
+                // Only release the loaded sound if this session owns it (a sound it created itself).
+                // FMOD frees a sound together with its children, so this single release also disposes any
+                // sub-sound returned by getSubSound. If the sound came from the cache, its lifecycle is
+                // managed by the FmodManager and must not be released here.
                 if (OwnsSoundAsset)
                 {
                     Sound tempLoadedSound = LoadedSound;
@@ -232,11 +238,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     LoadedSound = tempLoadedSound;
                 }
 
-                // Clear the handle for the playable sound if it's different from the loaded sound.
-                // PlayableSound is a borrowed view of LoadedSound or a sub-sound and is never released here; only its wrapper handle is cleared.
+                // PlayableSound is either the loaded sound or a sub-sound borrowed from it. In both cases
+                // it is owned by its parent sound, never by this session, so it is cleared but never
+                // released (releasing it would free the same native object twice).
                 if (PlayableSound.hasHandle() && PlayableSound.handle != LoadedSound.handle)
                 {
-                    PlayableSound.clearHandle();
+                    ClearBorrowedSound(ref PlayableSound);
+                }
+
+                // Drop the borrowed container reference so a disposed session keeps no handle it does not
+                // own. The cached sound itself stays alive in the FmodManager cache.
+                if (!OwnsSoundAsset)
+                {
+                    ClearBorrowedSound(ref LoadedSound);
+                }
+            }
+
+            /// <summary>
+            /// Clears a borrowed (non-owned) sound handle without releasing the underlying FMOD object.
+            /// </summary>
+            /// <param name="sound">The borrowed sound handle to clear. Passed by reference so the caller's handle is reset.</param>
+            /// <remarks>
+            /// Used for handles this session does not own: a sub-sound returned by <c>Sound.getSubSound</c>, or a
+            /// container borrowed from the <see cref="FmodManager"/> cache. FMOD's <c>Sound.release</c> note states
+            /// it "free[s] the sound object and its children if it is a multi-sound object", so a borrowed handle
+            /// must never be released on its own; clearing the wrapper handle is the only safe action.
+            /// </remarks>
+            private static void ClearBorrowedSound(ref Sound sound)
+            {
+                if (sound.hasHandle())
+                {
+                    sound.clearHandle();
                 }
             }
         }
@@ -346,6 +378,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Clears and releases all cached container handles.
         /// </summary>
+        /// <remarks>
+        /// The cache owns every container registered through <see cref="RegisterContainer"/> and is the only code
+        /// that releases them. Playback sessions borrow these handles without owning them, so the active session
+        /// must be stopped first (as <see cref="Dispose"/> and the asset-loading flow do) to avoid releasing a
+        /// container that a live session still references.
+        /// </remarks>
         public void ClearCache()
         {
             foreach (var kvp in _containerCache)

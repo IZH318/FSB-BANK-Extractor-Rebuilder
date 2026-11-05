@@ -77,6 +77,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int IMA_ADPCM_EXTRA_FMT_BYTES = 2;
         private const ushort IMA_ADPCM_SAMPLES_PER_BLOCK_HINT = 0x0040;
 
+        // FSB5 variable-length sample header table layout.
+        private const int FSB5_SAMPLE_MODE_FIELD_SIZE = 8;
+        private const ulong FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT = 0x00000001UL;
+        private const int FSB5_SAMPLE_MODE_DATA_OFFSET_SHIFT = 7;
+        private const ulong FSB5_SAMPLE_MODE_DATA_OFFSET_MASK = 0x07FFFFFFUL;
+        private const int FSB5_EXTRA_FLAG_WORD_SIZE = 4;
+        private const int FSB5_EXTRA_FLAG_SIZE_SHIFT = 1;
+        private const uint FSB5_EXTRA_FLAG_SIZE_MASK = 0x00FFFFFF;
+        private const uint FSB5_EXTRA_FLAG_CONTINUE_BIT = 0x00000001;
+
+        // Granularity of the sample data offset stored in an FSB5 sample header: the 27-bit field counts
+        // 32-byte units, so the byte offset is the raw value shifted left by 5.
+        private const int FSB5_SAMPLE_DATA_OFFSET_UNIT = 32;
+
+        // FSB5 sample-header extra flag word layout: type=(w>>25)&0x7F, size=(w>>1)&0xFFFFFF, cont=w&1.
+        private const int FSB5_EXTRA_FLAG_TYPE_SHIFT = 25;
+        private const uint FSB5_EXTRA_FLAG_TYPE_MASK = 0x0000007F;
+        private const uint FSB5_EXTRA_FLAG_TYPE_LOOP = 3;
+        private const int FSB5_LOOP_PAYLOAD_SIZE = 8;
+
+        // RIFF 'smpl' chunk used to carry loop points into fsbankcl, which reads them from the source WAV and
+        // re-emits them as an FSB5 type-3 (LOOP) sample-header flag. The tool exposes no loop option of its own.
+        private const string SMPL_SIGNATURE = "smpl";
+        private const int SMPL_FIXED_DATA_SIZE = 36;
+        private const int SMPL_LOOP_SIZE = 24;
+        private const int SMPL_CHUNK_DATA_SIZE = SMPL_FIXED_DATA_SIZE + SMPL_LOOP_SIZE; // 60
+        private const int SMPL_CHUNK_TOTAL_SIZE = 8 + SMPL_CHUNK_DATA_SIZE;             // 68 (tag + size + data)
+        private const int SMPL_NANOSECONDS_PER_SECOND = 1000000000;
+        private const uint SMPL_MIDI_UNITY_NOTE = 60;
+        private const uint SMPL_FORWARD_LOOP_TYPE = 0;
+        private const uint SMPL_LOOP_COUNT = 1;
+
+        // Bytes preceding the data section of a canonical 44-byte PCM WAV header (RIFF + fmt + data).
+        private const int CANONICAL_WAV_HEADER_SIZE = 44;
+
+        // Suffix of the scratch file used while patching loop flags into a built FSB5 container.
+        private const string INJECT_TEMP_SUFFIX = ".loopinject.tmp";
 
         #endregion
 
@@ -395,9 +432,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Processing steps:
         ///  1) Open the file and seek to the FSB chunk start.
         ///  2) Read and validate the FSB5 header signature.
-        ///  3) Calculate the offset of the specific sample header based on version (0 or 1).
-        ///  4) Read the sample's internal offset and length.
-        ///  5) Compute absolute file offsets and validate boundaries.
+        ///  3) Determine the base header size for the container sub-version (0x3C for version 1, 0x40 for version 0).
+        ///  4) Walk the variable-length sample header table, skipping each entry's optional extra-flag chain, and
+        ///     read the requested sample's data offset together with the next sample's data offset.
+        ///  5) Compute the data section start (base header + sample headers + name table), derive the compressed
+        ///     length from the gap to the next sample, and validate the boundaries.
         /// </remarks>
         private static (uint, uint) ParseFsbHeaderAndGetSampleInfo(string filePath, uint fsbChunkOffset, int sampleIndex)
         {
@@ -422,40 +461,540 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return (0, 0);
                     }
 
-                    // Step 3: Calculate the offset of the specific sample header based on version.
-                    // Different FSB5 sub-versions use different header sizes.
-                    uint sampleHeaderEntrySize = (header.Version == 0) ? (uint)FsbSpecs.SampleHeaderSize_Ver0 : (uint)FsbSpecs.SampleHeaderSize_Ver1;
-                    uint sampleHeaderFieldsOffset = (header.Version == 0) ? (uint)FsbSpecs.SampleDataOffset_Ver0 : (uint)FsbSpecs.SampleDataOffset_Ver1;
+                    // Step 3: Determine the base header size for this sub-version.
+                    // Version 0 keeps the 0x40-byte header while version 1 uses 0x3C; the previous code assumed a
+                    // single fixed 0x40 size, which desynchronised the sample table and everything that followed it.
+                    long sampleHeaderTableStart = fsbChunkOffset + FsbSpecs.GetFsb5HeaderSize(header.Version);
+                    long sampleHeaderTableEnd = sampleHeaderTableStart + header.SampleHeadersSize;
 
-                    long sampleHeaderTableStart = fsbChunkOffset + FsbSpecs.HeaderSize_FSB5;
-                    long sampleHeaderOffset = sampleHeaderTableStart + (sampleHeaderEntrySize * sampleIndex);
+                    // Step 4: Walk the variable-length sample header table.
+                    // Every entry starts with an 8-byte sample-mode field; when its bit 0 is set, a chain of 4-byte
+                    // extra-flag words follows, each carrying a 24-bit payload size (bits 24..1) and a 1-bit
+                    // continuation flag (bit 0), followed by that many payload bytes. The data offset lives in
+                    // bits 33..7 of the sample-mode field, measured in 32-byte units.
+                    uint sampleOffsetUnits = 0;
+                    uint nextSampleOffsetUnits = header.DataSize / FSB5_SAMPLE_DATA_OFFSET_UNIT;
+                    bool sampleFound = false;
 
-                    if (sampleHeaderOffset >= fs.Length)
+                    long entryOffset = sampleHeaderTableStart;
+                    for (int i = 0; i < header.NumSamples && !sampleFound; i++)
+                    {
+                        // The 8-byte sample-mode field must lie inside the sample header table.
+                        if (entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE > sampleHeaderTableEnd)
+                        {
+                            return (0, 0);
+                        }
+
+                        fs.Seek(entryOffset, SeekOrigin.Begin);
+                        ulong sampleMode = br.ReadUInt64();
+                        entryOffset += FSB5_SAMPLE_MODE_FIELD_SIZE;
+
+                        // Skip the optional extra-flag chain so that the next entry is located at the right position.
+                        if ((sampleMode & FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT) != 0)
+                        {
+                            uint extraFlagContinue;
+                            do
+                            {
+                                if (entryOffset + FSB5_EXTRA_FLAG_WORD_SIZE > sampleHeaderTableEnd)
+                                {
+                                    return (0, 0);
+                                }
+
+                                fs.Seek(entryOffset, SeekOrigin.Begin);
+                                uint extraFlag = br.ReadUInt32();
+                                entryOffset += FSB5_EXTRA_FLAG_WORD_SIZE;
+
+                                uint payloadSize = (extraFlag >> FSB5_EXTRA_FLAG_SIZE_SHIFT) & FSB5_EXTRA_FLAG_SIZE_MASK;
+                                entryOffset += payloadSize;
+                                extraFlagContinue = extraFlag & FSB5_EXTRA_FLAG_CONTINUE_BIT;
+                            }
+                            while (extraFlagContinue != 0);
+
+                            if (entryOffset > sampleHeaderTableEnd)
+                            {
+                                return (0, 0);
+                            }
+                        }
+
+                        uint dataOffsetUnits = (uint)((sampleMode >> FSB5_SAMPLE_MODE_DATA_OFFSET_SHIFT) & FSB5_SAMPLE_MODE_DATA_OFFSET_MASK);
+
+                        if (i == sampleIndex)
+                        {
+                            sampleOffsetUnits = dataOffsetUnits;
+
+                            // The last sample is bounded by the data-section end, so no successor is needed.
+                            if (i + 1 >= header.NumSamples)
+                            {
+                                sampleFound = true;
+                            }
+                        }
+                        else if (i == sampleIndex + 1)
+                        {
+                            nextSampleOffsetUnits = dataOffsetUnits;
+                            sampleFound = true;
+                        }
+                    }
+
+                    if (!sampleFound)
                     {
                         return (0, 0);
                     }
 
-                    // Step 4: Read the sample's internal offset and length.
-                    fs.Seek(sampleHeaderOffset + sampleHeaderFieldsOffset, SeekOrigin.Begin);
-                    uint sampleDataOffset = br.ReadUInt32();
-                    uint sampleDataLength = br.ReadUInt32();
+                    // Step 5: Compute the data section start and derive the compressed length, then validate boundaries.
+                    // The data section begins after the base header, the sample header table and the name table.
+                    uint dataSectionStart = (uint)FsbSpecs.GetFsb5HeaderSize(header.Version)
+                        + header.SampleHeadersSize + header.NameTableSize;
 
-                    // Step 5: Compute absolute file offsets and validate boundaries.
-                    uint dataSectionStart = (uint)(sampleHeaderTableStart + header.SampleHeadersSize);
-                    uint dataOffsetInFsb = (dataSectionStart - fsbChunkOffset) + sampleDataOffset;
+                    // Convert the 32-byte-unit offsets into byte offsets relative to the data section start.
+                    uint sampleDataOffset = sampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
+                    uint sampleDataEnd = (sampleIndex + 1 >= header.NumSamples)
+                        ? header.DataSize
+                        : nextSampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
 
-                    if (fsbChunkOffset + dataOffsetInFsb + sampleDataLength > fs.Length)
+                    if (sampleDataEnd <= sampleDataOffset)
                     {
                         return (0, 0);
                     }
 
-                    return (dataOffsetInFsb, sampleDataLength);
+                    uint dataOffsetInFsb = dataSectionStart + sampleDataOffset;
+                    uint dataLengthInFsb = sampleDataEnd - sampleDataOffset;
+
+                    if ((long)fsbChunkOffset + dataOffsetInFsb + dataLengthInFsb > fs.Length)
+                    {
+                        return (0, 0);
+                    }
+
+                    return (dataOffsetInFsb, dataLengthInFsb);
                 }
             }
             // Return a default value on any parsing or I/O error to avoid breaking the calling process.
             catch (Exception)
             {
                 return (0, 0);
+            }
+        }
+
+        /// <summary>
+        /// Describes the loop state of a single FSB5 sub-sound as read from its sample header.
+        /// </summary>
+        public struct Fsb5LoopInfo
+        {
+            /// <summary>
+            /// <c>true</c> when the sub-sound carries a type-3 (LOOP) extra flag; otherwise <c>false</c>.
+            /// </summary>
+            public bool HasLoop;
+
+            /// <summary>
+            /// The loop start point in PCM samples; valid only when <see cref="HasLoop"/> is <c>true</c>.
+            /// </summary>
+            public uint LoopStartSample;
+
+            /// <summary>
+            /// The loop end point in PCM samples; valid only when <see cref="HasLoop"/> is <c>true</c>.
+            /// </summary>
+            public uint LoopEndSample;
+        }
+
+        /// <summary>
+        /// Reads the loop state of every sub-sound in an FSB5 container from its sample-header table.
+        /// </summary>
+        /// <param name="filePath">The path to the file containing the FSB5 container. Must not be <c>null</c>.</param>
+        /// <param name="fsbChunkOffset">The starting offset of the FSB5 chunk.</param>
+        /// <returns>An array indexed by sub-sound holding its <see cref="Fsb5LoopInfo"/>, or <c>null</c> on failure.</returns>
+        /// <remarks>
+        /// FMOD reports <c>LOOP_OFF</c> for FSB5 sub-sounds even when they loop, so loop presence cannot be derived
+        /// from the sound mode. The authoritative source is the sample-header extra-flag chain: a flag of type 3
+        /// (LOOP) carries the loop start and end as two little-endian 32-bit sample counts. This walks the
+        /// variable-length chain exactly like <see cref="ParseFsbHeaderAndGetSampleInfo"/> so each entry's flags are
+        /// located correctly regardless of how many extra flags a sub-sound holds.
+        /// </remarks>
+        public static Fsb5LoopInfo[] GetFsb5LoopInfos(string filePath, uint fsbChunkOffset)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    fs.Seek(fsbChunkOffset, SeekOrigin.Begin);
+
+                    FSB5Header header = ReadStruct<FSB5Header>(br);
+                    if (Encoding.ASCII.GetString(header.Signature) != FsbSpecs.SignatureFSB5 || header.NumSamples <= 0)
+                    {
+                        return null;
+                    }
+
+                    var loopInfos = new Fsb5LoopInfo[header.NumSamples];
+
+                    long sampleHeaderTableStart = fsbChunkOffset + FsbSpecs.GetFsb5HeaderSize(header.Version);
+                    long sampleHeaderTableEnd = sampleHeaderTableStart + header.SampleHeadersSize;
+
+                    // Walk every entry in the sample header table, recording the type-3 loop payload where present.
+                    long entryOffset = sampleHeaderTableStart;
+                    for (int i = 0; i < header.NumSamples; i++)
+                    {
+                        if (entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE > sampleHeaderTableEnd)
+                        {
+                            return null;
+                        }
+
+                        fs.Seek(entryOffset, SeekOrigin.Begin);
+                        ulong sampleMode = br.ReadUInt64();
+                        entryOffset += FSB5_SAMPLE_MODE_FIELD_SIZE;
+
+                        if ((sampleMode & FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT) != 0)
+                        {
+                            uint extraFlagContinue;
+                            do
+                            {
+                                if (entryOffset + FSB5_EXTRA_FLAG_WORD_SIZE > sampleHeaderTableEnd)
+                                {
+                                    return null;
+                                }
+
+                                fs.Seek(entryOffset, SeekOrigin.Begin);
+                                uint extraFlag = br.ReadUInt32();
+                                entryOffset += FSB5_EXTRA_FLAG_WORD_SIZE;
+
+                                uint flagType = (extraFlag >> FSB5_EXTRA_FLAG_TYPE_SHIFT) & FSB5_EXTRA_FLAG_TYPE_MASK;
+                                uint payloadSize = (extraFlag >> FSB5_EXTRA_FLAG_SIZE_SHIFT) & FSB5_EXTRA_FLAG_SIZE_MASK;
+
+                                if (flagType == FSB5_EXTRA_FLAG_TYPE_LOOP && payloadSize >= FSB5_LOOP_PAYLOAD_SIZE)
+                                {
+                                    loopInfos[i].HasLoop = true;
+                                    loopInfos[i].LoopStartSample = br.ReadUInt32();
+                                    loopInfos[i].LoopEndSample = br.ReadUInt32();
+                                }
+
+                                entryOffset += payloadSize;
+                                extraFlagContinue = extraFlag & FSB5_EXTRA_FLAG_CONTINUE_BIT;
+                            }
+                            while (extraFlagContinue != 0);
+
+                            if (entryOffset > sampleHeaderTableEnd)
+                            {
+                                return null;
+                            }
+                        }
+                    }
+
+                    return loopInfos;
+                }
+            }
+            // Return a default value on any parsing or I/O error to keep callers on their existing code path.
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Inserts type-3 (LOOP) sample-header flags into an FSB5 file for sub-sounds that should loop but do not.
+        /// </summary>
+        /// <param name="fsbPath">The FSB5 file to patch in place. Must not be <c>null</c>.</param>
+        /// <param name="desiredLoops">The intended loop state per sub-sound (sample units). Can be <c>null</c>.</param>
+        /// <returns>The number of sample headers that were patched, or 0 when nothing had to change.</returns>
+        /// <remarks>
+        /// fsbankcl derives the type-3 flag from the source WAV's <c>smpl</c> chunk but normalises a whole-file loop
+        /// (start 0, end &gt;= numSamples-1) to "no loop" and drops the flag. This restores exactly those loops by
+        /// inserting a 12-byte flag (4-byte flag word + 8-byte start/end payload) into each affected sample header
+        /// and growing the sample header table by the same amount. The name table and data section are copied
+        /// verbatim, so the audio data stays byte-identical; their internal offsets are measured from the
+        /// data-section start and therefore need no adjustment.
+        /// </remarks>
+        public static int InjectLoopFlags(string fsbPath, Fsb5LoopInfo[] desiredLoops)
+        {
+            if (string.IsNullOrEmpty(fsbPath) || desiredLoops == null || desiredLoops.Length == 0 || !File.Exists(fsbPath))
+            {
+                return 0;
+            }
+
+            // A type-3 flag is a 4-byte word (type=3, size=8, no continuation) plus an 8-byte (start, end) payload.
+            const int LoopFlagBytes = FSB5_EXTRA_FLAG_WORD_SIZE + FSB5_LOOP_PAYLOAD_SIZE;
+            uint loopFlagWord = (FSB5_EXTRA_FLAG_TYPE_LOOP << FSB5_EXTRA_FLAG_TYPE_SHIFT)
+                | ((uint)FSB5_LOOP_PAYLOAD_SIZE << FSB5_EXTRA_FLAG_SIZE_SHIFT);
+
+            string tempPath = fsbPath + INJECT_TEMP_SUFFIX;
+            int injectedTotal = 0;
+            try
+            {
+                byte[] baseHeader;
+                byte[] newTable;
+                byte[] fileProbe = new byte[FsbSpecs.HeaderSize_FSB5];
+
+                // Read the fixed header and the sample header table, then build a patched copy of the table.
+                using (FileStream fs = new FileStream(fsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < FsbSpecs.HeaderSize_FSB5)
+                    {
+                        return 0;
+                    }
+
+                    int probeRead = fs.Read(fileProbe, 0, fileProbe.Length);
+                    if (probeRead < FsbSpecs.HeaderSize_FSB5 || Encoding.ASCII.GetString(fileProbe, 0, 4) != FsbSpecs.SignatureFSB5)
+                    {
+                        return 0;
+                    }
+
+                    uint version = BitConverter.ToUInt32(fileProbe, 0x04);
+                    int baseHeaderSize = FsbSpecs.GetFsb5HeaderSize(version);
+                    int numSamples = BitConverter.ToInt32(fileProbe, FsbSpecs.Offset_0x08);
+                    int sampleHeadersSize = (int)BitConverter.ToUInt32(fileProbe, FsbSpecs.Offset_0x0C);
+
+                    if (numSamples <= 0 || sampleHeadersSize <= 0 || baseHeaderSize + (long)sampleHeadersSize > fs.Length)
+                    {
+                        return 0;
+                    }
+
+                    baseHeader = new byte[baseHeaderSize];
+                    Array.Copy(fileProbe, baseHeader, baseHeaderSize);
+
+                    byte[] table = new byte[sampleHeadersSize];
+                    fs.Seek(baseHeaderSize, SeekOrigin.Begin);
+                    int tableRead = 0;
+                    while (tableRead < sampleHeadersSize)
+                    {
+                        int read = fs.Read(table, tableRead, sampleHeadersSize - tableRead);
+                        if (read <= 0)
+                        {
+                            return 0;
+                        }
+                        tableRead += read;
+                    }
+
+                    int injected = BuildPatchedSampleHeaderTable(table, numSamples, desiredLoops, loopFlagWord, LoopFlagBytes, out newTable);
+                    if (injected <= 0 || newTable == null)
+                    {
+                        return 0;
+                    }
+                    injectedTotal = injected;
+
+                    // Grow the declared sample header table size and write base header + patched table + tail copy.
+                    uint newSampleHeadersSize = (uint)(sampleHeadersSize + injected * LoopFlagBytes);
+                    Array.Copy(BitConverter.GetBytes(newSampleHeadersSize), 0, baseHeader, FsbSpecs.Offset_0x0C, 4);
+
+                    using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        dst.Write(baseHeader, 0, baseHeader.Length);
+                        dst.Write(newTable, 0, newTable.Length);
+                        fs.Seek(baseHeaderSize + sampleHeadersSize, SeekOrigin.Begin);
+                        fs.CopyTo(dst);
+                    }
+
+                    // Validate the patched container before it replaces the freshly built file.
+                    int expectedInjections = injected;
+                    if (!ValidateInjectedContainer(tempPath, newSampleHeadersSize, desiredLoops, expectedInjections))
+                    {
+                        TryDeleteFile(tempPath);
+                        return 0;
+                    }
+                }
+
+                File.Copy(tempPath, fsbPath, true);
+                return injectedTotal;
+            }
+            // A failure here must never break the rebuild: the caller keeps the unpatched container instead.
+            catch (Exception)
+            {
+                TryDeleteFile(tempPath);
+                return 0;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+
+        /// <summary>
+        /// Builds a copy of the FSB5 sample header table with type-3 loop flags inserted for the desired sub-sounds.
+        /// </summary>
+        /// <param name="table">The original sample header table bytes. Must not be <c>null</c>.</param>
+        /// <param name="numSamples">The number of sub-sounds declared by the header.</param>
+        /// <param name="desiredLoops">The intended loop state per sub-sound.</param>
+        /// <param name="loopFlagWord">The 4-byte type-3 flag word to insert.</param>
+        /// <param name="loopFlagBytes">The total number of bytes inserted per loop flag (word + payload).</param>
+        /// <param name="newTable">Receives the patched table, or <c>null</c> when the walk failed.</param>
+        /// <returns>The number of flags inserted.</returns>
+        private static int BuildPatchedSampleHeaderTable(byte[] table, int numSamples, Fsb5LoopInfo[] desiredLoops, uint loopFlagWord, int loopFlagBytes, out byte[] newTable)
+        {
+            newTable = null;
+
+            using (var outMs = new MemoryStream(table.Length + loopFlagBytes))
+            {
+                int injected = 0;
+                int entryOffset = 0;
+
+                for (int i = 0; i < numSamples; i++)
+                {
+                    if (entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE > table.Length)
+                    {
+                        return 0;
+                    }
+
+                    ulong sampleMode = BitConverter.ToUInt64(table, entryOffset);
+                    int entryStart = entryOffset;
+                    int cursor = entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE;
+                    int lastFlagWordOffset = -1;
+                    bool hasLoopFlag = false;
+
+                    // Walk this entry's optional extra-flag chain, remembering the last word so its continuation
+                    // bit can be set when a new flag is appended.
+                    if ((sampleMode & FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT) != 0)
+                    {
+                        uint continueBit;
+                        do
+                        {
+                            if (cursor + FSB5_EXTRA_FLAG_WORD_SIZE > table.Length)
+                            {
+                                return 0;
+                            }
+
+                            uint flagWord = BitConverter.ToUInt32(table, cursor);
+                            lastFlagWordOffset = cursor;
+                            cursor += FSB5_EXTRA_FLAG_WORD_SIZE;
+
+                            uint flagType = (flagWord >> FSB5_EXTRA_FLAG_TYPE_SHIFT) & FSB5_EXTRA_FLAG_TYPE_MASK;
+                            uint payloadSize = (flagWord >> FSB5_EXTRA_FLAG_SIZE_SHIFT) & FSB5_EXTRA_FLAG_SIZE_MASK;
+                            if (flagType == FSB5_EXTRA_FLAG_TYPE_LOOP)
+                            {
+                                hasLoopFlag = true;
+                            }
+
+                            cursor += (int)payloadSize;
+                            if (cursor > table.Length)
+                            {
+                                return 0;
+                            }
+
+                            continueBit = flagWord & FSB5_EXTRA_FLAG_CONTINUE_BIT;
+                        }
+                        while (continueBit != 0);
+                    }
+
+                    int entryLength = cursor - entryStart;
+                    int entryWriteStart = (int)outMs.Position;
+                    outMs.Write(table, entryStart, entryLength);
+
+                    bool wantsLoop = i < desiredLoops.Length && desiredLoops[i].HasLoop;
+                    if (wantsLoop && !hasLoopFlag)
+                    {
+                        if ((sampleMode & FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT) != 0)
+                        {
+                            // Chain already present: mark the previous last flag as continuing, then append.
+                            uint patchedWord = BitConverter.ToUInt32(table, lastFlagWordOffset) | FSB5_EXTRA_FLAG_CONTINUE_BIT;
+                            outMs.Position = entryWriteStart + (lastFlagWordOffset - entryStart);
+                            outMs.Write(BitConverter.GetBytes(patchedWord), 0, FSB5_EXTRA_FLAG_WORD_SIZE);
+                        }
+                        else
+                        {
+                            // No chain yet: enable the extra-params bit on the 8-byte sample-mode field.
+                            outMs.Position = entryWriteStart;
+                            outMs.Write(BitConverter.GetBytes(sampleMode | FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT), 0, FSB5_SAMPLE_MODE_FIELD_SIZE);
+                        }
+
+                        // Restore the write position to the end of the entry and append the type-3 flag + payload.
+                        outMs.Position = entryWriteStart + entryLength;
+                        outMs.Write(BitConverter.GetBytes(loopFlagWord), 0, FSB5_EXTRA_FLAG_WORD_SIZE);
+                        outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopStartSample), 0, 4);
+                        outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopEndSample), 0, 4);
+                        injected++;
+                    }
+
+                    entryOffset = cursor;
+                }
+
+                // Preserve any trailing bytes (e.g., alignment padding) that follow the last sample entry.
+                if (entryOffset < table.Length)
+                {
+                    outMs.Write(table, entryOffset, table.Length - entryOffset);
+                }
+
+                newTable = outMs.ToArray();
+                return injected;
+            }
+        }
+
+        /// <summary>
+        /// Verifies that a patched FSB5 container is internally consistent before it replaces the built file.
+        /// </summary>
+        /// <param name="path">The patched file to inspect.</param>
+        /// <param name="expectedSampleHeadersSize">The sample header table size declared by the patch.</param>
+        /// <param name="desiredLoops">The intended loop state that the patch was meant to apply.</param>
+        /// <param name="expectedInjected">The number of sub-sounds that were expected to gain a flag.</param>
+        /// <returns><c>true</c> when the declared length matches the file and the loop flags are readable.</returns>
+        private static bool ValidateInjectedContainer(string path, uint expectedSampleHeadersSize, Fsb5LoopInfo[] desiredLoops, int expectedInjected)
+        {
+            byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
+            long fileLength;
+
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                fileLength = fs.Length;
+                int read = fs.Read(header, 0, header.Length);
+                if (read < FsbSpecs.HeaderSize_FSB5)
+                {
+                    return false;
+                }
+            }
+
+            uint sampleHeadersSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C);
+            if (sampleHeadersSize != expectedSampleHeadersSize)
+            {
+                return false;
+            }
+
+            // The freshly built (unpadded) container must tile exactly after the sample header table grew.
+            uint version = BitConverter.ToUInt32(header, 0x04);
+            uint nameTableSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x10);
+            uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
+            long declaredLength = FsbSpecs.GetFsb5HeaderSize(version) + (long)sampleHeadersSize + nameTableSize + dataSize;
+            if (declaredLength != fileLength)
+            {
+                return false;
+            }
+
+            // Re-read the loops to confirm every injected flag is parseable with the requested values.
+            Fsb5LoopInfo[] verify = GetFsb5LoopInfos(path, 0);
+            if (verify == null)
+            {
+                return false;
+            }
+
+            int verified = 0;
+            for (int i = 0; i < desiredLoops.Length && i < verify.Length; i++)
+            {
+                if (!desiredLoops[i].HasLoop)
+                {
+                    continue;
+                }
+
+                if (!verify[i].HasLoop
+                    || verify[i].LoopStartSample != desiredLoops[i].LoopStartSample
+                    || verify[i].LoopEndSample != desiredLoops[i].LoopEndSample)
+                {
+                    return false;
+                }
+                verified++;
+            }
+
+            return verified >= expectedInjected;
+        }
+
+        /// <summary>
+        /// Deletes a file if it exists, ignoring any I/O errors.
+        /// </summary>
+        /// <param name="path">The path of the file to delete. Can be <c>null</c> or empty.</param>
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                // A locked file is left in place; callers tolerate the leftover temporary.
             }
         }
 
@@ -725,12 +1264,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A byte array containing the complete WAV header.</returns>
         public static byte[] CreateWavHeader(int length, int rate, int channels, int bits, bool isFloat)
         {
+            return CreateWavHeader(length, rate, channels, bits, isFloat, null, null);
+        }
+
+        /// <summary>
+        /// Creates a WAV header for PCM audio data, optionally carrying a single forward loop.
+        /// </summary>
+        /// <param name="length">The length of the raw PCM data in bytes.</param>
+        /// <param name="rate">The sample rate (e.g., 44100).</param>
+        /// <param name="channels">The number of channels (1 for mono, 2 for stereo).</param>
+        /// <param name="bits">The number of bits per sample (e.g., 16).</param>
+        /// <param name="isFloat"><c>true</c> if the data is 32-bit floating point; otherwise, <c>false</c>.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples, or <c>null</c> for no loop.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples, or <c>null</c> for no loop.</param>
+        /// <returns>A byte array containing the complete WAV header, including a <c>smpl</c> chunk when a loop is supplied.</returns>
+        /// <remarks>
+        /// When both loop points are supplied, a 68-byte <c>smpl</c> chunk describing one forward loop is written
+        /// between the <c>fmt </c> and <c>data</c> chunks and the RIFF size is adjusted accordingly. fsbankcl reads
+        /// that chunk and re-emits the loop as an FSB5 sample-header type-3 flag, which is the only way to preserve
+        /// loops across a rebuild because the tool exposes no loop-point option of its own.
+        /// </remarks>
+        public static byte[] CreateWavHeader(int length, int rate, int channels, int bits, bool isFloat, uint? loopStartSample, uint? loopEndSample)
+        {
+            bool hasLoop = loopStartSample.HasValue && loopEndSample.HasValue;
+            int smplSize = hasLoop ? SMPL_CHUNK_TOTAL_SIZE : 0;
+
             using (var ms = new MemoryStream())
             using (var bw = new BinaryWriter(ms))
             {
                 // Write RIFF chunk descriptor.
                 bw.Write(Encoding.ASCII.GetBytes(RIFF_SIGNATURE));
-                bw.Write(36 + length);
+                bw.Write(36 + smplSize + length);
                 bw.Write(Encoding.ASCII.GetBytes(WAVE_SIGNATURE));
 
                 // Write "fmt " sub-chunk.
@@ -753,10 +1317,132 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 bw.Write((short)bits);
 
+                // Write the optional "smpl" sub-chunk describing a single forward loop.
+                if (hasLoop)
+                {
+                    WriteSmplChunk(bw, rate, loopStartSample.Value, loopEndSample.Value);
+                }
+
                 // Write "data" sub-chunk.
                 bw.Write(Encoding.ASCII.GetBytes(DATA_SIGNATURE));
                 bw.Write(length);
                 return ms.ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Writes a <c>smpl</c> chunk describing a single forward loop into a WAV stream.
+        /// </summary>
+        /// <param name="bw">The writer positioned where the chunk must start. Must not be <c>null</c>.</param>
+        /// <param name="rate">The sample rate used to derive the sample period.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        private static void WriteSmplChunk(BinaryWriter bw, int rate, uint loopStartSample, uint loopEndSample)
+        {
+            int safeRate = rate > 0 ? rate : 1;
+
+            bw.Write(Encoding.ASCII.GetBytes(SMPL_SIGNATURE));
+            bw.Write(SMPL_CHUNK_DATA_SIZE);
+
+            bw.Write(0u);                                              // manufacturer
+            bw.Write(0u);                                              // product
+            bw.Write((uint)(SMPL_NANOSECONDS_PER_SECOND / safeRate));  // sample period in nanoseconds
+            bw.Write(SMPL_MIDI_UNITY_NOTE);                            // MIDI unity note
+            bw.Write(0u);                                              // MIDI pitch fraction
+            bw.Write(0u);                                              // SMPTE format
+            bw.Write(0u);                                              // SMPTE offset
+            bw.Write(SMPL_LOOP_COUNT);                                 // number of sample loops
+            bw.Write(0u);                                              // sampler data
+
+            // Single forward loop: cue point id, type, start, end, fraction, play count.
+            bw.Write(0u);
+            bw.Write(SMPL_FORWARD_LOOP_TYPE);
+            bw.Write(loopStartSample);
+            bw.Write(loopEndSample);
+            bw.Write(0u);
+            bw.Write(0u);
+        }
+
+        /// <summary>
+        /// Re-writes a canonical 44-byte-header PCM WAV file so that it carries a <c>smpl</c> chunk for one loop.
+        /// </summary>
+        /// <param name="wavPath">The WAV file to update in place. Must not be <c>null</c>.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        /// <returns><c>true</c> when the loop was written; <c>false</c> when the file is not a canonical WAV.</returns>
+        /// <remarks>
+        /// Replacement audio is decoded to a plain 44-byte-header WAV by the extraction service, which is outside
+        /// this file's scope to change. This prepends a loop-aware header to that file instead, streaming the audio
+        /// data through untouched so loops survive a file replacement the same way they survive the initial build.
+        /// </remarks>
+        public static bool ApplyLoopToWavFile(string wavPath, uint loopStartSample, uint loopEndSample)
+        {
+            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            {
+                return false;
+            }
+
+            string tempPath = wavPath + INJECT_TEMP_SUFFIX;
+            try
+            {
+                byte[] header = new byte[CANONICAL_WAV_HEADER_SIZE];
+                long fileLength;
+                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fileLength = fs.Length;
+                    if (fileLength < CANONICAL_WAV_HEADER_SIZE)
+                    {
+                        return false;
+                    }
+
+                    int read = fs.Read(header, 0, header.Length);
+                    if (read < CANONICAL_WAV_HEADER_SIZE)
+                    {
+                        return false;
+                    }
+                }
+
+                // Only touch the exact canonical layout produced by CreateWavHeader, so an unexpected file is left alone.
+                if (Encoding.ASCII.GetString(header, 0, 4) != RIFF_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 8, 4) != WAVE_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 12, 4) != FMT_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 36, 4) != DATA_SIGNATURE)
+                {
+                    return false;
+                }
+
+                ushort formatCode = BitConverter.ToUInt16(header, 20);
+                short channels = BitConverter.ToInt16(header, 22);
+                int rate = BitConverter.ToInt32(header, 24);
+                short bits = BitConverter.ToInt16(header, 34);
+                int dataLength = BitConverter.ToInt32(header, 40);
+
+                long actualDataLength = fileLength - CANONICAL_WAV_HEADER_SIZE;
+                if (dataLength <= 0 || dataLength != actualDataLength)
+                {
+                    return false;
+                }
+
+                byte[] newHeader = CreateWavHeader(dataLength, rate, channels, bits, formatCode == WAV_FORMAT_FLOAT, loopStartSample, loopEndSample);
+
+                using (FileStream src = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    dst.Write(newHeader, 0, newHeader.Length);
+                    src.Seek(CANONICAL_WAV_HEADER_SIZE, SeekOrigin.Begin);
+                    src.CopyTo(dst);
+                }
+
+                File.Copy(tempPath, wavPath, true);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
             }
         }
 

@@ -808,12 +808,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             else
             {
                 // Handle legacy and compressed formats by inspecting mode flags.
+                // These FSB sample-mode flags are only meaningful for a legacy FSB3/FSB4 container, which is the
+                // only path that keeps a raw FSB sample mode in AudioInfo.Mode. For FSB5 (and other sounds) Mode
+                // is an FMOD MODE value whose bits collide with these flags (MODE.IGNORETAGS == 0x02000000 ==
+                // FsbModeFlags.GcAdpcm), so the GC-ADPCM bit is only tested for the legacy containers.
+                char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
+                bool isLegacyFsbContainer = fsbVersion == '3' || fsbVersion == '4';
+
                 if ((modeFlags & (uint)FsbModeFlags.ImaAdpcm) != 0)
                 {
                     encodingDisplay = DetailViewStrings.EncodingImaAdpcm;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;
                 }
-                else if ((modeFlags & (uint)FsbModeFlags.GcAdpcm) != 0 && info.Type == SOUND_TYPE.RAW)
+                else if (isLegacyFsbContainer && (modeFlags & (uint)FsbModeFlags.GcAdpcm) != 0 && info.Type == SOUND_TYPE.RAW)
                 {
                     encodingDisplay = DetailViewStrings.EncodingGcAdpcm;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;

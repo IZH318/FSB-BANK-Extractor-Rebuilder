@@ -230,8 +230,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
 
-        // Buffer that receives raw FFT spectrum magnitude values copied out of the DSP parameter block, not
-        // time-domain PCM; the oscilloscope and vectorscope still draw it as a waveform and as L/R pairs.
+        // Buffer for time-domain wave data read from the sound's locked PCM data.
         private float[] _waveData;
 
         #endregion
@@ -955,23 +954,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // FFT bin 0 holds the magnitude of the DC component: non-negative and not normalised to
                             // sample units, so this value is a magnitude rather than a signed DC offset.
                             _statDcOffset = currentSpectrum[0];
-
-                            // --- Time-Domain Data for Oscilloscope & Vectorscope ---
-                            // The 'spectrum' array of the FFT DSP holds the frequency-domain magnitude of each fft bin;
-                            // getSpectrum() only copies that same array, so the values copied below are not time-domain data.
-                            if (_waveData != null)
-                            {
-                                // Get a pointer to the start of the native spectrum data array.
-                                IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
-                                IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
-
-                                // Copy the raw FFT spectrum values of every channel directly into our wave buffer.
-                                int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
-                                Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
-                            }
                         }
                     }
                 }
+
+                // Capture the current time-domain samples for the oscilloscope and vectorscope.
+                UpdateWaveData();
 
                 // Retrieve and track integrated loudness and true peak data.
                 if (_loudnessDsp.hasHandle())
@@ -1003,6 +991,174 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // This prevents further exceptions and ensures application stability.
                 renderTimer.Stop();
             }
+        }
+
+        /// <summary>
+        /// Captures the current time-domain samples of the active sound for the oscilloscope and vectorscope.
+        /// </summary>
+        /// <remarks>
+        /// The FFT DSP only exposes frequency-domain (magnitude) data through the
+        /// <see cref="DSP_FFT.SPECTRUMDATA"/> parameter, so the real-time waveform is read from the sound's
+        /// locked PCM sample data instead. The samples are stored interleaved (L, R, L, R, ...) in
+        /// <c>_waveData</c>, which is the layout the drawing routines expect.
+        /// </remarks>
+        private void UpdateWaveData()
+        {
+            if (_waveData == null || !_activeSound.hasHandle() || !_activeChannel.hasHandle())
+            {
+                return;
+            }
+
+            // Query the sound's real channel count and sample size.
+            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int channels, out int bits);
+            if (channels <= 0)
+            {
+                return;
+            }
+
+            int bytesPerSample = bits / 8;
+
+            // Default to 16-bit resolution if the bit depth is reported as zero.
+            if (bytesPerSample == 0)
+            {
+                bytesPerSample = 2;
+            }
+
+            // Number of interleaved frames that fit into the wave buffer (one frame holds all channels).
+            int maxFrames = _waveData.Length / channels;
+            if (maxFrames < 1)
+            {
+                return;
+            }
+
+            _activeSound.getLength(out uint totalBytes, TIMEUNIT.PCMBYTES);
+            uint bytesPerFrame = (uint)(bytesPerSample * channels);
+            if (bytesPerFrame == 0 || totalBytes < bytesPerFrame)
+            {
+                return;
+            }
+
+            // Start reading at the current playback position.
+            _activeChannel.getPosition(out uint frameOffset, TIMEUNIT.PCM);
+
+            // Clamp the read window so it always lies inside the sound's sample data.
+            uint totalFrames = totalBytes / bytesPerFrame;
+            if (frameOffset >= totalFrames)
+            {
+                frameOffset = 0;
+            }
+
+            int framesToRead = (int)Math.Min(maxFrames, (long)(totalFrames - frameOffset));
+            if (framesToRead < 1)
+            {
+                return;
+            }
+
+            uint startByte = frameOffset * bytesPerFrame;
+            uint bytesToRead = (uint)(framesToRead * bytesPerFrame);
+
+            Array.Clear(_waveData, 0, _waveData.Length);
+
+            RESULT res = _activeSound.@lock(startByte, bytesToRead, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
+            if (res != RESULT.OK)
+            {
+                return;
+            }
+
+            try
+            {
+                // A locked region can be split into two blocks when it wraps around the end of the buffer.
+                int framesWritten = DecodeWaveBlock(ptr1, len1, format, bytesPerSample, channels, 0);
+                DecodeWaveBlock(ptr2, len2, format, bytesPerSample, channels, framesWritten);
+            }
+            finally
+            {
+                _activeSound.unlock(ptr1, ptr2, len1, len2);
+            }
+        }
+
+        /// <summary>
+        /// Decodes one contiguous block of locked PCM data into the interleaved wave buffer.
+        /// </summary>
+        /// <param name="dataPtr">Pointer to the start of the locked block.</param>
+        /// <param name="lenBytes">The length of the locked block in bytes.</param>
+        /// <param name="format">The sample format of the locked data.</param>
+        /// <param name="bytesPerSample">The size of a single sample in bytes.</param>
+        /// <param name="channels">The number of interleaved channels.</param>
+        /// <param name="startFrame">The frame index in <c>_waveData</c> at which to start writing.</param>
+        /// <returns>The number of frames that were decoded from the block.</returns>
+        private int DecodeWaveBlock(IntPtr dataPtr, uint lenBytes, SOUND_FORMAT format, int bytesPerSample, int channels, int startFrame)
+        {
+            if (dataPtr == IntPtr.Zero || lenBytes == 0 || channels <= 0 || bytesPerSample <= 0)
+            {
+                return 0;
+            }
+
+            // Limit the block to the complete frames it contains and to the space left in the wave buffer.
+            int blockFrames = (int)(lenBytes / (uint)(bytesPerSample * channels));
+            int destFrames = (_waveData.Length / channels) - startFrame;
+            int frames = Math.Min(blockFrames, destFrames);
+            if (frames <= 0)
+            {
+                return 0;
+            }
+
+            // Buffer for decoding a single floating point sample.
+            float[] fBuf = new float[1];
+
+            for (int frame = 0; frame < frames; frame++)
+            {
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    // Byte offset of the sample, derived from the real channel count so it never leaves the block.
+                    int byteOffset = ((frame * channels) + channel) * bytesPerSample;
+                    if ((long)byteOffset + bytesPerSample > lenBytes)
+                    {
+                        return frame;
+                    }
+
+                    IntPtr readPtr = new IntPtr(dataPtr.ToInt64() + byteOffset);
+                    float sampleVal;
+
+                    // Decode the sample based on its format.
+                    switch (format)
+                    {
+                        case SOUND_FORMAT.PCM8:
+                            sampleVal = (Marshal.ReadByte(readPtr) - 128) / 128f;
+                            break;
+                        case SOUND_FORMAT.PCM16:
+                            sampleVal = Marshal.ReadInt16(readPtr) / 32768f;
+                            break;
+                        case SOUND_FORMAT.PCM24:
+                            byte b0 = Marshal.ReadByte(readPtr);
+                            byte b1 = Marshal.ReadByte(readPtr, 1);
+                            byte b2 = Marshal.ReadByte(readPtr, 2);
+                            int val24 = (b0 | (b1 << 8) | (b2 << 16));
+
+                            // Sign extend the 24-bit value to a 32-bit integer.
+                            if ((val24 & 0x800000) != 0)
+                            {
+                                val24 |= unchecked((int)0xFF000000);
+                            }
+                            sampleVal = val24 / 8388608f;
+                            break;
+                        case SOUND_FORMAT.PCM32:
+                            sampleVal = Marshal.ReadInt32(readPtr) / 2147483648f;
+                            break;
+                        case SOUND_FORMAT.PCMFLOAT:
+                            Marshal.Copy(readPtr, fBuf, 0, 1);
+                            sampleVal = fBuf[0];
+                            break;
+                        default:
+                            return frame;
+                    }
+
+                    // Store the sample interleaved at [frame * channels + channel].
+                    _waveData[(startFrame + frame) * channels + channel] = sampleVal;
+                }
+            }
+
+            return frames;
         }
 
         /// <summary>
@@ -1596,8 +1752,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, new StringFormat { Alignment = StringAlignment.Center });
             }
 
-            // Draw the waveform from the _waveData buffer, which holds FFT spectrum magnitudes copied from the
-            // DSP rather than time-domain samples.
+            // Draw the waveform using the time-domain data from the _waveData buffer.
             if (_waveData != null && _fftData.length > 0)
             {
                 int samplesPerChannel = _fftData.length;

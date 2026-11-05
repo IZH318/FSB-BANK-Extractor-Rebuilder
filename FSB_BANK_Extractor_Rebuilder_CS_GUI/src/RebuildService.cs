@@ -249,9 +249,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
 
+                    // Read the original loop state (in samples) from the extracted source FSB once. It drives both
+                    // re-applying loops to replacement WAVs and restoring whole-file loops that fsbankcl drops.
+                    Utilities.Fsb5LoopInfo[] originalLoops = Utilities.GetFsb5LoopInfos(
+                        Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0);
+
                     string replaceMsg = string.Format(MSG_REPLACING_FILES_FORMAT, batchReplacements.Count);
                     LogAndReport($"{PHASE_PREPARING} {replaceMsg}", PROGRESS_OFFSET_BUILD);
-                    await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options);
+                    await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops);
 
                     rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
                     string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
@@ -284,7 +289,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         options,
                         originalFsbSize,
                         buildProgressHandler,
-                        forceOversize
+                        forceOversize,
+                        originalLoops
                     );
 
                     buildResult.WorkspacePath = workspacePath;
@@ -453,6 +459,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var concurrentResults = new System.Collections.Concurrent.ConcurrentBag<(SubSoundManifestInfo Info, string Path)>();
                 var partitioner = System.Collections.Concurrent.Partitioner.Create(0, totalNumSubSounds);
 
+                // Read loop presence from the FSB5 sample-header table once: FMOD reports LOOP_OFF for FSB5
+                // sub-sounds even when they loop, so the type-3 extra flag is the only reliable signal.
+                Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetFsb5LoopInfos(tempFsbPath, 0);
+
                 // Configure parallelism multiplier for oversubscription.
                 int maxParallelism = Environment.ProcessorCount * THREAD_MULTIPLIER;
 
@@ -482,8 +492,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                                     subSound.getDefaults(out float rate, out _);
                                     subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
-                                    subSound.getMode(out MODE mode);
+                                    subSound.getLoopPoints(out uint loopStartSample, TIMEUNIT.PCM, out uint loopEndSample, TIMEUNIT.PCM);
                                     subSound.getName(out string name, MAX_NAME_LENGTH);
+
+                                    // Loop presence comes from the FSB5 type-3 flag; the sample-accurate points come
+                                    // from getLoopPoints(PCM), which fsbankcl copies verbatim into the rebuilt header.
+                                    bool hasLoop = loopInfos != null && i < loopInfos.Length && loopInfos[i].HasLoop;
 
                                     // Validate and correct sample rate if necessary.
                                     rate = (rate < MIN_SAMPLE_RATE) ? DEFAULT_SAMPLE_RATE : rate;
@@ -497,7 +511,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeMedium))
                                     {
                                         int bitDepth = bits > 0 ? bits : DEFAULT_BIT_DEPTH;
-                                        byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bitDepth, fmt == SOUND_FORMAT.PCMFLOAT);
+                                        byte[] header = Utilities.CreateWavHeader(
+                                            (int)lenBytes, (int)rate, ch, bitDepth, fmt == SOUND_FORMAT.PCMFLOAT,
+                                            hasLoop ? loopStartSample : (uint?)null,
+                                            hasLoop ? loopEndSample : (uint?)null);
                                         wavFs.Write(header, 0, header.Length);
 
                                         subSound.seekData(0);
@@ -527,7 +544,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         Index = i,
                                         Name = name,
                                         OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
-                                        Looping = (mode & MODE.LOOP_NORMAL) != 0,
+                                        Looping = hasLoop,
                                         LoopStart = loopStart,
                                         LoopEnd = loopEnd,
                                     }, fullWavPath));
@@ -576,8 +593,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="workspacePath">The path to the workspace directory. Must not be null or empty.</param>
         /// <param name="replacements">A list of items to replace. Must not be null.</param>
         /// <param name="options">The rebuild configuration options. Must not be null.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
         /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
-        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options)
+        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops)
         {
             string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
@@ -602,6 +620,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         Utilities.SafeRelease(ref newSound);
                     }
                     await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath);
+
+                    // The decoder writes a plain WAV header, so the original loop has to be re-applied from the
+                    // source sample points; otherwise a replaced looping sub-sound would silently lose its loop.
+                    int loopIndex = targetSubSound.Index;
+                    if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length && originalLoops[loopIndex].HasLoop)
+                    {
+                        Utilities.ApplyLoopToWavFile(targetWavPath, originalLoops[loopIndex].LoopStartSample, originalLoops[loopIndex].LoopEndSample);
+                    }
                 }
             }
             finally
@@ -623,6 +649,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="targetSize">The maximum allowed size in bytes. Must be greater than zero.</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
         /// <param name="forceOversize">Allow oversized output if true.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), used to restore dropped loops. Can be null.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating the build outcome.</returns>
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
             string sourceAudioPath,
@@ -630,7 +657,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             RebuildOptions options,
             long targetSize,
             IProgress<ProgressReport> progress,
-            bool forceOversize)
+            bool forceOversize,
+            Utilities.Fsb5LoopInfo[] originalLoops)
         {
             bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
 
@@ -648,6 +676,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     return new RebuildResult { Status = RebuildStatus.Failed, Message = "fsbankcl.exe build failed." };
                 }
+
+                // Restore any whole-file loops fsbankcl normalised away before the size check and padding so that
+                // both account for the bytes the inserted loop flags add.
+                newSize = ApplyLoopFallback(outputPath, originalLoops, progress);
 
                 // If the file is oversized, require user confirmation.
                 if (newSize > targetSize && !forceOversize)
@@ -735,7 +767,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
             }
 
-            long finalSize = new FileInfo(outputPath).Length;
+            // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
+            // target and the reported size stay exact.
+            long finalSize = ApplyLoopFallback(outputPath, originalLoops, progress);
             if (finalSize < targetSize)
             {
                 progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98));
@@ -909,6 +943,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
 
         #region 5. Private Helper Methods
+
+        /// <summary>
+        /// Restores whole-file loops that fsbankcl silently drops from a freshly built FSB5 container.
+        /// </summary>
+        /// <param name="outputPath">The freshly built FSB5 file. Must not be null.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <returns>The size of the file in bytes after the optional patch.</returns>
+        /// <remarks>
+        /// fsbankcl writes the loop flags for every other case directly from the source WAV's <c>smpl</c> chunk,
+        /// so normally nothing is patched here. Only a whole-file loop (start 0, end &gt;= numSamples-1) is
+        /// normalised to "no loop"; this re-inserts that flag from the original sample points.
+        /// </remarks>
+        private static long ApplyLoopFallback(string outputPath, Utilities.Fsb5LoopInfo[] originalLoops, IProgress<ProgressReport> progress)
+        {
+            int injected = Utilities.InjectLoopFlags(outputPath, originalLoops);
+            if (injected > 0)
+            {
+                progress?.Report(new ProgressReport($"Restored {injected} whole-file loop(s) dropped by fsbankcl.", -1));
+            }
+            return new FileInfo(outputPath).Length;
+        }
 
         /// <summary>
         /// Runs fsbankcl.exe to build the FSB and returns the output file size.
