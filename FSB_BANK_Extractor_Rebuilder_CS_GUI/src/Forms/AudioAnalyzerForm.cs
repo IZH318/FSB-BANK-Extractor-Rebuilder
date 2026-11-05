@@ -230,8 +230,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
 
-        // Buffer for time-domain wave data read from the sound's locked PCM data.
+        // Buffer for time-domain wave data copied from the decoded PCM cache.
         private float[] _waveData;
+
+        // One-time decoded PCM cache of the active sound, stored interleaved (L, R, L, R, ...).
+        private float[] _pcmCache;
+
+        // Number of interleaved frames held by the PCM cache (zero when no cache could be built).
+        private int _pcmCacheFrames = 0;
+
+        // Real channel count of the cached PCM data (zero when no cache could be built).
+        private int _pcmCacheChannels = 0;
 
         #endregion
         #region Static Waveform & Spectrogram State
@@ -473,6 +482,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Array.Clear(_statMinRMS, 0, safeChannels);
             Array.Clear(_statClipCount, 0, safeChannels);
 
+            // Decode the item once so the time-domain views have real PCM data to draw.
+            BuildPcmCache();
+
             // Pre-render the static waveform for the timeline view.
             GenerateStaticWaveform();
 
@@ -554,6 +566,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _spectrumHistory?.Clear();
             _waveData = null;
+
+            // Drop the decoded PCM cache and its format information.
+            _pcmCache = null;
+            _pcmCacheFrames = 0;
+            _pcmCacheChannels = 0;
         }
 
         /// <summary>
@@ -994,24 +1011,77 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Captures the current time-domain samples of the active sound for the oscilloscope and vectorscope.
+        /// Fills the interleaved wave buffer with the cached PCM samples at the current playback position.
         /// </summary>
         /// <remarks>
-        /// The FFT DSP only exposes frequency-domain (magnitude) data through the
-        /// <see cref="DSP_FFT.SPECTRUMDATA"/> parameter, so the real-time waveform is read from the sound's
-        /// locked PCM sample data instead. The samples are stored interleaved (L, R, L, R, ...) in
-        /// <c>_waveData</c>, which is the layout the drawing routines expect.
+        /// The real-time waveform is taken from the one-time decoded PCM cache built by
+        /// <see cref="BuildPcmCache"/>, which is the only reliable source for the analyzer's sound handle: the
+        /// played item is a sub-sound of a stream container, for which <see cref="FMOD.Sound.@lock"/> is not
+        /// supported, and <see cref="FMOD.Sound.readData"/> cannot be used repeatedly because it consumes the
+        /// stream. The samples are stored interleaved (L, R, L, R, ...) in <c>_waveData</c>, which is the layout
+        /// the drawing routines expect.
         /// </remarks>
         private void UpdateWaveData()
         {
-            if (_waveData == null || !_activeSound.hasHandle() || !_activeChannel.hasHandle())
+            if (_waveData == null)
+            {
+                return;
+            }
+
+            // Start from silence so a missing cache or a short read leaves a flat line.
+            Array.Clear(_waveData, 0, _waveData.Length);
+
+            int channels = _pcmCacheChannels;
+            if (_pcmCache == null || channels <= 0 || _pcmCacheFrames < 1 || !_activeChannel.hasHandle())
+            {
+                return;
+            }
+
+            // Number of interleaved frames that fit into the wave buffer (one frame holds all channels).
+            int maxFrames = _waveData.Length / channels;
+            if (maxFrames < 1)
+            {
+                return;
+            }
+
+            // Start reading at the current playback position, which FMOD reports in frames of the sound.
+            _activeChannel.getPosition(out uint positionFrames, TIMEUNIT.PCM);
+
+            // Clamp the read window so it always lies inside the decoded cache.
+            int startFrame = (positionFrames >= (uint)_pcmCacheFrames) ? 0 : (int)positionFrames;
+            int framesToRead = Math.Min(maxFrames, _pcmCacheFrames - startFrame);
+            if (framesToRead < 1)
+            {
+                return;
+            }
+
+            // Copy the interleaved block (L, R, L, R, ...) straight out of the cache.
+            Array.Copy(_pcmCache, startFrame * channels, _waveData, 0, framesToRead * channels);
+        }
+
+        /// <summary>
+        /// Decodes the active sound once into an interleaved floating point PCM cache.
+        /// </summary>
+        /// <remarks>
+        /// Sample sounds are read through a single <see cref="FMOD.Sound.@lock"/> call, which does not disturb
+        /// playback. Stream sounds do not support locking, so they are decoded with
+        /// <see cref="FMOD.Sound.readData"/>: that consumes the stream cursor shared with playback, so the
+        /// channel is paused for the duration of the decode and the stream cursor and playback position are
+        /// restored afterwards, which leaves playback running from the position it had already reached.
+        /// </remarks>
+        private void BuildPcmCache()
+        {
+            _pcmCache = null;
+            _pcmCacheFrames = 0;
+            _pcmCacheChannels = 0;
+
+            if (!_activeSound.hasHandle() || !_activeChannel.hasHandle())
             {
                 return;
             }
 
             // Query the sound's real channel count and sample size.
-            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int channels, out int bits);
-            if (channels <= 0)
+            if (_activeSound.getFormat(out _, out SOUND_FORMAT format, out int channels, out int bits) != RESULT.OK || channels <= 0)
             {
                 return;
             }
@@ -1024,79 +1094,152 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bytesPerSample = 2;
             }
 
-            // Number of interleaved frames that fit into the wave buffer (one frame holds all channels).
-            int maxFrames = _waveData.Length / channels;
-            if (maxFrames < 1)
+            if (_activeSound.getLength(out uint totalBytes, TIMEUNIT.PCMBYTES) != RESULT.OK)
             {
                 return;
             }
 
-            _activeSound.getLength(out uint totalBytes, TIMEUNIT.PCMBYTES);
             uint bytesPerFrame = (uint)(bytesPerSample * channels);
-            if (bytesPerFrame == 0 || totalBytes < bytesPerFrame)
+            if (bytesPerFrame == 0)
             {
                 return;
             }
 
-            // Start reading at the current playback position.
-            _activeChannel.getPosition(out uint frameOffset, TIMEUNIT.PCM);
-
-            // Clamp the read window so it always lies inside the sound's sample data.
-            uint totalFrames = totalBytes / bytesPerFrame;
-            if (frameOffset >= totalFrames)
-            {
-                frameOffset = 0;
-            }
-
-            int framesToRead = (int)Math.Min(maxFrames, (long)(totalFrames - frameOffset));
-            if (framesToRead < 1)
+            // Reject sounds whose decoded sample count does not fit into a managed array.
+            long totalFrames = totalBytes / bytesPerFrame;
+            if (totalFrames < 1 || totalFrames > int.MaxValue / channels)
             {
                 return;
             }
 
-            uint startByte = frameOffset * bytesPerFrame;
-            uint bytesToRead = (uint)(framesToRead * bytesPerFrame);
+            float[] cache = new float[(int)totalFrames * channels];
+            int framesDecoded = 0;
 
-            Array.Clear(_waveData, 0, _waveData.Length);
+            // Sample sounds expose their sample data directly; only streams need the consuming readData path.
+            IntPtr ptr1, ptr2;
+            uint len1, len2;
+            if (_activeSound.@lock(0, totalBytes, out ptr1, out ptr2, out len1, out len2) == RESULT.OK)
+            {
+                try
+                {
+                    // A locked region can be split into two blocks when it wraps around the end of the buffer.
+                    framesDecoded = DecodeWaveBlock(ptr1, len1, format, bytesPerSample, channels, 0, cache);
+                    framesDecoded += DecodeWaveBlock(ptr2, len2, format, bytesPerSample, channels, framesDecoded, cache);
+                }
+                finally
+                {
+                    _activeSound.unlock(ptr1, ptr2, len1, len2);
+                }
+            }
+            else
+            {
+                framesDecoded = DecodeStreamIntoCache(format, bytesPerSample, channels, (int)totalFrames, totalBytes, bytesPerFrame, cache);
+            }
 
-            RESULT res = _activeSound.@lock(startByte, bytesToRead, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
-            if (res != RESULT.OK)
+            if (framesDecoded < 1)
             {
                 return;
             }
 
-            try
-            {
-                // A locked region can be split into two blocks when it wraps around the end of the buffer.
-                int framesWritten = DecodeWaveBlock(ptr1, len1, format, bytesPerSample, channels, 0);
-                DecodeWaveBlock(ptr2, len2, format, bytesPerSample, channels, framesWritten);
-            }
-            finally
-            {
-                _activeSound.unlock(ptr1, ptr2, len1, len2);
-            }
+            _pcmCache = cache;
+            _pcmCacheFrames = framesDecoded;
+            _pcmCacheChannels = channels;
         }
 
         /// <summary>
-        /// Decodes one contiguous block of locked PCM data into the interleaved wave buffer.
+        /// Decodes a stream sound into the PCM cache with <see cref="FMOD.Sound.readData"/>.
         /// </summary>
-        /// <param name="dataPtr">Pointer to the start of the locked block.</param>
-        /// <param name="lenBytes">The length of the locked block in bytes.</param>
-        /// <param name="format">The sample format of the locked data.</param>
+        /// <param name="format">The sample format of the sound.</param>
         /// <param name="bytesPerSample">The size of a single sample in bytes.</param>
         /// <param name="channels">The number of interleaved channels.</param>
-        /// <param name="startFrame">The frame index in <c>_waveData</c> at which to start writing.</param>
-        /// <returns>The number of frames that were decoded from the block.</returns>
-        private int DecodeWaveBlock(IntPtr dataPtr, uint lenBytes, SOUND_FORMAT format, int bytesPerSample, int channels, int startFrame)
+        /// <param name="totalFrames">The number of frames the sound declares.</param>
+        /// <param name="totalBytes">The number of PCM bytes the sound declares.</param>
+        /// <param name="bytesPerFrame">The size of one interleaved frame in bytes.</param>
+        /// <param name="cache">The destination cache for the interleaved samples.</param>
+        /// <returns>The number of frames that were decoded.</returns>
+        private int DecodeStreamIntoCache(SOUND_FORMAT format, int bytesPerSample, int channels, int totalFrames, uint totalBytes, uint bytesPerFrame, float[] cache)
         {
-            if (dataPtr == IntPtr.Zero || lenBytes == 0 || channels <= 0 || bytesPerSample <= 0)
+            // Pause the channel while the decode consumes the stream cursor that playback reads from.
+            _activeChannel.getPaused(out bool wasPaused);
+            if (!wasPaused)
+            {
+                _activeChannel.setPaused(true);
+            }
+
+            // Remember the playback position so the item can continue from the same frame afterwards.
+            _activeChannel.getPosition(out uint resumeFrames, TIMEUNIT.PCM);
+
+            // Decode from the very start of the sound.
+            _activeSound.seekData(0);
+
+            byte[] block = new byte[AppConstants.BufferSizeMedium];
+            uint totalRead = 0;
+            int framesDecoded = 0;
+
+            while (totalRead < totalBytes && framesDecoded < totalFrames)
+            {
+                // Clamp the request to the remaining declared PCM bytes: an oversized request makes FMOD
+                // end the stream early with ERR_FILE_EOF and truncates the tail of the sound.
+                uint remaining = totalBytes - totalRead;
+                if (remaining < (uint)block.Length)
+                {
+                    block = new byte[remaining];
+                }
+
+                uint read;
+                if (_activeSound.readData(block, out read) != RESULT.OK || read == 0)
+                {
+                    break;
+                }
+
+                // Decode the raw block into the interleaved floating point cache.
+                GCHandle pinned = GCHandle.Alloc(block, GCHandleType.Pinned);
+                try
+                {
+                    framesDecoded += DecodeWaveBlock(pinned.AddrOfPinnedObject(), read, format, bytesPerSample, channels, framesDecoded, cache);
+                }
+                finally
+                {
+                    pinned.Free();
+                }
+
+                totalRead += read;
+            }
+
+            // Put the stream cursor and the playback position back where they were, so playback continues
+            // from the frame the item had reached instead of jumping or running out of data.
+            _activeSound.seekData((uint)Math.Min(resumeFrames, (uint)totalFrames) * bytesPerFrame);
+            _activeChannel.setPosition(resumeFrames, TIMEUNIT.PCM);
+
+            if (!wasPaused)
+            {
+                _activeChannel.setPaused(false);
+            }
+
+            return framesDecoded;
+        }
+
+        /// <summary>
+        /// Decodes one contiguous block of PCM data into the interleaved wave cache.
+        /// </summary>
+        /// <param name="dataPtr">Pointer to the start of the block.</param>
+        /// <param name="lenBytes">The length of the block in bytes.</param>
+        /// <param name="format">The sample format of the block.</param>
+        /// <param name="bytesPerSample">The size of a single sample in bytes.</param>
+        /// <param name="channels">The number of interleaved channels.</param>
+        /// <param name="startFrame">The frame index in <paramref name="destination"/> at which to start writing.</param>
+        /// <param name="destination">The interleaved destination buffer for the decoded samples.</param>
+        /// <returns>The number of frames that were decoded from the block.</returns>
+        private int DecodeWaveBlock(IntPtr dataPtr, uint lenBytes, SOUND_FORMAT format, int bytesPerSample, int channels, int startFrame, float[] destination)
+        {
+            if (dataPtr == IntPtr.Zero || lenBytes == 0 || channels <= 0 || bytesPerSample <= 0 || destination == null)
             {
                 return 0;
             }
 
-            // Limit the block to the complete frames it contains and to the space left in the wave buffer.
+            // Limit the block to the complete frames it contains and to the space left in the destination buffer.
             int blockFrames = (int)(lenBytes / (uint)(bytesPerSample * channels));
-            int destFrames = (_waveData.Length / channels) - startFrame;
+            int destFrames = (destination.Length / channels) - startFrame;
             int frames = Math.Min(blockFrames, destFrames);
             if (frames <= 0)
             {
@@ -1154,7 +1297,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Store the sample interleaved at [frame * channels + channel].
-                    _waveData[(startFrame + frame) * channels + channel] = sampleVal;
+                    destination[(startFrame + frame) * channels + channel] = sampleVal;
                 }
             }
 
@@ -1753,9 +1896,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Draw the waveform using the time-domain data from the _waveData buffer.
-            if (_waveData != null && _fftData.length > 0)
+            // The frames come from the decoded PCM cache, so the drawing no longer depends on FFT data.
+            if (_waveData != null && _pcmCacheFrames > 0)
             {
-                int samplesPerChannel = _fftData.length;
+                int samplesPerChannel = _pcmCacheFrames;
                 int pointsToDraw = Math.Min(graphRect.Width, samplesPerChannel);
                 if (pointsToDraw < 2)
                 {
@@ -1775,7 +1919,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Read the sample value from the interleaved wave data buffer (L, R, L, R...).
                     // We only visualize the first channel for simplicity.
-                    int sampleIndex = i * _fftData.numchannels;
+                    int sampleIndex = i * _pcmCacheChannels;
                     float sampleValue = (sampleIndex < _waveData.Length) ? _waveData[sampleIndex] : 0.0f;
 
                     // Invert Y-axis for screen coordinates (0,0 is top-left).
@@ -1854,10 +1998,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
             }
 
-            // Draw the Lissajous figure if stereo data is available.
-            if (_fftData.numchannels >= 2 && _waveData != null)
+            // Draw the Lissajous figure if the item really carries at least two channels of cached PCM data.
+            if (_waveData != null && _pcmCacheChannels >= 2 && _pcmCacheFrames > 0)
             {
-                int samplesPerChannel = _fftData.length;
+                int samplesPerChannel = _pcmCacheFrames;
                 int pointsToDraw = Math.Min(512, samplesPerChannel); // Limit points for performance.
                 if (pointsToDraw < 1)
                 {
@@ -1875,7 +2019,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int i = 0; i < pointsToDraw; i++)
                 {
                     // Get left and right samples from the interleaved buffer.
-                    int leftIndex = i * _fftData.numchannels;
+                    int leftIndex = i * _pcmCacheChannels;
                     int rightIndex = leftIndex + 1;
 
                     if (rightIndex >= _waveData.Length)

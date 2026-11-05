@@ -692,7 +692,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="fsbPath">The FSB5 file to patch in place. Must not be <c>null</c>.</param>
         /// <param name="desiredLoops">The intended loop state per sub-sound (sample units). Can be <c>null</c>.</param>
-        /// <returns>The number of sample headers that were patched, or 0 when nothing had to change.</returns>
+        /// <returns>The number of sub-sounds that gained a new loop flag, or 0 when no flag had to be inserted.</returns>
         /// <remarks>
         /// fsbankcl derives the type-3 flag from the source WAV's <c>smpl</c> chunk but normalises a whole-file loop
         /// (start 0, end &gt;= numSamples-1) to "no loop" and drops the flag. This restores exactly those loops by
@@ -700,6 +700,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// and growing the sample header table by the same amount. The name table and data section are copied
         /// verbatim, so the audio data stays byte-identical; their internal offsets are measured from the
         /// data-section start and therefore need no adjustment.
+        /// A loop flag fsbankcl did write is re-pointed to the source sample points in place, because its encoders
+        /// re-map the loop points they emit (FADPCM pads the sound to a 256-sample granule and scales the loop with
+        /// it). Both kinds of edit belong to the same patch, so a pass that only has to re-point existing flags is
+        /// written out exactly like one that inserts flags. Only inserted flags are reported, because only they grow
+        /// the sample header table and change the file size.
         /// </remarks>
         public static int InjectLoopFlags(string fsbPath, Fsb5LoopInfo[] desiredLoops)
         {
@@ -719,6 +724,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 byte[] baseHeader;
                 byte[] newTable;
+                bool[] appliedLoops;
                 byte[] fileProbe = new byte[FsbSpecs.HeaderSize_FSB5];
 
                 // Read the fixed header and the sample header table, then build a patched copy of the table.
@@ -761,15 +767,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         tableRead += read;
                     }
 
-                    int injected = BuildPatchedSampleHeaderTable(table, numSamples, desiredLoops, loopFlagWord, LoopFlagBytes, out newTable);
-                    if (injected <= 0 || newTable == null)
+                    // The number of inserted flags drives the table growth, while the number of patched entries tells
+                    // whether the built table differs from the container at all: a pass that only re-points loop flags
+                    // fsbankcl already wrote still has to be written out, so it must not be discarded as a no-op.
+                    int inserted;
+                    int patched = BuildPatchedSampleHeaderTable(
+                        table, numSamples, desiredLoops, loopFlagWord, LoopFlagBytes, out newTable, out inserted, out appliedLoops);
+                    if (patched <= 0 || newTable == null)
                     {
                         return 0;
                     }
-                    injectedTotal = injected;
+                    injectedTotal = inserted;
 
                     // Grow the declared sample header table size and write base header + patched table + tail copy.
-                    uint newSampleHeadersSize = (uint)(sampleHeadersSize + injected * LoopFlagBytes);
+                    uint newSampleHeadersSize = (uint)(sampleHeadersSize + inserted * LoopFlagBytes);
                     Array.Copy(BitConverter.GetBytes(newSampleHeadersSize), 0, baseHeader, FsbSpecs.Offset_0x0C, 4);
 
                     using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -781,8 +792,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Validate the patched container before it replaces the freshly built file.
-                    int expectedInjections = injected;
-                    if (!ValidateInjectedContainer(tempPath, newSampleHeadersSize, desiredLoops, expectedInjections))
+                    if (!ValidateInjectedContainer(tempPath, newSampleHeadersSize, desiredLoops, appliedLoops, inserted))
                     {
                         TryDeleteFile(tempPath);
                         return 0;
@@ -805,7 +815,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Builds a copy of the FSB5 sample header table with type-3 loop flags inserted for the desired sub-sounds.
+        /// Builds a copy of the FSB5 sample header table that carries the desired loop points for every sub-sound.
         /// </summary>
         /// <param name="table">The original sample header table bytes. Must not be <c>null</c>.</param>
         /// <param name="numSamples">The number of sub-sounds declared by the header.</param>
@@ -813,14 +823,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="loopFlagWord">The 4-byte type-3 flag word to insert.</param>
         /// <param name="loopFlagBytes">The total number of bytes inserted per loop flag (word + payload).</param>
         /// <param name="newTable">Receives the patched table, or <c>null</c> when the walk failed.</param>
-        /// <returns>The number of flags inserted.</returns>
-        private static int BuildPatchedSampleHeaderTable(byte[] table, int numSamples, Fsb5LoopInfo[] desiredLoops, uint loopFlagWord, int loopFlagBytes, out byte[] newTable)
+        /// <param name="insertedFlags">Receives the number of loop flags that had to be inserted.</param>
+        /// <param name="appliedLoops">Receives one flag per sub-sound telling whether the rebuilt table carries the
+        /// exact requested loop points for it.</param>
+        /// <returns>The number of sub-sounds whose header bytes were changed, or 0 when the table needed no change.</returns>
+        private static int BuildPatchedSampleHeaderTable(byte[] table, int numSamples, Fsb5LoopInfo[] desiredLoops,
+            uint loopFlagWord, int loopFlagBytes, out byte[] newTable, out int insertedFlags, out bool[] appliedLoops)
         {
             newTable = null;
+            insertedFlags = 0;
+            appliedLoops = new bool[numSamples];
 
             using (var outMs = new MemoryStream(table.Length + loopFlagBytes))
             {
-                int injected = 0;
+                int patchedEntries = 0;
                 int entryOffset = 0;
 
                 for (int i = 0; i < numSamples; i++)
@@ -834,6 +850,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int entryStart = entryOffset;
                     int cursor = entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE;
                     int lastFlagWordOffset = -1;
+                    int loopPayloadOffset = -1;
                     bool hasLoopFlag = false;
 
                     // Walk this entry's optional extra-flag chain, remembering the last word so its continuation
@@ -857,6 +874,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             if (flagType == FSB5_EXTRA_FLAG_TYPE_LOOP)
                             {
                                 hasLoopFlag = true;
+
+                                // Remember where the (start, end) pair begins so it can be rewritten verbatim.
+                                if (payloadSize >= FSB5_LOOP_PAYLOAD_SIZE)
+                                {
+                                    loopPayloadOffset = cursor;
+                                }
                             }
 
                             cursor += (int)payloadSize;
@@ -874,6 +897,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int entryWriteStart = (int)outMs.Position;
                     outMs.Write(table, entryStart, entryLength);
 
+                    // The source loop is restored verbatim, including a whole-file loop whose end was recorded against
+                    // the original sound: fsbankcl is exactly the step that drops or re-maps those points, so the
+                    // container is the only place where the recorded loop points can be preserved unchanged.
                     bool wantsLoop = i < desiredLoops.Length && desiredLoops[i].HasLoop;
                     if (wantsLoop && !hasLoopFlag)
                     {
@@ -896,7 +922,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         outMs.Write(BitConverter.GetBytes(loopFlagWord), 0, FSB5_EXTRA_FLAG_WORD_SIZE);
                         outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopStartSample), 0, 4);
                         outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopEndSample), 0, 4);
-                        injected++;
+                        insertedFlags++;
+                        patchedEntries++;
+                        appliedLoops[i] = true;
+                    }
+                    else if (wantsLoop && hasLoopFlag
+                        && loopPayloadOffset >= 0
+                        && loopPayloadOffset - entryStart + FSB5_LOOP_PAYLOAD_SIZE <= entryLength)
+                    {
+                        // The encoder already emitted a loop flag but re-mapped its sample points (fsbankcl pads the
+                        // sound and scales the loop with it). Rewrite the payload so the container carries the points
+                        // recorded from the source file, which keeps every codec's loop identical to the original.
+                        if (BitConverter.ToUInt32(table, loopPayloadOffset) != desiredLoops[i].LoopStartSample
+                            || BitConverter.ToUInt32(table, loopPayloadOffset + 4) != desiredLoops[i].LoopEndSample)
+                        {
+                            outMs.Position = entryWriteStart + (loopPayloadOffset - entryStart);
+                            outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopStartSample), 0, 4);
+                            outMs.Write(BitConverter.GetBytes(desiredLoops[i].LoopEndSample), 0, 4);
+                            patchedEntries++;
+                        }
+
+                        // The rewrite above left the write position inside the entry, so it must be moved back to the
+                        // end of the entry; otherwise the next entry would be written over this one and shift the table.
+                        outMs.Position = entryWriteStart + entryLength;
+                        appliedLoops[i] = true;
                     }
 
                     entryOffset = cursor;
@@ -909,7 +958,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 newTable = outMs.ToArray();
-                return injected;
+                return patchedEntries;
             }
         }
 
@@ -919,9 +968,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The patched file to inspect.</param>
         /// <param name="expectedSampleHeadersSize">The sample header table size declared by the patch.</param>
         /// <param name="desiredLoops">The intended loop state that the patch was meant to apply.</param>
+        /// <param name="appliedLoops">Flags per sub-sound telling which entries the patch wrote the exact points for.</param>
         /// <param name="expectedInjected">The number of sub-sounds that were expected to gain a flag.</param>
         /// <returns><c>true</c> when the declared length matches the file and the loop flags are readable.</returns>
-        private static bool ValidateInjectedContainer(string path, uint expectedSampleHeadersSize, Fsb5LoopInfo[] desiredLoops, int expectedInjected)
+        /// <remarks>
+        /// The exact sample points are asserted for every entry the patch wrote, whether it inserted a flag or
+        /// re-pointed one fsbankcl had already emitted. Only an entry whose flag the patch could not rewrite is
+        /// accepted with the encoder's own points, so a container that ends up with re-mapped or missing loops is
+        /// rejected instead of being delivered.
+        /// </remarks>
+        private static bool ValidateInjectedContainer(string path, uint expectedSampleHeadersSize, Fsb5LoopInfo[] desiredLoops, bool[] appliedLoops, int expectedInjected)
         {
             byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
             long fileLength;
@@ -952,7 +1008,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            // Re-read the loops to confirm every injected flag is parseable with the requested values.
+            // Re-read the loops to confirm every flag the patch wrote is parseable with the requested values.
             Fsb5LoopInfo[] verify = GetFsb5LoopInfos(path, 0);
             if (verify == null)
             {
@@ -967,12 +1023,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     continue;
                 }
 
-                if (!verify[i].HasLoop
-                    || verify[i].LoopStartSample != desiredLoops[i].LoopStartSample
-                    || verify[i].LoopEndSample != desiredLoops[i].LoopEndSample)
+                if (!verify[i].HasLoop)
                 {
                     return false;
                 }
+
+                // Every entry the patch wrote must carry the requested sample points exactly; only an entry whose flag
+                // could not be rewritten keeps the points the encoder emitted.
+                bool written = appliedLoops != null && i < appliedLoops.Length && appliedLoops[i];
+                if (written
+                    && (verify[i].LoopStartSample != desiredLoops[i].LoopStartSample
+                        || verify[i].LoopEndSample != desiredLoops[i].LoopEndSample))
+                {
+                    return false;
+                }
+
                 verified++;
             }
 
