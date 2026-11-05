@@ -26,6 +26,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -99,7 +100,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// A cancellation token source to manage the lifecycle of asynchronous playback tasks.
         /// </summary>
+        /// <remarks>
+        /// Owns the token of the current playback attempt. Cancelled by <see cref="Stop"/> so that work
+        /// already in flight observes the stop request. A source replaced by a newer attempt is disposed by that
+        /// attempt, and the current one is disposed in <see cref="Dispose"/>; the cancelling side catches the
+        /// ObjectDisposedException that race can produce.
+        /// </remarks>
         private CancellationTokenSource _playCts;
+
+        /// <summary>
+        /// A monotonically increasing identifier for the current playback attempt.
+        /// </summary>
+        /// <remarks>
+        /// Incremented once per <see cref="PlaySelectionAsync"/> call, after the previous attempt has been
+        /// stopped. It gives every attempt an identity so that 1) the commit step can refuse to publish a
+        /// session whose attempt was cancelled or superseded while its (possibly slow) load ran, and 2)
+        /// <see cref="Stop"/> only tears down the session it was asked about, never a newer one. Written
+        /// under <see cref="SyncLock"/> and read through <c>Interlocked</c> so the two never tear.
+        /// </remarks>
+        private long _playGeneration;
 
         /// <summary>
         /// Stores open FMOD Sound handles representing FSB containers to avoid re-parsing.
@@ -336,6 +355,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Stop();
             _playCts?.Cancel();
             _playCts?.Dispose();
+            // Clear the reference so a later Stop cannot cancel an already-disposed source.
+            _playCts = null;
 
             // Thread-safely release the FMOD systems and all cached assets.
             lock (SyncLock)
@@ -399,18 +420,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// The cache owns every container registered through <see cref="RegisterContainer"/> and is the only code
-        /// that releases them. Playback sessions borrow these handles without owning them, so the active session
-        /// must be stopped first (as <see cref="Dispose"/> and the asset-loading flow do) to avoid releasing a
-        /// container that a live session still references.
+        /// that releases them. Playback sessions borrow these handles without owning them (OwnsSoundAsset is
+        /// false and the borrowed handle stays in LoadedSound), and this method releases every cached entry
+        /// without checking or stopping the active session, so loading a bank while a sound plays frees the
+        /// container that the live session is still decoding from. <see cref="Dispose"/> calls <see cref="Stop"/>
+        /// before clearing the cache, but the asset-loading flow (AssetLoader.LoadAssetsAsync) calls this method
+        /// directly and never stops playback first. The whole operation runs under <see cref="SyncLock"/> so it
+        /// cannot interleave with the FMOD calls of a running playback or update: the entries are snapshotted,
+        /// the dictionary is emptied, and only then are the snapshotted handles released. The releases are a
+        /// short, bounded operation and are performed inside the lock, yet a session that already borrowed a
+        /// handle keeps it after its ownership has been dropped.
         /// </remarks>
         public void ClearCache()
         {
-            foreach (var kvp in _containerCache)
+            lock (SyncLock)
             {
-                Sound s = kvp.Value;
-                Utilities.SafeRelease(ref s);
+                // Snapshot the entries and empty the dictionary before releasing anything, so the cache is
+                // guaranteed to be empty even if a release throws, and a concurrent registration cannot race
+                // the releases.
+                var cached = new List<Sound>(_containerCache.Values);
+                _containerCache.Clear();
+
+                foreach (Sound entry in cached)
+                {
+                    Sound s = entry;
+                    Utilities.SafeRelease(ref s);
+                }
             }
-            _containerCache.Clear();
         }
 
         #endregion
@@ -470,12 +506,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Step 1: Cancel any existing playback tasks and stop current audio.
-            _playCts?.Cancel();
-            _playCts?.Dispose();
-            _playCts = new CancellationTokenSource();
-            CancellationToken token = _playCts.Token;
-
+            // Stop() cancels the previous attempt's token, so work already in flight observes the stop
+            // request and can no longer publish a session, and disposes the previous session under SyncLock.
             Stop();
+
+            // Begin a new playback attempt. The token is created only after Stop() so Stop cannot cancel
+            // the work this call is about to start, and the generation gives this attempt an identity that
+            // both the commit step and Stop use to tell it apart from a newer attempt.
+            CancellationTokenSource cts = new CancellationTokenSource();
+            long generation;
+            lock (SyncLock)
+            {
+                _playCts = cts;
+                generation = Interlocked.Increment(ref _playGeneration);
+            }
+            CancellationToken token = cts.Token;
 
             // Add a small delay to allow FMOD streams to fully release their resources.
             // This prevents "ERR_NOTREADY" when switching between sub-sounds of the same container rapidly.
@@ -594,11 +639,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     EventDescription evt = eventNode.EventObject;
                     if (evt.isValid())
                     {
-                        evt.getLength(out int len);
-                        newSession.TotalLengthMs = (uint)len;
-                        evt.createInstance(out newSession.EventInstance);
-                        newSession.EventInstance.setVolume(volume);
-                        newSession.EventInstance.start();
+                        // Serialize every event FMOD call with the rest of the engine through SyncLock.
+                        // No await or user callback happens inside this lock.
+                        lock (SyncLock)
+                        {
+                            evt.getLength(out int len);
+                            newSession.TotalLengthMs = (uint)len;
+                            evt.createInstance(out newSession.EventInstance);
+                            newSession.EventInstance.setVolume(volume);
+                            newSession.EventInstance.start();
+                        }
                     }
                 }
 
@@ -607,11 +657,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Step 7: Update the active session state to reflect the new playback.
                 if (newSession != null && newSession.IsValid())
                 {
+                    bool installed = false;
                     lock (SyncLock)
                     {
-                        _currentSession = newSession;
-                        _isPlaying = true;
-                        _currentTotalLengthMs = newSession.TotalLengthMs;
+                        // Publish the session only while this attempt is still the current one. If Stop (or
+                        // a newer Play) superseded this attempt while the load above ran, the freshly built
+                        // session must be discarded so cancelled work can never resurrect playback.
+                        if (!token.IsCancellationRequested && generation == _playGeneration)
+                        {
+                            _currentSession = newSession;
+                            _isPlaying = true;
+                            _currentTotalLengthMs = newSession.TotalLengthMs;
+                            installed = true;
+                        }
+                    }
+
+                    if (!installed)
+                    {
+                        newSession.Dispose();
                     }
                 }
                 else
@@ -635,13 +698,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Stops any currently playing audio and releases the active session.
         /// </summary>
+        /// <remarks>
+        /// Ordering (chosen so Stop returns promptly and never has to wait for a load/decode):
+        ///  1) the current playback token is cancelled WITHOUT taking <see cref="SyncLock"/>. Cancel runs
+        ///     token callbacks inline on the calling thread, so cancelling while holding the lock risks a
+        ///     deadlock if a callback ever needed the lock; cancelling first also means a Stop raised while a
+        ///     background playback body holds the lock (for instance for the duration of a slow decode)
+        ///     delivers the cancellation immediately, so that body bails at its next cancellation check
+        ///     instead of completing and republishing a session;
+        ///  2) <see cref="SyncLock"/> is then taken only, and briefly, to dispose the active session and reset
+        ///     the state flags.
+        /// The session is disposed only while its attempt is still the current generation, so a playback
+        /// started after this Stop is never torn down. No await and no user callback runs while the lock is
+        /// held here.
+        /// </remarks>
         public void Stop()
         {
+            // Snapshot this attempt's identity and cancel its token before touching SyncLock. The _playCts
+            // reference read is atomic, and combined with the generation check below a stale snapshot is
+            // harmless: a superseded attempt's session is disposed by the Stop of the attempt that superseded
+            // it. _playCts is only ever disposed in Dispose(), so a live Cancel cannot observe a disposed
+            // source during normal operation.
+            CancellationTokenSource cts = _playCts;
+            long observedGeneration = Interlocked.Read(ref _playGeneration);
+            cts?.Cancel();
+
             lock (SyncLock)
             {
-                _currentSession?.Dispose();
-                _currentSession = null;
-                _isPlaying = false;
+                // Tear down only the session that belongs to the attempt observed above. If a newer attempt
+                // started while this Stop waited for the lock, its session must survive.
+                if (_playGeneration == observedGeneration)
+                {
+                    _currentSession?.Dispose();
+                    _currentSession = null;
+                    _isPlaying = false;
+                }
             }
         }
 
@@ -834,9 +925,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Sets the cached total length in milliseconds from the selected item; it also feeds the finish test in GetPlaybackStatus and the seek gate in SetPosition.
         /// </summary>
         /// <param name="length">The total length in milliseconds.</param>
+        /// <remarks>
+        /// Written under <see cref="SyncLock"/> so it is serialized with the readers of
+        /// <c>_currentTotalLengthMs</c> (<see cref="GetPlaybackStatus"/>, <see cref="SetPosition"/>) and with
+        /// the commit step of <see cref="PlaySelectionAsync"/>.
+        /// </remarks>
         public void SetCurrentTotalLength(uint length)
         {
-            _currentTotalLengthMs = length;
+            lock (SyncLock)
+            {
+                _currentTotalLengthMs = length;
+            }
         }
 
         #endregion

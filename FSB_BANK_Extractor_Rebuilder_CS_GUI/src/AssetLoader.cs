@@ -221,13 +221,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Step 1: Unload all previously loaded banks to ensure a clean state.
             // This prevents ID collisions and ensures we aren't referencing stale data.
-            if (_studioSystem.isValid())
+            // Both statements below destroy handles that a live playback session may still reference
+            // (a session borrows the cached container instead of owning it), so they are serialized on
+            // the shared SyncLock like every other FMOD call: releasing a container while the session or
+            // the analyzer's reader is still alive would leave them holding a freed native object.
+            // FmodManager.ClearCache() takes the same lock itself, which is harmless here - Monitor is
+            // re-entrant for the calling thread - so this call site depends only on that re-entrancy.
+            lock (_fmodLock)
             {
-                _studioSystem.unloadAll();
-            }
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.unloadAll();
+                }
 
-            // Explicitly clear the FmodManager cache since we are starting a new session.
-            _fmodManager.ClearCache();
+                // Explicitly clear the FmodManager cache since we are starting a new session.
+                _fmodManager.ClearCache();
+            }
 
             progress?.Report(new ProgressReport("[SCANNING] Discovering files in selected paths...", 2));
 
@@ -249,7 +258,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (_studioSystem.isValid())
                 {
-                    _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                    // The Studio API is not thread-safe, so the load is serialized with the Core and
+                    // Studio calls made by playback, the analyzer and the parallel analysis workers.
+                    // Only the call itself sits inside the lock window; the loop over the strings banks
+                    // stays outside so other threads are not blocked for the whole pre-load.
+                    lock (_fmodLock)
+                    {
+                        _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                    }
                 }
             }
 
@@ -640,6 +656,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Sound containerSound = new Sound();
                 try
                 {
+                    // The transient container handle is opened, read and released inside one lock window:
+                    // creating and freeing a Sound must not overlap another thread's FMOD call. The
+                    // metadata queries below only read that handle and perform no file I/O.
                     lock (_fmodLock)
                     {
                         var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
@@ -647,10 +666,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             fsbNode.ContainerInfo = Utilities.GetFsbContainerInfo(containerSound);
                         }
+
+                        // Release the handle under the same lock that created it.
+                        Utilities.SafeRelease(ref containerSound);
                     }
                 }
                 finally
                 {
+                    // Safety net for the case where the locked block threw before its own release ran.
                     Utilities.SafeRelease(ref containerSound);
                 }
             }
@@ -704,7 +727,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 List<TreeNode> newNodes = new List<TreeNode>();
+                int numSub = 0;
 
+                // Only the handle-creating and handle-deriving Core calls are serialized here. The
+                // per-sub-sound metadata gathering that follows runs outside the lock on purpose:
+                // Utilities.GetAudioInfo re-parses the container header from disk, and holding SyncLock
+                // across that I/O would stall playback, the analyzer and every worker for the whole file.
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
@@ -718,48 +746,61 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _fmodManager.RegisterContainer(path, offset, sound);
                         registrationSuccess = true;
 
-                        sound.getNumSubSounds(out int numSub);
+                        sound.getNumSubSounds(out numSub);
+                    }
+                }
 
-                        if (numSub > 0)
+                // 'registrationSuccess' is true exactly when the container opened, so it also gates the
+                // sub-sound walk that used to sit inside the same lock window.
+                if (registrationSuccess)
+                {
+                    if (numSub > 0)
+                    {
+                        for (int i = 0; i < numSub; i++)
                         {
-                            for (int i = 0; i < numSub; i++)
+                            if (_isClosing)
                             {
-                                if (_isClosing)
-                                {
-                                    break;
-                                }
+                                break;
+                            }
 
-                                int subSoundProgress = (int)((float)(i + 1) / numSub * 100);
-                                progressReporter($"Processing sub-sound {i + 1}/{numSub}", subSoundProgress);
+                            int subSoundProgress = (int)((float)(i + 1) / numSub * 100);
+                            progressReporter($"Processing sub-sound {i + 1}/{numSub}", subSoundProgress);
 
+                            // Re-acquire the lock for the single Core call that derives the borrowed child
+                            // handle, then drop it again: the metadata read below must not run under it.
+                            lock (_fmodLock)
+                            {
                                 sound.getSubSound(i, out subSound);
-                                AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset);
-
-                                string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
-                                TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
-                                {
-                                    Tag = new AudioDataNode(info, offset, path)
-                                };
-                                newNodes.Add(node);
-
-                                // 'subSound' is a borrowed child of 'sound' (from getSubSound), so only its wrapper
-                                // handle is cleared here; releasing it is left to the owning parent handle below.
-                                Utilities.SafeClearHandle(ref subSound);
                             }
-                        }
-                        else
-                        {
-                            // Handle cases where the FSB is a single stream without sub-sounds.
-                            AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset);
-                            if (info.LengthMs > 0)
+
+                            // Runs unlocked: Utilities.GetAudioInfo queries the borrowed sub-sound and then
+                            // re-parses the FSB5 sample headers from the file itself.
+                            AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset);
+
+                            string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
+                            TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                             {
-                                string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
-                                TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
-                                {
-                                    Tag = new AudioDataNode(info, offset, path)
-                                };
-                                newNodes.Add(node);
-                            }
+                                Tag = new AudioDataNode(info, offset, path)
+                            };
+                            newNodes.Add(node);
+
+                            // 'subSound' is a borrowed child of 'sound' (from getSubSound), so only its wrapper
+                            // handle is cleared here; releasing it is left to the owning parent handle below.
+                            Utilities.SafeClearHandle(ref subSound);
+                        }
+                    }
+                    else
+                    {
+                        // Handle cases where the FSB is a single stream without sub-sounds.
+                        AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset);
+                        if (info.LengthMs > 0)
+                        {
+                            string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
+                            TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                            {
+                                Tag = new AudioDataNode(info, offset, path)
+                            };
+                            newNodes.Add(node);
                         }
                     }
                 }
@@ -1171,20 +1212,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            RESULT res = _studioSystem.loadBankFile(path, LOAD_BANK_FLAGS.NORMAL, out Bank bank);
+            // Every Studio call is serialized on the shared SyncLock with the Core calls made by
+            // playback, the analyzer and the parallel analysis workers. The windows below are kept as
+            // short as possible: only the Studio calls sit inside them, while node building and the
+            // string work that follows stay outside. Nothing under the lock performs file I/O.
+            Bank bank;
+            RESULT res;
+            lock (_fmodLock)
+            {
+                res = _studioSystem.loadBankFile(path, LOAD_BANK_FLAGS.NORMAL, out bank);
+            }
 
             // Handle cases where the bank is already loaded in memory (e.g., as a strings bank).
             if (res == RESULT.ERR_EVENT_ALREADY_LOADED)
             {
-                _studioSystem.getBankList(out Bank[] loaded);
-                foreach (var b in loaded)
+                lock (_fmodLock)
                 {
-                    b.getPath(out string p);
-                    if (Path.GetFileName(p) == Path.GetFileName(path))
+                    _studioSystem.getBankList(out Bank[] loaded);
+                    foreach (var b in loaded)
                     {
-                        bank = b;
-                        res = RESULT.OK;
-                        break;
+                        b.getPath(out string p);
+                        if (Path.GetFileName(p) == Path.GetFileName(path))
+                        {
+                            bank = b;
+                            res = RESULT.OK;
+                            break;
+                        }
                     }
                 }
             }
@@ -1196,7 +1249,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     nd.FmodObject = bank;
                 }
 
-                bank.getEventCount(out int evtCount);
+                int evtCount;
+                lock (_fmodLock)
+                {
+                    bank.getEventCount(out evtCount);
+                }
 
                 // Populate event nodes if events are present.
                 if (evtCount > 0)
@@ -1204,11 +1261,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var evtGroup = new TreeNode($"Events ({evtCount})", FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder);
                     root.Nodes.Insert(0, evtGroup);
 
-                    bank.getEventList(out EventDescription[] events);
+                    EventDescription[] events;
+                    lock (_fmodLock)
+                    {
+                        bank.getEventList(out events);
+                    }
+
                     foreach (var evt in events)
                     {
-                        evt.getPath(out string p);
-                        evt.getID(out GUID id);
+                        string p;
+                        GUID id;
+
+                        // Only the event metadata read is guarded; the naming and node creation below are
+                        // pure managed work and are left outside the lock window.
+                        lock (_fmodLock)
+                        {
+                            evt.getPath(out p);
+                            evt.getID(out id);
+                        }
 
                         // Use the full path if available; otherwise fall back to the GUID string.
                         string name = string.IsNullOrEmpty(p) ? Utilities.GuidToString(id) : p.Substring(p.LastIndexOf('/') + 1);
@@ -1239,6 +1309,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Sound sound = new Sound();
             try
             {
+                // The guarded window covers only the transient open, its metadata probes and the release
+                // of the handle; nothing else runs under SyncLock. Every FMOD call on a handle must be
+                // serialized, so the release is kept inside the same window that created the handle
+                // instead of running in the finally (where it could race with another thread's FMOD call).
                 lock (_fmodLock)
                 {
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
@@ -1255,10 +1329,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             sound.getName(out name, MAX_NAME_BUFFER);
                         }
                     }
+
+                    Utilities.SafeRelease(ref sound);
                 }
             }
             finally
             {
+                // Safety net for the case where the locked block threw before its own release ran.
                 // The sound handle is temporary and must be released immediately.
                 Utilities.SafeRelease(ref sound);
             }

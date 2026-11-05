@@ -1169,103 +1169,124 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 uint lenBytes = 0;
 
-                // All FMOD operations must be synchronized to prevent race conditions.
+                // Every native FMOD call below is taken under the shared lock so concurrent FMOD users
+                // stay serialized, but the lock is released between calls. The managed work (format
+                // assembly, chunk copying, WAV header build, byte-array assembly) runs outside the lock
+                // so other callers are not blocked for the whole decode.
+                CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                {
+                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                    length = (uint)rawAudioData.Length
+                };
+
+                // Provide format hints if it's raw PCM data.
+                if (!isImaAdpcm && info.Type == SOUND_TYPE.RAW)
+                {
+                    ex.defaultfrequency = info.Frequency;
+                    ex.numchannels = info.Channels;
+                    ex.format = info.Format != SOUND_FORMAT.NONE ? info.Format : SOUND_FORMAT.PCM16;
+                }
+
+                // Attempt primary creation method.
+                // MODE.OPENONLY is mandatory for this in-memory stream: without it FMOD's readData
+                // stops early (measured 47-98% of the declared PCM) even though the reported sound
+                // length is correct, which would yield a truncated WAV.
+                RESULT res;
                 lock (coreSystemLock)
                 {
-                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
-                    {
-                        cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
-                        length = (uint)rawAudioData.Length
-                    };
+                    res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                }
 
-                    // Provide format hints if it's raw PCM data.
-                    if (!isImaAdpcm && info.Type == SOUND_TYPE.RAW)
-                    {
-                        ex.defaultfrequency = info.Frequency;
-                        ex.numchannels = info.Channels;
-                        ex.format = info.Format != SOUND_FORMAT.NONE ? info.Format : SOUND_FORMAT.PCM16;
-                    }
-
-                    // Attempt primary creation method.
-                    // MODE.OPENONLY is mandatory for this in-memory stream: without it FMOD's readData
-                    // stops early (measured 47-98% of the declared PCM) even though the reported sound
-                    // length is correct, which would yield a truncated WAV.
-                    RESULT res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
-
-                    // Fallback strategy for MPEG formats which may require CREATECOMPRESSEDSAMPLE.
-                    if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
+                // Fallback strategy for MPEG formats which may require CREATECOMPRESSEDSAMPLE.
+                if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
+                {
+                    lock (coreSystemLock)
                     {
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
                     }
+                }
 
-                    // Final fallback for raw data if standard methods fail.
-                    if (res != RESULT.OK)
+                // Final fallback for raw data if standard methods fail.
+                if (res != RESULT.OK)
+                {
+                    ex.defaultfrequency = info.Frequency;
+                    ex.numchannels = info.Channels;
+                    ex.format = SOUND_FORMAT.PCM16;
+                    lock (coreSystemLock)
                     {
-                        ex.defaultfrequency = info.Frequency;
-                        ex.numchannels = info.Channels;
-                        ex.format = SOUND_FORMAT.PCM16;
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.OPENRAW | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref ex, out s);
                     }
+                }
 
-                    if (res != RESULT.OK)
+                if (res != RESULT.OK)
+                {
+                    return null;
+                }
+
+                // Step 4: Decode the sound to PCM by reading it into a temporary buffer.
+                // We extract the sub-sound to ensure we are targeting the playable audio.
+                lock (coreSystemLock)
+                {
+                    s.getSubSound(0, out sub);
+                }
+                if (!sub.hasHandle())
+                {
+                    sub = s;
+                }
+
+                // Get final properties after decoding setup.
+                float rate;
+                int ch;
+                lock (coreSystemLock)
+                {
+                    sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
+                    sub.getFormat(out _, out SOUND_FORMAT fmt, out ch, out int bits);
+                    sub.getDefaults(out rate, out _);
+                }
+
+                int finalRate = (int)(rate < MIN_VALID_SAMPLE_RATE ? info.Frequency : rate);
+
+                // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, 16, false);
+                    ms.Write(header, 0, header.Length);
+
+                    // Read decoded data in chunks to handle large files efficiently.
+                    byte[] buf = new byte[AppConstants.BufferSizeMedium];
+                    uint totalRead = 0;
+                    uint read;
+                    while (totalRead < lenBytes)
                     {
+                        // Clamp the request to the remaining declared PCM bytes: an oversized request
+                        // makes FMOD end the stream early with ERR_FILE_EOF and truncates the tail.
+                        uint remaining = (uint)(lenBytes - totalRead);
+                        if (remaining < (uint)buf.Length)
+                        {
+                            buf = new byte[remaining];
+                        }
+
+                        lock (coreSystemLock)
+                        {
+                            sub.readData(buf, out read);
+                        }
+                        if (read == 0)
+                        {
+                            break;
+                        }
+                        ms.Write(buf, 0, (int)read);
+                        totalRead += read;
+                    }
+
+                    // A short read means FMOD could not deliver the PCM length it declared, which
+                    // would produce a WAV whose header overstates the data chunk. Report the failure
+                    // instead of returning a silently truncated file.
+                    if (totalRead < lenBytes)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: incomplete decode ({totalRead} of {lenBytes} PCM bytes) for '{info.Name}'.");
                         return null;
                     }
-
-                    // Step 4: Decode the sound to PCM by reading it into a temporary buffer.
-                    // We extract the sub-sound to ensure we are targeting the playable audio.
-                    s.getSubSound(0, out sub);
-                    if (!sub.hasHandle())
-                    {
-                        sub = s;
-                    }
-
-                    // Get final properties after decoding setup.
-                    sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
-                    sub.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
-                    sub.getDefaults(out float rate, out _);
-
-                    int finalRate = (int)(rate < MIN_VALID_SAMPLE_RATE ? info.Frequency : rate);
-
-                    // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
-                    using (MemoryStream ms = new MemoryStream())
-                    {
-                        byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, 16, false);
-                        ms.Write(header, 0, header.Length);
-
-                        // Read decoded data in chunks to handle large files efficiently.
-                        byte[] buf = new byte[AppConstants.BufferSizeMedium];
-                        uint totalRead = 0;
-                        uint read;
-                        while (totalRead < lenBytes)
-                        {
-                            // Clamp the request to the remaining declared PCM bytes: an oversized request
-                            // makes FMOD end the stream early with ERR_FILE_EOF and truncates the tail.
-                            uint remaining = (uint)(lenBytes - totalRead);
-                            if (remaining < (uint)buf.Length)
-                            {
-                                buf = new byte[remaining];
-                            }
-
-                            sub.readData(buf, out read);
-                            if (read == 0)
-                            {
-                                break;
-                            }
-                            ms.Write(buf, 0, (int)read);
-                            totalRead += read;
-                        }
-
-                        // A short read means FMOD could not deliver the PCM length it declared, which
-                        // would produce a WAV whose header overstates the data chunk. Report the failure
-                        // instead of returning a silently truncated file.
-                        if (totalRead < lenBytes)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: incomplete decode ({totalRead} of {lenBytes} PCM bytes) for '{info.Name}'.");
-                            return null;
-                        }
-                        resultBytes = ms.ToArray();
-                    }
+                    resultBytes = ms.ToArray();
                 }
             }
             catch (Exception ex)
