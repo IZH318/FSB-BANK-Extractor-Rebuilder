@@ -91,6 +91,9 @@
     </Compile>
     <Compile Include="src\AssetLoader.cs" />
     <Compile Include="src\DataModels.cs" />
+    <Compile Include="src\DataModels.Helpers.cs" />
+    <Compile Include="src\DataModels.Manifest.cs" />
+    <Compile Include="src\DataModels.Nodes.cs" />
     <Compile Include="src\ExtractionService.cs" />
     <Compile Include="src\FmodManager.cs" />
     <Compile Include="src\RebuildService.cs" />
