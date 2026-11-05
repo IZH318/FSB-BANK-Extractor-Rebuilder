@@ -1,0 +1,367 @@
+﻿/**
+ * @file FSB_BANK_Extractor_Rebuilder_CS_GUI.Analysis.cs
+ * @brief Partial of the main form: File Analysis.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>FSB_BANK_Extractor_Rebuilder_CS_GUI</c> class (the main window).
+ * It holds the file analysis members: loading and discovery of .bank/.fsb inputs, population of the
+ * hierarchy and search views, and the wiring of the keyword search controls.
+ * The code is a verbatim move from the former single-file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Key Dependencies: FMOD Core/Studio API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using FMOD;
+using FMOD.Studio;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class FSB_BANK_Extractor_Rebuilder_CS_GUI
+    {
+        #region 5. File Analysis (Core Logic)
+
+        #region Open File & Folder Handlers
+        /// <summary>
+        /// Handles the Click event of the openFileToolStripMenuItem control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        private async void openFileToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog { Filter = FileConstants.FilterFmodFiles, Multiselect = true })
+                {
+                    if (ofd.ShowDialog() == DialogResult.OK)
+                    {
+                        await LoadContextAsync(ofd.FileNames);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RestoreUiAfterError();
+            }
+        }
+
+        /// <summary>
+        /// Handles the Click event of the openFolderToolStripMenuItem control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        private async void openFolderToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                {
+                    if (fbd.ShowDialog() == DialogResult.OK)
+                    {
+                        await LoadContextAsync(new string[] { fbd.SelectedPath });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RestoreUiAfterError();
+            }
+        }
+
+        #endregion
+        #region Drag & Drop Input Filtering
+        /// <summary>
+        /// Handles the DragEnter event of the main Form control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="DragEventArgs"/> instance containing the event data.</param>
+        private void MainForm_DragEnter(object sender, DragEventArgs e)
+        {
+            // Reject the drag while the application is busy so a drop cannot start a second load.
+            if (_currentState != ApplicationState.Idle)
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+
+            // Show a "copy" cursor effect if the dragged data is a file drop.
+            e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        }
+
+        /// <summary>
+        /// Handles the DragDrop event of the main Form control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="DragEventArgs"/> instance containing the event data.</param>
+        private async void MainForm_DragDropAsync(object sender, DragEventArgs e)
+        {
+            // Re-entrancy guard: ignore a drop that arrives while any operation is already running.
+            if (_currentState != ApplicationState.Idle)
+            {
+                return;
+            }
+
+            try
+            {
+                // Retrieve the list of dropped files and start the loading process.
+                string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
+                if (files != null && files.Length > 0)
+                {
+                    await LoadContextAsync(files);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RestoreUiAfterError();
+            }
+        }
+
+        #endregion
+        #region Async Load Orchestration
+        /// <summary>
+        /// Asynchronously loads and analyzes a list of input files or directories.
+        /// </summary>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Reset playback and clear UI data.
+        ///  2) Unload previous FMOD banks.
+        ///  3) Perform asynchronous asset loading via AssetLoader.
+        ///  4) Populate the TreeView with results.
+        ///  5) Handle any errors that occurred during the process.
+        /// </remarks>
+        /// <param name="inputPaths">An enumeration of file or directory paths to load.</param>
+        private async Task LoadContextAsync(IEnumerable<string> inputPaths)
+        {
+            // Step 1: Stop any current playback and reset the UI.
+            // This ensures a clean state before loading new data.
+            _fmodManager.Stop();
+            lblTime.Text = UiConstants.LblFormatTimeZero;
+            _searchController.ClearSearch();
+
+            // Set the application state to Loading to disable UI and show progress.
+            SetApplicationState(ApplicationState.Loading);
+            lblStatus.Text = UiConstants.StatusInitializing;
+
+            // Clear existing data from the UI controls.
+            treeViewInfo.BeginUpdate();
+            treeViewInfo.Nodes.Clear();
+            listViewDetails.Items.Clear();
+            _originalNodes.Clear();
+            treeViewInfo.EndUpdate();
+
+            // Step 2: Unload all previously loaded banks to ensure a clean slate for FMOD system.
+            if (_fmodManager.StudioSystem.isValid())
+            {
+                // Serialize with every other FMOD call through the shared sync lock.
+                lock (_fmodManager.SyncLock)
+                {
+                    _fmodManager.StudioSystem.unloadAll();
+                }
+            }
+
+            var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
+            List<TreeNode> loadedNodes = new List<TreeNode>();
+
+            try
+            {
+                var assetLoader = new AssetLoader(_fmodManager);
+                var cts = new CancellationTokenSource();
+
+                // Set up a progress handler to receive updates from the background task.
+                var progressHandler = new Progress<ProgressReport>(report =>
+                {
+                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                    {
+                        return;
+                    }
+                    if (_currentState != ApplicationState.Loading)
+                    {
+                        return;
+                    }
+
+                    lblStatus.Text = report.Status;
+                    if (report.Percentage >= 0)
+                    {
+                        // Update progress bar safely by clamping the value to the current maximum.
+                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                        progressBar.Value = safeValue;
+                    }
+                });
+
+                // Step 3: Asynchronously load all assets.
+                // This delegates the heavy lifting of file parsing to the AssetLoader service.
+                var result = await assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
+
+                loadedNodes = result.Nodes;
+                foreach (var failure in result.FailedFiles)
+                {
+                    failedFiles.Add(failure);
+                }
+
+                // Step 4: Populate the TreeView with the loaded nodes.
+                // Batch updates are used to improve performance.
+                treeViewInfo.BeginUpdate();
+                treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
+                foreach (TreeNode n in treeViewInfo.Nodes)
+                {
+                    _originalNodes.Add(n);
+                }
+                _searchController.SetDataSource(_originalNodes);
+                treeViewInfo.EndUpdate();
+
+                // Ensure the progress bar reflects completion safely.
+                progressBar.Value = progressBar.Maximum;
+            }
+            catch (Exception ex)
+            {
+                if (!_isClosing)
+                {
+                    failedFiles.Add(("<General Operation>", ex));
+                    MessageBox.Show($"Error processing files: {ex.Message}", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            finally
+            {
+                if (!_isClosing)
+                {
+                    // Step 5: If any errors occurred, log them and notify the user.
+                    if (!failedFiles.IsEmpty)
+                    {
+                        string logFileName = await LogOperationErrorAsync("File Loading", failedFiles);
+                        MessageBox.Show(
+                            this,
+                            $"{failedFiles.Count} errors occurred during the file loading process.\n\n" +
+                            $"All errors have been recorded in the following log file:\n" +
+                            $"{logFileName}",
+                            "File Load Error",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning
+                        );
+                    }
+
+                    // Reset the application state to Idle.
+                    SetApplicationState(ApplicationState.Idle);
+                    lblStatus.Text = $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
+                }
+            }
+        }
+
+        #endregion
+        #region Strings Bank Manual Load
+        /// <summary>
+        /// Allows the user to manually select and load a strings.bank file to resolve display names.
+        /// </summary>
+        private void LoadStringsBankManually()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog
+            {
+                Filter = FileConstants.FilterStringsBank,
+                Title = "Select Strings Bank (e.g. Master.strings.bank)"
+            })
+            {
+                if (ofd.ShowDialog() == DialogResult.OK)
+                {
+                    try
+                    {
+                        if (_fmodManager.StudioSystem.isValid())
+                        {
+                            // Load the bank file into the FMOD Studio system.
+                            RESULT res = _fmodManager.StudioSystem.loadBankFile(ofd.FileName, LOAD_BANK_FLAGS.NORMAL, out Bank sb);
+                            if (res == RESULT.OK || res == RESULT.ERR_EVENT_ALREADY_LOADED)
+                            {
+                                // Refresh the names of all nodes in the TreeView.
+                                treeViewInfo.BeginUpdate();
+                                RefreshNodeNamesRecursive(treeViewInfo.Nodes);
+                                treeViewInfo.EndUpdate();
+                                MessageBox.Show("Strings Bank loaded. Node names have been refreshed.", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+                            else
+                            {
+                                Utilities.CheckFmodResult(res);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"Failed to load strings bank: {ex.Message}", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            }
+        }
+
+        #endregion
+        #region Node Name Refresh
+        /// <summary>
+        /// Recursively traverses the TreeView and updates node names based on loaded FMOD data.
+        /// </summary>
+        /// <param name="nodes">The collection of nodes to refresh.</param>
+        private void RefreshNodeNamesRecursive(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode node in nodes)
+            {
+                if (node.Tag is NodeData data)
+                {
+                    string newName = null;
+
+                    // Attempt to get the path/name from the FMOD object.
+                    if (data is EventNode eventNode && eventNode.EventObject.isValid())
+                    {
+                        eventNode.EventObject.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = p.Substring(p.LastIndexOf('/') + 1);
+                        }
+                    }
+                    else if (data is BankNode bankNode && bankNode.BankObject.isValid())
+                    {
+                        bankNode.BankObject.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = Path.GetFileName(p);
+                        }
+                    }
+                    else if (data is BusNode busNode && busNode.BusObject.isValid())
+                    {
+                        busNode.BusObject.getPath(out string p);
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            newName = p.Substring(p.LastIndexOf('/') + 1);
+                        }
+                    }
+
+                    // Update the node's text if a new name was found.
+                    if (!string.IsNullOrEmpty(newName) && newName != node.Text)
+                    {
+                        node.Text = newName;
+                    }
+                }
+
+                // Recurse through child nodes.
+                if (node.Nodes.Count > 0)
+                {
+                    RefreshNodeNamesRecursive(node.Nodes);
+                }
+            }
+        }
+
+        #endregion
+        #endregion
+
+    }
+}

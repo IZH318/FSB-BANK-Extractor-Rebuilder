@@ -1,0 +1,351 @@
+﻿/**
+ * @file FSB_BANK_Extractor_Rebuilder_CS_GUI.Helpers.cs
+ * @brief Partial of the main form: Helper Methods & Dialogs.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>FSB_BANK_Extractor_Rebuilder_CS_GUI</c> class (the main window).
+ * It holds the shared UI helper methods and the remaining dialogs (log, details, about, index
+ * selection, ...).
+ * The code is a verbatim move from the former single-file FSB_BANK_Extractor_Rebuilder_CS_GUI.cs.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Key Dependencies: FMOD Core/Studio API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using FMOD;
+using FMOD.Studio;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class FSB_BANK_Extractor_Rebuilder_CS_GUI
+    {
+        #region 11. Helper Methods & Dialogs
+
+        #region Index Range Parsing
+        /// <summary>
+        /// Extracts the first numerical value from a string.
+        /// </summary>
+        /// <param name="input">The string to parse.</param>
+        /// <returns>The first integer found, or -1 if none is found.</returns>
+        private int ExtractFirstNumber(string input)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(input, @"\d+");
+            if (match.Success && int.TryParse(match.Value, out int val))
+            {
+                return val;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Parses a string containing numbers and ranges (e.g., "1, 3, 5-10") into a set of integers.
+        /// </summary>
+        /// <param name="input">The string to parse.</param>
+        /// <returns>
+        /// A <see cref="HashSet{T}"/> containing all parsed integers, or <c>null</c> when one range in the input
+        /// would expand to more than <c>MaxIndexSelectionCount</c> indices; every range is checked on its own, so
+        /// several ranges in the same input can add up past that limit.
+        /// </returns>
+        private HashSet<int> ParseRangeString(string input)
+        {
+            HashSet<int> result = new HashSet<int>();
+            string[] parts = input.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+
+            foreach (string part in parts)
+            {
+                string p = part.Trim();
+                if (string.IsNullOrEmpty(p))
+                {
+                    continue;
+                }
+
+                // Handle ranges (e.g., "5-10").
+                if (p.Contains("-"))
+                {
+                    string[] rangeParts = p.Split('-');
+                    if (rangeParts.Length >= 2 &&
+                        int.TryParse(rangeParts[0], out int start) &&
+                        int.TryParse(rangeParts[1], out int end))
+                    {
+                        int min = Math.Min(start, end);
+                        int max = Math.Max(start, end);
+
+                        // Reject input that would expand to an unreasonably large set instead of stalling the UI.
+                        long count = (long)max - min + 1;
+                        if (count > ControlConstants.MaxIndexSelectionCount)
+                        {
+                            return null;
+                        }
+
+                        // Use a 64-bit counter so a range ending at int.MaxValue cannot overflow and loop forever.
+                        for (long i = min; i <= max; i++)
+                        {
+                            result.Add((int)i);
+                        }
+                    }
+                }
+                else
+                {
+                    // Handle single numbers.
+                    if (int.TryParse(p, out int val))
+                    {
+                        result.Add(val);
+                    }
+                }
+            }
+            return result;
+        }
+
+        #endregion
+        #region Index Selection Actions
+        /// <summary>
+        /// Selects and focuses an audio node within a parent container by its index.
+        /// </summary>
+        /// <param name="parent">The parent container node.</param>
+        /// <param name="targetIndex">The index of the audio node to find.</param>
+        private void PerformJumpToIndex(TreeNode parent, int targetIndex)
+        {
+            foreach (TreeNode node in parent.Nodes)
+            {
+                if (node.Tag is AudioDataNode nd)
+                {
+                    if (nd.CachedAudio.Index == targetIndex)
+                    {
+                        treeViewInfo.SelectedNode = node;
+                        node.EnsureVisible();
+                        treeViewInfo.Focus();
+                        return;
+                    }
+                }
+            }
+            MessageBox.Show($"Index {targetIndex} not found in this file.", "Not Found", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        /// <summary>
+        /// Checks all audio nodes within a parent container whose indices are in the target set.
+        /// </summary>
+        /// <param name="parent">The parent container node.</param>
+        /// <param name="targets">A set of indices to select.</param>
+        private void PerformSmartSelect(TreeNode parent, HashSet<int> targets)
+        {
+            treeViewInfo.BeginUpdate();
+            int count = 0;
+            foreach (TreeNode node in parent.Nodes)
+            {
+                if (node.Tag is AudioDataNode nd)
+                {
+                    if (targets.Contains(nd.CachedAudio.Index))
+                    {
+                        node.Checked = true;
+                        count++;
+                    }
+                }
+            }
+            treeViewInfo.EndUpdate();
+            MessageBox.Show($"{count} items selected.", "Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        #endregion
+        #region Help & About Dialogs
+        /// <summary>
+        /// Displays the Help form as a modal dialog.
+        /// </summary>
+        private void ShowHelpForm()
+        {
+            using (HelpForm helpForm = new HelpForm())
+            {
+                helpForm.ShowDialog(this);
+            }
+        }
+
+        /// <summary>
+        /// Displays the About dialog with application information.
+        /// </summary>
+        private void ShowAboutDialog()
+        {
+            string copyrightYear = AppLastUpdate.Length >= 4 ? AppLastUpdate.Substring(0, 4) : DateTime.Now.Year.ToString();
+            MessageBox.Show($"FSB/BANK Extractor & Rebuilder (GUI)\n" +
+                $"Version: {AppVersion}\n" +
+                $"Update: {AppLastUpdate}\n\n" +
+                $"Developer: {AppDeveloper}\n" +
+                $"Website: {AppWebsite}\n\n" +
+                $"Using FMOD Studio API version {FmodApiVersion}\n" +
+                $" - Studio API minor release (build {FmodBuildNumber})\n\n" +
+                $"© {copyrightYear} {AppDeveloper}. All rights reserved.", UiConstants.TitleProgramInfo);
+        }
+
+        #endregion
+        #region Error Log Writing & UI Recovery
+        /// <summary>
+        /// Asynchronously logs details of exceptions that occurred during an operation.
+        /// </summary>
+        /// <param name="operationName">The name of the operation where the error occurred.</param>
+        /// <param name="failedItems">A collection of tuples containing context and the exception object.</param>
+        /// <returns>A task that represents the asynchronous operation. The task result contains the path to the log file.</returns>
+        private async Task<string> LogOperationErrorAsync(string operationName, IEnumerable<(string Context, Exception ex)> failedItems)
+        {
+            string logFileName = string.Format(FileConstants.NameFormatErrorLog, DateTime.Now);
+            string logFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, logFileName);
+            var sb = new StringBuilder();
+
+            try
+            {
+                // Build the log content using the standardized application log format.
+                sb.AppendLine(LogConstants.SeparatorLine);
+                sb.AppendLine($"[SESSION] {operationName} Error Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                sb.AppendLine(LogConstants.SeparatorLine);
+                sb.AppendLine($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                sb.AppendLine($"[TOOL]    Developer:       {AppDeveloper}");
+                sb.AppendLine($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                sb.AppendLine($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                sb.AppendLine($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                sb.AppendLine($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
+                sb.AppendLine($"[REPORT]  Total Errors:    {failedItems.Count()}");
+                sb.AppendLine(LogConstants.SeparatorLine);
+                sb.AppendLine("");
+
+                int errorCount = 1;
+                foreach (var (context, ex) in failedItems)
+                {
+                    sb.AppendLine($"[ERROR ITEM #{errorCount++}]");
+                    sb.AppendLine($"Timestamp : {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                    sb.AppendLine($"Context   : {context}");
+                    sb.AppendLine($"Exception : {ex.GetType().Name}");
+                    sb.AppendLine($"Message   : {ex.Message}");
+                    sb.AppendLine("Stack Trace :");
+                    sb.AppendLine(ex.StackTrace ?? "No stack trace available.");
+                    sb.AppendLine("----------------------------------------------------------------");
+                    sb.AppendLine("");
+                }
+
+                // Write the log content to a file.
+                await Utilities.WriteAllTextAsync(logFilePath, sb.ToString());
+            }
+            catch (Exception writeEx)
+            {
+                // If logging fails, show the log content in a message box as a fallback.
+                MessageBox.Show(
+                    this,
+                    $"Failed to create the log file.\n\nError: {writeEx.Message}\n\n" +
+                    "Please copy the following details manually:\n\n" + sb.ToString(),
+                    "Log Creation Failed",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
+            }
+
+            return logFilePath;
+        }
+
+        /// <summary>
+        /// Restores the UI to a safe, idle state after a critical error.
+        /// </summary>
+        private void RestoreUiAfterError()
+        {
+            if (_currentState != ApplicationState.Idle)
+            {
+                SetApplicationState(ApplicationState.Idle);
+                lblStatus.Text = "Ready after encountering an error.";
+                Cursor = Cursors.Default;
+            }
+        }
+
+        #endregion
+        #region Startup Temp Cleanup
+        /// <summary>
+        /// Cleans up temporary files and directories left over from previous application sessions.
+        /// </summary>
+        private void CleanupOrphanedTempFiles()
+        {
+            string tempPath = Path.GetTempPath();
+            string targetDir = Path.Combine(tempPath, FileConstants.TempDirName);
+
+            // Quickly move the old directory to a "trash" location to avoid blocking startup.
+            if (Directory.Exists(targetDir))
+            {
+                string newTrashDir = Path.Combine(tempPath, $"{FileConstants.TempCleanupDirPrefix}{Guid.NewGuid()}");
+                try
+                {
+                    Directory.Move(targetDir, newTrashDir);
+                }
+                catch (IOException)
+                {
+                    // If moving fails (e.g., file locked), the folder stays where it is: the background task only
+                    // sweeps the trash folders, so the move is simply retried on the next startup.
+                }
+            }
+
+            // Perform the actual deletion in a background thread so it doesn't slow down the UI.
+            Task.Run(() =>
+            {
+                try
+                {
+                    string[] trashFolders = Directory.GetDirectories(tempPath, $"{FileConstants.TempCleanupDirPrefix}*");
+
+                    foreach (string trash in trashFolders)
+                    {
+                        try
+                        {
+                            // Use an external process (cmd.exe) for robust deletion of potentially locked files.
+                            ProcessStartInfo psi = new ProcessStartInfo
+                            {
+                                FileName = "cmd.exe",
+                                Arguments = $"/c rmdir /s /q \"{trash}\"",
+                                CreateNoWindow = true,
+                                UseShellExecute = false,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            };
+                            Process.Start(psi);
+                        }
+                        catch
+                        {
+                            // Silently ignore errors for individual folders; they will be retried on the next run.
+                        }
+                    }
+                }
+                catch
+                {
+                    // Silently ignore errors during directory enumeration.
+                }
+            });
+        }
+
+        #endregion
+        #region Tree Icon Setup
+        /// <summary>
+        /// Populates the ImageList with system icons for the TreeView and ListView.
+        /// </summary>
+        private void SetupIcons()
+        {
+            // This check prevents re-adding icons if the method is called multiple times.
+            if (imageList1.Images.Count == 0)
+            {
+                // Using system icons provides a familiar look and feel.
+                imageList1.Images.Add("file", SystemIcons.WinLogo);
+                imageList1.Images.Add("folder", SystemIcons.Shield);
+                imageList1.Images.Add("event", SystemIcons.Exclamation);
+                imageList1.Images.Add("param", SystemIcons.Question);
+                imageList1.Images.Add("bus", SystemIcons.Application);
+                imageList1.Images.Add("vca", SystemIcons.Hand);
+                imageList1.Images.Add("audio", SystemIcons.Information);
+            }
+        }
+
+        #endregion
+        #endregion
+    }
+}

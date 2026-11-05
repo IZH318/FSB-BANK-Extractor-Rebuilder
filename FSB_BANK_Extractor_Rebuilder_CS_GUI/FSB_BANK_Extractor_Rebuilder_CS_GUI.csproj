@@ -69,6 +69,18 @@
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Designer.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Analysis.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Playback.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Extraction.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Helpers.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\HelpForm.cs">
       <SubType>Form</SubType>
     </Compile>
