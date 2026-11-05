@@ -69,6 +69,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private const long UI_THROTTLE_INTERVAL_MS = 33;
 
+        /// <summary>
+        /// Maximum time in milliseconds to wait for a killed child process to actually exit, both during shutdown and after a cancellation kill.
+        /// </summary>
+        private const int KILL_WAIT_TIMEOUT_MS = 1000;
+
         // Audio Processing Constants.
         private const int MAX_NAME_LENGTH = 256;
         private const int MIN_SAMPLE_RATE = 100;
@@ -90,6 +95,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         // Status and Log Messages.
         private const string LOG_STATUS_PREFIX = "[STATUS] ";
+        private const string LOG_KILL_PREFIX = "[KILL] ";
         private const string PHASE_PREPARING = "[1/4 PREPARING]";
         private const string PHASE_BUILDING = "[2/4 BUILDING]";
         private const string PHASE_PATCHING = "[3/4 PATCHING]";
@@ -161,22 +167,78 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// This method is primarily used during application shutdown to ensure no orphaned processes remain.
-        /// Any exceptions during termination (e.g., process already exited) are silently ignored to guarantee the shutdown process is not interrupted.
+        /// It tolerates every lifecycle state: a null reference, an instance that was never started, a process that
+        /// has already exited, and a running process. After <see cref="Process.Kill()"/> it waits up to
+        /// <see cref="KILL_WAIT_TIMEOUT_MS"/> milliseconds for the process to actually exit. Every outcome except the
+        /// null reference, which returns without anything to report, is reported through
+        /// <see cref="OnLogReceived"/> instead of being silently swallowed, and no exception is allowed to
+        /// escape so that shutdown is never interrupted. Termination is limited to the direct child because
+        /// <see cref="Process.Kill()"/> has no entire-process-tree overload on .NET Framework 4.8.
         /// </remarks>
         public void ForceKillChildProcess()
         {
+            // Capture the reference locally to avoid races with the build loop clearing the field.
+            var proc = _activeChildProcess;
+            if (proc == null)
+            {
+                // Nothing is tracked, so there is nothing to terminate.
+                return;
+            }
+
             try
             {
-                // Capture the reference locally to avoid race conditions.
-                var proc = _activeChildProcess;
-                if (proc != null && !proc.HasExited)
+                // A Process instance that has never been started cannot be inspected via HasExited, so the
+                // state is detected explicitly rather than letting a swallowed exception decide the outcome.
+                if (!IsChildProcessStarted(proc))
                 {
-                    proc.Kill();
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Child process was never started; nothing to terminate.");
+                    return;
+                }
+
+                if (proc.HasExited)
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Child process had already exited; nothing to terminate.");
+                    return;
+                }
+
+                proc.Kill();
+                OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Termination signal sent to fsbankcl.exe.");
+
+                // Bounded, best-effort poll so a slow exit never stalls shutdown indefinitely.
+                if (proc.WaitForExit(KILL_WAIT_TIMEOUT_MS))
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "fsbankcl.exe terminated.");
+                }
+                else
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "fsbankcl.exe did not exit within the wait window; continuing shutdown.");
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Silently ignore errors (e.g., access denied or process already exited).
+                // Report the failure but never rethrow, so shutdown is guaranteed to proceed.
+                OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Failed to terminate fsbankcl.exe: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Determines whether the supplied <see cref="Process"/> instance has actually been started.
+        /// </summary>
+        /// <param name="proc">The process instance to inspect. Must not be null.</param>
+        /// <returns><c>true</c> if a process id is associated with the instance; otherwise, <c>false</c>.</returns>
+        /// <remarks>
+        /// Accessing <see cref="Process.Id"/> throws <see cref="InvalidOperationException"/> for an instance that has
+        /// not been started, which is the reliable way to detect that state on .NET Framework 4.8.
+        /// </remarks>
+        private static bool IsChildProcessStarted(Process proc)
+        {
+            try
+            {
+                return proc.Id != 0;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
             }
         }
 
@@ -1100,7 +1162,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             using (var process = new Process())
             {
-                _activeChildProcess = process;
                 try
                 {
                     process.StartInfo.FileName = AppConstants.FsBankExecutable;
@@ -1115,6 +1176,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var processError = new StringBuilder();
 
                     process.Start();
+
+                    // Publish the handle only after the process is actually running, so ForceKillChildProcess
+                    // never observes a not-yet-started instance and a failed Start() leaves no stale reference.
+                    _activeChildProcess = process;
 
                     var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
                     var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);

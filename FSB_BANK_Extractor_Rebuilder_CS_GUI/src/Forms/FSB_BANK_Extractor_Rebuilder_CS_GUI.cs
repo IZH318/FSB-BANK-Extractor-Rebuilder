@@ -359,6 +359,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private bool _isUpdatingChecks = false;
         /// <summary>
+        /// A flag that suppresses the search results ListView's ItemCheck write-back while the rows are
+        /// populated or bulk-updated programmatically (the backing nodes are written explicitly there).
+        /// </summary>
+        private bool _isUpdatingSearchChecks = false;
+        /// <summary>
         /// A flag indicating that the user is currently dragging the playback seek bar, used to prevent automatic updates.
         /// </summary>
         private bool _isDraggingSeek = false;
@@ -449,6 +454,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lvSearchResults.DoubleClick += LvSearchResults_DoubleClick;
             lvSearchResults.MouseClick += LvSearchResults_MouseClick;
             lvSearchResults.ColumnClick += LvSearchResults_ColumnClick;
+            lvSearchResults.ItemCheck += LvSearchResults_ItemCheck;
 
             // Configure the extraction location ComboBox using constants.
             cmbExtractLocation.Items.AddRange(new object[] {
@@ -791,6 +797,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             listViewDetails.Enabled = enabled;
             panelSearch.Enabled = enabled;
 
+            // Disable the drop target itself while busy so a drag cannot start a second load.
+            this.AllowDrop = enabled;
+
             // Change the cursor to indicate the application's state.
             Cursor = enabled ? Cursors.Default : Cursors.WaitCursor;
         }
@@ -905,6 +914,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="DragEventArgs"/> instance containing the event data.</param>
         private void MainForm_DragEnter(object sender, DragEventArgs e)
         {
+            // Reject the drag while the application is busy so a drop cannot start a second load.
+            if (_currentState != ApplicationState.Idle)
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+
             // Show a "copy" cursor effect if the dragged data is a file drop.
             e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
         }
@@ -916,6 +932,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="DragEventArgs"/> instance containing the event data.</param>
         private async void MainForm_DragDropAsync(object sender, DragEventArgs e)
         {
+            // Re-entrancy guard: ignore a drop that arrives while any operation is already running.
+            if (_currentState != ApplicationState.Idle)
+            {
+                return;
+            }
+
             try
             {
                 // Retrieve the list of dropped files and start the loading process.
@@ -966,7 +988,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Step 2: Unload all previously loaded banks to ensure a clean slate for FMOD system.
             if (_fmodManager.StudioSystem.isValid())
             {
-                _fmodManager.StudioSystem.unloadAll();
+                // Serialize with every other FMOD call through the shared sync lock.
+                lock (_fmodManager.SyncLock)
+                {
+                    _fmodManager.StudioSystem.unloadAll();
+                }
             }
 
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
@@ -1477,6 +1503,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Handles the ItemCheck event of the lvSearchResults control.
+        /// </summary>
+        /// <remarks>
+        /// Writes the user's row selection back to the <see cref="TreeNode"/> stored in the item's Tag so the
+        /// TreeView remains the single source of truth for the checked state. The write-back is skipped while
+        /// <see cref="_isUpdatingSearchChecks"/> is set, i.e. during programmatic row population.
+        /// </remarks>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="ItemCheckEventArgs"/> instance containing the event data.</param>
+        private void LvSearchResults_ItemCheck(object sender, ItemCheckEventArgs e)
+        {
+            // Skip programmatic population / bulk updates: the nodes are written explicitly there.
+            if (_isUpdatingSearchChecks)
+            {
+                return;
+            }
+
+            // Bounds guard; an index can go stale if the list is rebuilt in the same message loop.
+            if (e.Index < 0 || e.Index >= lvSearchResults.Items.Count)
+            {
+                return;
+            }
+
+            // ItemCheck fires BEFORE the ListView applies the new state, so e.NewValue is the
+            // authoritative value here (ListViewItem.Checked is still the old one).
+            if (lvSearchResults.Items[e.Index].Tag is TreeNode node && node.Checked != (e.NewValue == CheckState.Checked))
+            {
+                node.Checked = e.NewValue == CheckState.Checked;
+            }
+        }
+
+        /// <summary>
         /// Handles the MouseClick event of the lvSearchResults control.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
@@ -1618,11 +1676,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Apply the new checked state to all items.
+                // Apply the new checked state to all rows and write it through to the backing
+                // TreeNodes, so the nodes stay the single source of truth in search mode too.
                 lvSearchResults.BeginUpdate();
-                foreach (ListViewItem item in lvSearchResults.Items)
+                _isUpdatingSearchChecks = true;
+                try
                 {
-                    item.Checked = anyUnchecked;
+                    foreach (ListViewItem item in lvSearchResults.Items)
+                    {
+                        item.Checked = anyUnchecked;
+
+                        // Mirror the state onto the node (and its children) that the row represents.
+                        if (item.Tag is TreeNode searchNode)
+                        {
+                            searchNode.Checked = anyUnchecked;
+                        }
+                    }
+                }
+                finally
+                {
+                    _isUpdatingSearchChecks = false;
                 }
                 lvSearchResults.EndUpdate();
             }
@@ -1657,47 +1730,60 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void UpdateSearchResultsUI()
         {
-            lvSearchResults.BeginUpdate();
-            lvSearchResults.Items.Clear();
-
-            var results = _searchController.Results;
-
-            if (results.Count > 0)
+            // Suppress the ItemCheck write-back while repopulating: every row is seeded from its
+            // backing node here, so no feedback into the tree must be triggered by this method.
+            _isUpdatingSearchChecks = true;
+            try
             {
-                // Initialize columns if not already present.
-                if (lvSearchResults.Columns.Count == 0)
+                lvSearchResults.BeginUpdate();
+                lvSearchResults.Items.Clear();
+
+                var results = _searchController.Results;
+
+                if (results.Count > 0)
                 {
-                    lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
-                    lvSearchResults.Columns.Add("Name", 220);
-                    lvSearchResults.Columns.Add("Type", 80);
-                    lvSearchResults.Columns.Add("Path", 300);
+                    // Initialize columns if not already present.
+                    if (lvSearchResults.Columns.Count == 0)
+                    {
+                        lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
+                        lvSearchResults.Columns.Add("Name", 220);
+                        lvSearchResults.Columns.Add("Type", 80);
+                        lvSearchResults.Columns.Add("Path", 300);
+                    }
+
+                    // Populate the ListView with search results.
+                    foreach (var item in results)
+                    {
+                        var lvItem = new ListViewItem("");
+                        lvItem.SubItems.Add(item.Name);
+                        lvItem.SubItems.Add(item.Type);
+                        lvItem.SubItems.Add(item.FullPath);
+                        lvItem.Tag = item.Tag; // Store reference to original TreeNode.
+
+                        // Seed the row from the backing node so the node stays the single source of
+                        // truth and a later search never discards the user's earlier choices.
+                        lvItem.Checked = (item.Tag is TreeNode tagNode) ? tagNode.Checked : item.Checked;
+
+                        lvSearchResults.Items.Add(lvItem);
+                    }
                 }
 
-                // Populate the ListView with search results.
-                foreach (var item in results)
-                {
-                    var lvItem = new ListViewItem("");
-                    lvItem.Checked = item.Checked;
-                    lvItem.SubItems.Add(item.Name);
-                    lvItem.SubItems.Add(item.Type);
-                    lvItem.SubItems.Add(item.FullPath);
-                    lvItem.Tag = item.Tag; // Store reference to original TreeNode.
+                // Toggle visibility between search results and the main tree view.
+                bool hasQuery = !string.IsNullOrWhiteSpace(txtSearch.Text);
+                lvSearchResults.Visible = hasQuery;
+                treeViewInfo.Visible = !hasQuery;
 
-                    lvSearchResults.Items.Add(lvItem);
+                lvSearchResults.EndUpdate();
+
+                // Ensure progress bar shows completion if results were found.
+                if (results.Count > 0)
+                {
+                    progressBar.Value = progressBar.Maximum;
                 }
             }
-
-            // Toggle visibility between search results and the main tree view.
-            bool hasQuery = !string.IsNullOrWhiteSpace(txtSearch.Text);
-            lvSearchResults.Visible = hasQuery;
-            treeViewInfo.Visible = !hasQuery;
-
-            lvSearchResults.EndUpdate();
-
-            // Ensure progress bar shows completion if results were found.
-            if (results.Count > 0)
+            finally
             {
-                progressBar.Value = progressBar.Maximum;
+                _isUpdatingSearchChecks = false;
             }
         }
 
@@ -1956,7 +2042,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void PerformExtractionAsync(bool onlyChecked)
         {
             // Step 1: Collect the list of nodes to be extracted.
-            // This filters the selection based on checkbox state and view mode (Tree vs Search).
+            // This filters the selection on checkbox state only; the backing TreeNodes are read whichever view is visible.
             List<TreeNode> extractList = new List<TreeNode>();
             if (onlyChecked == false)
             {
@@ -1964,26 +2050,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                if (lvSearchResults.Visible)
+                // Collect from a single source of truth: the search results ListView now writes its
+                // check state back to the backing TreeNodes, so both views agree and the nodes can
+                // be used regardless of which view is currently visible.
+                if (treeViewInfo.Nodes.Count == 0)
                 {
-                    // Collect from search results if visible.
-                    foreach (ListViewItem item in lvSearchResults.CheckedItems)
-                    {
-                        if (item.Tag is TreeNode node && node.Tag is AudioDataNode)
-                        {
-                            extractList.Add(node);
-                        }
-                    }
+                    return;
                 }
-                else
-                {
-                    // Collect from the main TreeView.
-                    if (treeViewInfo.Nodes.Count == 0)
-                    {
-                        return;
-                    }
-                    FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, extractList, true);
-                }
+                FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, extractList, true);
             }
 
             if (extractList.Count == 0)
@@ -2530,6 +2604,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetApplicationState(ApplicationState.Rebuilding);
             lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
 
+            // Drop any reference to a logger left behind by a previous run so that a verbose-off run
+            // cannot keep writing through a stale instance. Any live instance was already disposed in
+            // the finally block of this method.
+            _logger = null;
+
             // If verbose logging is enabled, initialize the logger with a standard header.
             if (chkVerboseLog.Checked)
             {
@@ -2695,6 +2774,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (_logger != null)
                 {
                     _logger.WriteRaw("[INFO] Memory released.");
+                }
+
+                // Release the log file handle once all writes above are done, so the log is flushed and
+                // closed and a later run can never keep writing through this instance.
+                if (_logger != null)
+                {
+                    try
+                    {
+                        _logger.Dispose();
+                    }
+                    catch (Exception logDisposeEx)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Failed to dispose logger: {logDisposeEx.Message}");
+                    }
+                    _logger = null;
                 }
 
                 // Update the UI based on the final result of the operation.

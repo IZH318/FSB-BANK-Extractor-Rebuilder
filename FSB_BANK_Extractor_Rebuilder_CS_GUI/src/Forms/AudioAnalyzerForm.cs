@@ -345,6 +345,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private object _fmodLock;
 
+        /// <summary>
+        /// The lock the form guards its own FMOD calls with when no application-wide lock was supplied.
+        /// Every guarded call uses <c>_fmodLock ?? _fmodFallbackLock</c>, so a missing shared lock can never be
+        /// dereferenced and the form's own calls stay serialised. Both current caller branches pass the manager's
+        /// shared lock, for an FMOD event and for an item without identity alike; the fallback only covers a
+        /// caller that leaves <c>fmodLock</c> at its default.
+        /// </summary>
+        private readonly object _fmodFallbackLock = new object();
+
         #endregion
         #region Vectorscope Reader State
         /// <summary>
@@ -570,40 +579,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Capture initial volume to prevent an immediate reset loop when volume monitoring starts.
-            _activeChannel.getVolume(out _lastKnownVolume);
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                _activeChannel.getVolume(out _lastKnownVolume);
+            }
 
             // Retrieve sample rate to configure analysis parameters.
-            sound.getDefaults(out _currentSampleRate, out _);
-
-            // Create and attach a Loudness Meter DSP to the channel head and use its metering output for RMS and Peak analysis.
-            _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
-            if (_meteringDsp.hasHandle())
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _meteringDsp);
-                _meteringDsp.setActive(true);
-                _meteringDsp.setMeteringEnabled(true, true);
+                sound.getDefaults(out _currentSampleRate, out _);
             }
 
-            // Create and attach the FFT DSP for frequency spectrum analysis.
-            _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
-            if (_fftDsp.hasHandle())
+            // The DSP units are created and attached, and the sound format is queried, under the shared
+            // lock. Each hold only covers these short native calls: no drawing or allocation happens here.
+            SOUND_FORMAT format;
+            int numChannels;
+            int bits;
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
-                _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.RECT);
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
-                _fftDsp.setActive(true);
-            }
+                // Create and attach a Loudness Meter DSP to the channel head and use its metering output for RMS and Peak analysis.
+                _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
+                if (_meteringDsp.hasHandle())
+                {
+                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _meteringDsp);
+                    _meteringDsp.setActive(true);
+                    _meteringDsp.setMeteringEnabled(true, true);
+                }
 
-            // Create and attach the Loudness Meter DSP for EBU R 128/BS.1770 compliance checks.
-            _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
-            if (_loudnessDsp.hasHandle())
-            {
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
-                _loudnessDsp.setActive(true);
-            }
+                // Create and attach the FFT DSP for frequency spectrum analysis.
+                _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
+                if (_fftDsp.hasHandle())
+                {
+                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
+                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.RECT);
+                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
+                    _fftDsp.setActive(true);
+                }
 
-            // Retrieve sound format details to display channel and bit depth information.
-            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int numChannels, out int bits);
+                // Create and attach the Loudness Meter DSP for EBU R 128/BS.1770 compliance checks.
+                _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
+                if (_loudnessDsp.hasHandle())
+                {
+                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
+                    _loudnessDsp.setActive(true);
+                }
+
+                // Retrieve sound format details to display channel and bit depth information.
+                _activeSound.getFormat(out _, out format, out numChannels, out bits);
+            }
             _lastChannelCount = numChannels;
 
             // Format the audio information string for display.
@@ -639,7 +662,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Pre-render the static waveform for the timeline view.
             GenerateStaticWaveform();
 
-            _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+            }
             _isInitialized = true;
 
             // Enable UI controls associated with active analysis.
@@ -683,35 +709,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             comboBoxStandards.Visible = false;
             btnResetLoudness.Visible = false;
 
-            // Safely remove and release each DSP unit.
-            if (_fftDsp.hasHandle())
+            // Safely remove and release each DSP unit under the shared lock. The hold covers only the
+            // native removeDSP/release calls, never any drawing or allocation.
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                if (_activeChannel.hasHandle())
+                if (_fftDsp.hasHandle())
                 {
-                    _activeChannel.removeDSP(_fftDsp);
+                    if (_activeChannel.hasHandle())
+                    {
+                        _activeChannel.removeDSP(_fftDsp);
+                    }
+                    _fftDsp.release();
+                    _fftDsp.clearHandle();
                 }
-                _fftDsp.release();
-                _fftDsp.clearHandle();
-            }
 
-            if (_meteringDsp.hasHandle())
-            {
-                if (_activeChannel.hasHandle())
+                if (_meteringDsp.hasHandle())
                 {
-                    _activeChannel.removeDSP(_meteringDsp);
+                    if (_activeChannel.hasHandle())
+                    {
+                        _activeChannel.removeDSP(_meteringDsp);
+                    }
+                    _meteringDsp.release();
+                    _meteringDsp.clearHandle();
                 }
-                _meteringDsp.release();
-                _meteringDsp.clearHandle();
-            }
 
-            if (_loudnessDsp.hasHandle())
-            {
-                if (_activeChannel.hasHandle())
+                if (_loudnessDsp.hasHandle())
                 {
-                    _activeChannel.removeDSP(_loudnessDsp);
+                    if (_activeChannel.hasHandle())
+                    {
+                        _activeChannel.removeDSP(_loudnessDsp);
+                    }
+                    _loudnessDsp.release();
+                    _loudnessDsp.clearHandle();
                 }
-                _loudnessDsp.release();
-                _loudnessDsp.clearHandle();
             }
 
             // Dispose of GDI+ resources and clear data buffers.
@@ -733,7 +763,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Reset the FMOD loudness meter DSP if it exists.
             if (_loudnessDsp.hasHandle())
             {
-                _loudnessDsp.reset();
+                lock (_fmodLock ?? _fmodFallbackLock)
+                {
+                    _loudnessDsp.reset();
+                }
             }
 
             // Reset tracked maximum loudness statistics.
@@ -1037,7 +1070,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
-                if (_activeChannel.getVolume(out float currentVolume) == RESULT.OK)
+                // The read is taken under the shared lock; the reaction below stays outside it.
+                float currentVolume;
+                RESULT volumeResult;
+                lock (_fmodLock ?? _fmodFallbackLock)
+                {
+                    volumeResult = _activeChannel.getVolume(out currentVolume);
+                }
+                if (volumeResult == RESULT.OK)
                 {
                     // If the volume has changed significantly, reset the loudness analysis.
                     if (Math.Abs(currentVolume - _lastKnownVolume) > 0.001f)
@@ -1050,7 +1090,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
                 if (_meteringDsp.hasHandle())
                 {
-                    _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
+                    lock (_fmodLock ?? _fmodFallbackLock)
+                    {
+                        _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
+                    }
                     if (_meteringOutput.numchannels > 0)
                     {
                         _lastChannelCount = _meteringOutput.numchannels;
@@ -1115,7 +1158,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
                 if (_fftDsp.hasHandle())
                 {
-                    _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out IntPtr dataPtr, out uint length);
+                    IntPtr dataPtr;
+                    uint length;
+                    lock (_fmodLock ?? _fmodFallbackLock)
+                    {
+                        _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out dataPtr, out length);
+                    }
                     if (dataPtr != IntPtr.Zero && length > 0)
                     {
                         _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
@@ -1156,7 +1204,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Retrieve and track integrated loudness and true peak data.
                 if (_loudnessDsp.hasHandle())
                 {
-                    _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out IntPtr dataPtr, out uint length);
+                    IntPtr dataPtr;
+                    uint length;
+                    lock (_fmodLock ?? _fmodFallbackLock)
+                    {
+                        _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out dataPtr, out length);
+                    }
                     if (dataPtr != IntPtr.Zero)
                     {
                         _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
@@ -1188,6 +1241,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Reads the entire audio buffer to generate a static waveform image for the timeline view.
         /// </summary>
+        /// <remarks>
+        /// FMOD only guarantees the pointer returned by <c>Sound.lock</c> until the matching <c>Sound.unlock</c>,
+        /// so the raw PCM bytes are copied into a managed buffer while the sound is locked and the sound is
+        /// unlocked before any bitmap is allocated or drawn. The per-pixel decode and the GDI drawing then work
+        /// on the managed copy, so no shared lock is ever held across an allocation, a loop or any drawing.
+        /// </remarks>
         private void GenerateStaticWaveform()
         {
             if (!_activeSound.hasHandle())
@@ -1195,52 +1254,99 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // Lock the sound's sample data to get direct memory access.
-            _activeSound.getLength(out uint lengthBytes, TIMEUNIT.PCMBYTES);
-            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int channels, out int bits);
-            RESULT res = _activeSound.@lock(0, lengthBytes, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
-            if (res != RESULT.OK)
+            int width = 2048;
+            int height = 200;
+
+            // Query the length and format under the shared lock, then lock the sound and copy its bytes while it
+            // stays locked. That hold therefore spans the copy itself, not only a single native call.
+            uint lengthBytes;
+            SOUND_FORMAT format;
+            int channels;
+            int bits;
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                _activeSound.getLength(out lengthBytes, TIMEUNIT.PCMBYTES);
+                _activeSound.getFormat(out _, out format, out channels, out bits);
+            }
+
+            int bytesPerSample = bits / 8;
+
+            // Default to 16-bit resolution if the bit depth is reported as zero.
+            if (bytesPerSample == 0)
+            {
+                bytesPerSample = 2;
+            }
+
+            int bytesPerFrame = bytesPerSample * channels;
+            if (bytesPerFrame <= 0)
             {
                 return;
             }
 
-            int width = 2048;
-            int height = 200;
+            // The managed copy that receives the locked bytes. It is allocated before the sound is locked,
+            // so nothing is allocated while the lock is held.
+            int pcmCapacity = lengthBytes > int.MaxValue ? int.MaxValue : (int)lengthBytes;
+            byte[] pcm = new byte[pcmCapacity];
+
+            uint len1 = 0;
+            int samplesPerPixel = 1;
+            long copiedBytes = 0;
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                RESULT res = _activeSound.@lock(0, lengthBytes, out IntPtr ptr1, out IntPtr ptr2, out len1, out uint len2);
+                if (res != RESULT.OK)
+                {
+                    return;
+                }
+
+                long totalSamples = len1 / (uint)bytesPerFrame;
+                samplesPerPixel = (int)Math.Max(1, totalSamples / width);
+
+                // One sample per pixel plus the sample the last pixel reads, capped to what was locked and
+                // to the copy's capacity.
+                long neededBytes = (long)(width - 1) * samplesPerPixel * bytesPerFrame + bytesPerSample;
+                if (neededBytes > len1)
+                {
+                    neededBytes = len1;
+                }
+                if (neededBytes > pcmCapacity)
+                {
+                    neededBytes = pcmCapacity;
+                }
+
+                // Copy the locked bytes into the managed buffer while the pointer is still valid. The
+                // pointer is never touched again after the unlock below.
+                if (neededBytes > 0)
+                {
+                    Marshal.Copy(ptr1, pcm, 0, (int)neededBytes);
+                    copiedBytes = neededBytes;
+                }
+
+                _activeSound.unlock(ptr1, ptr2, len1, len2);
+            }
+
             Bitmap bmp = new Bitmap(width, height);
 
             using (Graphics g = Graphics.FromImage(bmp))
             using (Pen pen = new Pen(AppTheme.WAVEFORM_STATIC, 1))
             {
                 g.Clear(Color.Transparent);
-                int bytesPerSample = bits / 8;
-
-                // Default to 16-bit resolution if the bit depth is reported as zero.
-                if (bytesPerSample == 0)
-                {
-                    bytesPerSample = 2;
-                }
-
-                long totalSamples = len1 / (uint)(bytesPerSample * channels);
-                int samplesPerPixel = (int)Math.Max(1, totalSamples / width);
 
                 float yCenter = height / 2f;
                 float yScale = height / 2f;
 
-                // Buffer for floating point samples.
-                float[] fBuf = new float[1];
-
-                // Iterate through each horizontal pixel of the bitmap.
+                // Iterate through each horizontal pixel of the bitmap, reading the managed copy only.
                 for (int x = 0; x < width; x++)
                 {
-                    long offsetBytes = (long)x * samplesPerPixel * bytesPerSample * channels;
-                    if (offsetBytes >= len1)
+                    long offsetBytes = (long)x * samplesPerPixel * bytesPerFrame;
+                    if (offsetBytes >= len1 || offsetBytes + bytesPerSample > copiedBytes)
                     {
                         break;
                     }
 
-                    // Read a single sample value from the locked memory buffer.
+                    // Read a single sample value from the copied buffer.
                     float sampleVal = 0.0f;
-                    IntPtr readPtr = new IntPtr(ptr1.ToInt64() + offsetBytes);
+                    int readOffset = (int)offsetBytes;
 
                     // Decode the sample based on its format.
                     try
@@ -1248,16 +1354,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         switch (format)
                         {
                             case SOUND_FORMAT.PCM8:
-                                sampleVal = (Marshal.ReadByte(readPtr) - 128) / 128f;
+                                sampleVal = (pcm[readOffset] - 128) / 128f;
                                 break;
                             case SOUND_FORMAT.PCM16:
-                                sampleVal = Marshal.ReadInt16(readPtr) / 32768f;
+                                sampleVal = BitConverter.ToInt16(pcm, readOffset) / 32768f;
                                 break;
                             case SOUND_FORMAT.PCM24:
-                                byte b0 = Marshal.ReadByte(readPtr);
-                                byte b1 = Marshal.ReadByte(readPtr, 1);
-                                byte b2 = Marshal.ReadByte(readPtr, 2);
-                                int val24 = (b0 | (b1 << 8) | (b2 << 16));
+                                int val24 = (pcm[readOffset] | (pcm[readOffset + 1] << 8) | (pcm[readOffset + 2] << 16));
 
                                 // Sign extend the 24-bit value to a 32-bit integer.
                                 if ((val24 & 0x800000) != 0)
@@ -1267,17 +1370,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 sampleVal = val24 / 8388608f;
                                 break;
                             case SOUND_FORMAT.PCM32:
-                                sampleVal = Marshal.ReadInt32(readPtr) / 2147483648f;
+                                sampleVal = BitConverter.ToInt32(pcm, readOffset) / 2147483648f;
                                 break;
                             case SOUND_FORMAT.PCMFLOAT:
-                                Marshal.Copy(readPtr, fBuf, 0, 1);
-                                sampleVal = fBuf[0];
+                                sampleVal = BitConverter.ToSingle(pcm, readOffset);
                                 break;
                         }
                     }
                     catch
                     {
-                        // Break on any marshalling error (e.g., end of buffer).
+                        // Break on any decoding error (e.g., end of the copied buffer).
                         break;
                     }
 
@@ -1286,8 +1388,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Unlock the sound data and store the generated bitmap.
-            _activeSound.unlock(ptr1, ptr2, len1, len2);
+            // Dispose of the previous image before publishing the new one, so the render timer never draws
+            // a bitmap that is being replaced.
+            _staticWaveformBitmap?.Dispose();
             _staticWaveformBitmap = bmp;
         }
 
@@ -1376,7 +1479,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Draw the playhead and time information if audio is playing.
                 if (_activeChannel.hasHandle() && _totalLengthMs > 0)
                 {
-                    _activeChannel.getPosition(out uint positionMs, TIMEUNIT.MS);
+                    // Read the playback position under the shared lock; all drawing below stays outside it.
+                    uint positionMs;
+                    lock (_fmodLock ?? _fmodFallbackLock)
+                    {
+                        _activeChannel.getPosition(out positionMs, TIMEUNIT.MS);
+                    }
                     float progress = (float)positionMs / _totalLengthMs;
                     int xPos = waveArea.X + (int)(waveArea.Width * progress);
 
@@ -1763,6 +1871,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
             using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
             using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
             {
                 // Draw Y-Axis (Amplitude) from -1.0 to 1.0.
                 float[] ampLevels = { 1.0f, 0.5f, 0, -0.5f, -1.0f };
@@ -1773,7 +1882,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     g.DrawString(amp.ToString("F1"), _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
                 }
                 // Draw X-Axis Label.
-                g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, new StringFormat { Alignment = StringAlignment.Center });
+                g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, sfCenter);
             }
 
             // Draw the waveform using the time-domain data from the _waveData buffer.
@@ -2039,8 +2148,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int rulerX = startX - 25;
             using (Pen gridPen = new Pen(AppTheme.GRID))
             using (Brush textBrush = new SolidBrush(AppTheme.AXIS_TEXT))
+            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
             {
-                StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
                 foreach (float db in dbTicks)
                 {
                     float ratio = Math.Max(0, Math.Min(1, (db - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
