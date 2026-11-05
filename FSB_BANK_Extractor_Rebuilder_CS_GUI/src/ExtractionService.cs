@@ -29,7 +29,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -178,8 +178,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progress">An IProgress instance to report progress back to the UI. Can be null if progress reporting is not required.</param>
         /// <returns>
         /// A task that represents the asynchronous operation. The task result contains a tuple with the count of successful extractions,
-        /// the count of failed extractions, and the total bytes written to disk. The byte total is only accumulated while
-        /// verbose logging is enabled, so it stays 0 when verbose logging is off.
+        /// the count of failed extractions, and the total bytes written to disk.
         /// </returns>
         public async Task<(int SuccessCount, int FailCount, long TotalBytes)> ExtractAsync(
             List<TreeNode> extractList,
@@ -362,7 +361,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         {
                                             lock (_coreSystemLock)
                                             {
-                                                Utilities.SafeRelease(ref subSound);
+                                                // 'subSound' is a borrowed child of the parent container, so only its
+                                                // wrapper handle is cleared; the parent is released after the group.
+                                                Utilities.SafeClearHandle(ref subSound);
                                             }
                                         }
                                     }
@@ -377,6 +378,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
 
                                 sw.Stop();
+
+                                // Count the bytes of every successful extraction, independently of the log option,
+                                // so the reported total is correct even when verbose logging is disabled.
+                                if (writtenBytes >= 0)
+                                {
+                                    Interlocked.Add(ref totalExtractedBytes, writtenBytes);
+                                }
 
                                 // Step 7: Log the result of the operation.
                                 if (writtenBytes >= 0 && enableVerboseLog && _loggers.TryGetValue(logDirectory, out var logger))
@@ -425,8 +433,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         $"0x{audioInfo.DataOffset:X}",
                                         outputPath,
                                         sw.ElapsedMilliseconds.ToString());
-
-                                    Interlocked.Add(ref totalExtractedBytes, writtenBytes);
                                 }
                             }
                             catch (Exception ex)
@@ -548,7 +554,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             if (sub.hasHandle() && sub.handle != s.handle)
                             {
-                                sub.release();
+                                // 'sub' is a borrowed child of 's' (from getSubSound); releasing it would free the
+                                // parent's child twice, so only the wrapper handle is cleared. 's' is released below.
+                                sub.clearHandle();
                             }
                             Utilities.SafeRelease(ref s);
                         }

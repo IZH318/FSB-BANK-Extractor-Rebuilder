@@ -24,7 +24,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -742,7 +742,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 };
                                 newNodes.Add(node);
 
-                                Utilities.SafeRelease(ref subSound);
+                                // 'subSound' is a borrowed child of 'sound' (from getSubSound), so only its wrapper
+                                // handle is cleared here; releasing it is left to the owning parent handle below.
+                                Utilities.SafeClearHandle(ref subSound);
                             }
                         }
                         else
@@ -776,7 +778,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     Utilities.SafeRelease(ref sound);
                 }
-                Utilities.SafeRelease(ref subSound);
+                // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
+                Utilities.SafeClearHandle(ref subSound);
             }
         }
 

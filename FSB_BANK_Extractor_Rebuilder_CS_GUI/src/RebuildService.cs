@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -438,7 +438,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 Sound firstSub = new Sound();
                                 analysisSound.getSubSound(0, out firstSub);
                                 firstSub.getFormat(out buildType, out _, out _, out _);
-                                firstSub.release();
+                                // 'firstSub' is a borrowed child of 'analysisSound' (from getSubSound); releasing it
+                                // would free the parent's child twice, so only the wrapper handle is cleared. The
+                                // owning 'analysisSound' is released in the finally block below.
+                                firstSub.clearHandle();
                             }
                         }
                     }
@@ -496,7 +499,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     subSound.getName(out string name, MAX_NAME_LENGTH);
 
                                     // Loop presence comes from the FSB5 type-3 flag; the sample-accurate points come
-                                    // from getLoopPoints(PCM), which fsbankcl copies verbatim into the rebuilt header.
+                                    // from getLoopPoints(PCM); fsbankcl's encoders re-map the points they emit, and the
+                                    // loop patch below re-points the rebuilt header to these original sample points.
                                     bool hasLoop = loopInfos != null && i < loopInfos.Length && loopInfos[i].HasLoop;
 
                                     // Validate and correct sample rate if necessary.
@@ -547,6 +551,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         Looping = hasLoop,
                                         LoopStart = loopStart,
                                         LoopEnd = loopEnd,
+                                        LoopStartSamples = loopStartSample,
+                                        LoopEndSamples = loopEndSample,
                                     }, fullWavPath));
 
                                     int currentCount = System.Threading.Interlocked.Increment(ref processedCount);
@@ -555,7 +561,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                                 finally
                                 {
-                                    Utilities.SafeRelease(ref subSound);
+                                    // 'subSound' is a borrowed child of 'threadLocalFsb' (from getSubSound), so only
+                                    // its wrapper handle is cleared; the owning parent handle is released after the loop.
+                                    Utilities.SafeClearHandle(ref subSound);
                                 }
                             }
                         }
@@ -621,12 +629,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath);
 
-                    // The decoder writes a plain WAV header, so the original loop has to be re-applied from the
-                    // source sample points; otherwise a replaced looping sub-sound would silently lose its loop.
+                    // The decoder writes a plain WAV header, so the original loop has to be re-applied; otherwise a
+                    // replaced looping sub-sound would silently lose its loop. Prefer the sample-accurate points the
+                    // manifest now stores; manifests written before those fields existed deserialize them as 0, so
+                    // fall back to the millisecond values (converted at the replaced sound's rate) and finally to the
+                    // live loop state read from the source FSB.
                     int loopIndex = targetSubSound.Index;
-                    if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length && originalLoops[loopIndex].HasLoop)
+                    uint loopStartSample = targetSubSound.LoopStartSamples;
+                    uint loopEndSample = targetSubSound.LoopEndSamples;
+
+                    if (loopStartSample == 0 && loopEndSample == 0)
                     {
-                        Utilities.ApplyLoopToWavFile(targetWavPath, originalLoops[loopIndex].LoopStartSample, originalLoops[loopIndex].LoopEndSample);
+                        if (targetSubSound.LoopStart != 0 || targetSubSound.LoopEnd != 0)
+                        {
+                            double loopRate = tempInfo.Frequency > 0 ? tempInfo.Frequency : MIN_SAMPLE_RATE;
+                            loopStartSample = (uint)(targetSubSound.LoopStart * loopRate / 1000.0);
+                            loopEndSample = (uint)(targetSubSound.LoopEnd * loopRate / 1000.0);
+                        }
+                        else if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length)
+                        {
+                            loopStartSample = originalLoops[loopIndex].LoopStartSample;
+                            loopEndSample = originalLoops[loopIndex].LoopEndSample;
+                        }
+                    }
+
+                    // A loop is re-applied when either the manifest or the live source state records one.
+                    bool reappliesLoop = targetSubSound.Looping
+                        || (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length && originalLoops[loopIndex].HasLoop);
+
+                    if (reappliesLoop && (loopStartSample != 0 || loopEndSample != 0))
+                    {
+                        Utilities.ApplyLoopToWavFile(targetWavPath, loopStartSample, loopEndSample);
                     }
                 }
             }
@@ -952,9 +985,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progress">The progress reporter. Can be null.</param>
         /// <returns>The size of the file in bytes after the optional patch.</returns>
         /// <remarks>
-        /// fsbankcl writes the loop flags for every other case directly from the source WAV's <c>smpl</c> chunk,
-        /// so normally nothing is patched here. Only a whole-file loop (start 0, end &gt;= numSamples-1) is
-        /// normalised to "no loop"; this re-inserts that flag from the original sample points.
+        /// fsbankcl derives the loop flags from the source WAV's <c>smpl</c> chunk, but it normalises a whole-file
+        /// loop (start 0, end &gt;= numSamples-1) to "no loop" and its encoders re-map the points they do emit
+        /// (FADPCM pads the sound to a 256-sample granule and scales the loop with it). The patch therefore
+        /// re-inserts the dropped flags and also re-points the flags fsbankcl did write to the original sample
+        /// points, so it rewrites the container even when no flag had to be inserted; only inserted flags change
+        /// the file size.
         /// </remarks>
         private static long ApplyLoopFallback(string outputPath, Utilities.Fsb5LoopInfo[] originalLoops, IProgress<ProgressReport> progress)
         {

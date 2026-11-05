@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -140,6 +140,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public FMOD.Sound CurrentSound => _currentSession?.PlayableSound ?? new Sound();
 
+        /// <summary>
+        /// Gets the source metadata of the audio item currently being played.
+        /// </summary>
+        /// <remarks>
+        /// Returns <c>null</c> when no session is active, or when the active session plays an FMOD event
+        /// rather than a direct audio item. This identity lets consumers (e.g., the audio analyzer's
+        /// vectorscope reader) locate the same container and sub-sound.
+        /// </remarks>
+        public AudioInfo? CurrentAudioInfo => _currentSession?.SourceInfo;
+
         #endregion
 
         #region 3. Private Playback Session Class
@@ -181,6 +191,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// Gets or sets the total length of the sound or event in milliseconds.
             /// </summary>
             public uint TotalLengthMs { get; set; }
+
+            /// <summary>
+            /// Gets or sets the source metadata of the audio item played by this session.
+            /// </summary>
+            /// <remarks>
+            /// <c>null</c> for event sessions, which do not correspond to a single audio item, or when the
+            /// metadata is unknown. The value is read-only plumbing used to expose the playing item.
+            /// </remarks>
+            public AudioInfo? SourceInfo { get; set; }
 
             /// <summary>
             /// Initializes a new instance of the <see cref="PlaybackSession"/> class.
@@ -479,6 +498,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     newSession = new PlaybackSession();
                     AudioInfo info = audioNode.CachedAudio;
                     newSession.TotalLengthMs = info.LengthMs;
+                    newSession.SourceInfo = info;
 
                     // Execute the sound loading and playback on a background thread.
                     await Task.Run(() =>

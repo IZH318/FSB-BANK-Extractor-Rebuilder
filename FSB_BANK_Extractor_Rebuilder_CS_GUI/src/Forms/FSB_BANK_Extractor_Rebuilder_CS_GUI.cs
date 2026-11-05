@@ -30,7 +30,7 @@
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core/Studio API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -670,11 +670,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // If audio is currently playing, attach the analyzer to the stream immediately.
                 if (_fmodManager.IsPlaying)
                 {
-                    _audioAnalyzer.AttachToAudio(
-                        _fmodManager.CoreSystem,
-                        _fmodManager.CurrentChannel,
-                        _fmodManager.CurrentSound
-                    );
+                    // Pass the identity of the playing item so the analyzer's vectorscope reader can open
+                    // its own handle. Fall back to the 3-argument form when the identity is unavailable.
+                    AudioInfo? currentInfo = _fmodManager.CurrentAudioInfo;
+                    if (currentInfo != null)
+                    {
+                        _audioAnalyzer.AttachToAudio(
+                            _fmodManager.CoreSystem,
+                            _fmodManager.CurrentChannel,
+                            _fmodManager.CurrentSound,
+                            currentInfo.Value.SourcePath,
+                            currentInfo.Value.FileOffset,
+                            currentInfo.Value.Index,
+                            _fmodManager.SyncLock
+                        );
+                    }
+                    else
+                    {
+                        _audioAnalyzer.AttachToAudio(
+                            _fmodManager.CoreSystem,
+                            _fmodManager.CurrentChannel,
+                            _fmodManager.CurrentSound
+                        );
+                    }
                 }
             }
             else
@@ -1206,6 +1224,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
+                // Capture the identity of the selected audio item (null for events) so the analyzer can
+                // attach its vectorscope reader to the same container and sub-sound.
+                AudioInfo? playbackInfo = (_currentSelection as AudioDataNode)?.CachedAudio;
+
                 // Define a callback to attach the audio analyzer when playback starts.
                 Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart = (core, channel, sound) =>
                 {
@@ -1216,7 +1238,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
                             {
-                                _audioAnalyzer.AttachToAudio(core, channel, sound);
+                                // Fall back to the 3-argument form when the item identity is unavailable (e.g., events).
+                                if (playbackInfo != null)
+                                {
+                                    _audioAnalyzer.AttachToAudio(
+                                        core,
+                                        channel,
+                                        sound,
+                                        playbackInfo.Value.SourcePath,
+                                        playbackInfo.Value.FileOffset,
+                                        playbackInfo.Value.Index,
+                                        _fmodManager.SyncLock
+                                    );
+                                }
+                                else
+                                {
+                                    _audioAnalyzer.AttachToAudio(core, channel, sound);
+                                }
                             }
                         }));
                     }
@@ -2015,10 +2053,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetApplicationState(ApplicationState.Idle);
             lblStatus.Text = $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
 
+            // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
+            string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
+                ? $"{totalBytes / AppConstants.BytesToGigabytes:F2} GB"
+                : $"{totalBytes / AppConstants.BytesToMegabytes:F2} MB";
+
             string reportMessage = $"Process Complete!\n\n" +
                                    $"Total Processed: {extractList.Count}\n" +
                                    $"Success: {successCount}\n" +
                                    $"Failed: {failCount}\n\n" +
+                                   $"Extracted Size: {extractedSizeText}\n" +
                                    $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
                                    $"Output Location:\n{reportRootPath}";
 

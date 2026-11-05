@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -68,6 +68,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Represents the conversion factor from bytes to megabytes (1048576.0).
         /// </summary>
         public const double BytesToMegabytes = 1048576.0;
+
+        /// <summary>
+        /// Represents the conversion factor from bytes to gigabytes (1073741824.0).
+        /// </summary>
+        public const double BytesToGigabytes = 1073741824.0;
 
         // Progress Calculation Weights (AssetLoader).
 
@@ -1249,6 +1254,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         [JsonProperty("loop_end_ms")]
         public uint LoopEnd { get; set; }
+
+        /// <summary>
+        /// Gets or sets the loop start point in PCM samples.
+        /// </summary>
+        /// <remarks>
+        /// Serialized additively alongside the millisecond fields above. A manifest written before this field
+        /// existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), so the
+        /// millisecond value remains the fallback; the added key is likewise ignored by any older reader.
+        /// </remarks>
+        [JsonProperty("loop_start_samples")]
+        public uint LoopStartSamples { get; set; }
+
+        /// <summary>
+        /// Gets or sets the loop end point in PCM samples.
+        /// </summary>
+        /// <remarks>
+        /// Serialized additively alongside the millisecond fields above. A manifest written before this field
+        /// existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), so the
+        /// millisecond value remains the fallback; the added key is likewise ignored by any older reader.
+        /// </remarks>
+        [JsonProperty("loop_end_samples")]
+        public uint LoopEndSamples { get; set; }
     }
 
     #endregion

@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-06
  */
 
 using System;
@@ -175,6 +175,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (sound.hasHandle())
             {
                 sound.release();
+                sound.clearHandle();
+            }
+        }
+
+        /// <summary>
+        /// Clears a borrowed FMOD <see cref="Sound"/> wrapper handle without releasing the underlying object.
+        /// </summary>
+        /// <param name="sound">The borrowed Sound handle to clear. Passed by reference to allow clearing the handle on the caller's side.</param>
+        /// <remarks>
+        /// A handle obtained from <c>Sound.getSubSound</c> is a child of its parent sound; FMOD's <c>Sound.release</c>
+        /// frees the sound "and its children if it is a multi-sound object", so a borrowed handle must never be
+        /// released on its own. Only the wrapper handle is cleared to drop this caller's reference while the parent
+        /// remains the owner.
+        /// </remarks>
+        public static void SafeClearHandle(ref Sound sound)
+        {
+            // FMOD structs are not nullable, so check for a valid handle instead of null.
+            if (sound.hasHandle())
+            {
                 sound.clearHandle();
             }
         }
@@ -1261,7 +1280,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (sub.hasHandle() && s.hasHandle() && sub.handle != s.handle)
                     {
-                        sub.release();
+                        // 'sub' is a borrowed child of 's' (from getSubSound); releasing it would free the parent's
+                        // child twice, so only the wrapper handle is cleared. The owning 's' is released just below.
+                        sub.clearHandle();
                     }
                     SafeRelease(ref s);
                 }
