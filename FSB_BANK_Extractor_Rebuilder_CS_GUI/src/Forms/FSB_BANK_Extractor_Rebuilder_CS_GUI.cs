@@ -175,7 +175,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string NameFormatRebuildLog = "RebuildLog_{0:yyyy-MM-dd_HH-mm-ss}.log";
 
             // Special Path Markers
-            public const string PathMarkerSameAsSource = "##SAME_AS_SOURCE##";
+            public const string PathMarkerSameAsSource = ExtractionService.PATH_FLAG_SAME_AS_SOURCE;
 
             // Temporary Directory Names
             public const string TempCleanupDirPrefix = "FsbRebuildTool_Trash_";
@@ -213,7 +213,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <summary>
             /// A standard separator line used to structure log file headers and sections.
             /// </summary>
-            public const string SeparatorLine = "================================================================";
+            public const string SeparatorLine = ExtractionService.LOG_HEADER_SEPARATOR;
         }
 
         /// <summary>
@@ -2324,7 +2324,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 localLogger.WriteRaw($"[TARGET]  Output File:     {finalFilePath}");
                                 localLogger.WriteRaw(LogConstants.SeparatorLine);
                                 localLogger.WriteRaw("");
-                                localLogger.WriteRaw("Timestamp\tLevel\tSourceFile\tSoundName\tResult\tEncoding\tContainer\tChannels\tBits\tFrequency(Hz)\tDuration(ms)\tLoopRange(ms)\tDataOffset\tOutputPath\tTimeTaken(ms)");
+                                localLogger.WriteRaw(ExtractionService.LOG_TSV_HEADER);
                             }
 
                             // Define a progress reporter to provide rich real-time feedback on the status bar.
