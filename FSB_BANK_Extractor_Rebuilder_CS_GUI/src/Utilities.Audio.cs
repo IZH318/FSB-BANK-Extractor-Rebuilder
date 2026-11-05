@@ -1,0 +1,513 @@
+﻿/**
+ * @file Utilities.Audio.cs
+ * @brief Partial of the Utilities helper class: Audio Decoding & WAV Generation.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>Utilities</c> class. It holds the members that decode FMOD sounds
+ * into WAV byte arrays and that build/repair WAV headers (PCM, IMA ADPCM, smpl chunk).
+ * The code is a verbatim move from the former single-file Utilities.cs.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using FMOD; // Core API
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public static partial class Utilities
+    {
+        #region Audio Decoding & WAV Generation
+
+        #region In-Memory Decode Policy
+        /// <summary>
+        /// Determines whether a sound must be decoded entirely in memory instead of through FMOD's
+        /// direct file or stream APIs.
+        /// </summary>
+        /// <param name="info">The <see cref="AudioInfo"/> describing the audio item to inspect.</param>
+        /// <returns><c>true</c> when the item must be decoded in memory; <c>false</c> when FMOD can stream it directly from the container.</returns>
+        /// <remarks>
+        /// FMOD 2.x cannot open legacy (FSB1-FSB4) containers at all, so an item from one must be decoded in
+        /// memory; a version character that cannot be read (INVALID_FSB_VERSION_CHAR) stays on the direct
+        /// path instead. ATRAC9, XMA and Opus are decoded by the managed decoders, so they always take the
+        /// in-memory path too. IMA ADPCM needs it regardless of container version: the managed decoders own
+        /// those payloads (DecodeImaAdpcmToPcm16 for the interleaved-header layout, DecodeXboxImaToPcm16 for the
+        /// Xbox frame layout), and FMOD only sees the mono/stereo samples whose managed decode failed and that
+        /// therefore fall back to a synthetic WAV header. MPEG is the opposite case: handing FMOD the bare
+        /// compressed chunk always fails, while the same content streams correctly when FMOD reads it through the
+        /// FSB5 container, so an FSB5 MPEG sample stays on the direct path here. Extraction and playback do not
+        /// share this single decision: playback asks this method, while extraction asks
+        /// RequiresInMemoryExtraction, which lets PlanMpegExtraction decide for MPEG as well.
+        /// </remarks>
+        public static bool RequiresInMemoryDecoding(AudioInfo info)
+        {
+            if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            {
+                return true;
+            }
+
+            // Only FSB5 can be opened directly; every older version has to go through the manual parser, while a
+            // version that cannot be read (INVALID_FSB_VERSION_CHAR) stays on the direct path.
+            char fsbVersion = GetFsbVersion(info.SourcePath, info.FileOffset);
+            return fsbVersion != '5' && fsbVersion != INVALID_FSB_VERSION_CHAR;
+        }
+
+        #endregion
+        #region Decode Entry Point
+        /// <summary>
+        /// Decodes a compressed or raw FMOD sound into a standard WAV format byte array.
+        /// </summary>
+        /// <param name="coreSystem">The FMOD Core System instance. Must be initialized.</param>
+        /// <param name="coreSystemLock">A lock object to ensure thread-safe access to the FMOD system, as FMOD is not inherently thread-safe for all operations.</param>
+        /// <param name="info">The <see cref="AudioInfo"/> struct describing the audio to decode.</param>
+        /// <returns>A byte array representing the complete WAV file, or <c>null</c> if decoding fails.</returns>
+        /// <remarks>
+        /// This method serves as a robust fallback for formats not easily handled by direct streaming.
+        /// Processing steps:
+        ///  1) Read the raw audio data chunk from the source file.
+        ///  2) Prepend a temporary WAV/RIFF header if the format is IMA ADPCM (required for FMOD decoding).
+        ///  3) Create an in-memory FMOD Sound from the raw data.
+        ///  4) Decode the sound to PCM by reading it into a temporary buffer.
+        ///  5) Construct the final WAV file (Header + PCM Data) and return it.
+        /// </remarks>
+        public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
+        {
+            Sound s = new Sound();
+            Sound sub = new Sound();
+            byte[] resultBytes = null;
+            byte[] rawAudioData = null;
+            GCHandle pinnedArray = default(GCHandle);
+
+            try
+            {
+                // Step 1: Read the raw audio data chunk from the source file.
+                if (info.DataLength > 0)
+                {
+                    using (FileStream fs = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        fs.Seek(info.FileOffset + info.DataOffset, SeekOrigin.Begin);
+                        rawAudioData = new byte[info.DataLength];
+                        fs.Read(rawAudioData, 0, (int)info.DataLength);
+                    }
+                }
+                else
+                {
+                    return null;
+                }
+
+                // Step 2: Prepend a temporary WAV/RIFF header if the format is IMA ADPCM.
+                // FMOD's createSound requires a header hint for certain raw compressed formats.
+                bool isImaAdpcm = ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+                if (isImaAdpcm)
+                {
+                    rawAudioData = AddImaAdpcmHeader(rawAudioData, info.Channels, info.Frequency);
+                }
+
+                // Step 3: Create an in-memory FMOD Sound from the raw data.
+                // We pin the array to get a stable pointer for the native FMOD API.
+                pinnedArray = GCHandle.Alloc(rawAudioData, GCHandleType.Pinned);
+                IntPtr ptrRawData = pinnedArray.AddrOfPinnedObject();
+
+                uint lenBytes = 0;
+
+                // Every native FMOD call below is taken under the shared lock so concurrent FMOD users
+                // stay serialized, but the lock is released between calls. The managed work (format
+                // assembly, chunk copying, WAV header build, byte-array assembly) runs outside the lock
+                // so other callers are not blocked for the whole decode.
+                CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                {
+                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                    length = (uint)rawAudioData.Length
+                };
+
+                // Provide format hints if it's raw PCM data.
+                if (!isImaAdpcm && info.Type == SOUND_TYPE.RAW)
+                {
+                    ex.defaultfrequency = info.Frequency;
+                    ex.numchannels = info.Channels;
+                    ex.format = info.Format != SOUND_FORMAT.NONE ? info.Format : SOUND_FORMAT.PCM16;
+                }
+
+                // Attempt primary creation method.
+                // MODE.OPENONLY is mandatory for this in-memory stream: without it FMOD's readData
+                // stops early (measured 47-98% of the declared PCM) even though the reported sound
+                // length is correct, which would yield a truncated WAV.
+                RESULT res;
+                lock (coreSystemLock)
+                {
+                    res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                }
+
+                // Fallback strategy for MPEG formats which may require CREATESAMPLE.
+                if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
+                {
+                    lock (coreSystemLock)
+                    {
+                        res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                    }
+                }
+
+                // Final fallback for raw data if standard methods fail.
+                if (res != RESULT.OK)
+                {
+                    ex.defaultfrequency = info.Frequency;
+                    ex.numchannels = info.Channels;
+                    ex.format = SOUND_FORMAT.PCM16;
+                    lock (coreSystemLock)
+                    {
+                        res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.OPENRAW | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref ex, out s);
+                    }
+                }
+
+                if (res != RESULT.OK)
+                {
+                    return null;
+                }
+
+                // Step 4: Decode the sound to PCM by reading it into a temporary buffer.
+                // We extract the sub-sound to ensure we are targeting the playable audio.
+                lock (coreSystemLock)
+                {
+                    s.getSubSound(0, out sub);
+                }
+                if (!sub.hasHandle())
+                {
+                    sub = s;
+                }
+
+                // Get final properties after decoding setup.
+                float rate;
+                int ch;
+                lock (coreSystemLock)
+                {
+                    sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
+                    sub.getFormat(out _, out SOUND_FORMAT fmt, out ch, out int bits);
+                    sub.getDefaults(out rate, out _);
+                }
+
+                int finalRate = (int)(rate < MIN_VALID_SAMPLE_RATE ? info.Frequency : rate);
+
+                // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, 16, false);
+                    ms.Write(header, 0, header.Length);
+
+                    // Read decoded data in chunks to handle large files efficiently.
+                    byte[] buf = new byte[AppConstants.BufferSizeMedium];
+                    uint totalRead = 0;
+                    uint read;
+                    while (totalRead < lenBytes)
+                    {
+                        // Clamp the request to the remaining declared PCM bytes: an oversized request
+                        // makes FMOD end the stream early with ERR_FILE_EOF and truncates the tail.
+                        uint remaining = (uint)(lenBytes - totalRead);
+                        if (remaining < (uint)buf.Length)
+                        {
+                            buf = new byte[remaining];
+                        }
+
+                        lock (coreSystemLock)
+                        {
+                            sub.readData(buf, out read);
+                        }
+                        if (read == 0)
+                        {
+                            break;
+                        }
+                        ms.Write(buf, 0, (int)read);
+                        totalRead += read;
+                    }
+
+                    // A short read means FMOD could not deliver the PCM length it declared, which
+                    // would produce a WAV whose header overstates the data chunk. Report the failure
+                    // instead of returning a silently truncated file.
+                    if (totalRead < lenBytes)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: incomplete decode ({totalRead} of {lenBytes} PCM bytes) for '{info.Name}'.");
+                        return null;
+                    }
+                    resultBytes = ms.ToArray();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes Error: {ex.Message}");
+                return null;
+            }
+            finally
+            {
+                // Ensure native resources are released and the pinned memory is freed.
+                lock (coreSystemLock)
+                {
+                    if (sub.hasHandle() && s.hasHandle() && sub.handle != s.handle)
+                    {
+                        // 'sub' is a borrowed child of 's' (from getSubSound); releasing it would free the parent's
+                        // child twice, so only the wrapper handle is cleared. The owning 's' is released just below.
+                        sub.clearHandle();
+                    }
+                    SafeRelease(ref s);
+                }
+                if (pinnedArray.IsAllocated)
+                {
+                    pinnedArray.Free();
+                }
+            }
+            return resultBytes;
+        }
+
+        #endregion
+        #region IMA ADPCM WAV Header Builder
+        /// <summary>
+        /// Constructs a temporary RIFF header for IMA ADPCM data, which is required for FMOD to decode it from memory.
+        /// </summary>
+        /// <param name="rawData">The raw IMA ADPCM byte data. Must not be <c>null</c>.</param>
+        /// <param name="channels">The number of audio channels. Must be greater than zero.</param>
+        /// <param name="frequency">The sample rate of the audio. Must be greater than zero.</param>
+        /// <returns>A new byte array containing the WAV header followed by the raw data.</returns>
+        public static byte[] AddImaAdpcmHeader(byte[] rawData, int channels, int frequency)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter bw = new BinaryWriter(ms))
+            {
+                bw.Write(Encoding.ASCII.GetBytes(RIFF_SIGNATURE));
+                bw.Write(36 + rawData.Length);
+                bw.Write(Encoding.ASCII.GetBytes(WAVE_SIGNATURE));
+                bw.Write(Encoding.ASCII.GetBytes(FMT_SIGNATURE));
+
+                // Write the size of the fmt chunk.
+                bw.Write(IMA_ADPCM_CHUNK_SIZE);
+
+                // Write the audio format code (IMA ADPCM).
+                bw.Write(WAV_FORMAT_IMA_ADPCM);
+
+                bw.Write((ushort)channels);
+                bw.Write(frequency);
+
+                // Calculate Block Align and Byte Rate, which are standard for IMA ADPCM format.
+                short blockAlign = (short)(IMA_ADPCM_BLOCK_SIZE_MONO * channels);
+                int byteRate = (frequency * blockAlign) / IMA_ADPCM_SAMPLES_PER_BLOCK;
+
+                bw.Write(byteRate);
+                bw.Write(blockAlign);
+
+                // Write extra format bytes required for IMA ADPCM specification.
+                bw.Write((ushort)(IMA_ADPCM_BLOCK_HEADER_SIZE * channels));
+                bw.Write((ushort)IMA_ADPCM_EXTRA_FMT_BYTES);
+                bw.Write(IMA_ADPCM_SAMPLES_PER_BLOCK_HINT);
+
+                bw.Write(Encoding.ASCII.GetBytes(DATA_SIGNATURE));
+                bw.Write(rawData.Length);
+                bw.Write(rawData);
+                return ms.ToArray();
+            }
+        }
+
+        #endregion
+        #region WAV Header & smpl Chunk Construction
+        /// <summary>
+        /// Creates a standard 44-byte WAV header for PCM audio data.
+        /// </summary>
+        /// <param name="length">The length of the raw PCM data in bytes.</param>
+        /// <param name="rate">The sample rate (e.g., 44100).</param>
+        /// <param name="channels">The number of channels (1 for mono, 2 for stereo).</param>
+        /// <param name="bits">The number of bits per sample (e.g., 16).</param>
+        /// <param name="isFloat"><c>true</c> if the data is 32-bit floating point; otherwise, <c>false</c>.</param>
+        /// <returns>A byte array containing the complete WAV header.</returns>
+        public static byte[] CreateWavHeader(int length, int rate, int channels, int bits, bool isFloat)
+        {
+            return CreateWavHeader(length, rate, channels, bits, isFloat, null, null);
+        }
+
+        /// <summary>
+        /// Creates a WAV header for PCM audio data, optionally carrying a single forward loop.
+        /// </summary>
+        /// <param name="length">The length of the raw PCM data in bytes.</param>
+        /// <param name="rate">The sample rate (e.g., 44100).</param>
+        /// <param name="channels">The number of channels (1 for mono, 2 for stereo).</param>
+        /// <param name="bits">The number of bits per sample (e.g., 16).</param>
+        /// <param name="isFloat"><c>true</c> if the data is 32-bit floating point; otherwise, <c>false</c>.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples, or <c>null</c> for no loop.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples, or <c>null</c> for no loop.</param>
+        /// <returns>A byte array containing the complete WAV header, including a <c>smpl</c> chunk when a loop is supplied.</returns>
+        /// <remarks>
+        /// When both loop points are supplied, a 68-byte <c>smpl</c> chunk describing one forward loop is written
+        /// between the <c>fmt </c> and <c>data</c> chunks and the RIFF size is adjusted accordingly. fsbankcl reads
+        /// that chunk and re-emits the loop as an FSB5 sample-header type-3 flag, which is the only way to preserve
+        /// loops across a rebuild because the tool exposes no loop-point option of its own.
+        /// </remarks>
+        public static byte[] CreateWavHeader(int length, int rate, int channels, int bits, bool isFloat, uint? loopStartSample, uint? loopEndSample)
+        {
+            bool hasLoop = loopStartSample.HasValue && loopEndSample.HasValue;
+            int smplSize = hasLoop ? SMPL_CHUNK_TOTAL_SIZE : 0;
+
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                // Write RIFF chunk descriptor.
+                bw.Write(Encoding.ASCII.GetBytes(RIFF_SIGNATURE));
+                bw.Write(36 + smplSize + length);
+                bw.Write(Encoding.ASCII.GetBytes(WAVE_SIGNATURE));
+
+                // Write "fmt " sub-chunk.
+                bw.Write(Encoding.ASCII.GetBytes(FMT_SIGNATURE));
+
+                // Write sub-chunk size (16 for PCM).
+                bw.Write(PCM_CHUNK_SIZE);
+
+                // Write audio format (1 for PCM, 3 for Float).
+                bw.Write((ushort)(isFloat ? WAV_FORMAT_FLOAT : WAV_FORMAT_PCM));
+
+                bw.Write((short)channels);
+                bw.Write(rate);
+
+                // Calculate and write Byte Rate.
+                bw.Write(rate * channels * bits / 8);
+
+                // Calculate and write Block Align.
+                bw.Write((short)(channels * bits / 8));
+
+                bw.Write((short)bits);
+
+                // Write the optional "smpl" sub-chunk describing a single forward loop.
+                if (hasLoop)
+                {
+                    WriteSmplChunk(bw, rate, loopStartSample.Value, loopEndSample.Value);
+                }
+
+                // Write "data" sub-chunk.
+                bw.Write(Encoding.ASCII.GetBytes(DATA_SIGNATURE));
+                bw.Write(length);
+                return ms.ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Writes a <c>smpl</c> chunk describing a single forward loop into a WAV stream.
+        /// </summary>
+        /// <param name="bw">The writer positioned where the chunk must start. Must not be <c>null</c>.</param>
+        /// <param name="rate">The sample rate used to derive the sample period.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        private static void WriteSmplChunk(BinaryWriter bw, int rate, uint loopStartSample, uint loopEndSample)
+        {
+            int safeRate = rate > 0 ? rate : 1;
+
+            bw.Write(Encoding.ASCII.GetBytes(SMPL_SIGNATURE));
+            bw.Write(SMPL_CHUNK_DATA_SIZE);
+
+            bw.Write(0u);                                              // manufacturer
+            bw.Write(0u);                                              // product
+            bw.Write((uint)(SMPL_NANOSECONDS_PER_SECOND / safeRate));  // sample period in nanoseconds
+            bw.Write(SMPL_MIDI_UNITY_NOTE);                            // MIDI unity note
+            bw.Write(0u);                                              // MIDI pitch fraction
+            bw.Write(0u);                                              // SMPTE format
+            bw.Write(0u);                                              // SMPTE offset
+            bw.Write(SMPL_LOOP_COUNT);                                 // number of sample loops
+            bw.Write(0u);                                              // sampler data
+
+            // Single forward loop: cue point id, type, start, end, fraction, play count.
+            bw.Write(0u);
+            bw.Write(SMPL_FORWARD_LOOP_TYPE);
+            bw.Write(loopStartSample);
+            bw.Write(loopEndSample);
+            bw.Write(0u);
+            bw.Write(0u);
+        }
+
+        #endregion
+        #region WAV Loop Chunk Editing
+        /// <summary>
+        /// Re-writes a canonical 44-byte-header PCM WAV file so that it carries a <c>smpl</c> chunk for one loop.
+        /// </summary>
+        /// <param name="wavPath">The WAV file to update in place. Must not be <c>null</c>.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        /// <returns><c>true</c> when the loop was written; <c>false</c> when the file is not a canonical WAV.</returns>
+        /// <remarks>
+        /// Replacement audio is decoded to a plain 44-byte-header WAV by the extraction service, which is outside
+        /// this file's scope to change. This prepends a loop-aware header to that file instead, streaming the audio
+        /// data through untouched so loops survive a file replacement the same way they survive the initial build.
+        /// </remarks>
+        public static bool ApplyLoopToWavFile(string wavPath, uint loopStartSample, uint loopEndSample)
+        {
+            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            {
+                return false;
+            }
+
+            string tempPath = wavPath + INJECT_TEMP_SUFFIX;
+            try
+            {
+                byte[] header = new byte[CANONICAL_WAV_HEADER_SIZE];
+                long fileLength;
+                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fileLength = fs.Length;
+                    if (fileLength < CANONICAL_WAV_HEADER_SIZE)
+                    {
+                        return false;
+                    }
+
+                    int read = fs.Read(header, 0, header.Length);
+                    if (read < CANONICAL_WAV_HEADER_SIZE)
+                    {
+                        return false;
+                    }
+                }
+
+                // Only touch the exact canonical layout produced by CreateWavHeader, so an unexpected file is left alone.
+                if (Encoding.ASCII.GetString(header, 0, 4) != RIFF_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 8, 4) != WAVE_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 12, 4) != FMT_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 36, 4) != DATA_SIGNATURE)
+                {
+                    return false;
+                }
+
+                ushort formatCode = BitConverter.ToUInt16(header, 20);
+                short channels = BitConverter.ToInt16(header, 22);
+                int rate = BitConverter.ToInt32(header, 24);
+                short bits = BitConverter.ToInt16(header, 34);
+                int dataLength = BitConverter.ToInt32(header, 40);
+
+                long actualDataLength = fileLength - CANONICAL_WAV_HEADER_SIZE;
+                if (dataLength <= 0 || dataLength != actualDataLength)
+                {
+                    return false;
+                }
+
+                byte[] newHeader = CreateWavHeader(dataLength, rate, channels, bits, formatCode == WAV_FORMAT_FLOAT, loopStartSample, loopEndSample);
+
+                using (FileStream src = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    dst.Write(newHeader, 0, newHeader.Length);
+                    src.Seek(CANONICAL_WAV_HEADER_SIZE, SeekOrigin.Begin);
+                    src.CopyTo(dst);
+                }
+
+                File.Copy(tempPath, wavPath, true);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+
+        #endregion
+        #endregion
+    }
+}
