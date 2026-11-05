@@ -505,6 +505,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         uint totalRead = 0;
                                         while (totalRead < lenBytes)
                                         {
+                                            // Clamp the request to the remaining declared PCM bytes: an
+                                            // oversized request makes FMOD end the stream early with
+                                            // ERR_FILE_EOF and truncates the tail of the sound.
+                                            uint remaining = (uint)(lenBytes - totalRead);
+                                            if (remaining < (uint)buf.Length)
+                                            {
+                                                buf = new byte[remaining];
+                                            }
+
                                             subSound.readData(buf, out uint read);
                                             if (read == 0) break;
                                             wavFs.Write(buf, 0, (int)read);

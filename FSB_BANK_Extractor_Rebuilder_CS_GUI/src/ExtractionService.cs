@@ -647,6 +647,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     while (totalRead < lenBytes)
                     {
+                        // Never request more than the remaining declared PCM bytes: FMOD ends a stream
+                        // permanently with ERR_FILE_EOF once a request exceeds what is immediately
+                        // available, which silently truncates the rest of the sound.
+                        uint remaining = (uint)(lenBytes - totalRead);
+                        if (remaining < (uint)buf.Length)
+                        {
+                            buf = new byte[remaining];
+                        }
+
                         uint read = 0;
                         lock (_coreSystemLock)
                         {
@@ -669,6 +678,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             progress?.Report(new ProgressReport($"{currentMb:F2} MB / {totalMb:F2} MB", percent));
                         }
                     }
+
+                    // A short read means the stream ended before the declared PCM length, so the WAV
+                    // would overstate its data chunk; report the failure so the caller can fall back.
+                    if (totalRead < lenBytes)
+                    {
+                        return -1;
+                    }
+
                     bytesWritten = fs.Length;
                 }
                 return bytesWritten;

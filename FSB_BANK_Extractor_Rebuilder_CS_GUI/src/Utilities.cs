@@ -468,24 +468,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// direct file or stream APIs.
         /// </summary>
         /// <param name="info">The <see cref="AudioInfo"/> describing the audio item to inspect.</param>
-        /// <returns><c>true</c> when the item belongs to a legacy (non-FSB5) container or uses a compressed format that FMOD cannot stream reliably.</returns>
+        /// <returns><c>true</c> when the item must be decoded in memory; <c>false</c> when FMOD can stream it directly from the container.</returns>
         /// <remarks>
-        /// FMOD 2.x cannot open FSB3/FSB4 containers, and MPEG / IMA ADPCM / bitstream content streamed
-        /// from a container may be decoded incompletely. Extraction and playback share this single
-        /// decision so that every code path produces the same, complete output.
+        /// FMOD 2.x cannot open FSB3/FSB4 containers at all, so legacy items must be decoded in memory.
+        /// IMA ADPCM needs it regardless of container version because the raw blocks only decode once a
+        /// synthetic WAV header is prepended. MPEG and other bitstream codecs are the opposite case:
+        /// handing FMOD the bare compressed chunk always fails, while the same content streams correctly
+        /// when FMOD reads it through the FSB5 container, so those stay on the direct path.
+        /// Extraction and playback share this single decision so that every code path agrees.
         /// </remarks>
         public static bool RequiresInMemoryDecoding(AudioInfo info)
         {
-            // A compressed format is decisive on its own, so skip the file probe in that common case.
-            bool isLegacyFormat = info.Type == SOUND_TYPE.MPEG
-                || info.Format == SOUND_FORMAT.BITSTREAM
-                || ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
-            if (isLegacyFormat)
+            if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
                 return true;
             }
 
-            // Otherwise the container version decides: only FSB5 can be streamed directly.
+            // Only FSB5 is streamed directly. An older (non-FSB5) container goes through the manual parser, while
+            // a version character that cannot be read (INVALID_FSB_VERSION_CHAR) stays on the direct path.
             char fsbVersion = GetFsbVersion(info.SourcePath, info.FileOffset);
             return fsbVersion != '5' && fsbVersion != INVALID_FSB_VERSION_CHAR;
         }
@@ -616,6 +616,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint read;
                         while (totalRead < lenBytes)
                         {
+                            // Clamp the request to the remaining declared PCM bytes: an oversized request
+                            // makes FMOD end the stream early with ERR_FILE_EOF and truncates the tail.
+                            uint remaining = (uint)(lenBytes - totalRead);
+                            if (remaining < (uint)buf.Length)
+                            {
+                                buf = new byte[remaining];
+                            }
+
                             sub.readData(buf, out read);
                             if (read == 0)
                             {
