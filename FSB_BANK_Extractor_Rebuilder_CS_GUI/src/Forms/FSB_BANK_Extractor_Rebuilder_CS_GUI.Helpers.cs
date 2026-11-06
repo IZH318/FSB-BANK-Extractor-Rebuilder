@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
- *  - Key Dependencies: FMOD Core/Studio API
+ *  - Key Dependencies: none
  *  - Last Update: 2026-11-06
  */
 
@@ -26,8 +26,6 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using FMOD;
-using FMOD.Studio;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {

@@ -15,16 +15,13 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
+ *  - Key Dependencies: FMOD Core API
  *  - Last Update: 2026-11-06
  */
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using FMOD; // Core API
-using FMOD.Studio; // Studio API
-using Newtonsoft.Json; // Required for manifest generation.
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
