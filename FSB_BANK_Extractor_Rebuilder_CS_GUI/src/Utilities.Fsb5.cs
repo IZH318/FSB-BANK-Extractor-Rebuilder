@@ -247,10 +247,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return null;
                     }
 
-                    var loopInfos = new Fsb5LoopInfo[header.NumSamples];
+                    // The declared sub-sound count is header-controlled and cannot be trusted, so it is validated
+                    // before anything is allocated for it. Every entry occupies at least one 8-byte sample-mode
+                    // field, so a count larger than the table can hold is impossible; the hard cap limits a header
+                    // that declares a huge count alongside a huge table.
+                    const int MAX_FSB5_SAMPLE_COUNT = 1 << 20;
+                    long maxEntries = header.SampleHeadersSize / FSB5_SAMPLE_MODE_FIELD_SIZE;
+                    if (header.NumSamples > maxEntries || header.NumSamples > MAX_FSB5_SAMPLE_COUNT)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: declared sample count {header.NumSamples} exceeds the {maxEntries}-entry sample header table and the {MAX_FSB5_SAMPLE_COUNT}-sample cap; rejecting.");
+                        return null;
+                    }
 
                     long sampleHeaderTableStart = fsbChunkOffset + FsbSpecs.GetFsb5HeaderSize(header.Version);
                     long sampleHeaderTableEnd = sampleHeaderTableStart + header.SampleHeadersSize;
+                    if (sampleHeaderTableStart < 0 || sampleHeaderTableEnd > fs.Length)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: sample header table [{sampleHeaderTableStart}, {sampleHeaderTableEnd}) lies outside the {fs.Length}-byte file; rejecting.");
+                        return null;
+                    }
+
+                    var loopInfos = new Fsb5LoopInfo[header.NumSamples];
 
                     // Walk every entry in the sample header table, recording the type-3 loop payload where present.
                     long entryOffset = sampleHeaderTableStart;
@@ -314,10 +331,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Loop Flag Injection
         /// <summary>
+        /// Describes what <see cref="InjectLoopFlags"/> did with the container it was asked to patch.
+        /// </summary>
+        /// <remarks>
+        /// The returned byte count cannot tell "nothing had to change" apart from "the patch was built and then
+        /// rejected", and a rejection silently leaves the delivered file without the loops it should carry, so both
+        /// are reported explicitly instead of both collapsing into 0.
+        /// </remarks>
+        public enum LoopInjectionOutcome
+        {
+            /// <summary>
+            /// No loop state was supplied or the container already carried every requested loop, so nothing was written.
+            /// </summary>
+            NoChange,
+
+            /// <summary>
+            /// A patched container was built, validated and written back in place.
+            /// </summary>
+            Patched,
+
+            /// <summary>
+            /// The requested loops could not be applied and verified: the container was not a usable FSB5 to patch, the
+            /// patch could not be built, or the patched copy failed validation. The file on disk was left untouched.
+            /// </summary>
+            Rejected
+        }
+
+        /// <summary>
         /// Inserts type-3 (LOOP) sample-header flags into an FSB5 file for sub-sounds that should loop but do not.
         /// </summary>
         /// <param name="fsbPath">The FSB5 file to patch in place. Must not be <c>null</c>.</param>
         /// <param name="desiredLoops">The intended loop state per sub-sound (sample units). Can be <c>null</c>.</param>
+        /// <param name="outcome">Receives whether the container was left alone, patched in place or left alone because
+        /// the patch was rejected. Always assigned, including on the paths that return 0.</param>
         /// <returns>The number of sub-sounds that gained a new loop flag, or 0 when no flag had to be inserted.</returns>
         /// <remarks>
         /// fsbankcl derives the type-3 flag from the source WAV's <c>smpl</c> chunk but normalises a whole-file loop
@@ -331,13 +377,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// it). Both kinds of edit belong to the same patch, so a pass that only has to re-point existing flags is
         /// written out exactly like one that inserts flags. Only inserted flags are reported, because only they grow
         /// the sample header table and change the file size.
+        /// A patch that cannot be delivered is reported through <paramref name="outcome"/> as
+        /// <see cref="LoopInjectionOutcome.Rejected"/> rather than as a 0 that is indistinguishable from a no-op.
         /// </remarks>
-        public static int InjectLoopFlags(string fsbPath, Fsb5LoopInfo[] desiredLoops)
+        public static int InjectLoopFlags(string fsbPath, Fsb5LoopInfo[] desiredLoops, out LoopInjectionOutcome outcome)
         {
+            // A request that carries no loop state has nothing to restore, so the container is never touched.
             if (string.IsNullOrEmpty(fsbPath) || desiredLoops == null || desiredLoops.Length == 0 || !File.Exists(fsbPath))
             {
+                outcome = LoopInjectionOutcome.NoChange;
                 return 0;
             }
+
+            // Every path below either leaves the container alone (this default) or overrides the outcome explicitly.
+            outcome = LoopInjectionOutcome.NoChange;
 
             // A type-3 flag is a 4-byte word (type=3, size=8, no continuation) plus an 8-byte (start, end) payload.
             const int LoopFlagBytes = FSB5_EXTRA_FLAG_WORD_SIZE + FSB5_LOOP_PAYLOAD_SIZE;
@@ -358,12 +411,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (fs.Length < FsbSpecs.HeaderSize_FSB5)
                     {
+                        outcome = LoopInjectionOutcome.Rejected;
                         return 0;
                     }
 
                     int probeRead = fs.Read(fileProbe, 0, fileProbe.Length);
                     if (probeRead < FsbSpecs.HeaderSize_FSB5 || Encoding.ASCII.GetString(fileProbe, 0, 4) != FsbSpecs.SignatureFSB5)
                     {
+                        outcome = LoopInjectionOutcome.Rejected;
                         return 0;
                     }
 
@@ -374,6 +429,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (numSamples <= 0 || sampleHeadersSize <= 0 || baseHeaderSize + (long)sampleHeadersSize > fs.Length)
                     {
+                        outcome = LoopInjectionOutcome.Rejected;
                         return 0;
                     }
 
@@ -388,6 +444,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int read = fs.Read(table, tableRead, sampleHeadersSize - tableRead);
                         if (read <= 0)
                         {
+                            outcome = LoopInjectionOutcome.Rejected;
                             return 0;
                         }
                         tableRead += read;
@@ -399,8 +456,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int inserted;
                     int patched = BuildPatchedSampleHeaderTable(
                         table, numSamples, desiredLoops, loopFlagWord, LoopFlagBytes, out newTable, out inserted, out appliedLoops);
-                    if (patched <= 0 || newTable == null)
+                    if (newTable == null)
                     {
+                        // The sample header table could not be walked, so no patch could be built for it.
+                        outcome = LoopInjectionOutcome.Rejected;
+                        return 0;
+                    }
+                    if (patched <= 0)
+                    {
+                        // The container already carries every requested loop, so there is nothing to change.
                         return 0;
                     }
                     injectedTotal = inserted;
@@ -420,18 +484,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Validate the patched container before it replaces the freshly built file.
                     if (!ValidateInjectedContainer(tempPath, newSampleHeadersSize, desiredLoops, appliedLoops, inserted))
                     {
+                        // The patch was built but did not survive validation, so the built file keeps the loops
+                        // fsbankcl produced. Reporting that instead of returning a bare 0 is what keeps the loss visible.
                         TryDeleteFile(tempPath);
+                        outcome = LoopInjectionOutcome.Rejected;
                         return 0;
                     }
                 }
 
                 File.Copy(tempPath, fsbPath, true);
+                outcome = LoopInjectionOutcome.Patched;
                 return injectedTotal;
             }
             // A failure here must never break the rebuild: the caller keeps the unpatched container instead.
             catch (Exception)
             {
                 TryDeleteFile(tempPath);
+                outcome = LoopInjectionOutcome.Rejected;
                 return 0;
             }
             finally
@@ -451,13 +520,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="newTable">Receives the patched table, or <c>null</c> when the walk failed.</param>
         /// <param name="insertedFlags">Receives the number of loop flags that had to be inserted.</param>
         /// <param name="appliedLoops">Receives one flag per sub-sound telling whether the rebuilt table carries the
-        /// exact requested loop points for it.</param>
+        /// exact requested loop points for it, or <c>null</c> when the declared sample count was rejected.</param>
         /// <returns>The number of sub-sounds whose header bytes were changed, or 0 when the table needed no change.</returns>
         private static int BuildPatchedSampleHeaderTable(byte[] table, int numSamples, Fsb5LoopInfo[] desiredLoops,
             uint loopFlagWord, int loopFlagBytes, out byte[] newTable, out int insertedFlags, out bool[] appliedLoops)
         {
             newTable = null;
             insertedFlags = 0;
+            appliedLoops = null;
+
+            // The declared sub-sound count is header-controlled and cannot be trusted, so it is validated before
+            // the per-sub-sound array is allocated. Every entry occupies at least one 8-byte sample-mode field,
+            // so a count larger than the table can hold is impossible; the hard cap bounds a header that declares
+            // a huge count alongside a huge table.
+            const int MAX_FSB5_SAMPLE_COUNT = 1 << 20;
+            if (numSamples <= 0 || numSamples > table.Length / FSB5_SAMPLE_MODE_FIELD_SIZE || numSamples > MAX_FSB5_SAMPLE_COUNT)
+            {
+                System.Diagnostics.Debug.WriteLine($"BuildPatchedSampleHeaderTable: declared sample count {numSamples} is out of range for a {table.Length}-byte sample header table; rejecting.");
+                return 0;
+            }
+
             appliedLoops = new bool[numSamples];
 
             using (var outMs = new MemoryStream(table.Length + loopFlagBytes))

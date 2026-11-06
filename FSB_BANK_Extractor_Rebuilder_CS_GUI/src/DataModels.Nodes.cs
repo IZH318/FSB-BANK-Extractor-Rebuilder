@@ -237,7 +237,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Add looping information.
-            bool hasLoop = (info.Mode & MODE.LOOP_NORMAL) != 0 || (info.LoopStart != 0 || info.LoopEnd != 0);
+            // The loop points are the authoritative source now: for FSB5 they come from the sample-header
+            // LOOP flag (FMOD's own mode never carries LOOP_NORMAL for an FSB5 sub-sound) and for legacy
+            // FSB1-FSB4 they are parsed straight from the sample header. Detection uses only the millisecond
+            // fields LoopStart/LoopEnd, which truncate the sample positions, so a loop whose start and end both
+            // truncate to zero is reported as disabled.
+            bool hasLoop = info.LoopStart != 0 || info.LoopEnd != 0;
             details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatLooping, $"Enabled: {hasLoop}"));
 
             if (hasLoop)

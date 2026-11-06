@@ -141,6 +141,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             string workspacePath = previousResult?.WorkspacePath;
 
+            // A fresh attempt clears the loop-restoration warning of an earlier run, so a delivered result only ever
+            // reports its own build. A confirmation retry reuses the build that already recorded the rejection, so the
+            // recorded warning is deliberately kept for it.
+            if (previousResult == null)
+            {
+                _loopInjectionRejected = false;
+            }
+
             // Define a local helper for logging and reporting to centralize the logic.
             void LogAndReport(string status, int percentage)
             {
@@ -268,13 +276,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
 
-                return new RebuildResult { Status = RebuildStatus.Success, WorkspacePath = workspacePath };
+                return CreateSuccessResult(workspacePath);
             }
             catch (Exception ex)
             {
                 LogAndReport($"[ERROR] {ex.Message}", 100);
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
             }
+        }
+
+        #endregion
+        #region Result Construction
+        /// <summary>
+        /// Builds the result of a rebuild that completed, carrying any loop-restoration warning recorded while it ran.
+        /// </summary>
+        /// <param name="workspacePath">The temporary workspace used during the rebuild. Can be null.</param>
+        /// <returns>A successful <see cref="RebuildResult"/> whose <see cref="RebuildResult.Message"/> holds the
+        /// loop-restoration warning when a loop patch was rejected, so the caller can surface the loss of loops even
+        /// though the rebuild itself succeeded. The message is null whenever every loop was restored or nothing had to
+        /// be restored.</returns>
+        private RebuildResult CreateSuccessResult(string workspacePath)
+        {
+            return new RebuildResult
+            {
+                Status = RebuildStatus.Success,
+                Message = _loopInjectionRejected ? MSG_LOOP_INJECTION_REJECTED : null,
+                WorkspacePath = workspacePath
+            };
         }
 
         #endregion

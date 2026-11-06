@@ -29,6 +29,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 5. Private Helper Methods
 
+        #region Warning Messages
+        /// <summary>
+        /// The warning raised when a loop-flag patch is rejected, leaving the delivered file with the loops fsbankcl produced.
+        /// </summary>
+        private const string MSG_LOOP_INJECTION_REJECTED = "[WARNING] Loop restoration was rejected; the rebuilt FSB keeps the loop state fsbankcl produced, so dropped loops were not restored.";
+
+        #endregion
+        #region Per-Run Warning State
+        /// <summary>
+        /// Records whether the loop restoration of the build being delivered was rejected.
+        /// </summary>
+        /// <remarks>
+        /// A rejected patch leaves the freshly built file untouched, so the rebuild around it can still succeed. The flag
+        /// carries that loss of loops up to <see cref="RebuildAsync"/>, which reports it on the delivered result instead
+        /// of letting the rebuild end as an unqualified success.
+        /// </remarks>
+        private bool _loopInjectionRejected;
+
+        #endregion
         #region Loop Restoration
         /// <summary>
         /// Restores whole-file loops that fsbankcl silently drops from a freshly built FSB5 container.
@@ -44,11 +63,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// re-inserts the dropped flags and also re-points the flags fsbankcl did write to the original sample
         /// points, so it rewrites the container even when no flag had to be inserted; only inserted flags change
         /// the file size.
+        /// A patch that was built but rejected is reported through the log and the progress channel, because the file
+        /// is then delivered with the loops still missing.
         /// </remarks>
-        private static long ApplyLoopFallback(string outputPath, Utilities.Fsb5LoopInfo[] originalLoops, IProgress<ProgressReport> progress)
+        private long ApplyLoopFallback(string outputPath, Utilities.Fsb5LoopInfo[] originalLoops, IProgress<ProgressReport> progress)
         {
-            int injected = Utilities.InjectLoopFlags(outputPath, originalLoops);
-            if (injected > 0)
+            int injected = Utilities.InjectLoopFlags(outputPath, originalLoops, out Utilities.LoopInjectionOutcome outcome);
+            _loopInjectionRejected = outcome == Utilities.LoopInjectionOutcome.Rejected;
+
+            if (_loopInjectionRejected)
+            {
+                // The patch was built but did not survive validation, so the delivered file keeps fsbankcl's loop state.
+                // Reporting it here is the whole point: returning a size alone let this end as a silent success.
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + MSG_LOOP_INJECTION_REJECTED);
+                progress?.Report(new ProgressReport(MSG_LOOP_INJECTION_REJECTED, -1));
+            }
+            else if (injected > 0)
             {
                 progress?.Report(new ProgressReport($"Restored {injected} whole-file loop(s) dropped by fsbankcl.", -1));
             }
