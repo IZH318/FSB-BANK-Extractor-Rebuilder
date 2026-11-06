@@ -12,6 +12,15 @@
  * with ERR_FORMAT (measured on Manhunt 2's 8-channel STREAMS.fsb), so the decode has to be
  * done here.
  *
+ * Block layout (the IMA ADPCM multichannel layout, verified against the real 8-channel
+ * bank): one block covers 36 * channels bytes and starts with a header area of 4 * channels
+ * bytes -- an int16 predictor per channel, then an index byte plus a pad byte per channel --
+ * followed by 32 * channels data bytes arranged as groups of four bytes per channel
+ * (group g of channel c lives at 4 * channels + (g * channels + c) * 4). Each block yields
+ * exactly 64 PCM frames per channel: the header predictor plus the block's first 63 nibbles.
+ * For a mono stream this reduces to the familiar 4-byte header + 32 data bytes layout, which
+ * is why the previous per-channel 36-byte model matched FMOD on mono banks.
+ *
  * The code is a standalone addition; the former single-file Utilities.cs and the other
  * partials are untouched by it.
  *
@@ -32,14 +41,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// The IMA ADPCM quantizer step-size table (89 entries, indexed by the step index).
         /// </summary>
-        /// <remarks>
-        /// These are the exact step sizes FMOD's IMA decoder uses, measured sample by sample by feeding
-        /// synthetic single-nibble blocks through <c>Utilities.AddImaAdpcmHeader</c> + <c>createSound</c>.
-        /// The measured values are the canonical Intel/DVI IMA table for all 89 entries: from index 64 they
-        /// continue the ~1.1x progression out of 3024 (3327, 3660, 4026, ...) and end at 29794, 32767, exactly
-        /// like the standard table. Using these values is what makes this managed decoder bit-exact with FMOD on
-        /// the stereo reference banks.
-        /// </remarks>
         private static readonly int[] IMA_STEP_TABLE =
         {
             7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
@@ -51,8 +52,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         };
 
         /// <summary>
-        /// The per-nibble step-index adjustment table, indexed by the low three bits of the nibble
-        /// (the sign bit does not affect the index).
+        /// The per-nibble step-index adjustment table, indexed by the low three bits of the nibble.
         /// </summary>
         private static readonly int[] IMA_INDEX_ADJUST = { -1, -1, -1, -1, 2, 4, 6, 8 };
 
@@ -68,51 +68,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int IMA_MAX_CHANNELS = 32;
 
         /// <summary>
-        /// The compressed bytes one channel occupies per block: a 4-byte block header (int16 predictor,
-        /// byte step index, 1 pad byte) followed by 32 data bytes (64 nibbles).
+        /// The PCM frames one block yields per channel: the header predictor plus 63 decoded nibbles.
         /// </summary>
-        private const int IMA_BLOCK_BYTES_PER_CHANNEL = IMA_ADPCM_BLOCK_HEADER_SIZE + 32; // 36
-
-        /// <summary>
-        /// The number of PCM frames one full block yields per channel, as FMOD produces them.
-        /// </summary>
-        /// <remarks>
-        /// FMOD emits 64 frames per block: frame 0 is the header's predictor and frames 1..63 come from the
-        /// block's first 63 nibbles, so the very last nibble of the 32 data bytes is not played. This is the
-        /// FSB/FMOD convention (it is also why a declared length is always an exact multiple of 64 per block),
-        /// not the 65-per-block "+1 for the predictor" reading; it was confirmed sample-for-sample against
-        /// FMOD on the stereo reference banks.
-        /// </remarks>
         private const int IMA_FRAMES_PER_BLOCK = 64;
 
         /// <summary>
-        /// The number of compressed nibbles one block actually decodes per channel (all but the last one).
+        /// The number of nibbles decoded per block and channel (63 of the 64 nibbles in the 32 data bytes).
         /// </summary>
         private const int IMA_NIBBLES_PER_BLOCK = IMA_FRAMES_PER_BLOCK - 1; // 63
+
+        /// <summary>
+        /// The data bytes one channel occupies inside a block.
+        /// </summary>
+        private const int IMA_DATA_BYTES_PER_BLOCK = 32;
+
+        /// <summary>
+        /// The number of bytes a block spans for the given channel count: a 4-byte header per channel
+        /// plus 32 data bytes per channel.
+        /// </summary>
+        private static int GetImaBlockSize(int channels)
+        {
+            return 4 * channels + IMA_DATA_BYTES_PER_BLOCK * channels;
+        }
 
         /// <summary>
         /// Decodes raw FSB IMA ADPCM bytes into interleaved 16-bit little-endian PCM.
         /// </summary>
         /// <param name="imaData">The raw IMA ADPCM block data (no RIFF header). Must not be <c>null</c>.</param>
         /// <param name="channels">The number of channels the block layout is interleaved for (1..32).</param>
-        /// <param name="declaredSampleCount">The number of PCM frames per channel the container declares (the
-        /// sub-sound's <c>LengthPcm</c>). The result is trimmed to this count when the data holds more frames.</param>
+        /// <param name="declaredSampleCount">The number of PCM frames per channel the container declares
+        /// (the sub-sound's <c>LengthPcm</c>). The result is trimmed to this count when the data holds more
+        /// frames, and is shorter when the data holds fewer.</param>
         /// <returns>
         /// The interleaved PCM16 payload (frame-interleaved, <paramref name="channels"/> samples per frame),
         /// or <c>null</c> when the arguments make a decode impossible (null data, a channel count outside 1..32).
         /// </returns>
         /// <remarks>
-        /// Block layout: each block spans <c>36 * channels</c> bytes and stores the channels back to back,
-        /// channel <c>c</c> occupying the 36-byte window at <c>blockBase + c * 36</c> (4-byte header, then
-        /// 32 data bytes). Per channel a block yields exactly 64 frames - the header predictor followed by
-        /// the first 63 nibbles - which is what FMOD emits and what the container lengths are computed from.
-        /// A trailing partial block (fewer than <paramref name="channels"/> complete per-channel windows,
-        /// e.g. the 4-byte header-only remainder seen in some bank files) is decoded only as far as its bytes
-        /// allow and never indexed out of range. The output is truncated to
-        /// <paramref name="declaredSampleCount"/> frames, so a declared length shorter than the block
-        /// geometry produces still yields exactly the declared number of frames. The 16-bit predictor, step
-        /// and delta arithmetic matches FMOD exactly (verified sample-for-sample on the stereo reference
-        /// banks), so this decoder is a drop-in replacement for FMOD's own IMA decode.
+        /// Block layout: <c>36 * channels</c> bytes per block. Header area: an int16 predictor per channel at
+        /// <c>blockBase + c * 2</c>, then an index byte (plus pad) per channel at
+        /// <c>blockBase + 2 * channels + c * 2</c>. Data area starts at <c>blockBase + 4 * channels</c> and
+        /// stores four-byte groups per channel: data byte <c>i</c> of channel <c>c</c> lives at
+        /// <c>dataBase + ((i / 4) * channels + c) * 4 + (i % 4)</c>. Every read is bounded by the actual array
+        /// length, so a truncated final block cannot index past the end.
         /// </remarks>
         public static byte[] DecodeImaAdpcmToPcm16(byte[] imaData, int channels, int declaredSampleCount)
         {
@@ -121,21 +118,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
-            // 36 * channels is at most 1152 for the accepted channel range, so this cannot overflow.
-            int blockSize = IMA_BLOCK_BYTES_PER_CHANNEL * channels;
+            int blockSize = GetImaBlockSize(channels);
             int fullBlocks = imaData.Length / blockSize;
-
-            // Frames the complete blocks can supply, plus any frames a trailing partial block adds.
-            long framesFromFullBlocks = (long)fullBlocks * IMA_FRAMES_PER_BLOCK;
             int partialFrames = CountPartialBlockFrames(imaData, blockSize, channels, fullBlocks);
 
-            // Trim to the declared frame count. When the data declares fewer frames than it carries the
-            // extra frames are dropped; when it carries fewer than it declares, only the produced frames
-            // are returned (there is nothing to pad with that would not be fabricated audio).
-            long producedFrames = framesFromFullBlocks + partialFrames;
+            long producedFrames = (long)fullBlocks * IMA_FRAMES_PER_BLOCK + partialFrames;
             long outputFrames = Math.Min(declaredSampleCount, producedFrames);
 
-            // Guard the allocation: frames * channels * 2 bytes must stay representable as an int.
             long outputBytes = outputFrames * channels * 2L;
             if (outputBytes > int.MaxValue)
             {
@@ -149,87 +138,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int maxFrames = (int)outputFrames;
+            int totalBlocks = fullBlocks + (partialFrames > 0 ? 1 : 0);
 
-            // Decode every complete block, then the optional trailing partial block. Each block is fully
-            // self-contained (its channels carry their own predictor/step state), so blocks are independent.
-            for (int block = 0; ; block++)
+            for (int block = 0; block < totalBlocks; block++)
             {
-                int blockBase = block * blockSize;
-                bool isPartial = block >= fullBlocks;
-                if (isPartial && partialFrames == 0)
-                {
-                    break;
-                }
-
                 int firstFrame = block * IMA_FRAMES_PER_BLOCK;
                 if (firstFrame >= maxFrames)
                 {
                     break;
                 }
 
-                DecodeImaBlock(imaData, blockBase, channels, firstFrame, maxFrames, pcm);
-
-                if (isPartial)
-                {
-                    break;
-                }
+                DecodeImaBlock(imaData, block * blockSize, channels, firstFrame, maxFrames, pcm);
             }
 
             return pcm;
         }
 
         /// <summary>
-        /// Counts the PCM frames a trailing partial block can still supply across all channels.
+        /// Counts the PCM frames a trailing partial block can still supply, using the channel that can
+        /// supply the fewest frames so the interleaved output never exposes a frame one channel lacks.
         /// </summary>
-        /// <param name="imaData">The raw IMA ADPCM block data.</param>
-        /// <param name="blockSize">The size of one complete block in bytes.</param>
-        /// <param name="channels">The channel count.</param>
-        /// <param name="fullBlocks">The number of complete blocks that precede the partial block.</param>
-        /// <returns>
-        /// The smallest number of frames every channel of the partial block can decode, or 0 when the
-        /// remainder cannot even hold one full header per channel.
-        /// </returns>
         private static int CountPartialBlockFrames(byte[] imaData, int blockSize, int channels, int fullBlocks)
         {
             int remainder = imaData.Length - (fullBlocks * blockSize);
-            if (remainder < IMA_ADPCM_BLOCK_HEADER_SIZE)
+            if (remainder < 4 * channels)
             {
                 return 0;
             }
 
-            int blockBase = fullBlocks * blockSize;
-
-            // The smallest per-channel frame yield wins, because interleaved output can only expose frames
-            // that every channel can supply. Channel c owns the window at [c * 36, c * 36 + 36); a window
-            // missing its header, or cut short, lowers the common count. A partial block yields the
-            // predictor frame plus one frame per available nibble (capped at the 63 a full block uses).
             int minFrames = int.MaxValue;
             for (int channel = 0; channel < channels; channel++)
             {
-                int availableBytes = remainder - (channel * IMA_BLOCK_BYTES_PER_CHANNEL);
-                if (availableBytes < IMA_ADPCM_BLOCK_HEADER_SIZE)
+                int dataBytes = 0;
+                for (int i = 0; i < IMA_DATA_BYTES_PER_BLOCK; i++)
                 {
-                    return 0;
-                }
-
-                int dataBytes = availableBytes - IMA_ADPCM_BLOCK_HEADER_SIZE;
-                if (dataBytes > 32)
-                {
-                    dataBytes = 32;
-                }
-
-                int frames = 0;
-                if (dataBytes > 0)
-                {
-                    int nibbles = dataBytes * 2;
-                    if (nibbles > IMA_NIBBLES_PER_BLOCK)
+                    int byteIndex = ((i / 4) * channels + channel) * 4 + (i % 4);
+                    if (4 * channels + byteIndex >= remainder)
                     {
-                        nibbles = IMA_NIBBLES_PER_BLOCK;
+                        break;
                     }
-
-                    frames = 1 + nibbles; // predictor frame + decoded nibbles
+                    dataBytes++;
                 }
 
+                int frames = dataBytes == 0 ? 1 : 1 + Math.Min(dataBytes * 2, IMA_NIBBLES_PER_BLOCK);
                 if (frames < minFrames)
                 {
                     minFrames = frames;
@@ -242,56 +193,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Decodes one IMA ADPCM block (or the trailing partial block) into the interleaved output buffer.
         /// </summary>
-        /// <param name="imaData">The raw IMA ADPCM block data.</param>
-        /// <param name="blockBase">The byte offset of the block inside <paramref name="imaData"/>.</param>
-        /// <param name="channels">The channel count.</param>
-        /// <param name="firstFrame">The absolute output frame index the block starts at.</param>
-        /// <param name="maxFrames">The number of output frames the buffer can hold.</param>
-        /// <param name="pcm">The interleaved PCM16 little-endian output buffer.</param>
-        /// <remarks>
-        /// Every read is bounded by the actual array length, so a truncated final block cannot index past
-        /// the end; channels whose per-channel window is incomplete simply stop early.
-        /// </remarks>
         private static void DecodeImaBlock(byte[] imaData, int blockBase, int channels, int firstFrame, int maxFrames, byte[] pcm)
         {
+            int headerBytes = 4 * channels;
+            int dataBase = blockBase + headerBytes;
+
             for (int channel = 0; channel < channels; channel++)
             {
-                int channelBase = blockBase + (channel * IMA_BLOCK_BYTES_PER_CHANNEL);
-
-                // Read the 4-byte header; a partial block may not even hold it, in which case this channel
-                // contributes nothing.
-                if (channelBase + IMA_ADPCM_BLOCK_HEADER_SIZE > imaData.Length)
+                int predictorOffset = blockBase + channel * 2;
+                int indexOffset = blockBase + 2 * channels + channel * 2;
+                if (indexOffset >= imaData.Length || predictorOffset + 1 >= imaData.Length)
                 {
                     continue;
                 }
 
-                int predictor = (short)(imaData[channelBase] | (imaData[channelBase + 1] << 8));
-                int stepIndex = imaData[channelBase + 2];
+                int predictor = (short)(imaData[predictorOffset] | (imaData[predictorOffset + 1] << 8));
+                int stepIndex = imaData[indexOffset];
                 if (stepIndex > IMA_MAX_STEP_INDEX)
                 {
                     stepIndex = IMA_MAX_STEP_INDEX;
                 }
 
-                int dataStart = channelBase + IMA_ADPCM_BLOCK_HEADER_SIZE;
-
                 int frame = firstFrame;
-
-                // Frame 0 of the block is the header predictor itself, emitted verbatim.
                 WriteInterleavedSample(pcm, frame, channel, channels, maxFrames, predictor);
                 frame++;
 
-                // Frames 1..63 come from the block's first 63 nibbles (low nibble first). The 64th nibble of
-                // the 32 data bytes is not played: FMOD stops one nibble short, which is what holds the block
-                // to exactly 64 frames and makes a full decode bit-exact with FMOD.
                 for (int n = 0; n < IMA_NIBBLES_PER_BLOCK; n++)
                 {
-                    int byteIndex = dataStart + (n >> 1);
-                    if (byteIndex >= imaData.Length)
+                    int dataByte = n >> 1;
+                    int byteIndex = ((dataByte / 4) * channels + channel) * 4 + (dataByte % 4);
+                    int position = dataBase + byteIndex;
+                    if (position >= imaData.Length)
                     {
                         break;
                     }
 
-                    byte packed = imaData[byteIndex];
+                    byte packed = imaData[position];
                     int nibble = (n & 1) == 0 ? (packed & 0x0F) : (packed >> 4);
                     predictor = DecodeImaSample(predictor, ref stepIndex, nibble);
                     WriteInterleavedSample(pcm, frame, channel, channels, maxFrames, predictor);
@@ -303,58 +240,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Advances the IMA ADPCM predictor by one nibble and updates the step index.
         /// </summary>
-        /// <param name="predictor">The current predictor sample value.</param>
-        /// <param name="stepIndex">The current step index; updated in place and clamped to 0..88.</param>
-        /// <param name="nibble">The 4-bit nibble to decode (0..15).</param>
-        /// <returns>The new predictor sample value, clamped to the signed 16-bit range.</returns>
         private static int DecodeImaSample(int predictor, ref int stepIndex, int nibble)
         {
             int step = IMA_STEP_TABLE[stepIndex];
 
-            // Accumulate the quantized delta with a truncating shift per set bit, which is the reference
-            // IMA (DVI4) reconstruction FMOD uses; the alternative "((2k+1)*step)/8" form differs by the
-            // truncation and would drift from FMOD.
             int delta = step >> 3;
-            if ((nibble & 1) != 0)
-            {
-                delta += step >> 2;
-            }
-            if ((nibble & 2) != 0)
-            {
-                delta += step >> 1;
-            }
-            if ((nibble & 4) != 0)
-            {
-                delta += step;
-            }
+            if ((nibble & 1) != 0) delta += step >> 2;
+            if ((nibble & 2) != 0) delta += step >> 1;
+            if ((nibble & 4) != 0) delta += step;
 
-            if ((nibble & 8) != 0)
-            {
-                predictor -= delta;
-            }
-            else
-            {
-                predictor += delta;
-            }
-
-            if (predictor > 32767)
-            {
-                predictor = 32767;
-            }
-            else if (predictor < -32768)
-            {
-                predictor = -32768;
-            }
+            predictor = (nibble & 8) != 0 ? predictor - delta : predictor + delta;
+            if (predictor > 32767) predictor = 32767;
+            else if (predictor < -32768) predictor = -32768;
 
             stepIndex += IMA_INDEX_ADJUST[nibble & 0x07];
-            if (stepIndex < 0)
-            {
-                stepIndex = 0;
-            }
-            else if (stepIndex > IMA_MAX_STEP_INDEX)
-            {
-                stepIndex = IMA_MAX_STEP_INDEX;
-            }
+            if (stepIndex < 0) stepIndex = 0;
+            else if (stepIndex > IMA_MAX_STEP_INDEX) stepIndex = IMA_MAX_STEP_INDEX;
 
             return predictor;
         }
@@ -362,12 +263,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Writes one PCM16 sample into the interleaved output buffer, skipping frames beyond the buffer.
         /// </summary>
-        /// <param name="pcm">The interleaved PCM16 little-endian output buffer.</param>
-        /// <param name="frame">The absolute frame index of the sample.</param>
-        /// <param name="channel">The channel index of the sample within the frame.</param>
-        /// <param name="channels">The total channel count.</param>
-        /// <param name="maxFrames">The number of frames the buffer can hold.</param>
-        /// <param name="sample">The sample value to store.</param>
         private static void WriteInterleavedSample(byte[] pcm, int frame, int channel, int channels, int maxFrames, int sample)
         {
             if (frame >= maxFrames)
