@@ -67,9 +67,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The full path to the file. Must not be <c>null</c>.</param>
         /// <param name="contents">The string to write to the file. Can be <c>null</c> or empty.</param>
         /// <returns>A task that represents the asynchronous write operation.</returns>
+        /// <remarks>
+        /// The output carries no byte order mark, which is what <c>manifest.json</c> and every other
+        /// machine-readable writer in this application expect. Human-facing output that a spreadsheet
+        /// opens, such as the CSV export, uses the encoding overload below instead.
+        /// </remarks>
         public static Task WriteAllTextAsync(string path, string contents)
         {
             byte[] encodedText = Encoding.UTF8.GetBytes(contents ?? string.Empty);
+            return WriteAllBytesAsync(path, encodedText);
+        }
+
+        /// <summary>
+        /// Asynchronously writes a string to a file using the supplied encoding, overwriting the file if it already exists.
+        /// </summary>
+        /// <param name="path">The full path to the file. Must not be <c>null</c>.</param>
+        /// <param name="contents">The string to write to the file. Can be <c>null</c> or empty.</param>
+        /// <param name="encoding">
+        /// The encoding used to write the file. When it is <c>null</c>, UTF-8 without a byte order mark is used.
+        /// </param>
+        /// <returns>A task that represents the asynchronous write operation.</returns>
+        /// <remarks>
+        /// The encoding's preamble (byte order mark) is written ahead of the text whenever the encoding
+        /// defines one, so passing <see cref="Encoding.UTF8"/> produces the BOM-prefixed UTF-8 file that
+        /// Excel needs to recognise Korean or Japanese names; the two-argument overload stays BOM-less.
+        /// </remarks>
+        public static Task WriteAllTextAsync(string path, string contents, Encoding encoding)
+        {
+            if (encoding == null)
+            {
+                return WriteAllTextAsync(path, contents);
+            }
+
+            byte[] preamble = encoding.GetPreamble();
+            byte[] body = encoding.GetBytes(contents ?? string.Empty);
+
+            if (preamble.Length == 0)
+            {
+                return WriteAllBytesAsync(path, body);
+            }
+
+            byte[] encodedText = new byte[preamble.Length + body.Length];
+            Buffer.BlockCopy(preamble, 0, encodedText, 0, preamble.Length);
+            Buffer.BlockCopy(body, 0, encodedText, preamble.Length, body.Length);
             return WriteAllBytesAsync(path, encodedText);
         }
 

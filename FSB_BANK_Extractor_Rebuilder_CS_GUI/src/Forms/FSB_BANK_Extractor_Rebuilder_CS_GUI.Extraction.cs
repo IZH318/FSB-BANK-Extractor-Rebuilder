@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD;
@@ -55,7 +56,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (sfd.ShowDialog() == DialogResult.OK)
                     {
                         // Delegate the export task to the ExtractionService.
-                        await _extractionService.ExportToCsvAsync(treeViewInfo.Nodes, sfd.FileName);
+                        // The CSV is written as UTF-8 with a byte order mark so Excel detects the encoding and
+                        // shows Korean or Japanese names correctly instead of mojibake.
+                        await _extractionService.ExportToCsvAsync(treeViewInfo.Nodes, sfd.FileName, Encoding.UTF8);
 
                         // Show a detailed success message with the standardized format.
                         string successMessage = $"CSV Export Complete!\n\nSaved to: {sfd.FileName}";

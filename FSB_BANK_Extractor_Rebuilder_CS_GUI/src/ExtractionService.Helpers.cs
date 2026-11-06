@@ -6,9 +6,9 @@
  * @details
  * One part of the partial <c>ExtractionService</c> class (the FMOD container-to-WAV
  * extraction engine). It holds the private PCM/WAV writer <c>ExtractSoundDataAsync</c>,
- * the per-session <c>DisposeLoggers</c> helper, the output path reservation helpers
- * <c>ReserveUniqueOutputPath</c> and <c>TryDeleteFile</c>, and the recursive CSV row
- * builder <c>ExportNodesRecursive</c>.
+ * the per-session <c>DisposeLoggers</c> helper, the output path reservation helper
+ * <c>ReserveUniqueOutputPath</c>, the encoding-aware CSV export entry
+ * point <c>ExportToCsvAsync</c>, and the recursive CSV snapshot builder <c>SnapshotNodesForCsv</c>.
  * The code is a verbatim move from the former single-file ExtractionService.cs.
  *
  * Technical Environment:
@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -202,6 +203,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #endregion
+
+        #region 6. CSV Export & Disk-Full Detection
+
+        #region CSV Export Entry
+        /// <summary>
+        /// Asynchronously exports the structure of all loaded nodes to a CSV file using the supplied encoding.
+        /// </summary>
+        /// <param name="nodes">The root collection of TreeNodes to export. Must not be null.</param>
+        /// <param name="filePath">The path where the CSV file will be saved. Must be a valid and writable path.</param>
+        /// <param name="encoding">
+        /// The encoding the CSV is written with. Pass <see cref="Encoding.UTF8"/> to emit a byte order mark;
+        /// <c>null</c> falls back to UTF-8 without one.
+        /// </param>
+        /// <remarks>
+        /// The header and the column layout live here next to the row builder that produces them. The CSV is
+        /// meant to be opened in Excel, so this entry point writes UTF-8 with a BOM: without it Excel guesses
+        /// the encoding and mangles Korean and Japanese names. The BOM-less overload that manifest writers use
+        /// is left untouched.
+        /// </remarks>
+        public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath, Encoding encoding)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(CSV_HEADER);
+            ExportNodesRecursive(nodes, sb, "");
+            await Utilities.WriteAllTextAsync(filePath, sb.ToString(), encoding);
+        }
+
+        #endregion
         #region CSV Row Builder (Recursive)
         /// <summary>
         /// Recursively traverses a collection of TreeNodes and appends their data to a StringBuilder for CSV export.
@@ -236,26 +266,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string container = GetDetailValue("Format", "Container");
 
                         // Add fields in the exact order of the header.
-                        fields.Add(info.Index.ToString());
+                        fields.Add(FormatCsvNumber(info.Index));
                         fields.Add(Utilities.SanitizeCsvField(Path.GetFileName(info.SourcePath)));
-                        fields.Add(info.LengthMs.ToString());
-                        fields.Add(info.LengthPcm.ToString());
+                        fields.Add(FormatCsvNumber(info.LengthMs));
+                        fields.Add(FormatCsvNumber(info.LengthPcm));
                         fields.Add(encoding);
                         fields.Add(container);
-                        fields.Add(info.Channels.ToString());
-                        fields.Add(info.Bits.ToString());
-                        fields.Add(info.Frequency.ToString());
-                        fields.Add(info.Priority.ToString());
+                        fields.Add(FormatCsvNumber(info.Channels));
+                        fields.Add(FormatCsvNumber(info.Bits));
+                        fields.Add(FormatCsvNumber(info.Frequency));
+                        fields.Add(FormatCsvNumber(info.Priority));
                         fields.Add(Utilities.SanitizeCsvField(info.Mode.ToString()));
-                        fields.Add(info.LoopStart.ToString());
-                        fields.Add(info.LoopEnd.ToString());
-                        fields.Add(info.MinDistance3D.ToString("F2"));
-                        fields.Add(info.MaxDistance3D.ToString("F2"));
-                        fields.Add(info.InsideConeAngle.ToString("F2"));
-                        fields.Add(info.OutsideConeAngle.ToString("F2"));
-                        fields.Add(info.OutsideVolume.ToString("F2"));
-                        fields.Add(info.MusicChannelCount > 0 ? info.MusicChannelCount.ToString() : "");
-                        fields.Add(info.MusicChannelCount > 0 ? info.MusicSpeed.ToString("F2") : "");
+                        fields.Add(FormatCsvNumber(info.LoopStart));
+                        fields.Add(FormatCsvNumber(info.LoopEnd));
+                        fields.Add(FormatCsvNumber(info.MinDistance3D, "F2"));
+                        fields.Add(FormatCsvNumber(info.MaxDistance3D, "F2"));
+                        fields.Add(FormatCsvNumber(info.InsideConeAngle, "F2"));
+                        fields.Add(FormatCsvNumber(info.OutsideConeAngle, "F2"));
+                        fields.Add(FormatCsvNumber(info.OutsideVolume, "F2"));
+                        fields.Add(info.MusicChannelCount > 0 ? FormatCsvNumber(info.MusicChannelCount) : "");
+                        fields.Add(info.MusicChannelCount > 0 ? FormatCsvNumber(info.MusicSpeed, "F2") : "");
                         fields.Add((info.Tags != null && info.Tags.Count > 0) ? Utilities.SanitizeCsvField(string.Join("; ", info.Tags)) : "");
                         fields.Add((info.SyncPoints != null && info.SyncPoints.Count > 0) ? Utilities.SanitizeCsvField(string.Join("; ", info.SyncPoints)) : "");
                         fields.Add("");
@@ -271,7 +301,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             eventNode.EventObject.getID(out GUID id);
                             guid = Utilities.GuidToString(id);
                             eventNode.EventObject.getLength(out int len);
-                            duration = len.ToString();
+                            duration = FormatCsvNumber(len);
                         }
                         else if (data is BankNode bankNode)
                         {
@@ -315,6 +345,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ExportNodesRecursive(node.Nodes, sb, currentPath);
                 }
             }
+        }
+
+        #endregion
+        #region CSV Number Formatting
+        /// <summary>
+        /// Formats a numeric value as a CSV field using the invariant culture.
+        /// </summary>
+        /// <param name="value">The numeric value to format. Must not be null.</param>
+        /// <param name="format">An optional numeric format string such as "F2"; <c>null</c> uses the value's default format.</param>
+        /// <returns>The formatted value, passed through <see cref="Utilities.SanitizeCsvField"/>.</returns>
+        /// <remarks>
+        /// The invariant culture is mandatory rather than cosmetic: on a comma-decimal locale such as de-DE a
+        /// plain <c>ToString("F2")</c> renders 1.00 as "1,00", which every comma-separated reader - Excel
+        /// included - treats as two columns and shifts the whole row. Sanitizing the result is belt and
+        /// braces: a field that somehow still carries a separator is quoted instead of splitting the row.
+        /// </remarks>
+        private static string FormatCsvNumber(IFormattable value, string format = null)
+        {
+            return Utilities.SanitizeCsvField(value.ToString(format, CultureInfo.InvariantCulture));
         }
 
         #endregion
