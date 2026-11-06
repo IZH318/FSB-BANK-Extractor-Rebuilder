@@ -285,14 +285,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="replacements">A list of items to replace. Must not be null.</param>
         /// <param name="options">The rebuild configuration options. Must not be null.</param>
         /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
-        /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
-        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops)
+        /// <returns>The per-sub-sound loop state to inject into the built FSB: the originals with every loop that a
+        /// shorter replacement forced to be clamped or skipped already adjusted. <c>null</c> when unavailable.</returns>
+        private async Task<Utilities.Fsb5LoopInfo[]> ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops)
         {
             string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
             var manifest = JsonConvert.DeserializeObject<FsbManifest>(manifestText);
             string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
             Sound newSound = new Sound();
+
+            // The loops injected into the built FSB are the ones validated against each replacement WAV, not the raw
+            // original points: a loop reaching past a shorter replacement is clamped below, and injecting the original
+            // value would put a loop end beyond the encoded audio back into the container.
+            Utilities.Fsb5LoopInfo[] validatedLoops = originalLoops == null ? null : (Utilities.Fsb5LoopInfo[])originalLoops.Clone();
 
             try
             {
@@ -347,7 +353,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // The loop points describe the original sound, so they can reach past the end of a shorter
                         // replacement; they are validated against the replacement WAV's own sample count first.
-                        ApplyValidatedLoop(targetWavPath, targetSubSound.Name, loopStartSample, loopEndSample);
+                        bool applied = ApplyValidatedLoop(targetWavPath, targetSubSound.Name, loopStartSample, loopEndSample, out uint validatedStart, out uint validatedEnd);
+
+                        // The injected loop must be the validated one, otherwise the container would carry a loop end
+                        // beyond the encoded audio for every replacement that forced a clamp.
+                        if (validatedLoops != null && loopIndex >= 0 && loopIndex < validatedLoops.Length)
+                        {
+                            validatedLoops[loopIndex].HasLoop = applied;
+                            if (applied)
+                            {
+                                validatedLoops[loopIndex].LoopStartSample = validatedStart;
+                                validatedLoops[loopIndex].LoopEndSample = validatedEnd;
+                            }
+                        }
                     }
                 }
             }
@@ -358,6 +376,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             manifest.BuildFormat = options.EncodingFormat;
             await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
+            return validatedLoops;
         }
 
         #endregion
@@ -379,24 +398,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="soundName">The sub-sound name, used in the warnings. Can be null.</param>
         /// <param name="loopStartSample">The loop start point in PCM samples.</param>
         /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        /// <param name="validatedStart">Receives the loop start that was written. Valid only when the return value is <c>true</c>.</param>
+        /// <param name="validatedEnd">Receives the loop end that was written, which can be clamped. Valid only when the return value is <c>true</c>.</param>
+        /// <returns><c>true</c> when a loop was written to the WAV; otherwise <c>false</c>.</returns>
         /// <remarks>
         /// The loop points come from the manifest or the original FSB and describe the original sound, so they can
         /// reach past the end of a shorter replacement. A loop that points beyond the audio is clamped to the last
         /// sample when that still leaves a loop; otherwise it is skipped. Every adjustment is reported through
         /// <see cref="OnLogReceived"/> and nothing throws, so a bad loop never fails the rebuild.
         /// </remarks>
-        private void ApplyValidatedLoop(string wavPath, string soundName, uint loopStartSample, uint loopEndSample)
+        private bool ApplyValidatedLoop(string wavPath, string soundName, uint loopStartSample, uint loopEndSample, out uint validatedStart, out uint validatedEnd)
         {
+            validatedStart = 0;
+            validatedEnd = 0;
+
             if (!TryGetCanonicalWavSampleCount(wavPath, out uint lengthSamples) || lengthSamples == 0)
             {
                 OnLogReceived?.Invoke(LOG_STATUS_PREFIX + $"[WARNING] Loop skipped for '{soundName}': the replacement WAV has no usable sample count.");
-                return;
+                return false;
             }
 
-            if (!TryResolveWavLoop(lengthSamples, loopStartSample, loopEndSample, out uint validatedStart, out uint validatedEnd, out string warning))
+            if (!TryResolveWavLoop(lengthSamples, loopStartSample, loopEndSample, out validatedStart, out validatedEnd, out string warning))
             {
                 OnLogReceived?.Invoke(LOG_STATUS_PREFIX + warning);
-                return;
+                return false;
             }
 
             if (warning != null)
@@ -405,6 +430,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             Utilities.ApplyLoopToWavFile(wavPath, validatedStart, validatedEnd);
+            return true;
         }
 
         /// <summary>

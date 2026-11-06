@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -195,7 +195,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     string replaceMsg = string.Format(MSG_REPLACING_FILES_FORMAT, batchReplacements.Count);
                     LogAndReport($"{PHASE_PREPARING} {replaceMsg}", PROGRESS_OFFSET_BUILD);
-                    await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops);
+                    // Loops that a shorter replacement forced to be clamped or skipped come back adjusted, so the
+                    // injection step restores points the encoded audio can actually hold.
+                    Utilities.Fsb5LoopInfo[] effectiveLoops = await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops);
 
                     rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
                     string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
@@ -229,7 +231,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         originalFsbSize,
                         buildProgressHandler,
                         forceOversize,
-                        originalLoops
+                        effectiveLoops
                     );
 
                     buildResult.WorkspacePath = workspacePath;
