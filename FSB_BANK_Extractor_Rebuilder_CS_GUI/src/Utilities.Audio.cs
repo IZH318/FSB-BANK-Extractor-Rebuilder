@@ -6,7 +6,7 @@
  * @details
  * One part of the partial <c>Utilities</c> class. It holds the members that decode FMOD sounds
  * into WAV byte arrays and that build/repair WAV headers (PCM, IMA ADPCM, smpl chunk).
- * The code is a verbatim move from the former single-file Utilities.cs.
+ * The file began as a verbatim move from the former single-file Utilities.cs and has been extended since.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -71,11 +71,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// This method serves as a robust fallback for formats not easily handled by direct streaming.
         /// Processing steps:
-        ///  1) Read the raw audio data chunk from the source file.
+        ///  1) Read the raw audio data chunk from the source file, clamped to the bytes the file holds and to a fixed limit.
         ///  2) Prepend a temporary WAV/RIFF header if the format is IMA ADPCM (required for FMOD decoding).
         ///  3) Create an in-memory FMOD Sound from the raw data.
         ///  4) Decode the sound to PCM by reading it into a temporary buffer.
         ///  5) Construct the final WAV file (Header + PCM Data) and return it.
+        /// Multi-channel IMA ADPCM (more than two channels) cannot be decoded this way at all: the method
+        /// returns <c>null</c> with the reason logged instead of falling back to a raw-PCM reading of the
+        /// ADPCM blocks, which could only ever produce noise or an empty decode.
         /// </remarks>
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
@@ -88,13 +91,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 // Step 1: Read the raw audio data chunk from the source file.
+                // The declared length is container metadata and cannot be trusted: a corrupt or hostile header
+                // may claim far more bytes than the file holds. The previous code allocated that length and
+                // ignored the single read's return value, so the unread tail stayed zero-filled and an
+                // oversized WAV was produced without any error. Clamp the request first, then read until the
+                // buffer is full so a partial payload is never decoded as if it were complete.
                 if (info.DataLength > 0)
                 {
+                    const uint MAX_RAW_AUDIO_DATA_LENGTH = 256u * 1024 * 1024;
+
+                    if (info.DataLength > MAX_RAW_AUDIO_DATA_LENGTH)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: declared data length {info.DataLength} exceeds the {MAX_RAW_AUDIO_DATA_LENGTH}-byte limit for '{info.Name}'.");
+                        return null;
+                    }
+
                     using (FileStream fs = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
-                        fs.Seek(info.FileOffset + info.DataOffset, SeekOrigin.Begin);
-                        rawAudioData = new byte[info.DataLength];
-                        fs.Read(rawAudioData, 0, (int)info.DataLength);
+                        long dataStart = info.FileOffset + info.DataOffset;
+                        if (dataStart < 0 || dataStart >= fs.Length)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: data window at {dataStart} lies outside the {fs.Length}-byte file for '{info.Name}'.");
+                            return null;
+                        }
+
+                        // Clamp to the bytes the file actually holds at that offset, so the allocation is bounded
+                        // by the real payload and the shortfall is reported instead of being padded with zeros.
+                        int requested = (int)Math.Min((long)info.DataLength, fs.Length - dataStart);
+                        if (requested < info.DataLength)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: declared data length {info.DataLength} exceeds the {fs.Length - dataStart} bytes available at offset {dataStart}; clamped to {requested} for '{info.Name}'.");
+                        }
+
+                        // Seek and allocate only after the request has been clamped: FileStream.Length is stream
+                        // metadata, so the clamped path adds no data I/O over the single read that follows.
+                        fs.Seek(dataStart, SeekOrigin.Begin);
+                        rawAudioData = new byte[requested];
+
+                        int totalRead = 0;
+                        while (totalRead < requested)
+                        {
+                            int read = fs.Read(rawAudioData, totalRead, requested - totalRead);
+                            if (read <= 0)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: short read ({totalRead} of {requested} bytes) at offset {dataStart} for '{info.Name}'.");
+                                return null;
+                            }
+                            totalRead += read;
+                        }
                     }
                 }
                 else
@@ -152,6 +196,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
                     }
+                }
+
+                // Multi-channel IMA ADPCM is a dead end for this decoder, so it is refused explicitly
+                // before the raw-PCM fallback below can be tried. FMOD only accepts the synthetic WAV
+                // header produced above for mono/stereo IMA blocks; for an 8-channel source (measured on
+                // Manhunt 2's STREAMS.fsb) every attempt fails, and the raw-PCM fallback would hand the
+                // ADPCM blocks to FMOD as if they were 16-bit PCM - a decode that cannot produce audio.
+                // Reporting the real reason here replaces the misleading downstream "incomplete decode"
+                // message and skips the doomed extra work.
+                if (isImaAdpcm && info.Channels > 2 && info.Format == SOUND_FORMAT.BITSTREAM)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"GetDecodedWavBytes: {info.Channels}-channel IMA ADPCM (SOUND_FORMAT.BITSTREAM) is not supported by the in-memory decoder; "
+                        + $"FMOD rejected the synthetic WAV header with {res} and the raw-PCM fallback cannot decode IMA blocks, so no audio was produced for '{info.Name}'.");
+                    return null;
                 }
 
                 // Final fallback for raw data if standard methods fail.
