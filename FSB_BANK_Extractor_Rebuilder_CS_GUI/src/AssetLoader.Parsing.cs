@@ -379,6 +379,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
 
+        #region Legacy Sample Count Cap
+        /// <summary>
+        /// Hard ceiling on the number of samples the legacy parser accepts, independent of the
+        /// sample-header table size. It turns a crafted header such as NumSamples = 100000000 into an
+        /// immediate rejection instead of an unbounded loop.
+        /// </summary>
+        private const int LegacyMaxSampleCount = 1 << 20;
+
+        #endregion
         #region Legacy FSB Parse & Node Attachment
         /// <summary>
         /// Parses a legacy FSB (version 1, 2, 3, or 4) container by reading its binary structure using Marshaling.
@@ -403,6 +412,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long sampleHeaderStart = 0;
                     long dataStartOffset = 0;
                     uint globalMode = 0;
+                    uint dataSize = 0;
 
                     // Step 1: Read the main FSB header based on the version.
                     // Each version has its own layout (FSB1 and FSB2 use a 16-byte header, FSB3 24 bytes, FSB4 48), so
@@ -413,6 +423,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         numSamples = header.NumSamples;
                         shdrSize = header.SHdrSize;
                         globalMode = header.Mode;
+                        dataSize = (uint)header.DataSize;
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
                     }
@@ -422,6 +433,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         numSamples = header.NumSamples;
                         shdrSize = header.SHdrSize;
                         globalMode = header.Mode;
+                        dataSize = (uint)header.DataSize;
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
                     }
@@ -430,13 +442,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    long currentDataPointer = dataStartOffset;
-
                     // The FSOUND_FSB_SOURCE_BASICHEADERS flag switches every sample after the first to the
                     // 8-byte compact header (no size field, name, mode, rate, channels or loop). Sample 0
                     // always keeps the full header; its playback attributes are inherited by the compact
                     // entries, which store no name of their own.
+                    // It is resolved here because it selects the minimum legal entry size used by the
+                    // geometry check below, which must run before the sample table is walked.
                     bool hasBasicHeaders = (globalMode & FsbSpecs.FlagBasicHeaders) != 0;
+
+                    // Reject implausible container geometry before iterating. The sample-header table can
+                    // describe at most shdrSize / minEntrySize entries (compact entries are the smallest
+                    // legal stride, otherwise a full header is), and LegacyMaxSampleCount is a hard ceiling
+                    // on top of that. This turns a crafted "NumSamples = 100000000" into an immediate false
+                    // instead of an unbounded loop that re-parses the same bytes.
+                    int minEntrySize = hasBasicHeaders ? FsbSpecs.CompactSampleHeaderSize : FsbSpecs.MinSampleHeaderSize;
+                    if (shdrSize <= 0 || numSamples > shdrSize / minEntrySize || numSamples > LegacyMaxSampleCount)
+                    {
+                        return false;
+                    }
+
+                    // The declared data block must lie entirely inside the file. dataSize is an unsigned
+                    // 32-bit length, so a crafted 0xFFFFFFF0 is rejected here instead of wrapping the pointer.
+                    if (dataStartOffset < 0 || dataStartOffset + (long)dataSize > fs.Length)
+                    {
+                        return false;
+                    }
+
+                    long currentDataPointer = dataStartOffset;
 
                     uint inheritedMode = 0;
                     int inheritedFrequency = DEFAULT_FREQUENCY;
@@ -446,6 +478,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Step 2: Iterate through all sample headers.
                     // Legacy formats store all headers contiguously before the audio data block.
+                    // Samples were collected locally and published only after the whole table has been parsed, so
+                    // a rejected header or a mid-loop error never leaves partial results.
+                    List<TreeNode> newNodes = new List<TreeNode>();
                     for (int i = 0; i < numSamples; i++)
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
@@ -479,6 +514,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Full header, prefixed with a uint16 size field that is the entry stride.
                             var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
 
+                            // The size field is the stride to the next header. Zero would stall the table
+                            // (re-parsing the same bytes forever), and a value below FsbSpecs.MinSampleHeaderSize (24)
+                            // or above FsbSpecs.MaxSampleHeaderSize (128) is rejected outright. Both bounds are fixed
+                            // constants, not the size of the 64-byte LegacySampleHeader just read or the bytes left in
+                            // the header table: a stride from 24 to 63 starts the next header inside the header just
+                            // read, and a stride longer than the remaining table walks into the audio data, yet both
+                            // stay inside the accepted range and are not rejected here.
+                            if (sampleHeader.Size < FsbSpecs.MinSampleHeaderSize || sampleHeader.Size > FsbSpecs.MaxSampleHeaderSize)
+                            {
+                                return false;
+                            }
+
                             lengthSamples = sampleHeader.LengthSamples;
                             lengthCompressedBytes = sampleHeader.LengthCompressedBytes;
                             name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
@@ -498,6 +545,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             inheritedLoopEnd = loopEnd;
                         }
 
+                        // Header offsets must advance strictly forward; this invariant bounds the loop to
+                        // numSamples steps over a monotonically moving table window.
+                        if (nextHeaderOffset <= sampleHeaderStart)
+                        {
+                            return false;
+                        }
+
                         // Construct the AudioInfo object from the raw header data.
                         var info = new AudioInfo
                         {
@@ -509,6 +563,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             DataLength = lengthCompressedBytes,
                             Channels = channels,
                             LengthPcm = lengthSamples,
+                            LengthMs = frequency > 0 ? (uint)((long)lengthSamples * 1000 / frequency) : 0,
                             Bits = 16,
                             Frequency = frequency,
                             Type = SOUND_TYPE.RAW,
@@ -579,7 +634,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             Tag = new AudioDataNode(info, offset, path)
                         };
-                        parentNode.Nodes.Add(node);
+                        newNodes.Add(node);
 
                         // Advance pointers for the next iteration.
                         // The compressed sample data is contiguous: the data pointer simply follows the
@@ -587,14 +642,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sampleHeaderStart = nextHeaderOffset;
                         currentDataPointer += lengthCompressedBytes;
                     }
+
+                    // Publish the nodes only once every header has been validated and converted.
+                    parentNode.Nodes.AddRange(newNodes.ToArray());
                 }
 
                 progressReporter($"Manually parsed FSB{version}.", 100);
                 return true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Silently fail on manual parse errors; the caller will handle the boolean result.
+                // Surface the cause instead of failing silently: the caller still reports the generic
+                // failure, but the exception message is preserved here for diagnostics.
+                System.Diagnostics.Debug.WriteLine($"[FSB{version}] Legacy parse failed: {ex.Message}");
+                progressReporter($"[ERROR] Legacy FSB{version} parse exception: {ex.Message}", 100);
                 return false;
             }
         }
