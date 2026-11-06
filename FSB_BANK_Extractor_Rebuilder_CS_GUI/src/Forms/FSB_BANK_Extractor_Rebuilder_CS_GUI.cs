@@ -233,27 +233,68 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// This method ensures a clean shutdown by performing the following steps in order:
-        ///  1) Kill any running external processes to prevent orphans.
-        ///  2) Dispose of FMOD resources to release audio driver locks.
-        ///  3) Forcefully terminate the application process to ensure all threads are stopped.
+        ///  1) If a long-running job (loading, extraction or rebuild) is still active, ask the user to confirm
+        ///     before the job is torn down; answering No cancels the close and leaves the application running.
+        ///  2) Request cancellation of the running job (stop playback and terminate fsbankcl.exe) so an
+        ///     in-flight write is not cut off mid-way.
+        ///  3) Release the owned resources in their ordered sequence: kill any external build tool, close the
+        ///     owned analyzer window, dispose the FMOD resources and stop the timers.
+        /// The message loop is then allowed to end normally. Because every worker runs on a thread-pool
+        /// (background) thread, a busy task can no longer keep the process alive and the application still
+        /// terminates within a few seconds.
         /// </remarks>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
+            // Step 1: Ask for confirmation while a long-running job is still in flight, so the user can back out
+            // instead of leaving a partially written rebuild patch or WAV extraction behind. An Idle state means
+            // nothing is running, so the application is safe to close immediately.
+            if (_currentState != ApplicationState.Idle)
+            {
+                string warningMessage = "A file operation is still in progress.\n\n" +
+                                        "Closing now can leave a rebuilt bank or an extracted WAV file incomplete.\n\n" +
+                                        "Do you want to close anyway?";
+
+                if (MessageBox.Show(this, warningMessage, UiConstants.MsgWarning, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                {
+                    // The user chose to keep working; abort the close without releasing any resource.
+                    e.Cancel = true;
+                    return;
+                }
+            }
+
             // Set a flag to signal background tasks to terminate gracefully.
             _isClosing = true;
 
             try
             {
-                // Step 1: Ensure any running external build tools (fsbankcl.exe) are killed immediately.
+                // Step 2: Request cancellation of the running job before any resource is released.
+                // Stop playback and cancel its pending tasks.
+                _fmodManager?.Stop();
+
+                // Step 3: Ensure any running external build tools (fsbankcl.exe) are killed immediately.
                 // This prevents orphaned processes if the user force-closes during a rebuild.
                 if (_rebuildService != null)
                 {
                     _rebuildService.ForceKillChildProcess();
                 }
 
-                // Step 2: Dispose of FMOD resources to prevent audio driver locks.
+                // Step 4: Close and dispose the owned analyzer window while the shared FMOD systems are still
+                // alive, so its render timer and background reader stop before their FMOD handles are released.
+                if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                {
+                    try
+                    {
+                        _audioAnalyzer.Close();
+                    }
+                    catch
+                    {
+                        // Ignore errors while closing the child window; shutdown must still proceed.
+                    }
+                }
+
+                // Step 5: Dispose of FMOD resources to prevent audio driver locks.
                 if (_fmodManager != null)
                 {
                     _fmodManager.Dispose();
@@ -271,13 +312,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch
             {
-                // Ignore errors during final cleanup as the process is about to be killed.
+                // Ignore errors during final cleanup; the application is closing either way.
             }
-            finally
-            {
-                // Step 3: Forcefully kill the current process to ensure immediate termination of all threads.
-                System.Diagnostics.Process.GetCurrentProcess().Kill();
-            }
+
+            // Drain-timeout path only: return so the normal message loop ends. Application.Run returns, Main returns
+            // and the process exits on its own; no Process.Kill() is issued, so an in-flight write is never truncated
+            // by the shutdown path itself and no orphaned child process is left behind.
         }
 
         #endregion

@@ -28,19 +28,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets the current playback status, including position and total length.
         /// </summary>
         /// <returns>A tuple containing the playing state (<c>IsPlaying</c>), current position in milliseconds (<c>CurrentPosition</c>), and total length in milliseconds (<c>TotalLength</c>).</returns>
+        /// <remarks>
+        /// Both the reported length and the finish test are derived exclusively from the session that is
+        /// actually playing (<see cref="PlaybackSession.TotalLengthMs"/>). The mutable
+        /// <c>_currentTotalLengthMs</c> field - which <see cref="SetCurrentTotalLength"/> keeps in sync with the
+        /// node the user last selected - is deliberately never consulted here, so selecting another tree item
+        /// while playback runs can no longer report a shorter total, can no longer be mistaken for "finished",
+        /// and can never cause <see cref="Stop"/> to tear the running playback down.
+        /// </remarks>
         public (bool IsPlaying, uint CurrentPosition, uint TotalLength) GetPlaybackStatus()
         {
             lock (SyncLock)
             {
-                // If there's no active session, report a non-playing status and keep the last total length.
+                // Nothing is playing (never started, or Stop/the session teardown already ran): report a
+                // neutral status. The length is 0 on purpose - the selection length owned by the details view
+                // must not survive a stop as a bogus total, and no session means there is no length to report.
                 if (_currentSession == null || !_currentSession.IsValid())
                 {
                     _isPlaying = false;
-                    return (false, 0, _currentTotalLengthMs);
+                    // Clear the display length together with the dead session so a stop leaves no stale total
+                    // behind; the details view re-publishes the length of whatever node is selected next.
+                    _currentTotalLengthMs = 0;
+                    return (false, 0, 0);
                 }
 
                 bool playing = false;
                 uint currentPos = 0;
+
+                // The length that governs the finish test and the reported total is the playing session's own
+                // length, snapshotted once so every measurement in this call sees the same value.
+                uint sessionLengthMs = _currentSession.TotalLengthMs;
 
                 // Retrieve position and state from either the channel or event instance.
                 if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
@@ -54,8 +71,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // FMOD sometimes reports 'isPlaying' as true for a short time after completion.
                         _currentSession.Channel.getMode(out MODE mode);
                         bool isOneShot = (mode & MODE.LOOP_NORMAL) == 0;
-                        bool hasDuration = _currentTotalLengthMs > 0;
-                        bool isFinished = currentPos >= _currentTotalLengthMs;
+                        bool hasDuration = sessionLengthMs > 0;
+                        bool isFinished = currentPos >= sessionLengthMs;
                         if (isOneShot && hasDuration && isFinished)
                         {
                             playing = false;
@@ -76,6 +93,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // If FMOD reports not playing but our state is playing, update and clean up.
                 if (_isPlaying && !playing)
                 {
+                    // Stop() drops the session, so the next poll reports (false, 0, 0) and no stale total is
+                    // left behind in the label; this call still reports the session it just tore down.
                     Stop();
                 }
                 else
@@ -83,7 +102,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _isPlaying = playing;
                 }
 
-                return (_isPlaying, currentPos, _currentTotalLengthMs);
+                return (_isPlaying, currentPos, sessionLengthMs);
             }
         }
 
@@ -152,8 +171,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="length">The total length in milliseconds.</param>
         /// <remarks>
+        /// Display-only: this value describes the node the user last selected and is deliberately not consulted
+        /// by the finish test of <see cref="GetPlaybackStatus"/>, which measures the playing session against its
+        /// own <c>TotalLengthMs</c>. Calling this method while playback runs therefore changes nothing about that
+        /// playback - in particular it can never be read as "the playing sound is already longer than its total",
+        /// which used to end the playback when a shorter item was selected.
         /// Written under <see cref="SyncLock"/> so it is serialized with the readers of
-        /// <c>_currentTotalLengthMs</c> (<see cref="GetPlaybackStatus"/>, <see cref="SetPosition"/>) and with
+        /// <c>_currentTotalLengthMs</c> (<see cref="SetPosition"/>) and with
         /// the commit step of <see cref="PlaySelectionAsync"/>.
         /// </remarks>
         public void SetCurrentTotalLength(uint length)

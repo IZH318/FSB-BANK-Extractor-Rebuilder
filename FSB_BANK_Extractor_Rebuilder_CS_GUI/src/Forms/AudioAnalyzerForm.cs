@@ -281,6 +281,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Static Waveform & Spectrogram State
         // State variables for visualization.
         private Bitmap _staticWaveformBitmap;
+
+        /// <summary>
+        /// Generation counter of the static waveform. Every attach and every reset takes the next token, so a
+        /// bitmap that a superseded generation rendered while it was still running is discarded instead of
+        /// overwriting the waveform of the item that is analysed now. The counter is only taken and read on
+        /// the UI thread.
+        /// </summary>
+        private int _staticWaveformGeneration;
+
         private Bitmap _spectrogramBitmap;
         private List<float[]> _spectrumHistory;
         #endregion
@@ -744,7 +753,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Dispose of GDI+ resources and clear data buffers.
+            // Dispose of GDI+ resources and clear data buffers. Taking the next generation token first drops
+            // a static waveform that an older attach is still rendering.
+            Interlocked.Increment(ref _staticWaveformGeneration);
+
             _staticWaveformBitmap?.Dispose();
             _staticWaveformBitmap = null;
 

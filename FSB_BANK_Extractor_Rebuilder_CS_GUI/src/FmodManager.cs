@@ -93,8 +93,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private bool _isPlaying = false;
 
         /// <summary>
-        /// The total length in milliseconds of the item the user last selected in the UI; also used by the finish test and the seek gate.
+        /// The total length in milliseconds of the item the user last selected in the UI.
         /// </summary>
+        /// <remarks>
+        /// Display-only mirror of the selected node's length, written by <see cref="SetCurrentTotalLength"/> (the
+        /// details view) and by the commit step of <see cref="PlaySelectionAsync"/>. It never decides whether
+        /// playback has finished: the finish test and the total reported by <see cref="GetPlaybackStatus"/> come
+        /// from the playing session's own <c>TotalLengthMs</c>, so selecting another tree item while playback
+        /// runs cannot be mistaken for "the sound is over". It is cleared when no session is alive so a stopped
+        /// playback leaves no stale total behind; its only remaining reader is the seek-validity gate in
+        /// <see cref="SetPosition"/>.
+        /// </remarks>
         private uint _currentTotalLengthMs = 0;
 
         /// <summary>

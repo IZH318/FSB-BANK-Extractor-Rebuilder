@@ -19,6 +19,8 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -227,13 +229,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Static Waveform Generation
         /// <summary>
-        /// Reads the entire audio buffer to generate a static waveform image for the timeline view.
+        /// Starts the static waveform generation for the sound of the current analysis session.
         /// </summary>
         /// <remarks>
-        /// FMOD only guarantees the pointer returned by <c>Sound.lock</c> until the matching <c>Sound.unlock</c>,
-        /// so the raw PCM bytes are copied into a managed buffer while the sound is locked and the sound is
-        /// unlocked before any bitmap is allocated or drawn. The per-pixel decode and the GDI drawing then work
-        /// on the managed copy, so no shared lock is ever held across an allocation, a loop or any drawing.
+        /// The method runs on the UI thread but does not do the work itself: it captures the sound handle and
+        /// the shared lock, takes a new generation token and schedules the rendering on the thread pool. The UI
+        /// thread therefore never waits for the FMOD lock, the PCM copy or the GDI drawing, and the finished
+        /// bitmap is published back on the UI thread. A result of a generation that a newer attach (or a
+        /// reset) replaced in the meantime is discarded instead of overwriting the newer waveform.
         /// </remarks>
         private void GenerateStaticWaveform()
         {
@@ -242,19 +245,109 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // Take the next generation token, so any result that is still being built becomes stale.
+            int generation = Interlocked.Increment(ref _staticWaveformGeneration);
+
+            // The worker only receives the sound handle and the shared lock: it never reads a field of the
+            // form that another thread may change and it never touches a control.
+            FMOD.Sound sound = _activeSound;
+            object syncLock = _fmodLock ?? _fmodFallbackLock;
+
+            Task.Run(() =>
+            {
+                Bitmap bmp = BuildStaticWaveformBitmap(sound, syncLock);
+                if (bmp == null)
+                {
+                    return;
+                }
+
+                PublishStaticWaveform(bmp, generation);
+            });
+        }
+
+        #endregion
+        #region Static Waveform Publication
+        /// <summary>
+        /// Hands a finished static waveform bitmap over to the UI thread.
+        /// </summary>
+        /// <param name="bmp">The bitmap to publish. It is disposed when it cannot be published.</param>
+        /// <param name="generation">The generation the bitmap was rendered for.</param>
+        private void PublishStaticWaveform(Bitmap bmp, int generation)
+        {
+            // BeginInvoke is the only call the worker makes into the form. The bitmap field, the dispose of
+            // the previous bitmap and the repaint request are all reached by CommitStaticWaveform on the UI
+            // thread only.
+            try
+            {
+                BeginInvoke(new Action<Bitmap, int>(CommitStaticWaveform), bmp, generation);
+            }
+            catch (Exception)
+            {
+                // The form was disposed (or its handle was never created) while the worker was running.
+                bmp.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Publishes a rendered static waveform bitmap on the UI thread.
+        /// </summary>
+        /// <param name="bmp">The bitmap to publish.</param>
+        /// <param name="generation">The generation the bitmap was rendered for.</param>
+        private void CommitStaticWaveform(Bitmap bmp, int generation)
+        {
+            // A result whose generation was replaced by a newer attach or by a reset must not overwrite the
+            // waveform of the item that is analysed now.
+            if (generation != _staticWaveformGeneration)
+            {
+                bmp.Dispose();
+                return;
+            }
+
+            // Dispose of the previous image before publishing the new one, so the render timer never draws
+            // a bitmap that is being replaced.
+            _staticWaveformBitmap?.Dispose();
+            _staticWaveformBitmap = bmp;
+
+            panelDrawingSurface.Invalidate();
+        }
+
+        #endregion
+        #region Static Waveform Bitmap Builder
+        /// <summary>
+        /// Reads the PCM range the static waveform draws from and renders the waveform bitmap for it.
+        /// </summary>
+        /// <remarks>
+        /// The method is built to run on a worker thread: the sound handle and the shared lock are passed in,
+        /// no field of the form is read and no control is touched, so the UI thread stays free while the
+        /// sound is locked, copied and drawn. FMOD only guarantees the pointer returned by <c>Sound.lock</c>
+        /// until the matching <c>Sound.unlock</c>, so the raw PCM bytes are copied into a managed buffer while
+        /// the sound is locked and the sound is unlocked again before that chunk is drawn. The PCM is locked in
+        /// bounded chunks of about one megabyte, never the whole sound, so the reader thread and the playback
+        /// calls only wait for a copy of one chunk.
+        /// </remarks>
+        /// <param name="sound">The sound whose PCM is drawn.</param>
+        /// <param name="syncLock">The lock that serialises every FMOD call of the application.</param>
+        /// <returns>The rendered bitmap, or null when the sound yields no usable PCM.</returns>
+        private Bitmap BuildStaticWaveformBitmap(FMOD.Sound sound, object syncLock)
+        {
+            if (!sound.hasHandle())
+            {
+                return null;
+            }
+
             int width = 2048;
             int height = 200;
 
-            // Query the length and format, then lock the sound and copy its bytes. Every FMOD call is
-            // serialised on the shared lock; each hold only covers the individual native call.
+            // Query the length and format of the sound. Every FMOD call is serialised on the shared lock;
+            // each hold only covers the individual native call.
             uint lengthBytes;
             SOUND_FORMAT format;
             int channels;
             int bits;
-            lock (_fmodLock ?? _fmodFallbackLock)
+            lock (syncLock)
             {
-                _activeSound.getLength(out lengthBytes, TIMEUNIT.PCMBYTES);
-                _activeSound.getFormat(out _, out format, out channels, out bits);
+                sound.getLength(out lengthBytes, TIMEUNIT.PCMBYTES);
+                sound.getFormat(out _, out format, out channels, out bits);
             }
 
             int bytesPerSample = bits / 8;
@@ -268,31 +361,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int bytesPerFrame = bytesPerSample * channels;
             if (bytesPerFrame <= 0)
             {
-                return;
+                return null;
             }
+
+            // The drawing geometry is derived from the whole sound, so the samples per pixel stay the same
+            // as they were while the lock still covered the whole sound.
+            long totalSamples = lengthBytes / (uint)bytesPerFrame;
+            int samplesPerPixel = (int)Math.Max(1, totalSamples / width);
+
+            // One sample per pixel plus the sample the last pixel reads, capped to the whole sound.
+            long neededBytes = (long)(width - 1) * samplesPerPixel * bytesPerFrame + bytesPerSample;
+            if (neededBytes > lengthBytes)
+            {
+                neededBytes = lengthBytes;
+            }
+
+            // Only the range the drawing reads is locked, with one frame of slack.
+            long lockBytes = Math.Min((long)lengthBytes, neededBytes + bytesPerFrame);
+            int pcmCapacity = (int)lockBytes;
 
             // The managed copy that receives the locked bytes. It is allocated before the sound is locked,
             // so nothing is allocated while the lock is held.
-            int pcmCapacity = lengthBytes > int.MaxValue ? int.MaxValue : (int)lengthBytes;
             byte[] pcm = new byte[pcmCapacity];
 
             uint len1 = 0;
-            int samplesPerPixel = 1;
             long copiedBytes = 0;
-            lock (_fmodLock ?? _fmodFallbackLock)
+            lock (syncLock)
             {
-                RESULT res = _activeSound.@lock(0, lengthBytes, out IntPtr ptr1, out IntPtr ptr2, out len1, out uint len2);
+                RESULT res = sound.@lock(0, (uint)lockBytes, out IntPtr ptr1, out IntPtr ptr2, out len1, out uint len2);
                 if (res != RESULT.OK)
                 {
-                    return;
+                    return null;
                 }
 
-                long totalSamples = len1 / (uint)bytesPerFrame;
-                samplesPerPixel = (int)Math.Max(1, totalSamples / width);
-
-                // One sample per pixel plus the sample the last pixel reads, capped to what was locked and
-                // to the copy's capacity.
-                long neededBytes = (long)(width - 1) * samplesPerPixel * bytesPerFrame + bytesPerSample;
+                // Cap the copy to what was locked and to the copy's capacity.
                 if (neededBytes > len1)
                 {
                     neededBytes = len1;
@@ -310,7 +412,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     copiedBytes = neededBytes;
                 }
 
-                _activeSound.unlock(ptr1, ptr2, len1, len2);
+                sound.unlock(ptr1, ptr2, len1, len2);
             }
 
             Bitmap bmp = new Bitmap(width, height);
@@ -376,10 +478,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Dispose of the previous image before publishing the new one, so the render timer never draws
-            // a bitmap that is being replaced.
-            _staticWaveformBitmap?.Dispose();
-            _staticWaveformBitmap = bmp;
+            // The caller publishes the bitmap on the UI thread; nothing of the form is touched here.
+            return bmp;
         }
 
         #endregion
