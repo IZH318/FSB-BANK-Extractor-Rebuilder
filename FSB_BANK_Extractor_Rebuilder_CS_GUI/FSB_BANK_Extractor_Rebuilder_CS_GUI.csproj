@@ -56,6 +56,21 @@
     <Compile Include="src\Forms\AudioAnalyzerForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.UiEvents.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Processing.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Rendering.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.RenderHelpers.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Vectorscope.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\AudioAnalyzerForm.Designer.cs">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>

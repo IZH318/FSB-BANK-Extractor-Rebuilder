@@ -1,0 +1,682 @@
+﻿/**
+ * @file AudioAnalyzerForm.Vectorscope.cs
+ * @brief Partial of the audio analyzer form: vectorscope PCM data reader.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>AudioAnalyzerForm</c> class (the real-time audio visualization window).
+ * It holds the dedicated background reader that feeds the vectorscope with real L/R PCM frames,
+ * including its FMOD handle lifetime, the PCM decode step and the publishing of snapshots to the
+ * UI thread.
+ * The code is a verbatim move from the former single-file AudioAnalyzerForm.cs.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using FMOD; // Core API
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class AudioAnalyzerForm
+    {
+        #region 10. Vectorscope Data Reader
+
+        #region Reader Lifecycle
+        /// <summary>
+        /// Starts the dedicated background reader that feeds the vectorscope with real L/R PCM frames.
+        /// </summary>
+        /// <remarks>
+        /// The reader opens its own FMOD handle on the item's source, so seeking and reading never disturb the
+        /// playing channel. It is only started when the item exposes a source path, the shared FMOD lock is known,
+        /// the item carries at least one channel and its container offset fits FMOD's 32-bit file offset.
+        /// Otherwise it stays disabled and the vectorscope keeps the 3.3.1 drawing behaviour.
+        /// </remarks>
+        private void StartVectorscopeReader()
+        {
+            // Disarm until the item is known to be one that can be read from its own handle.
+            _vectorscopeReaderEnabled = false;
+
+            // An FMOD event, a mono item or a missing lock has no addressable source for the reader.
+            if (string.IsNullOrEmpty(_sourcePath) || _fmodLock == null || _lastChannelCount < 2)
+            {
+                return;
+            }
+
+            _vectorscopeReaderEnabled = true;
+
+            // Replace any previous reader with a fresh, cancellable one.
+            _vectorscopeCts?.Dispose();
+            _vectorscopeCts = new CancellationTokenSource();
+            CancellationToken token = _vectorscopeCts.Token;
+
+            Task.Run(() => ReadVectorscopeLoop(token));
+        }
+
+        /// <summary>
+        /// Cancels the background vectorscope reader; the in-flight read finishes on its own and the UI thread
+        /// never waits for it.
+        /// </summary>
+        private void StopVectorscopeReader()
+        {
+            _vectorscopeReaderEnabled = false;
+
+            CancellationTokenSource cts = _vectorscopeCts;
+            _vectorscopeCts = null;
+            if (cts != null)
+            {
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The reader already finished; there is nothing left to cancel.
+                }
+                cts.Dispose();
+            }
+
+            // Drop the published window so a stale figure is never drawn for the next item.
+            _vectorscopeFrames = 0;
+            _vectorscopeChannels = 0;
+        }
+
+        #endregion
+        #region Reader Loop
+        /// <summary>
+        /// Background loop that reads the frames playback advanced every
+        /// <see cref="AnalysisSettings.VECTORSCOPE_REFRESH_INTERVAL_MS"/> milliseconds.
+        /// </summary>
+        /// <param name="token">Cancels the loop when the item changes or the form closes.</param>
+        /// <remarks>
+        /// The dedicated handle is opened once here and released once in the finally block, so a large container is
+        /// never reopened per cycle. Reads stay sequential on the reader cursor: each cycle consumes exactly the
+        /// frames the playback position advanced since the previous cycle, and a seek is only issued when the user
+        /// jumped the stream (backwards or far ahead), after which the reader re-primes. The rolling display buffer
+        /// is allocated once here, so no cycle allocates. A snapshot and a repaint are throttled to
+        /// <see cref="AnalysisSettings.VECTORSCOPE_PUBLISH_INTERVAL_MS"/>, so the faster read cadence never floods
+        /// the UI. No exception may escape this task: any failure disables the reader so the vectorscope keeps the
+        /// 3.3.1 drawing behaviour instead of crashing or blocking.
+        /// </remarks>
+        private void ReadVectorscopeLoop(CancellationToken token)
+        {
+            FMOD.Sound dedicatedSound = new FMOD.Sound();
+
+            // The frame the next read will return; a negative value means "no position yet, seek once".
+            long readerCursor = -1;
+
+            // The rolling display buffer holds about one second of interleaved L/R frames. It is allocated once
+            // here and reused for every read, so a cycle never allocates.
+            int rollCapacity = (int)Math.Max(1, _currentSampleRate * (AnalysisSettings.VECTORSCOPE_BUFFER_MS / 1000.0));
+            _vectorscopeRollCapacity = rollCapacity;
+            _vectorscopeRollWrite = 0;
+            _vectorscopeRollCount = 0;
+            _vectorscopeRollBuffer = new float[rollCapacity * 2];
+
+            // The repaint cadence is decoupled from the read cadence: the reader samples every
+            // VECTORSCOPE_REFRESH_INTERVAL_MS, but a snapshot and a repaint are only issued once
+            // VECTORSCOPE_PUBLISH_INTERVAL_MS have passed.
+            System.Diagnostics.Stopwatch publishClock = System.Diagnostics.Stopwatch.StartNew();
+            long lastPublishMs = 0;
+
+            try
+            {
+                // Open the dedicated stream handle exactly once for the whole reader lifetime. This is the
+                // expensive call on a large container and must never run per cycle.
+                CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO
+                {
+                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                    fileoffset = (uint)_containerOffset
+                };
+                RESULT openResult;
+                lock (_fmodLock)
+                {
+                    openResult = _coreSystem.createSound(_sourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out dedicatedSound);
+                }
+                if (openResult != RESULT.OK || !dedicatedSound.hasHandle())
+                {
+                    // A container FMOD cannot open. Disable the reader and keep the 3.3.1 drawing for this item.
+                    _vectorscopeReaderEnabled = false;
+                    return;
+                }
+
+                // Select the sub-sound that actually holds the analysed item.
+                FMOD.Sound reader = dedicatedSound;
+                int numSubSounds;
+                lock (_fmodLock)
+                {
+                    dedicatedSound.getNumSubSounds(out numSubSounds);
+                }
+                if (_subSoundIndex >= 0 && _subSoundIndex < numSubSounds)
+                {
+                    FMOD.Sound subSound;
+                    lock (_fmodLock)
+                    {
+                        dedicatedSound.getSubSound(_subSoundIndex, out subSound);
+                    }
+                    reader = subSound;
+                }
+
+                // Query the real sample format and the total length of the item once for the whole reader.
+                SOUND_FORMAT format;
+                int channels;
+                int bits;
+                lock (_fmodLock)
+                {
+                    reader.getFormat(out _, out format, out channels, out bits);
+                }
+                uint totalBytes;
+                lock (_fmodLock)
+                {
+                    reader.getLength(out totalBytes, TIMEUNIT.PCMBYTES);
+                }
+
+                int bytesPerSample = bits / 8;
+
+                // Default to 16-bit resolution if the bit depth is reported as zero.
+                if (bytesPerSample <= 0)
+                {
+                    bytesPerSample = 2;
+                }
+
+                int bytesPerFrame = bytesPerSample * channels;
+                long totalFrames = 0;
+                if (bytesPerFrame > 0)
+                {
+                    totalFrames = totalBytes / (uint)bytesPerFrame;
+                }
+
+                // A mono or empty item is not a vectorscope case; keep the 3.3.1 drawing.
+                if (channels < 2 || bytesPerFrame <= 0 || totalFrames < 1)
+                {
+                    _vectorscopeReaderEnabled = false;
+                    return;
+                }
+
+                while (_vectorscopeReaderEnabled && !token.IsCancellationRequested)
+                {
+                    // Skip entirely while the window is hidden, the channel is paused or stopped, or the previous
+                    // read is still running; a slow read is never queued behind another.
+                    if (_isFormVisible && !_vectorscopeReadInFlight && IsVectorscopeChannelLive())
+                    {
+                        bool appended = ReadVectorscopeWindow(reader, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token);
+
+                        // Publish at the display rate only: the read runs every base interval, but a snapshot and a
+                        // repaint are throttled to VECTORSCOPE_PUBLISH_INTERVAL_MS, so the UI never floods.
+                        if (appended && publishClock.ElapsedMilliseconds - lastPublishMs >= AnalysisSettings.VECTORSCOPE_PUBLISH_INTERVAL_MS)
+                        {
+                            lastPublishMs = publishClock.ElapsedMilliseconds;
+                            PublishVectorscopeSnapshot();
+                        }
+                    }
+
+                    // Wait one base interval, in short slices, so a cancel or a stop is honoured promptly. The wait
+                    // never runs on the UI thread, so it can never block a repaint.
+                    int remainingWait = AnalysisSettings.VECTORSCOPE_REFRESH_INTERVAL_MS;
+                    while (remainingWait > 0 && _vectorscopeReaderEnabled && !token.IsCancellationRequested)
+                    {
+                        int slice = (int)Math.Min(remainingWait, 50);
+                        System.Threading.Thread.Sleep(slice);
+                        remainingWait -= slice;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Disable the reader and keep the 3.3.1 drawing behaviour.
+                _vectorscopeReaderEnabled = false;
+            }
+            finally
+            {
+                // Release the handle this reader created once; a sub-sound is a borrowed child of it.
+                if (dedicatedSound.hasHandle())
+                {
+                    lock (_fmodLock)
+                    {
+                        dedicatedSound.release();
+                    }
+                    dedicatedSound.clearHandle();
+                }
+            }
+        }
+
+        #endregion
+        #region Channel Liveness Guard
+        /// <summary>
+        /// Tells whether the analysed channel is still playing and not paused, so the reader can idle otherwise.
+        /// </summary>
+        /// <returns>True while the channel is live and worth reading.</returns>
+        private bool IsVectorscopeChannelLive()
+        {
+            if (!_activeChannel.hasHandle())
+            {
+                return false;
+            }
+
+            bool paused;
+            lock (_fmodLock)
+            {
+                _activeChannel.getPaused(out paused);
+            }
+            if (paused)
+            {
+                return false;
+            }
+
+            bool playing;
+            lock (_fmodLock)
+            {
+                _activeChannel.isPlaying(out playing);
+            }
+            return playing;
+        }
+
+        #endregion
+        #region Window & Byte Read Helpers
+        /// <summary>
+        /// Reads every frame playback advanced since the previous cycle and appends it to the rolling buffer.
+        /// </summary>
+        /// <param name="reader">The dedicated reader handle, opened once when the loop started.</param>
+        /// <param name="format">The sample format of the item.</param>
+        /// <param name="channels">The number of interleaved channels of the item.</param>
+        /// <param name="bytesPerSample">The size of one sample in bytes.</param>
+        /// <param name="bytesPerFrame">The size of one interleaved frame in bytes.</param>
+        /// <param name="totalFrames">The total number of frames in the item.</param>
+        /// <param name="readerCursor">The frame the next read will return, updated in place.</param>
+        /// <param name="token">Cancels the read when the item changes or the form closes.</param>
+        /// <returns>True when at least one frame was appended and a snapshot is worth publishing.</returns>
+        /// <remarks>
+        /// The read only ever walks the stream forward from the cursor; a seek happens only when the target lies
+        /// behind the cursor or further ahead than <see cref="AnalysisSettings.VECTORSCOPE_MAX_SKIP_MS"/>, which is
+        /// the case when the user jumped. A seek on a compressed stream decodes from a granule and is the expensive
+        /// path, so it is kept rare. Every FMOD call holds the shared lock only for the individual native call, and
+        /// each read stays within <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open
+        /// the handle earlier already disabled the reader, so the vectorscope keeps the 3.3.1 drawing.
+        /// </remarks>
+        private bool ReadVectorscopeWindow(FMOD.Sound reader, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token)
+        {
+            // Never start a read on top of one that is still running.
+            _vectorscopeReadInFlight = true;
+            try
+            {
+                // The reader only runs for a live channel.
+                if (!_activeChannel.hasHandle())
+                {
+                    return false;
+                }
+
+                // The newest audible frame: the mixer position minus the output latency, both in PCM frames.
+                // getPosition(TIMEUNIT.PCM), the latency and seekData all work in PCM frames, not bytes.
+                uint positionFrames;
+                lock (_fmodLock)
+                {
+                    _activeChannel.getPosition(out positionFrames, TIMEUNIT.PCM);
+                }
+                long latencyFrames = GetVectorscopeLatencyFrames();
+                long targetFrame = positionFrames - latencyFrames;
+                if (targetFrame < 0)
+                {
+                    targetFrame = 0;
+                }
+                if (targetFrame > totalFrames)
+                {
+                    targetFrame = totalFrames;
+                }
+
+                // The frames playback produced since the reader last caught up. In steady state this is one refresh
+                // interval of audio (about 480 frames at 48 kHz), so the reader consumes the stream at the playback
+                // rate and never falls far enough behind to need a seek.
+                long framesBehind = targetFrame - readerCursor;
+
+                // A backwards jump or a gap beyond the jitter budget is a user seek, which only a seek can reach.
+                // The stream is repositioned once and the rolling buffer is re-primed, then reading resumes
+                // sequentially from the new position.
+                long maxSkipFrames = (long)(_currentSampleRate * (AnalysisSettings.VECTORSCOPE_MAX_SKIP_MS / 1000.0));
+                if (readerCursor < 0 || framesBehind < 0 || framesBehind > maxSkipFrames)
+                {
+                    lock (_fmodLock)
+                    {
+                        reader.seekData((uint)targetFrame);
+                    }
+                    readerCursor = targetFrame;
+
+                    // Re-prime the rolling buffer so no pre-seek audio is drawn after the jump.
+                    _vectorscopeRollWrite = 0;
+                    _vectorscopeRollCount = 0;
+                    return false;
+                }
+
+                // Reads run in blocks of one refresh interval. A block has a fixed frame count, so its byte buffer is
+                // allocated once and reused, and a block is only read while the cursor is a whole block behind the
+                // target, so the reader never reads a frame playback has not produced yet.
+                int framesPerBlock = (int)(_currentSampleRate * (AnalysisSettings.VECTORSCOPE_REFRESH_INTERVAL_MS / 1000.0));
+                if (framesPerBlock < 1)
+                {
+                    framesPerBlock = 1;
+                }
+                if (framesPerBlock > AnalysisSettings.VECTORSCOPE_MAX_READ_FRAMES)
+                {
+                    framesPerBlock = AnalysisSettings.VECTORSCOPE_MAX_READ_FRAMES;
+                }
+                int blockBytes = framesPerBlock * bytesPerFrame;
+                int maxBlocksPerTick = Math.Max(1, AnalysisSettings.VECTORSCOPE_MAX_READ_FRAMES / framesPerBlock);
+
+                if (_vectorscopeReadBuffer == null || _vectorscopeReadBuffer.Length != blockBytes)
+                {
+                    _vectorscopeReadBuffer = new byte[blockBytes];
+                }
+
+                bool appended = false;
+                int blocksRead = 0;
+                while (framesBehind >= framesPerBlock && blocksRead < maxBlocksPerTick)
+                {
+                    int bytesRead = ReadVectorscopeBytes(reader, _vectorscopeReadBuffer, blockBytes, token);
+                    if (token.IsCancellationRequested)
+                    {
+                        return appended;
+                    }
+
+                    int framesRead = bytesRead / bytesPerFrame;
+                    if (framesRead < 1)
+                    {
+                        // The stream ended or returned nothing; leave the rest for the next cycle.
+                        return appended;
+                    }
+
+                    readerCursor += framesRead;
+                    framesBehind -= framesRead;
+                    AppendVectorscopeFrames(format, channels, bytesPerSample, framesRead);
+                    appended = true;
+                    blocksRead++;
+
+                    if (bytesRead < blockBytes)
+                    {
+                        // A short read means the end of the sound was reached.
+                        break;
+                    }
+                }
+
+                return appended;
+            }
+            finally
+            {
+                _vectorscopeReadInFlight = false;
+            }
+        }
+
+        /// <summary>
+        /// Reads exactly a requested number of bytes from the reader in bounded chunks.
+        /// </summary>
+        /// <param name="reader">The dedicated reader handle.</param>
+        /// <param name="destination">The buffer that receives the bytes, or a null value to discard them.</param>
+        /// <param name="count">The exact number of bytes to read.</param>
+        /// <param name="token">Cancels the read when the item changes or the form closes.</param>
+        /// <returns>The number of bytes actually read, which is smaller than the request only at the end of the sound.</returns>
+        /// <remarks>
+        /// Each native read fills at most <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes and holds the
+        /// shared lock only for that single call, so one lock hold can never block playback or the UI for long.
+        /// </remarks>
+        private int ReadVectorscopeBytes(FMOD.Sound reader, byte[] destination, int count, CancellationToken token)
+        {
+            int totalRead = 0;
+            while (totalRead < count && !token.IsCancellationRequested)
+            {
+                int chunkBytes = Math.Min(count - totalRead, AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES);
+
+                // Read straight into the caller's buffer when the whole request fits in a single chunk.
+                byte[] chunk;
+                if (destination != null && totalRead == 0 && chunkBytes == destination.Length)
+                {
+                    chunk = destination;
+                }
+                else
+                {
+                    if (_vectorscopeChunkBuffer == null || _vectorscopeChunkBuffer.Length != chunkBytes)
+                    {
+                        _vectorscopeChunkBuffer = new byte[chunkBytes];
+                    }
+                    chunk = _vectorscopeChunkBuffer;
+                }
+
+                uint read;
+                RESULT result;
+                lock (_fmodLock)
+                {
+                    result = reader.readData(chunk, out read);
+                }
+                if (result != RESULT.OK || read == 0)
+                {
+                    break;
+                }
+
+                int readBytes = (int)Math.Min(read, (uint)chunkBytes);
+                if (destination != null && !ReferenceEquals(chunk, destination))
+                {
+                    Buffer.BlockCopy(chunk, 0, destination, totalRead, readBytes);
+                }
+                totalRead += readBytes;
+                if (readBytes < chunkBytes)
+                {
+                    // The stream ended before the chunk was filled.
+                    break;
+                }
+            }
+            return totalRead;
+        }
+
+        #endregion
+        #region Vectorscope Latency Probing
+        /// <summary>
+        /// Returns the output latency in PCM frames, derived once from the system DSP buffer size.
+        /// </summary>
+        /// <returns>The latency in PCM frames, clamped to a non-negative value.</returns>
+        private long GetVectorscopeLatencyFrames()
+        {
+            // The buffer size of the mixer never changes, so it is measured once and then cached.
+            if (_vectorscopeLatencyFrames >= 0)
+            {
+                return _vectorscopeLatencyFrames;
+            }
+
+            long latencyFrames = 0;
+            if (_coreSystem.hasHandle())
+            {
+                uint bufferLength;
+                int numBuffers;
+                RESULT result;
+                lock (_fmodLock)
+                {
+                    result = _coreSystem.getDSPBufferSize(out bufferLength, out numBuffers);
+                }
+                if (result == RESULT.OK && bufferLength > 0 && numBuffers > 0)
+                {
+                    // The mixer runs a little ahead of the audible output, so the newest audible frame lies about
+                    // (numBuffers - 1.5) buffers behind the mixer position.
+                    latencyFrames = (long)((numBuffers - 1.5) * bufferLength);
+                    if (latencyFrames < 0)
+                    {
+                        latencyFrames = 0;
+                    }
+                }
+            }
+
+            _vectorscopeLatencyFrames = latencyFrames;
+            return latencyFrames;
+        }
+
+        #endregion
+        #region Frame Accumulation & Snapshot Publishing
+        /// <summary>
+        /// Decodes one read block and appends it to the rolling display buffer.
+        /// </summary>
+        /// <param name="format">The sample format of the block.</param>
+        /// <param name="channels">The number of interleaved channels in the block.</param>
+        /// <param name="bytesPerSample">The size of one sample in bytes.</param>
+        /// <param name="framesRead">The number of complete frames in the block.</param>
+        /// <remarks>
+        /// The frames are written interleaved (L, R) into the preallocated rolling buffer. The write index wraps to
+        /// zero at the buffer capacity and the valid count saturates there, so the ring always holds the newest
+        /// frames and no cycle allocates.
+        /// </remarks>
+        private void AppendVectorscopeFrames(SOUND_FORMAT format, int channels, int bytesPerSample, int framesRead)
+        {
+            byte[] buffer = _vectorscopeReadBuffer;
+            float[] roll = _vectorscopeRollBuffer;
+            int capacity = _vectorscopeRollCapacity;
+            int write = _vectorscopeRollWrite;
+            int count = _vectorscopeRollCount;
+
+            for (int frame = 0; frame < framesRead; frame++)
+            {
+                int sourceFrame = frame * channels;
+                int dest = write * 2;
+                for (int channel = 0; channel < 2; channel++)
+                {
+                    int byteOffset = (sourceFrame + channel) * bytesPerSample;
+                    roll[dest + channel] = DecodePcmSample(buffer, byteOffset, format);
+                }
+
+                write++;
+                if (write >= capacity)
+                {
+                    write = 0;
+                }
+                if (count < capacity)
+                {
+                    count++;
+                }
+            }
+
+            _vectorscopeRollWrite = write;
+            _vectorscopeRollCount = count;
+        }
+
+        /// <summary>
+        /// Copies the newest frames of the rolling buffer into the published snapshot and requests one repaint.
+        /// </summary>
+        /// <remarks>
+        /// The snapshot is stored interleaved (L, R) in a fixed buffer that is reused across snapshots, so the paint
+        /// path never allocates per frame. The newest frames end at the write index, so the copy starts one window
+        /// back from it and wraps at the buffer capacity. The counts are volatile, but the buffer itself is
+        /// overwritten by the next publish while the paint code may still be reading the previous window.
+        /// </remarks>
+        private void PublishVectorscopeSnapshot()
+        {
+            int capacity = _vectorscopeRollCapacity;
+            int framesToPublish = Math.Min(_vectorscopeRollCount, AnalysisSettings.VECTORSCOPE_WINDOW_FRAMES);
+            if (framesToPublish < 1)
+            {
+                return;
+            }
+
+            float[] pcm = _vectorscopePcm;
+            if (pcm == null || pcm.Length < framesToPublish * 2)
+            {
+                // The snapshot size is bounded, so this allocation happens once per item at most.
+                pcm = new float[AnalysisSettings.VECTORSCOPE_WINDOW_FRAMES * 2];
+                _vectorscopePcm = pcm;
+            }
+
+            float[] roll = _vectorscopeRollBuffer;
+
+            // The newest frame ends at the write index; walk one window back from it and wrap at the capacity.
+            int source = _vectorscopeRollWrite - framesToPublish;
+            if (source < 0)
+            {
+                source += capacity;
+            }
+
+            int dest = 0;
+            for (int frame = 0; frame < framesToPublish; frame++)
+            {
+                pcm[dest] = roll[source * 2];
+                pcm[dest + 1] = roll[source * 2 + 1];
+                dest += 2;
+
+                source++;
+                if (source >= capacity)
+                {
+                    source = 0;
+                }
+            }
+
+            // Publish the channel count first and the frame count last, so the pair is always consistent.
+            _vectorscopeChannels = 2;
+            _vectorscopeFrames = framesToPublish;
+
+            RequestVectorscopeRepaint();
+        }
+
+        #endregion
+        #region PCM Decoding & Repaint Requests
+        /// <summary>
+        /// Decodes a single interleaved sample of a read block into a normalized floating point value.
+        /// </summary>
+        /// <param name="buffer">The block that holds the sample.</param>
+        /// <param name="byteOffset">The byte offset of the sample inside the block.</param>
+        /// <param name="format">The sample format.</param>
+        /// <returns>The sample as a float in the range -1.0 to 1.0, or the raw value for a float format.</returns>
+        private static float DecodePcmSample(byte[] buffer, int byteOffset, SOUND_FORMAT format)
+        {
+            switch (format)
+            {
+                case SOUND_FORMAT.PCM8:
+                    return (buffer[byteOffset] - 128) / 128f;
+                case SOUND_FORMAT.PCM16:
+                    return BitConverter.ToInt16(buffer, byteOffset) / 32768f;
+                case SOUND_FORMAT.PCM24:
+                    int value24 = buffer[byteOffset] | (buffer[byteOffset + 1] << 8) | (buffer[byteOffset + 2] << 16);
+
+                    // Sign extend the 24-bit value to a 32-bit integer.
+                    if ((value24 & 0x800000) != 0)
+                    {
+                        value24 |= unchecked((int)0xFF000000);
+                    }
+                    return value24 / 8388608f;
+                case SOUND_FORMAT.PCM32:
+                    return BitConverter.ToInt32(buffer, byteOffset) / 2147483648f;
+                case SOUND_FORMAT.PCMFLOAT:
+                    return BitConverter.ToSingle(buffer, byteOffset);
+                default:
+                    return 0.0f;
+            }
+        }
+
+        /// <summary>
+        /// Issues a single repaint of the drawing surface after a window has been published.
+        /// </summary>
+        private void RequestVectorscopeRepaint()
+        {
+            if (this.IsDisposed || !this.IsHandleCreated)
+            {
+                return;
+            }
+
+            if (this.InvokeRequired)
+            {
+                try
+                {
+                    this.BeginInvoke(new Action(() => panelDrawingSurface.Invalidate()));
+                }
+                catch (Exception)
+                {
+                    // The form is closing; a lost repaint is harmless.
+                }
+            }
+            else
+            {
+                panelDrawingSurface.Invalidate();
+            }
+        }
+
+        #endregion
+        #endregion
+    }
+}
