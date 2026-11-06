@@ -134,7 +134,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         this.Text = $"{originalTitle} - [SCANNING] {percent}%";
                     });
 
-                    var (exactMatches, smartMatches) = await ScanAndMatchFilesAsync(fbd.SelectedPath, progress, _cts.Token);
+                    // Snapshot the grid on the UI thread: the scan runs on a worker and must not touch
+                    // controls. The matches are mapped back to rows once the await returns.
+                    var rowSnapshot = new List<(int Index, string InternalName)>(dgvItems.Rows.Count);
+                    for (int i = 0; i < dgvItems.Rows.Count; i++)
+                    {
+                        rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value.ToString()));
+                    }
+
+                    var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(fbd.SelectedPath, rowSnapshot, progress, _cts.Token);
+
+                    var exactMatches = new List<(DataGridViewRow Row, string Path)>();
+                    foreach (var match in exactMatchesRaw)
+                    {
+                        if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
+                        {
+                            exactMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
+                        }
+                    }
+
+                    var smartMatches = new List<(DataGridViewRow Row, string Path)>();
+                    foreach (var match in smartMatchesRaw)
+                    {
+                        if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
+                        {
+                            smartMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
+                        }
+                    }
 
                     // Step 4: Present the results and determine the application strategy.
                     // If no matches are found, inform the user and exit early.
@@ -221,30 +247,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Asynchronously scans a folder for audio files that match the names of items in the grid.
         /// </summary>
         /// <param name="folder">The directory path to scan.</param>
+        /// <param name="rows">A UI-thread snapshot of the grid contents (row index and internal name).</param>
         /// <param name="progress">An object to report progress back to the UI.</param>
         /// <param name="token">A cancellation token to observe.</param>
-        /// <returns>A tuple containing lists of exact and smart matches found.</returns>
-        private Task<(List<(DataGridViewRow Row, string Path)> exactMatches, List<(DataGridViewRow Row, string Path)> smartMatches)> ScanAndMatchFilesAsync(string folder, IProgress<int> progress, CancellationToken token)
+        /// <returns>A tuple containing lists of exact and smart matches found, addressed by row index.</returns>
+        private Task<(List<(int RowIndex, string Path)> exactMatches, List<(int RowIndex, string Path)> smartMatches)> ScanAndMatchFilesAsync(string folder, IReadOnlyList<(int Index, string InternalName)> rows, IProgress<int> progress, CancellationToken token)
         {
-            // Run the file-intensive scan on a background thread to avoid blocking the UI.
+            // Controls may only be read on the UI thread, so the caller passes a snapshot of the grid
+            // and the scan works purely on managed strings. Results are addressed by row index and the
+            // caller maps them back to rows after the await.
             return Task.Run(() =>
             {
-                var exactMatches = new List<(DataGridViewRow Row, string Path)>();
-                var smartMatches = new List<(DataGridViewRow Row, string Path)>();
+                var exactMatches = new List<(int RowIndex, string Path)>();
+                var smartMatches = new List<(int RowIndex, string Path)>();
                 Regex suffixRegex = new Regex(REGEX_SUFFIX_PATTERN, RegexOptions.Compiled);
 
-                for (int i = 0; i < dgvItems.Rows.Count; i++)
+                for (int i = 0; i < rows.Count; i++)
                 {
                     token.ThrowIfCancellationRequested();
 
-                    DataGridViewRow row = dgvItems.Rows[i];
-                    string internalName = row.Cells[COL_INTERNAL_NAME].Value.ToString();
+                    int rowIndex = rows[i].Index;
+                    string internalName = rows[i].InternalName;
                     bool exactFound = false;
 
                     // Report progress periodically to update the UI.
-                    if (i % 20 == 0 || i == dgvItems.Rows.Count - 1)
+                    if (i % 20 == 0 || i == rows.Count - 1)
                     {
-                        int percent = (int)(((float)i + 1) / dgvItems.Rows.Count * 100);
+                        int percent = (int)(((float)i + 1) / rows.Count * 100);
                         progress.Report(percent);
                     }
 
@@ -254,7 +283,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string candidate = Path.Combine(folder, internalName + ext);
                         if (File.Exists(candidate))
                         {
-                            exactMatches.Add((row, candidate));
+                            exactMatches.Add((rowIndex, candidate));
                             exactFound = true;
                             break;
                         }
@@ -269,7 +298,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             string baseCandidate = Path.Combine(folder, baseName + ext);
                             if (File.Exists(baseCandidate))
                             {
-                                smartMatches.Add((row, baseCandidate));
+                                smartMatches.Add((rowIndex, baseCandidate));
                                 break;
                             }
                         }
