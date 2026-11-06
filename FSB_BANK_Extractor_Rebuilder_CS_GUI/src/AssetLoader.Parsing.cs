@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -388,6 +388,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int LegacyMaxSampleCount = 1 << 20;
 
         #endregion
+        #region Legacy Format Constants & Flags
+        /// <summary>
+        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED) that pads each sample's compressed data block
+        /// in a way this parser does not reproduce, so every sample after the first would start at a
+        /// wrong offset.
+        /// </summary>
+        private const uint LegacyFlagMpegPadded = 0x00000020;
+
+        /// <summary>
+        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED4) that likewise relocates the start of every
+        /// sample after the first.
+        /// </summary>
+        private const uint LegacyFlagMpegPadded4 = 0x00000040;
+
+        /// <summary>
+        /// Per-sample flag (FSOUND_DUPLICATE) marking a sample that reuses the previous sample's data
+        /// instead of appending its own bytes to the data block.
+        /// </summary>
+        private const uint LegacyFlagDuplicate = 0x00008000;
+
+        /// <summary>
+        /// Single diagnostic emitted for every legacy layout this parser cannot reproduce. It is shared
+        /// by the three detection sites so a given file reports the warning exactly once.
+        /// </summary>
+        private const string UnsupportedLegacyLayoutMessage =
+            "[WARNING] Unsupported legacy FSB layout (MPEG PADDED4 / DUPLICATE / GC-ADPCM compact extras); parsing aborted to avoid incorrect output.";
+
+        #endregion
         #region Legacy FSB Parse & Node Attachment
         /// <summary>
         /// Parses a legacy FSB (version 1, 2, 3, or 4) container by reading its binary structure using Marshaling.
@@ -439,6 +467,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else
                     {
+                        return false;
+                    }
+
+                    // FSOUND_FSB_SOURCE_MPEG_PADDED / MPEG_PADDED4 pad each sample's compressed data, so
+                    // the data pointer no longer follows the plain sum of compressed sizes this parser
+                    // accumulates. Every sample after the first would land at a wrong offset, so the whole
+                    // file is rejected instead of publishing sub-sounds with an incorrect data layout.
+                    if ((globalMode & (LegacyFlagMpegPadded | LegacyFlagMpegPadded4)) != 0)
+                    {
+                        progressReporter(UnsupportedLegacyLayoutMessage, 100);
                         return false;
                     }
 
@@ -549,6 +587,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // numSamples steps over a monotonically moving table window.
                         if (nextHeaderOffset <= sampleHeaderStart)
                         {
+                            return false;
+                        }
+
+                        // FSOUND_DUPLICATE stores no data for this sample: it reuses the previous sample's
+                        // bytes, so the accumulate-only data pointer would place every following sample too
+                        // high. In compact (BASICHEADERS) containers a codec that carries inline extras -
+                        // GC-ADPCM DSP coefficients or an XMA seek table - appends those bytes after each
+                        // header and moves the next header position as well. Both cases are rejected instead
+                        // of emitting sub-sounds with incorrect offsets; returning here leaves the local node
+                        // list unpublished, so no partial nodes reach the tree.
+                        if ((mode & LegacyFlagDuplicate) != 0
+                            || (hasBasicHeaders && (mode & (uint)(FsbModeFlags.GcAdpcm | FsbModeFlags.Xma)) != 0))
+                        {
+                            progressReporter(UnsupportedLegacyLayoutMessage, 100);
                             return false;
                         }
 
