@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -76,9 +76,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  3) Create an in-memory FMOD Sound from the raw data.
         ///  4) Decode the sound to PCM by reading it into a temporary buffer.
         ///  5) Construct the final WAV file (Header + PCM Data) and return it.
-        /// Multi-channel IMA ADPCM (more than two channels) cannot be decoded this way at all: the method
-        /// returns <c>null</c> with the reason logged instead of falling back to a raw-PCM reading of the
-        /// ADPCM blocks, which could only ever produce noise or an empty decode.
+        /// IMA ADPCM samples FMOD cannot serve are decoded by the managed decoders and wrapped in a PCM16 WAV
+        /// here instead: the interleaved-header FSB layout (more than two channels, the multichannel flag, or a
+        /// non-interleaved sample) goes to <see cref="DecodeImaAdpcmToPcm16"/> because FMOD rejects the synthetic
+        /// IMA-ADPCM WAV header with ERR_FORMAT there, and mono/stereo samples in the Xbox IMA frame layout go to
+        /// the managed Xbox IMA decoder, so FMOD only handles IMA when that decode fails.
         /// </remarks>
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
@@ -146,9 +148,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                // Step 2: Prepend a temporary WAV/RIFF header if the format is IMA ADPCM.
-                // FMOD's createSound requires a header hint for certain raw compressed formats.
+                // Step 2: Decode IMA ADPCM directly when FMOD cannot.
+                // FMOD rejects the synthetic IMA-ADPCM WAV header built below with ERR_FORMAT for a sample that
+                // uses the interleaved-header FSB layout: more than two channels, the multichannel flag, or a
+                // non-interleaved payload (measured on Manhunt 2's 8-channel STREAMS.fsb). Mono/stereo samples in
+                // the Xbox IMA frame layout are decoded in-process as well, so the managed decoders own IMA ADPCM.
                 bool isImaAdpcm = ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+                if (isImaAdpcm && info.Channels > 2)
+                {
+                    return DecodeMultichannelImaToWav(rawAudioData, info);
+                }
+
+                // Prepend a temporary WAV/RIFF header if the format is mono/stereo IMA ADPCM.
+                // FMOD's createSound requires a header hint for certain raw compressed formats.
                 if (isImaAdpcm)
                 {
                     rawAudioData = AddImaAdpcmHeader(rawAudioData, info.Channels, info.Frequency);
@@ -196,21 +208,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
                     }
-                }
-
-                // Multi-channel IMA ADPCM is a dead end for this decoder, so it is refused explicitly
-                // before the raw-PCM fallback below can be tried. FMOD only accepts the synthetic WAV
-                // header produced above for mono/stereo IMA blocks; for an 8-channel source (measured on
-                // Manhunt 2's STREAMS.fsb) every attempt fails, and the raw-PCM fallback would hand the
-                // ADPCM blocks to FMOD as if they were 16-bit PCM - a decode that cannot produce audio.
-                // Reporting the real reason here replaces the misleading downstream "incomplete decode"
-                // message and skips the doomed extra work.
-                if (isImaAdpcm && info.Channels > 2 && info.Format == SOUND_FORMAT.BITSTREAM)
-                {
-                    System.Diagnostics.Debug.WriteLine(
-                        $"GetDecodedWavBytes: {info.Channels}-channel IMA ADPCM (SOUND_FORMAT.BITSTREAM) is not supported by the in-memory decoder; "
-                        + $"FMOD rejected the synthetic WAV header with {res} and the raw-PCM fallback cannot decode IMA blocks, so no audio was produced for '{info.Name}'.");
-                    return null;
                 }
 
                 // Final fallback for raw data if standard methods fail.
@@ -320,6 +317,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
             return resultBytes;
+        }
+
+        #endregion
+        #region Managed Audio Decoders
+        /// <summary>
+        /// Decodes an IMA ADPCM sample that uses the interleaved-header FSB layout with the managed decoder and
+        /// wraps it in a PCM16 WAV.
+        /// </summary>
+        /// <param name="rawAudioData">The raw IMA ADPCM block data read from the container. Must not be <c>null</c>.</param>
+        /// <param name="info">The <see cref="AudioInfo"/> describing the sample; its channel count, rate and
+        /// declared PCM length drive the decode.</param>
+        /// <returns>The complete PCM16 WAV file, or <c>null</c> when the sample geometry makes a decode impossible.</returns>
+        /// <remarks>
+        /// FMOD cannot decode these samples (it rejects the synthetic header with ERR_FORMAT), so the decode is
+        /// done here. A <c>null</c> result is deliberate and carried out with an explicit reason, so callers
+        /// report "unsupported" rather than silently emitting an empty or noise-filled WAV.
+        /// </remarks>
+        private static byte[] DecodeMultichannelImaToWav(byte[] rawAudioData, AudioInfo info)
+        {
+            if (info.LengthPcm == 0)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: {info.Channels}-channel IMA ADPCM sample '{info.Name}' declares zero PCM frames; nothing to decode.");
+                return null;
+            }
+
+            // Keep the frame count inside an int and keep frames * channels * 2 bytes a valid array size.
+            if (info.LengthPcm > int.MaxValue / (info.Channels * 2L))
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: {info.Channels}-channel IMA ADPCM sample '{info.Name}' declares {info.LengthPcm} PCM frames, which exceeds the supported output size.");
+                return null;
+            }
+
+            byte[] pcm = DecodeImaAdpcmToPcm16(rawAudioData, info.Channels, (int)info.LengthPcm);
+            if (pcm == null)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed IMA ADPCM decode rejected the geometry of '{info.Name}' ({info.Channels} channels, {rawAudioData?.Length ?? 0} data bytes).");
+                return null;
+            }
+            if (pcm.Length == 0)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed IMA ADPCM decode produced no PCM for '{info.Name}' ({info.Channels} channels, {rawAudioData.Length} data bytes do not hold a complete block).");
+                return null;
+            }
+
+            int rate = info.Frequency;
+            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false);
+            byte[] wav = new byte[header.Length + pcm.Length];
+            Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+            Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
+            return wav;
         }
 
         #endregion
