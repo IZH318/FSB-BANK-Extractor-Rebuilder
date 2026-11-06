@@ -93,6 +93,9 @@
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Extraction.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.ContextMenus.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Helpers.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
@@ -117,13 +120,24 @@
       <DependentUpon>RebuildManagerForm.cs</DependentUpon>
     </Compile>
     <Compile Include="src\AssetLoader.cs" />
+    <Compile Include="src\AssetLoader.PublicApi.cs" />
+    <Compile Include="src\AssetLoader.Discovery.cs" />
+    <Compile Include="src\AssetLoader.Parsing.cs" />
+    <Compile Include="src\AssetLoader.Studio.cs" />
+    <Compile Include="src\AssetLoader.Helpers.cs" />
     <Compile Include="src\DataModels.cs" />
     <Compile Include="src\DataModels.Helpers.cs" />
     <Compile Include="src\DataModels.Manifest.cs" />
     <Compile Include="src\DataModels.Nodes.cs" />
     <Compile Include="src\ExtractionService.cs" />
     <Compile Include="src\FmodManager.cs" />
+    <Compile Include="src\FmodManager.Cache.cs" />
+    <Compile Include="src\FmodManager.Playback.cs" />
+    <Compile Include="src\FmodManager.State.cs" />
     <Compile Include="src\RebuildService.cs" />
+    <Compile Include="src\RebuildService.PublicApi.cs" />
+    <Compile Include="src\RebuildService.Workflow.cs" />
+    <Compile Include="src\RebuildService.Helpers.cs" />
     <Compile Include="src\SearchController.cs" />
     <Compile Include="src\Utilities.cs" />
     <Compile Include="src\Utilities.Audio.cs" />

@@ -1,0 +1,672 @@
+﻿/**
+ * @file RebuildService.Workflow.cs
+ * @brief Private rebuild workflow steps (one part of the partial RebuildService class).
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>RebuildService</c> class: the end-to-end rebuild pipeline, from
+ * workspace preparation and audio replacement through the fsbankcl.exe build/quality search
+ * and the final patch-back of the new FSB data into the container.
+ * The code is a verbatim move from the former single-file RebuildService.cs.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using FMOD; // Core API
+using Newtonsoft.Json; // Required for manifest generation.
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class RebuildService
+    {
+        #region 4. Private Rebuild Workflow Methods
+
+        #region Workspace Setup & Path Resolution
+        /// <summary>
+        /// Prepares the temporary workspace directory and extracts all original sub-sounds (in parallel except the FSB5 Opus path).
+        /// </summary>
+        /// <param name="targetNode">The target audio node containing source file information. Must not be null.</param>
+        /// <param name="progress">The progress reporter to update the UI. Can be null.</param>
+        /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains the full path to the created workspace directory.</returns>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Initialize the workspace directory structure.
+        ///  2) Extract the raw FSB chunk from the source container to a temp file.
+        ///  3) Analyze the FSB and extract sub-sounds (WAV conversion; in parallel except the FSB5 Opus path).
+        ///  4) Generate build configuration files (manifest.json, buildlist.txt).
+        /// </remarks>
+        private async Task<string> SetupWorkspaceAsync(AudioDataNode targetNode, IProgress<ProgressReport> progress)
+        {
+            var audioInfo = targetNode.CachedAudio;
+            string sourcePath = audioInfo.SourcePath;
+            long fsbOffset = targetNode.FsbChunkOffset;
+
+            // Name the workspace after the sanitized file name and offset; the directory is not part of the name,
+            // so containers with the same file name in different folders map to the same workspace folder.
+            string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
+            string workspacePath = Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
+
+            // Step 1: Initialize the workspace directory.
+            progress?.Report(new ProgressReport("Initializing workspace...", 5));
+            if (Directory.Exists(workspacePath))
+            {
+                // Use ConfigureAwait(false) to prevent blocking the UI thread.
+                await Task.Run(() => Directory.Delete(workspacePath, true)).ConfigureAwait(false);
+            }
+            Directory.CreateDirectory(workspacePath);
+
+            string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
+            Directory.CreateDirectory(audioSourcePath);
+
+            // Step 2: Extract the raw FSB chunk to a temporary file.
+            progress?.Report(new ProgressReport("Reading source FSB data...", 10));
+            string tempFsbPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
+
+            using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
+            using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, true))
+            {
+                long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+                sourceFs.Seek(fsbOffset, SeekOrigin.Begin);
+
+                byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
+                long totalCopied = 0;
+                while (totalCopied < lengthToRead)
+                {
+                    int toRead = (int)Math.Min(buffer.Length, lengthToRead - totalCopied);
+
+                    // Use ConfigureAwait(false) to enforce execution on the thread pool, avoiding UI freezes during heavy I/O.
+                    int read = await sourceFs.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+                    await destFs.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+                    totalCopied += read;
+                }
+            }
+
+            // Step 3: Analyze FSB and extract sub-sounds; the FSB5 Opus path decodes sequentially, the rest in parallel.
+            // This task is CPU-intensive and benefits from offloading to a background thread.
+            var buildData = await Task.Run(() =>
+            {
+                var finalManifest = new FsbManifest { SubSounds = new List<SubSoundManifestInfo>() };
+                var finalPaths = new List<string>();
+
+                int totalNumSubSounds = 0;
+                SOUND_TYPE buildType = SOUND_TYPE.UNKNOWN;
+
+                // Analyze structure to get count and format.
+                Sound analysisSound = new Sound();
+                try
+                {
+                    lock (_coreSystemLock)
+                    {
+                        CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                        if (_coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out analysisSound) == RESULT.OK)
+                        {
+                            analysisSound.getNumSubSounds(out totalNumSubSounds);
+                            if (totalNumSubSounds > 0)
+                            {
+                                Sound firstSub = new Sound();
+                                analysisSound.getSubSound(0, out firstSub);
+                                firstSub.getFormat(out buildType, out _, out _, out _);
+                                // 'firstSub' is a borrowed child of 'analysisSound' (from getSubSound); releasing it
+                                // would free the parent's child twice, so only the wrapper handle is cleared. The
+                                // owning 'analysisSound' is released in the finally block below.
+                                firstSub.clearHandle();
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    Utilities.SafeRelease(ref analysisSound);
+                }
+
+                finalManifest.BuildFormat = buildType;
+                if (totalNumSubSounds == 0)
+                {
+                    return new { Manifest = finalManifest, Paths = finalPaths };
+                }
+
+                // Prepare for parallel extraction.
+                int processedCount = 0;
+                var concurrentResults = new System.Collections.Concurrent.ConcurrentBag<(SubSoundManifestInfo Info, string Path)>();
+                var partitioner = System.Collections.Concurrent.Partitioner.Create(0, totalNumSubSounds);
+
+                // Read loop presence from the FSB5 sample-header table once: FMOD reports LOOP_OFF for FSB5
+                // sub-sounds even when they loop, so the type-3 extra flag is the only reliable signal.
+                Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetFsb5LoopInfos(tempFsbPath, 0);
+
+                // Configure the bitstream estimate tolerance and the parallelism multiplier for oversubscription.
+                int maxParallelism = Environment.ProcessorCount * THREAD_MULTIPLIER;
+
+                Parallel.ForEach(partitioner, new ParallelOptions { MaxDegreeOfParallelism = maxParallelism }, range =>
+                {
+                    // Each thread gets its own file handle for concurrent decoding.
+                    Sound threadLocalFsb = new Sound();
+                    bool isThreadFsbLoaded = false;
+                    try
+                    {
+                        lock (_coreSystemLock)
+                        {
+                            CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                            isThreadFsbLoaded = _coreSystem.createSound(tempFsbPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS | MODE.ACCURATETIME, ref ex, out threadLocalFsb) == RESULT.OK;
+                        }
+
+                        if (isThreadFsbLoaded)
+                        {
+                            for (int i = range.Item1; i < range.Item2; i++)
+                            {
+                                Sound subSound = new Sound();
+                                try
+                                {
+                                    // No global lock is needed here, allowing true parallel decoding.
+                                    threadLocalFsb.getSubSound(i, out subSound);
+                                    subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
+                                    subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
+                                    subSound.getDefaults(out float rate, out _);
+                                    subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
+                                    subSound.getLoopPoints(out uint loopStartSample, TIMEUNIT.PCM, out uint loopEndSample, TIMEUNIT.PCM);
+                                    subSound.getName(out string name, MAX_NAME_LENGTH);
+
+                                    // Loop presence comes from the FSB5 type-3 flag; the sample-accurate points come
+                                    // from getLoopPoints(PCM), which fsbankcl copies verbatim into the rebuilt header.
+                                    bool hasLoop = loopInfos != null && i < loopInfos.Length && loopInfos[i].HasLoop;
+
+                                    // Validate and correct sample rate if necessary.
+                                    rate = (rate < MIN_SAMPLE_RATE) ? DEFAULT_SAMPLE_RATE : rate;
+                                    string indexFolder = i.ToString("D3");
+                                    string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                                    Directory.CreateDirectory(subDirectoryPath);
+
+                                    string fileNameOnly = Utilities.SanitizeFileName(name) + EXTENSION_WAV;
+                                    string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+
+                                    using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeMedium))
+                                    {
+                                        int bitDepth = bits > 0 ? bits : DEFAULT_BIT_DEPTH;
+                                        byte[] header = Utilities.CreateWavHeader(
+                                            (int)lenBytes, (int)rate, ch, bitDepth, fmt == SOUND_FORMAT.PCMFLOAT,
+                                            hasLoop ? loopStartSample : (uint?)null,
+                                            hasLoop ? loopEndSample : (uint?)null);
+                                        wavFs.Write(header, 0, header.Length);
+
+                                        subSound.seekData(0);
+                                        byte[] buf = new byte[AppConstants.BufferSizeMedium];
+                                        uint totalRead = 0;
+                                        while (totalRead < lenBytes)
+                                        {
+                                            // Clamp the request to the remaining declared PCM bytes: an
+                                            // oversized request makes FMOD end the stream early with
+                                            // ERR_FILE_EOF and truncates the tail of the sound.
+                                            uint remaining = (uint)(lenBytes - totalRead);
+                                            if (remaining < (uint)buf.Length)
+                                            {
+                                                buf = new byte[remaining];
+                                            }
+
+                                            subSound.readData(buf, out uint read);
+                                            if (read == 0) break;
+                                            wavFs.Write(buf, 0, (int)read);
+                                            totalRead += read;
+                                        }
+                                    }
+
+                                    // Store the result safely.
+                                    concurrentResults.Add((new SubSoundManifestInfo
+                                    {
+                                        Index = i,
+                                        Name = name,
+                                        OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
+                                        Looping = hasLoop,
+                                        LoopStart = loopStart,
+                                        LoopEnd = loopEnd,
+                                        LoopStartSamples = loopStartSample,
+                                        LoopEndSamples = loopEndSample,
+                                    }, fullWavPath));
+
+                                    int currentCount = System.Threading.Interlocked.Increment(ref processedCount);
+                                    int subProgress = 15 + (int)(((float)currentCount / totalNumSubSounds) * 80);
+                                    progress?.Report(new ProgressReport($"Extracting original sound {currentCount}/{totalNumSubSounds}...", subProgress));
+                                }
+                                finally
+                                {
+                                    // 'subSound' is a borrowed child of 'threadLocalFsb' (from getSubSound), so only
+                                    // its wrapper handle is cleared; the owning parent handle is released after the loop.
+                                    Utilities.SafeClearHandle(ref subSound);
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Utilities.SafeRelease(ref threadLocalFsb);
+                    }
+                });
+
+                // Sort results by Index to maintain original order.
+                var sortedResults = concurrentResults.OrderBy(r => r.Info.Index).ToList();
+                finalManifest.SubSounds = sortedResults.Select(r => r.Info).ToList();
+                finalPaths.AddRange(sortedResults.Select(r => r.Path));
+
+                return new { Manifest = finalManifest, Paths = finalPaths };
+            }).ConfigureAwait(false);
+
+            // Step 4: Generate build configuration files.
+            progress?.Report(new ProgressReport("Generating build files...", 95));
+            string buildListFile = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
+            await Utilities.WriteAllTextAsync(buildListFile, string.Join(Environment.NewLine, buildData.Paths)).ConfigureAwait(false);
+            string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
+            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(buildData.Manifest, Formatting.Indented)).ConfigureAwait(false);
+
+
+
+            progress?.Report(new ProgressReport("Workspace ready.", 100));
+            return workspacePath;
+        }
+
+        #endregion
+        #region Audio Replacement in Workspace
+        /// <summary>
+        /// Updates the manifest and replaces original audio files in the workspace with new ones.
+        /// </summary>
+        /// <param name="workspacePath">The path to the workspace directory. Must not be null or empty.</param>
+        /// <param name="replacements">A list of items to replace. Must not be null.</param>
+        /// <param name="options">The rebuild configuration options. Must not be null.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
+        /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
+        private async Task ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops)
+        {
+            string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
+            var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
+            var manifest = JsonConvert.DeserializeObject<FsbManifest>(manifestText);
+            string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
+            Sound newSound = new Sound();
+
+            try
+            {
+                foreach (var item in replacements)
+                {
+                    var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
+                    if (targetSubSound == null) continue;
+
+                    string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
+                    AudioInfo tempInfo;
+                    lock (_coreSystemLock)
+                    {
+                        CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                        Utilities.CheckFmodResult(_coreSystem.createSound(item.NewFilePath, MODE.CREATESTREAM, ref exinfo, out newSound));
+                        tempInfo = Utilities.GetAudioInfo(newSound, 0, item.NewFilePath, 0);
+                        Utilities.SafeRelease(ref newSound);
+                    }
+                    await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath);
+
+                    // The decoder writes a plain WAV header, so the original loop has to be re-applied; otherwise a
+                    // replaced looping sub-sound would silently lose its loop. Prefer the sample-accurate points the
+                    // manifest now stores; manifests written before those fields existed deserialize them as 0, so
+                    // fall back to the millisecond values (converted at the replaced sound's rate) and finally to the
+                    // live loop state read from the source FSB.
+                    int loopIndex = targetSubSound.Index;
+                    uint loopStartSample = targetSubSound.LoopStartSamples;
+                    uint loopEndSample = targetSubSound.LoopEndSamples;
+
+                    if (loopStartSample == 0 && loopEndSample == 0)
+                    {
+                        if (targetSubSound.LoopStart != 0 || targetSubSound.LoopEnd != 0)
+                        {
+                            double loopRate = tempInfo.Frequency > 0 ? tempInfo.Frequency : MIN_SAMPLE_RATE;
+                            loopStartSample = (uint)(targetSubSound.LoopStart * loopRate / 1000.0);
+                            loopEndSample = (uint)(targetSubSound.LoopEnd * loopRate / 1000.0);
+                        }
+                        else if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length)
+                        {
+                            loopStartSample = originalLoops[loopIndex].LoopStartSample;
+                            loopEndSample = originalLoops[loopIndex].LoopEndSample;
+                        }
+                    }
+
+                    // A loop is re-applied when either the manifest or the live source state records one.
+                    bool reappliesLoop = targetSubSound.Looping
+                        || (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length && originalLoops[loopIndex].HasLoop);
+
+                    if (reappliesLoop && (loopStartSample != 0 || loopEndSample != 0))
+                    {
+                        Utilities.ApplyLoopToWavFile(targetWavPath, loopStartSample, loopEndSample);
+                    }
+                }
+            }
+            finally
+            {
+                Utilities.SafeRelease(ref newSound);
+            }
+
+            manifest.BuildFormat = options.EncodingFormat;
+            await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
+        }
+
+        #endregion
+        #region fsbankcl Binary-Search Build
+        /// <summary>
+        /// Executes a binary search for the optimal encoding quality that fits within the target size.
+        /// This optimized version reuses the best successful build from the search process instead of performing a final build.
+        /// </summary>
+        /// <param name="sourceAudioPath">The path to the source audio file list. Must not be null or empty.</param>
+        /// <param name="outputPath">The path for the output FSB. Must not be null or empty.</param>
+        /// <param name="options">The rebuild options. Must not be null.</param>
+        /// <param name="targetSize">The maximum allowed size in bytes. Must be greater than zero.</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <param name="forceOversize">Allow oversized output if true.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), used to restore dropped loops. Can be null.</param>
+        /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating the build outcome.</returns>
+        private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
+            string sourceAudioPath,
+            string outputPath,
+            RebuildOptions options,
+            long targetSize,
+            IProgress<ProgressReport> progress,
+            bool forceOversize,
+            Utilities.Fsb5LoopInfo[] originalLoops)
+        {
+            bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
+
+            // Handle fixed-format builds (non-Vorbis).
+            if (!canAdjustQuality)
+            {
+                var buildProgress = new Progress<ProgressReport>(report =>
+                {
+                    string detailedStatus = $"Building with fixed format: {report.Status}";
+                    progress?.Report(new ProgressReport(detailedStatus, report.Percentage));
+                });
+                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress);
+
+                if (newSize == -1)
+                {
+                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "fsbankcl.exe build failed." };
+                }
+
+                // Restore any whole-file loops fsbankcl normalised away before the size check and padding so that
+                // both account for the bytes the inserted loop flags add.
+                newSize = ApplyLoopFallback(outputPath, originalLoops, progress);
+
+                // If the file is oversized, require user confirmation.
+                if (newSize > targetSize && !forceOversize)
+                {
+                    progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
+                    return new RebuildResult
+                    {
+                        Status = RebuildStatus.OversizedConfirmationNeeded,
+                        OriginalFsbSize = targetSize,
+                        NewFsbSize = newSize,
+                        TemporaryFsbPath = outputPath
+                    };
+                }
+
+                // Pad the file to match the original size if it's smaller.
+                if (newSize < targetSize)
+                {
+                    progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - newSize), 90));
+                    using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                    {
+                        fs.SetLength(targetSize);
+                    }
+                }
+                return new RebuildResult { Status = RebuildStatus.Success };
+            }
+
+            // Perform binary search for optimal Vorbis quality.
+            int minQuality = 0;
+            int maxQuality = 100;
+            int bestKnownQuality = -1;
+            string bestKnownGoodFilePath = null;
+            int attempts = 0;
+
+            progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
+
+            while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
+            {
+                attempts++;
+                int midQuality = minQuality + (maxQuality - minQuality) / 2;
+                string tempBuildPath = outputPath + EXTENSION_TEMP;
+
+                // Create a progress handler that scopes updates to the current optimization trial.
+                var trialProgress = new Progress<ProgressReport>(report =>
+                {
+                    double progressWithinBuildPhase = ((double)(attempts - 1) / BINARY_SEARCH_MAX_ATTEMPTS) + (report.Percentage / 100.0 / BINARY_SEARCH_MAX_ATTEMPTS);
+                    int overallPercentage = (int)(progressWithinBuildPhase * 100);
+                    string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, attempts, midQuality, report.Status);
+                    progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
+                });
+
+                long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress);
+
+                if (currentSize != -1 && currentSize <= targetSize)
+                {
+                    bestKnownQuality = midQuality;
+                    minQuality = midQuality + 1;
+                    if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                    bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
+                    File.Move(tempBuildPath, bestKnownGoodFilePath);
+                }
+                else
+                {
+                    maxQuality = midQuality - 1;
+                    if (File.Exists(tempBuildPath)) File.Delete(tempBuildPath);
+                }
+            }
+
+            if (bestKnownQuality == -1)
+            {
+                string msg = $"Could not find any quality that fits within {targetSize} bytes.";
+                progress?.Report(new ProgressReport(msg, 100));
+                if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
+            }
+
+            progress?.Report(new ProgressReport(string.Format(MSG_OPTIMAL_QUALITY_FORMAT, bestKnownQuality), 95));
+
+            if (File.Exists(bestKnownGoodFilePath))
+            {
+                if (File.Exists(outputPath)) File.Delete(outputPath);
+                File.Move(bestKnownGoodFilePath, outputPath);
+            }
+            else
+            {
+                return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
+            }
+
+            // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
+            // target and the reported size stay exact.
+            long finalSize = ApplyLoopFallback(outputPath, originalLoops, progress);
+            if (finalSize < targetSize)
+            {
+                progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98));
+                using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
+                {
+                    fs.SetLength(targetSize);
+                }
+            }
+
+            progress?.Report(new ProgressReport("Build successful.", 100));
+            return new RebuildResult { Status = RebuildStatus.Success };
+        }
+
+        #endregion
+        #region Container Patching & Validation
+        /// <summary>
+        /// Inserts the newly built FSB data back into the original container file.
+        /// </summary>
+        /// <remarks>
+        /// The patched container is written to a temporary file next to the destination and moved into place only
+        /// after the copy completes, so an interrupted or failed patch never truncates an existing output file.
+        /// </remarks>
+        /// <param name="targetNode">The target audio node. Must not be null.</param>
+        /// <param name="newFsbPath">The path to the new FSB file. Must not be null or empty.</param>
+        /// <param name="finalSavePath">The output file path. Must not be null or empty.</param>
+        /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the destination equals the source container.</exception>
+        /// <exception cref="InvalidDataException">Thrown when the rebuilt file is not a valid FSB5 file.</exception>
+        private async Task PatchFileWithNewFsbAsync(AudioDataNode targetNode, string newFsbPath, string finalSavePath)
+        {
+            string sourcePath = targetNode.CachedAudio.SourcePath;
+            long fsbOffset = targetNode.FsbChunkOffset;
+
+            if (!File.Exists(newFsbPath))
+            {
+                throw new FileNotFoundException("Rebuilt FSB file not found.", newFsbPath);
+            }
+
+            // Patching over the source container is never allowed: the source is still open for reading.
+            if (string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("The rebuilt file cannot overwrite the source container. Choose a different output path.");
+            }
+
+            ValidateRebuiltFsb(newFsbPath);
+
+            string finalDirectory = Path.GetDirectoryName(finalSavePath);
+            if (string.IsNullOrEmpty(finalDirectory))
+            {
+                finalDirectory = Directory.GetCurrentDirectory();
+            }
+            Directory.CreateDirectory(finalDirectory);
+
+            string tempPath = Path.Combine(finalDirectory, Path.GetFileName(finalSavePath) + EXTENSION_TEMP);
+
+            try
+            {
+                using (FileStream sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream newFsbFs = new FileStream(newFsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream destFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
+                {
+                    // Copy data from the source file before the FSB chunk.
+                    if (fsbOffset > 0)
+                    {
+                        await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset).ConfigureAwait(false);
+                    }
+
+                    // Write the new FSB data.
+                    await newFsbFs.CopyToAsync(destFs).ConfigureAwait(false);
+
+                    // Calculate where the original FSB chunk ended.
+                    long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+                    long suffixStart = fsbOffset + oldFsbLength;
+
+                    // Copy data from the source file that appeared after the original FSB chunk.
+                    if (suffixStart < sourceFs.Length)
+                    {
+                        sourceFs.Seek(suffixStart, SeekOrigin.Begin);
+                        await sourceFs.CopyToAsync(destFs).ConfigureAwait(false);
+                    }
+
+                    // Flush the buffered data to the underlying file before it is moved into place.
+                    destFs.Flush(true);
+                }
+
+                ReplaceOutputFile(tempPath, finalSavePath);
+            }
+            catch
+            {
+                TryDeleteFile(tempPath);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Verifies that a rebuilt file starts with a structurally valid FSB5 header.
+        /// </summary>
+        /// <param name="path">The path to the rebuilt FSB file. Must not be null.</param>
+        /// <exception cref="InvalidDataException">Thrown when the file does not contain a valid FSB5 header.</exception>
+        private static void ValidateRebuiltFsb(string path)
+        {
+            byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
+
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                int read = fs.Read(header, 0, header.Length);
+                long declaredLength = GetDeclaredFsb5Length(header, 0, read);
+
+                if (declaredLength <= 0 || declaredLength > fs.Length)
+                {
+                    throw new InvalidDataException("The rebuilt file does not contain a valid FSB5 header.");
+                }
+            }
+        }
+
+        #endregion
+        #region Output File Replacement & Cleanup
+        /// <summary>
+        /// Moves a completed temporary file onto the final destination path.
+        /// </summary>
+        /// <param name="tempPath">The path of the fully written temporary file. Must exist.</param>
+        /// <param name="finalPath">The destination path. Must not be null.</param>
+        private static void ReplaceOutputFile(string tempPath, string finalPath)
+        {
+            if (File.Exists(finalPath))
+            {
+                File.Replace(tempPath, finalPath, null);
+            }
+            else
+            {
+                File.Move(tempPath, finalPath);
+            }
+        }
+
+        /// <summary>
+        /// Deletes a file if it exists, ignoring any I/O errors.
+        /// </summary>
+        /// <param name="path">The path of the file to delete. Can be null or empty.</param>
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+                // A locked file is left in place; the caller reports the failure instead.
+            }
+        }
+
+        #endregion
+        #region Stream Copying
+        /// <summary>
+        /// Copies a specified number of bytes from an input stream to an output stream.
+        /// </summary>
+        /// <param name="input">The source stream. Must be readable and positioned correctly.</param>
+        /// <param name="output">The destination stream. Must be writable.</param>
+        /// <param name="bytesToCopy">The total number of bytes to copy. Must be non-negative.</param>
+        /// <returns>A <see cref="Task"/> that represents the asynchronous copy operation.</returns>
+        private async Task CopyStreamRangeAsync(Stream input, Stream output, long bytesToCopy)
+        {
+            byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
+            long totalRead = 0;
+            while (totalRead < bytesToCopy)
+            {
+                int toRead = (int)Math.Min(buffer.Length, bytesToCopy - totalRead);
+                int read = await input.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
+                if (read == 0) break;
+                await output.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+                totalRead += read;
+            }
+        }
+
+        #endregion
+        #endregion
+
+    }
+}

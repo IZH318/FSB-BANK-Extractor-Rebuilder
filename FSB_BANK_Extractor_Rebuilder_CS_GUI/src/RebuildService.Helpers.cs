@@ -1,0 +1,371 @@
+﻿/**
+ * @file RebuildService.Helpers.cs
+ * @brief Private helper methods (one part of the partial RebuildService class).
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>RebuildService</c> class: the low-level helpers used by the
+ * rebuild workflow, namely loop fallback, fsbankcl.exe execution and output capture, FSB5
+ * chunk length calculation and header-based sub-sound counting.
+ * The code is a verbatim move from the former single-file RebuildService.cs.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using FMOD; // Core API
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class RebuildService
+    {
+        #region 5. Private Helper Methods
+
+        #region Loop Restoration
+        /// <summary>
+        /// Restores whole-file loops that fsbankcl silently drops from a freshly built FSB5 container.
+        /// </summary>
+        /// <param name="outputPath">The freshly built FSB5 file. Must not be null.</param>
+        /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <returns>The size of the file in bytes after the optional patch.</returns>
+        /// <remarks>
+        /// fsbankcl derives the loop flags from the source WAV's <c>smpl</c> chunk, but it normalises a whole-file
+        /// loop (start 0, end &gt;= numSamples-1) to "no loop" and its encoders re-map the points they do emit
+        /// (FADPCM pads the sound to a 256-sample granule and scales the loop with it). The patch therefore
+        /// re-inserts the dropped flags and also re-points the flags fsbankcl did write to the original sample
+        /// points, so it rewrites the container even when no flag had to be inserted; only inserted flags change
+        /// the file size.
+        /// </remarks>
+        private static long ApplyLoopFallback(string outputPath, Utilities.Fsb5LoopInfo[] originalLoops, IProgress<ProgressReport> progress)
+        {
+            int injected = Utilities.InjectLoopFlags(outputPath, originalLoops);
+            if (injected > 0)
+            {
+                progress?.Report(new ProgressReport($"Restored {injected} whole-file loop(s) dropped by fsbankcl.", -1));
+            }
+            return new FileInfo(outputPath).Length;
+        }
+
+        #endregion
+        #region fsbankcl Build & Output Capture
+        /// <summary>
+        /// Runs fsbankcl.exe to build the FSB; the result carries the output size and any name-table strip failure.
+        /// </summary>
+        /// <param name="sourceAudioPath">The path to the input file list. Must not be null.</param>
+        /// <param name="outputPath">The target output path for the .fsb file. Must not be null.</param>
+        /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
+        /// <param name="quality">The encoding quality to use for the build (0-100).</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the size of the output file in bytes, or -1 when fsbankcl exited cleanly but no output file was produced; a failed build throws instead.</returns>
+        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress)
+        {
+            var tempOptions = new RebuildOptions
+            {
+                EncodingFormat = options.EncodingFormat,
+                Quality = quality
+            };
+
+            bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress);
+            if (success && File.Exists(outputPath))
+            {
+                return new FileInfo(outputPath).Length;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Asynchronously reads lines from a stream reader and reports progress updates.
+        /// </summary>
+        /// <param name="reader">The stream reader to consume output from. Must not be null.</param>
+        /// <param name="totalFiles">The total number of files being processed, used for percentage calculation. Use -1 if not applicable.</param>
+        /// <param name="progress">The progress reporter to update the UI. Can be null.</param>
+        /// <param name="fullOutput">A string builder to capture the full log output. Must not be null.</param>
+        /// <returns>A <see cref="Task"/> that represents the asynchronous operation.</returns>
+        private async Task ConsumeStreamReaderAsync(StreamReader reader, int totalFiles, IProgress<ProgressReport> progress, StringBuilder fullOutput)
+        {
+            string line;
+            var stopwatch = Stopwatch.StartNew();
+            long lastReportTime = 0;
+
+            while ((line = await reader.ReadLineAsync()) != null)
+            {
+                fullOutput.AppendLine(line);
+                OnLogReceived?.Invoke(line);
+
+                if (progress == null) continue;
+
+                // Throttle UI updates to prevent freezing.
+                long currentTime = stopwatch.ElapsedMilliseconds;
+                if (currentTime - lastReportTime >= UI_THROTTLE_INTERVAL_MS)
+                {
+                    string status = line.Trim();
+                    int percentage = -1;
+
+                    if (totalFiles > 0)
+                    {
+                        var parts = status.Split(new[] { ':' }, 2);
+                        if (parts.Length > 0 && int.TryParse(parts[0], out int currentIndex))
+                        {
+                            percentage = (int)(((double)currentIndex + 1) / totalFiles * 100);
+                        }
+                    }
+
+                    progress.Report(new ProgressReport(status, percentage));
+                    lastReportTime = currentTime;
+                }
+            }
+            stopwatch.Stop();
+        }
+
+        /// <summary>
+        /// Executes the external fsbankcl.exe tool to compile the audio files.
+        /// </summary>
+        /// <param name="sourceAudioPath">The path to the input file list or directory. Must not be null.</param>
+        /// <param name="outputPath">The target output path for the .fsb file. Must not be null.</param>
+        /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is <c>true</c> if the process completes successfully; otherwise, <c>false</c>.</returns>
+        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress)
+        {
+            string formatArg;
+            switch (options.EncodingFormat)
+            {
+                case SOUND_TYPE.VORBIS:
+                    formatArg = FSBANKCL_FORMAT_VORBIS;
+                    break;
+                case SOUND_TYPE.FADPCM:
+                    formatArg = FSBANKCL_FORMAT_FADPCM;
+                    break;
+                default:
+                    formatArg = FSBANKCL_FORMAT_PCM;
+                    break;
+            }
+
+            string qualityArg = options.EncodingFormat == SOUND_TYPE.VORBIS ? FSBANKCL_QUALITY_PREFIX + options.Quality : "";
+            var totalFiles = File.ReadLines(sourceAudioPath).Count();
+
+            using (var process = new Process())
+            {
+                try
+                {
+                    process.StartInfo.FileName = AppConstants.FsBankExecutable;
+                    process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
+                    process.StartInfo.RedirectStandardOutput = true;
+                    process.StartInfo.RedirectStandardError = true;
+                    process.StartInfo.UseShellExecute = false;
+                    process.StartInfo.CreateNoWindow = true;
+                    process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+
+                    var processOutput = new StringBuilder();
+                    var processError = new StringBuilder();
+
+                    process.Start();
+
+                    // Publish the handle only after the process is actually running, so ForceKillChildProcess
+                    // never observes a not-yet-started instance and a failed Start() leaves no stale reference.
+                    _activeChildProcess = process;
+
+                    var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
+                    var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
+
+                    await Task.WhenAll(outputTask, errorTask);
+                    await Task.Run(() => process.WaitForExit());
+
+                    if (process.ExitCode != 0)
+                    {
+                        throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {processError}\n[STDOUT]: {processOutput}");
+                    }
+                    return true;
+                }
+                finally
+                {
+                    _activeChildProcess = null;
+                }
+            }
+        }
+
+        #endregion
+        #region FSB5 Chunk Length & Boundary Detection
+        /// <summary>
+        /// Calculates the accurate length of an FSB chunk within a stream.
+        /// </summary>
+        /// <param name="stream">The file stream to read from. Must be readable and seekable.</param>
+        /// <param name="startOffset">The starting offset of the FSB chunk within the stream.</param>
+        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the calculated length of the FSB chunk in bytes.</returns>
+        /// <remarks>
+        /// The length is derived from the FSB5 header fields (fixed header, sample headers, name table and data
+        /// section) so that a rebuild patches exactly the original byte range. The signature scan is retained only
+        /// as a fallback for headers that cannot be parsed, and every scanned candidate is validated before use.
+        /// </remarks>
+        private async Task<long> CalculateFsbLengthAsync(FileStream stream, long startOffset)
+        {
+            if (startOffset >= stream.Length)
+            {
+                return 0;
+            }
+
+            stream.Seek(startOffset, SeekOrigin.Begin);
+            byte[] header = new byte[AppConstants.BufferSizeLarge];
+
+            // Use ConfigureAwait(false) to prevent blocking the UI context during the read operation.
+            int read = await stream.ReadAsync(header, 0, header.Length).ConfigureAwait(false);
+
+            if (read < FsbSpecs.HeaderSize_FSB5)
+            {
+                // Not enough data for a valid header, so assume the chunk extends to the end of the file.
+                return stream.Length - startOffset;
+            }
+
+            long declaredLength = GetDeclaredFsb5Length(header, 0, read);
+            if (declaredLength > 0 && startOffset + declaredLength <= stream.Length)
+            {
+                return declaredLength;
+            }
+
+            // As a fallback, scan for the next "FSB5" signature to determine the chunk boundary.
+            long currentPos = startOffset + FsbSpecs.SignatureLength;
+            byte[] buffer = new byte[AppConstants.BufferSizeLarge];
+            byte[] signature = FSB5_SIGNATURE_BYTES;
+
+            stream.Seek(currentPos, SeekOrigin.Begin);
+
+            while (currentPos < stream.Length)
+            {
+                // Use ConfigureAwait(false) to ensure the UI remains responsive during long scans.
+                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+                if (bytesRead == 0) break;
+
+                // Scan the currently read buffer for a structurally valid signature.
+                for (int i = 0; i < bytesRead - (signature.Length - 1); i++)
+                {
+                    if (buffer[i] != signature[0] ||
+                        buffer[i + 1] != signature[1] ||
+                        buffer[i + 2] != signature[2] ||
+                        buffer[i + 3] != signature[3])
+                    {
+                        continue;
+                    }
+
+                    long candidateLength = GetDeclaredFsb5Length(buffer, i, bytesRead - i);
+                    if (candidateLength > 0 && currentPos + i + candidateLength <= stream.Length)
+                    {
+                        // Found the start of the next FSB chunk. The length is the distance from the start to this point.
+                        return (currentPos + i) - startOffset;
+                    }
+                }
+
+                // Handle cases where the signature or the header that follows it might span across two buffer reads.
+                if (bytesRead == buffer.Length)
+                {
+                    int overlap = Math.Max(signature.Length - 1, FsbSpecs.HeaderSize_FSB5 - 1);
+                    currentPos += bytesRead - overlap;
+                    stream.Seek(currentPos, SeekOrigin.Begin);
+                }
+                else
+                {
+                    currentPos += bytesRead;
+                }
+            }
+
+            // If no subsequent "FSB5" header is found, assume this chunk extends to the end of the file.
+            return stream.Length - startOffset;
+        }
+
+        #endregion
+        #region FSB5 Header Parsing
+        /// <summary>
+        /// Reads the declared FSB5 chunk length from a header buffer.
+        /// </summary>
+        /// <param name="buffer">The buffer containing the header bytes.</param>
+        /// <param name="index">The index of the 'F' signature byte within the buffer.</param>
+        /// <param name="available">The number of valid bytes available from <paramref name="index"/>.</param>
+        /// <returns>The declared chunk length in bytes, or 0 when the header is not a structurally valid FSB5 header.</returns>
+        private static long GetDeclaredFsb5Length(byte[] buffer, int index, int available)
+        {
+            if (available < FsbSpecs.HeaderSize_FSB5)
+            {
+                return 0;
+            }
+
+            if (buffer[index] != 'F' || buffer[index + 1] != 'S' || buffer[index + 2] != 'B' || buffer[index + 3] != '5')
+            {
+                return 0;
+            }
+
+            try
+            {
+                uint version = BitConverter.ToUInt32(buffer, index + 0x04);
+
+                // FSB5 only defines sub-versions 0 and 1; anything else is not a usable header.
+                if (version != 0 && version != 1)
+                {
+                    return 0;
+                }
+
+                uint numSamples = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x08);
+                uint sampleHeadersSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x0C);
+                uint nameTableSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x10);
+                uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x14);
+
+                if (numSamples == 0 || sampleHeadersSize == 0)
+                {
+                    return 0;
+                }
+
+                return FsbSpecs.GetFsb5HeaderSize(version) + (long)sampleHeadersSize + nameTableSize + dataSize;
+            }
+            catch (Exception)
+            {
+                // Any exception during parsing indicates an invalid header.
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Reads the number of sub-sounds declared by an FSB5 header.
+        /// </summary>
+        /// <param name="path">The path to the FSB file. Must not be null.</param>
+        /// <returns>The declared sub-sound count, or 0 when the file is missing or the header is invalid.</returns>
+        private static int GetFsb5SampleCount(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    return 0;
+                }
+
+                byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    int read = fs.Read(header, 0, header.Length);
+                    if (read < FsbSpecs.HeaderSize_FSB5)
+                    {
+                        return 0;
+                    }
+                }
+
+                return GetDeclaredFsb5Length(header, 0, header.Length) > 0
+                    ? BitConverter.ToInt32(header, FsbSpecs.Offset_0x08)
+                    : 0;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        #endregion
+        #endregion
+
+    }
+}

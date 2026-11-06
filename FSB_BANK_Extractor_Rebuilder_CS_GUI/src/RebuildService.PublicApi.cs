@@ -1,0 +1,284 @@
+﻿/**
+ * @file RebuildService.PublicApi.cs
+ * @brief Public API of the rebuild service (one part of the partial RebuildService class).
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>RebuildService</c> class: the public surface that other
+ * components call, namely <c>ForceKillChildProcess</c> and <c>RebuildAsync</c>, together
+ * with the private helpers they rely on (<c>RunRebuildCoreAsync</c>, <c>CollectGarbageAsync</c>,
+ * <c>CreateSuccessResult</c> and <c>IsChildProcessStarted</c>).
+ * The code is a verbatim move from the former single-file RebuildService.cs.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading.Tasks;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class RebuildService
+    {
+        #region 3. Public Methods
+
+        #region Child Process Termination & Liveness Check
+        /// <summary>
+        /// Forces the termination of the currently active child process (fsbankcl.exe), if any.
+        /// </summary>
+        /// <remarks>
+        /// This method is primarily used during application shutdown to ensure no orphaned processes remain.
+        /// It tolerates every lifecycle state: a null reference, an instance that was never started, a process that
+        /// has already exited, and a running process. After <see cref="Process.Kill()"/> it waits up to
+        /// <see cref="KILL_WAIT_TIMEOUT_MS"/> milliseconds for the process to actually exit. Every outcome except the
+        /// null reference, which returns without anything to report, is reported through
+        /// <see cref="OnLogReceived"/> instead of being silently swallowed, and no exception is allowed to
+        /// escape so that shutdown is never interrupted. Termination is limited to the direct child because
+        /// <see cref="Process.Kill()"/> has no entire-process-tree overload on .NET Framework 4.8.
+        /// </remarks>
+        public void ForceKillChildProcess()
+        {
+            // Capture the reference locally to avoid races with the build loop clearing the field.
+            var proc = _activeChildProcess;
+            if (proc == null)
+            {
+                // Nothing is tracked, so there is nothing to terminate.
+                return;
+            }
+
+            try
+            {
+                // A Process instance that has never been started cannot be inspected via HasExited, so the
+                // state is detected explicitly rather than letting a swallowed exception decide the outcome.
+                if (!IsChildProcessStarted(proc))
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Child process was never started; nothing to terminate.");
+                    return;
+                }
+
+                if (proc.HasExited)
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Child process had already exited; nothing to terminate.");
+                    return;
+                }
+
+                proc.Kill();
+                OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Termination signal sent to fsbankcl.exe.");
+
+                // Bounded, best-effort poll so a slow exit never stalls shutdown indefinitely.
+                if (proc.WaitForExit(KILL_WAIT_TIMEOUT_MS))
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "fsbankcl.exe terminated.");
+                }
+                else
+                {
+                    OnLogReceived?.Invoke(LOG_KILL_PREFIX + "fsbankcl.exe did not exit within the wait window; continuing shutdown.");
+                }
+            }
+            catch (Exception ex)
+            {
+                // Report the failure but never rethrow, so shutdown is guaranteed to proceed.
+                OnLogReceived?.Invoke(LOG_KILL_PREFIX + "Failed to terminate fsbankcl.exe: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Determines whether the supplied <see cref="Process"/> instance has actually been started.
+        /// </summary>
+        /// <param name="proc">The process instance to inspect. Must not be null.</param>
+        /// <returns><c>true</c> if a process id is associated with the instance; otherwise, <c>false</c>.</returns>
+        /// <remarks>
+        /// Accessing <see cref="Process.Id"/> throws <see cref="InvalidOperationException"/> for an instance that has
+        /// not been started, which is the reliable way to detect that state on .NET Framework 4.8.
+        /// </remarks>
+        private static bool IsChildProcessStarted(Process proc)
+        {
+            try
+            {
+                return proc.Id != 0;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        #endregion
+        #region Rebuild Entry Point
+        /// <summary>
+        /// Asynchronously rebuilds the FSB container by replacing specified audio files.
+        /// </summary>
+        /// <param name="targetNode">The audio data node representing the target FSB container. Must not be null.</param>
+        /// <param name="batchReplacements">A list of batch items containing replacement details. Must not be null and should contain at least one item.</param>
+        /// <param name="finalSavePath">The full path where the rebuilt file will be saved. Must be a valid and writable file path.</param>
+        /// <param name="options">Configuration options for the rebuild process. Must not be null.</param>
+        /// <param name="progress">An object to report progress updates to the UI. Can be null if not needed.</param>
+        /// <param name="forceOversize">If set to <c>true</c>, proceeds even if the file size exceeds the original; otherwise, requires user confirmation.</param>
+        /// <param name="previousResult">The result of a previous attempt to allow workspace reuse. Can be null on the first attempt.</param>
+        /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating success or failure.</returns>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Calculate the exact size of the original FSB chunk.
+        ///  2) Initialize the temporary workspace and extract original audio assets if not reusing a previous build.
+        ///  3) Run the build tool, using binary search optimization for Vorbis.
+        ///  4) Patch the newly built FSB data back into the final container file.
+        ///  5) Finalize the operation and perform cleanup.
+        /// </remarks>
+        public async Task<RebuildResult> RebuildAsync(
+            AudioDataNode targetNode,
+            List<BatchItem> batchReplacements,
+            string finalSavePath,
+            RebuildOptions options,
+            IProgress<ProgressReport> progress,
+            bool forceOversize = false,
+            RebuildResult previousResult = null)
+        {
+            string workspacePath = previousResult?.WorkspacePath;
+
+            // Define a local helper for logging and reporting to centralize the logic.
+            void LogAndReport(string status, int percentage)
+            {
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + status);
+                progress?.Report(new ProgressReport(status, percentage));
+            }
+
+            try
+            {
+                string rebuiltFsbPath;
+                long originalFsbSize = 0;
+
+                // Fail fast when the destination is the source container; the patch step refuses this later anyway.
+                if (string.Equals(Path.GetFullPath(targetNode.CachedAudio.SourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
+                {
+                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "The rebuilt file cannot overwrite the source container. Choose a different output path.", WorkspacePath = workspacePath };
+                }
+
+                // Step 1: Calculate the exact size of the original FSB chunk.
+                using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
+                {
+                    originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
+                }
+
+                // Step 2: Initialize workspace and build, or reuse a previous result.
+                if (previousResult == null || string.IsNullOrEmpty(previousResult.TemporaryFsbPath))
+                {
+                    LogAndReport(PHASE_PREPARING + " " + MSG_WORKSPACE_INIT, 0);
+
+                    // Create a progress handler that scopes updates to the "Preparing" phase.
+                    var prepareProgressHandler = new Progress<ProgressReport>(report =>
+                    {
+                        string phaseStatus = $"{PHASE_PREPARING} {report.Status}";
+                        int overallProgress = (int)(report.Percentage * PROGRESS_WEIGHT_PREPARE);
+                        LogAndReport(phaseStatus, overallProgress);
+                    });
+
+                    workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
+
+                    // Read the original loop state (in samples) from the extracted source FSB once. It drives both
+                    // re-applying loops to replacement WAVs and restoring whole-file loops that fsbankcl drops.
+                    Utilities.Fsb5LoopInfo[] originalLoops = Utilities.GetFsb5LoopInfos(
+                        Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0);
+
+                    string replaceMsg = string.Format(MSG_REPLACING_FILES_FORMAT, batchReplacements.Count);
+                    LogAndReport($"{PHASE_PREPARING} {replaceMsg}", PROGRESS_OFFSET_BUILD);
+                    await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops);
+
+                    rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
+                    string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
+
+                    // Force garbage collection to release memory before starting the build process.
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+
+                    if (originalFsbSize <= 0)
+                    {
+                        LogAndReport(MSG_ERROR_FSB_SIZE, PROGRESS_OFFSET_BUILD);
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = "Could not determine original FSB size.", WorkspacePath = workspacePath };
+                    }
+
+                    // Step 3: Run the build tool with optimization.
+                    var buildProgressHandler = new Progress<ProgressReport>(report =>
+                    {
+                        string phaseStatus = $"{PHASE_BUILDING} {report.Status}";
+                        int overallProgress = -1;
+                        if (report.Percentage >= 0)
+                        {
+                            overallProgress = PROGRESS_OFFSET_BUILD + (int)(report.Percentage / 100.0 * (PROGRESS_WEIGHT_BUILD * 100));
+                        }
+                        LogAndReport(phaseStatus, overallProgress);
+                    });
+
+                    var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
+                        buildListPath,
+                        rebuiltFsbPath,
+                        options,
+                        originalFsbSize,
+                        buildProgressHandler,
+                        forceOversize,
+                        originalLoops
+                    );
+
+                    buildResult.WorkspacePath = workspacePath;
+
+                    // If the build failed or requires user confirmation, return immediately.
+                    if (!buildResult.Success)
+                    {
+                        return buildResult;
+                    }
+                }
+                else
+                {
+                    LogAndReport(MSG_REUSING_FILE, PROGRESS_OFFSET_BUILD);
+                    rebuiltFsbPath = previousResult.TemporaryFsbPath;
+                    workspacePath = previousResult.WorkspacePath;
+                }
+
+                // Verify that the rebuilt FSB declares the same number of sub-sounds as the original chunk,
+                // so a silently dropped sub-sound cannot shift every later index.
+                if (!string.IsNullOrEmpty(workspacePath))
+                {
+                    string sourceChunkPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
+                    int originalSampleCount = GetFsb5SampleCount(sourceChunkPath);
+                    int rebuiltSampleCount = GetFsb5SampleCount(rebuiltFsbPath);
+
+                    if (originalSampleCount > 0 && rebuiltSampleCount != originalSampleCount)
+                    {
+                        LogAndReport($"[ERROR] Sub-sound count mismatch: rebuilt {rebuiltSampleCount}, original {originalSampleCount}.", 100);
+                        return new RebuildResult
+                        {
+                            Status = RebuildStatus.Failed,
+                            Message = $"Rebuilt FSB sub-sound count mismatch ({rebuiltSampleCount} != {originalSampleCount}).",
+                            WorkspacePath = workspacePath
+                        };
+                    }
+                }
+
+                // Step 4: Patch the newly built FSB data back into the final container file.
+                LogAndReport(PHASE_PATCHING + " " + MSG_PATCHING_FILE, PROGRESS_OFFSET_PATCH);
+                await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
+
+                // Step 5: Finalize the operation and perform cleanup.
+                LogAndReport(PHASE_CLEANUP + " " + MSG_FINALIZING, PROGRESS_OFFSET_CLEANUP);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+
+                return new RebuildResult { Status = RebuildStatus.Success, WorkspacePath = workspacePath };
+            }
+            catch (Exception ex)
+            {
+                LogAndReport($"[ERROR] {ex.Message}", 100);
+                return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
+            }
+        }
+
+        #endregion
+        #endregion
+
+    }
+}

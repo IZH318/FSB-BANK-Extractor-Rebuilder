@@ -1,0 +1,203 @@
+﻿/**
+ * @file AssetLoader.PublicApi.cs
+ * @brief Partial of the asset loader: public API surface.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>AssetLoader</c> class (the FMOD .bank/.fsb discovery and
+ * analysis engine). It holds the public entry point <c>LoadAssetsAsync</c>, which unloads
+ * stale banks, discovers files, pre-loads strings banks, runs the parallel analysis loop
+ * and finalizes the logical tree.
+ * The code is a verbatim move from the former single-file AssetLoader.cs.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Optimized for x64)
+ *  - Key Dependencies: FMOD Studio API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using FMOD.Studio; // Studio API
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class AssetLoader
+    {
+        #region 3. Public API
+
+        /// <summary>
+        /// Asynchronously loads and analyzes all FMOD assets from the specified input paths.
+        /// </summary>
+        /// <remarks>
+        /// Processing steps:
+        ///  1) Unload all previously loaded banks to ensure a clean state.
+        ///  2) Discover all relevant .bank and .fsb files from the input paths.
+        ///  3) Pre-load all strings banks to resolve event and bus names automatically.
+        ///  4) Run the main analysis loop on a background thread using parallel processing.
+        ///  5) Perform final logical post-processing and update the UI structure.
+        /// </remarks>
+        /// <param name="inputPaths">An enumerable collection of file and/or directory paths to scan. Must not be null.</param>
+        /// <param name="progress">An IProgress provider to report status and percentage updates to the UI. Can be null.</param>
+        /// <param name="token">A CancellationToken to signal when the operation should be aborted.</param>
+        /// <returns>
+        /// A task that represents the asynchronous operation. The task result is a tuple where:
+        /// - `Nodes` is a list of root <see cref="TreeNode"/> objects ready for UI display.
+        /// - `FailedFiles` is a thread-safe bag collecting all file paths and exceptions that occurred during processing, for later reporting.
+        /// </returns>
+        public async Task<(List<TreeNode> Nodes, ConcurrentBag<(string FilePath, Exception ex)> FailedFiles)> LoadAssetsAsync(
+            IEnumerable<string> inputPaths,
+            IProgress<ProgressReport> progress,
+            CancellationToken token)
+        {
+            var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
+            token.Register(() => _isClosing = true);
+
+            // Step 1: Unload all previously loaded banks to ensure a clean state.
+            // This prevents ID collisions and ensures we aren't referencing stale data.
+            // Both statements below touch FMOD state that a live playback session may still reference, so they are
+            // serialized on the shared SyncLock like every other FMOD call: unloadAll() cannot interleave with the
+            // Studio calls of playback and analysis, and ClearCache() retires any cached entry a session or the
+            // analyzer's reader still pins instead of releasing its handle.
+            // FmodManager.ClearCache() takes the same lock itself, which is harmless here - Monitor is
+            // re-entrant for the calling thread - so this call site depends only on that re-entrancy.
+            lock (_fmodLock)
+            {
+                if (_studioSystem.isValid())
+                {
+                    _studioSystem.unloadAll();
+                }
+
+                // Explicitly clear the FmodManager cache since we are starting a new session.
+                _fmodManager.ClearCache();
+            }
+
+            progress?.Report(new ProgressReport("[SCANNING] Discovering files in selected paths...", 2));
+
+            // Step 2: Discover all relevant .bank and .fsb files from the input paths.
+            // This separates file discovery logic from analysis logic for cleaner separation of concerns.
+            var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputPaths, failedFiles);
+            int totalFilesToScan = allContentFiles.Count;
+
+            if (totalFilesToScan == 0)
+            {
+                progress?.Report(new ProgressReport("[INFO] No compatible .bank or .fsb files were found.", 100));
+                return (new List<TreeNode>(), failedFiles);
+            }
+
+            // Step 3: Pre-load all strings banks to resolve event and bus names automatically.
+            // Strings banks must be loaded before main banks so FMOD can map GUIDs to paths/names.
+            progress?.Report(new ProgressReport($"[PRE-PROCESSING] Loading {allStringsBanks.Count} strings bank(s)...", 7));
+            foreach (string sb in allStringsBanks)
+            {
+                if (_studioSystem.isValid())
+                {
+                    // The Studio API is not thread-safe, so the load is serialized with the Core and
+                    // Studio calls made by playback, the analyzer and the parallel analysis workers.
+                    // Only the call itself sits inside the lock window; the loop over the strings banks
+                    // stays outside so other threads are not blocked for the whole pre-load.
+                    lock (_fmodLock)
+                    {
+                        _studioSystem.loadBankFile(sb, LOAD_BANK_FLAGS.NORMAL, out _);
+                    }
+                }
+            }
+
+            progress?.Report(new ProgressReport("[ANALYZING] Starting parallel file analysis...", 10));
+
+            var resultNodes = new ConcurrentBag<TreeNode>();
+            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
+            int processedFilesCount = 0;
+
+            // Step 4: Run the main analysis loop on a background thread using parallel processing.
+            // Parallel.ForEach is used to maximize CPU usage during parsing, though disk I/O may still be a bottleneck.
+            await Task.Run(() =>
+            {
+                try
+                {
+                    Parallel.ForEach(allContentFiles, parallelOptions, (filePath) =>
+                    {
+                        token.ThrowIfCancellationRequested();
+
+                        // Use an atomic operation for thread-safe counter incrementation.
+                        int currentFileIndex = Interlocked.Increment(ref processedFilesCount);
+                        string fileName = Path.GetFileName(filePath);
+
+                        // Define a local progress reporter for this specific file context.
+                        Action<string, int> singleFileProgress = (subStatus, subProgress) =>
+                        {
+                            double fileProgressStart = AppConstants.ProgressWeightInit + ((double)(currentFileIndex - 1) / totalFilesToScan * AppConstants.ProgressWeightAnalysis);
+                            double fileProgressRange = AppConstants.ProgressWeightAnalysis / totalFilesToScan;
+                            int overallProgress = subProgress >= 0 ? (int)(fileProgressStart + (subProgress / 100.0 * fileProgressRange)) : -1;
+                            string statusText = $"[ANALYZING] [{currentFileIndex}/{totalFilesToScan}] {fileName} | {subStatus}";
+                            progress?.Report(new ProgressReport(statusText, overallProgress));
+                        };
+
+                        try
+                        {
+                            singleFileProgress("Initializing analysis...", 0);
+
+                            TreeNode rootNode = new TreeNode(fileName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File);
+                            string ext = Path.GetExtension(filePath).ToLower();
+
+                            if (ext == FilePatterns.BankExtension)
+                            {
+                                AnalyzeBankFile(filePath, rootNode, singleFileProgress);
+                            }
+                            else if (ext == FilePatterns.FsbExtension)
+                            {
+                                AnalyzeFsbFile(filePath, rootNode, singleFileProgress);
+                            }
+
+                            singleFileProgress("Analysis complete.", 100);
+                            resultNodes.Add(rootNode);
+                        }
+                        catch (Exception ex)
+                        {
+                            failedFiles.Add((filePath, ex));
+                        }
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    _isClosing = true;
+                }
+            }, token);
+
+            if (_isClosing)
+            {
+                return (new List<TreeNode>(), failedFiles);
+            }
+
+            // Step 5: Perform final logical post-processing and update the UI structure.
+            // We sort nodes alphabetically and attach FMOD Studio logical data (events) to Bank nodes.
+            var nodesList = resultNodes.OrderBy(n => n.Text).ToList();
+
+            progress?.Report(new ProgressReport("[FINALIZING] Building logical structure...", 98));
+
+            foreach (TreeNode node in nodesList)
+            {
+                if (_isClosing)
+                {
+                    break;
+                }
+                if (node.Tag is BankNode data)
+                {
+                    AnalyzeBankLogic(data.ExtraInfo, node);
+                }
+            }
+
+            return (nodesList, failedFiles);
+        }
+
+        #endregion
+    }
+}

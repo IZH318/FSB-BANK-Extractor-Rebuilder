@@ -1,0 +1,605 @@
+﻿/**
+ * @file AssetLoader.Parsing.cs
+ * @brief Partial of the asset loader: FSB container parsing.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>AssetLoader</c> class (the FMOD .bank/.fsb discovery and
+ * analysis engine). It holds the version dispatch (<c>ParseFsbFromSource</c>), the FMOD-API
+ * based parser (<c>ParseFsbViaFmod</c>) and the custom binary parser for legacy FSB1-FSB4
+ * containers (<c>ParseLegacyFsb</c>). The nested legacy header structs live in
+ * AssetLoader.LegacyHeaders.cs.
+ * The code is a verbatim move from the former single-file AssetLoader.cs.
+ *
+ * Technical Environment:
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
+ *  - Target Framework: .NET Framework 4.8
+ *  - Architecture: Any CPU (Optimized for x64)
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-11-06
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using FMOD; // Core API
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public partial class AssetLoader
+    {
+        #region 5. FSB Parsing Methods
+
+        #region Version Dispatch & Container Setup
+        /// <summary>
+        /// Determines the FSB version from the file header and dispatches to the appropriate parser.
+        /// </summary>
+        /// <param name="path">The path to the source file containing the FSB data.</param>
+        /// <param name="offset">The starting offset of the FSB data within the file.</param>
+        /// <param name="parentNode">The parent <see cref="TreeNode"/> to which sub-sounds will be added.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates.</param>
+        private void ParseFsbFromSource(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        {
+            if (_isClosing)
+            {
+                return;
+            }
+
+            // Populate FsbFileNode with container-level details.
+            if (parentNode.Tag is FsbFileNode fsbNode)
+            {
+                Sound containerSound = new Sound();
+                try
+                {
+                    // The transient container handle is opened, read and released inside one lock window:
+                    // creating and freeing a Sound must not overlap another thread's FMOD call. The
+                    // metadata queries below only read that handle and perform no file I/O.
+                    lock (_fmodLock)
+                    {
+                        var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                        if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out containerSound) == RESULT.OK)
+                        {
+                            fsbNode.ContainerInfo = Utilities.GetFsbContainerInfo(containerSound);
+                        }
+
+                        // Release the handle under the same lock that created it.
+                        Utilities.SafeRelease(ref containerSound);
+                    }
+                }
+                finally
+                {
+                    // Safety net for the case where the locked block threw before its own release ran.
+                    Utilities.SafeRelease(ref containerSound);
+                }
+            }
+
+            char version = Utilities.GetFsbVersion(path, offset);
+            if (version == '\0')
+            {
+                progressReporter($"[ERROR] Could not determine FSB version at offset 0x{offset:X}", 100);
+                return;
+            }
+
+            switch (version)
+            {
+                case FSB_VERSION_5:
+                    // FSB5 is modern and well-supported by the FMOD API.
+                    ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                    break;
+
+                case FSB_VERSION_3:
+                case FSB_VERSION_4:
+                    // Legacy versions (FSB3/4) often fail in the modern FMOD API.
+                    // We dispatch to the custom binary parser for robust handling.
+                    bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
+                    if (!success)
+                    {
+                        progressReporter($"[ERROR] Failed to manually parse FSB version '{version}'.", 100);
+                    }
+                    break;
+
+                default:
+                    // For unknown or very old versions, attempt the API as a fallback.
+                    progressReporter($"[WARNING] Unsupported FSB version '{version}'. Attempting to parse with FMOD API...", 50);
+                    ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                    break;
+            }
+        }
+
+        #endregion
+        #region FMOD API Parsing
+        /// <summary>
+        /// Parses an FSB container using the FMOD Core API and registers the opened container for instant playback.
+        /// </summary>
+        /// <param name="path">The full path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data within the file.</param>
+        /// <param name="parentNode">The parent <see cref="TreeNode"/> to which sub-sound nodes will be added.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates during parsing.</param>
+        private void ParseFsbViaFmod(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        {
+            Sound sound = new Sound();
+            Sound subSound = new Sound();
+            bool registrationSuccess = false;
+
+            try
+            {
+                List<TreeNode> newNodes = new List<TreeNode>();
+                int numSub = 0;
+
+                // Only the handle-creating and handle-deriving Core calls are serialized here. The
+                // per-sub-sound metadata gathering that follows runs outside the lock on purpose:
+                // Utilities.GetAudioInfo re-parses the container header from disk, and holding SyncLock
+                // across that I/O would stall playback, the analyzer and every worker for the whole file.
+                lock (_fmodLock)
+                {
+                    var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+
+                    // Open the sound ignoring tags to speed up loading and avoid metadata parsing overhead.
+                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM | MODE.IGNORETAGS, ref exinfo, out sound) == RESULT.OK)
+                    {
+                        // Register the open container handle with the FmodManager immediately.
+                        // This pre-caching strategy keeps the file handle open and its headers parsed,
+                        // eliminating playback latency when the user selects the sound.
+                        _fmodManager.RegisterContainer(path, offset, sound);
+                        registrationSuccess = true;
+
+                        sound.getNumSubSounds(out numSub);
+                    }
+                }
+
+                // 'registrationSuccess' is true exactly when the container opened, so it also gates the
+                // sub-sound walk that used to sit inside the same lock window.
+                if (registrationSuccess)
+                {
+                    if (numSub > 0)
+                    {
+                        for (int i = 0; i < numSub; i++)
+                        {
+                            if (_isClosing)
+                            {
+                                break;
+                            }
+
+                            int subSoundProgress = (int)((float)(i + 1) / numSub * 100);
+                            progressReporter($"Processing sub-sound {i + 1}/{numSub}", subSoundProgress);
+
+                            // Re-acquire the lock for the single Core call that derives the borrowed child
+                            // handle, then drop it again: the metadata read below must not run under it.
+                            lock (_fmodLock)
+                            {
+                                sound.getSubSound(i, out subSound);
+                            }
+
+                            // Runs unlocked: Utilities.GetAudioInfo queries the borrowed sub-sound and then
+                            // re-parses the FSB5 sample headers from the file itself.
+                            AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset);
+
+                            string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
+                            TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                            {
+                                Tag = new AudioDataNode(info, offset, path)
+                            };
+                            newNodes.Add(node);
+
+                            // 'subSound' is a borrowed child of 'sound' (from getSubSound), so only its wrapper
+                            // handle is cleared here; releasing it is left to the owning parent handle below.
+                            Utilities.SafeClearHandle(ref subSound);
+                        }
+                    }
+                    else
+                    {
+                        // Handle cases where the FSB is a single stream without sub-sounds.
+                        AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset);
+                        if (info.LengthMs > 0)
+                        {
+                            string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;
+                            TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                            {
+                                Tag = new AudioDataNode(info, offset, path)
+                            };
+                            newNodes.Add(node);
+                        }
+                    }
+                }
+
+                if (newNodes.Count > 0)
+                {
+                    parentNode.Nodes.AddRange(newNodes.ToArray());
+                }
+            }
+            finally
+            {
+                // Do not release the main 'sound' handle if registration was successful.
+                // Its ownership is transferred to the FmodManager's cache and will be released upon application disposal
+                // to ensure the handle remains valid for playback.
+                if (!registrationSuccess)
+                {
+                    Utilities.SafeRelease(ref sound);
+                }
+                // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
+                Utilities.SafeClearHandle(ref subSound);
+            }
+        }
+
+        #endregion
+        #region Internal Structs for Legacy Parsing
+
+        /// <summary>
+        /// Represents the binary header structure for FSB version 4 files.
+        /// </summary>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB4Header
+        {
+            /// <summary>
+            /// The 4-byte file signature (e.g., "FSB4").
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+
+            /// <summary>
+            /// The number of samples contained in the file.
+            /// </summary>
+            public int NumSamples;
+
+            /// <summary>
+            /// The size of the sample headers block in bytes.
+            /// </summary>
+            public int SHdrSize;
+
+            /// <summary>
+            /// The size of the data block in bytes.
+            /// </summary>
+            public int DataSize;
+
+            /// <summary>
+            /// The version identifier.
+            /// </summary>
+            public uint Version;
+
+            /// <summary>
+            /// The mode flags defining the format characteristics.
+            /// </summary>
+            public uint Mode;
+
+            /// <summary>
+            /// Hash/GUID skipped in legacy parsing.
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)]
+            public byte[] _reserved;
+        }
+
+        /// <summary>
+        /// Represents the binary header structure for FSB version 3 files.
+        /// </summary>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB3Header
+        {
+            /// <summary>
+            /// The 4-byte file signature (e.g., "FSB3").
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+
+            /// <summary>
+            /// The number of samples contained in the file.
+            /// </summary>
+            public int NumSamples;
+
+            /// <summary>
+            /// The size of the sample headers block in bytes.
+            /// </summary>
+            public int SHdrSize;
+
+            /// <summary>
+            /// The size of the data block in bytes.
+            /// </summary>
+            public int DataSize;
+
+            /// <summary>
+            /// The version identifier.
+            /// </summary>
+            public uint Version;
+
+            /// <summary>
+            /// The mode flags defining the format characteristics.
+            /// </summary>
+            public uint Mode;
+        }
+
+        /// <summary>
+        /// Represents the header information for a single sample in legacy FSB formats.
+        /// </summary>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct LegacySampleHeader
+        {
+            /// <summary>
+            /// The size of this header structure in bytes (varies by version).
+            /// </summary>
+            public ushort Size;
+
+            /// <summary>
+            /// The name of the sample.
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = FsbSpecs.NameFieldLength)]
+            public byte[] Name;
+
+            /// <summary>
+            /// The length of the audio data in samples (PCM).
+            /// </summary>
+            public uint LengthSamples;
+
+            /// <summary>
+            /// The compressed size of the audio data in bytes.
+            /// </summary>
+            public uint LengthCompressedBytes;
+
+            /// <summary>
+            /// The loop start point in samples.
+            /// </summary>
+            public uint LoopStart;
+
+            /// <summary>
+            /// The loop end point in samples.
+            /// </summary>
+            public uint LoopEnd;
+
+            /// <summary>
+            /// The mode flags specific to this sample.
+            /// </summary>
+            public uint Mode;
+
+            /// <summary>
+            /// The default playback frequency (sample rate).
+            /// </summary>
+            public int DefFreq;
+
+            /// <summary>
+            /// The default volume level.
+            /// </summary>
+            public ushort DefVol;
+
+            /// <summary>
+            /// The default pan position.
+            /// </summary>
+            public ushort DefPan;
+
+            /// <summary>
+            /// The default priority.
+            /// </summary>
+            public ushort DefPri;
+
+            /// <summary>
+            /// The number of audio channels.
+            /// </summary>
+            public ushort NumChannels;
+        }
+
+        #endregion
+
+        #region Legacy FSB Parse & Node Attachment
+        /// <summary>
+        /// Parses a legacy FSB (version 1, 2, 3, or 4) container by reading its binary structure using Marshaling.
+        /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
+        private bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    fs.Seek(offset, SeekOrigin.Begin);
+
+                    int numSamples = 0;
+                    int shdrSize = 0;
+                    long sampleHeaderStart = 0;
+                    long dataStartOffset = 0;
+                    uint globalMode = 0;
+
+                    // Step 1: Read the main FSB header based on the version.
+                    // Each version has its own layout (FSB1 and FSB2 use a 16-byte header, FSB3 24 bytes, FSB4 48), so
+                    // every format is marshaled through its own header struct.
+                    if (version == FSB_VERSION_4)
+                    {
+                        var header = Utilities.ReadStruct<FSB4Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = header.SHdrSize;
+                        globalMode = header.Mode;
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
+                    }
+                    else if (version == FSB_VERSION_3)
+                    {
+                        var header = Utilities.ReadStruct<FSB3Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = header.SHdrSize;
+                        globalMode = header.Mode;
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+
+                    long currentDataPointer = dataStartOffset;
+
+                    // The FSOUND_FSB_SOURCE_BASICHEADERS flag switches every sample after the first to the
+                    // 8-byte compact header (no size field, name, mode, rate, channels or loop). Sample 0
+                    // always keeps the full header; its playback attributes are inherited by the compact
+                    // entries, which store no name of their own.
+                    bool hasBasicHeaders = (globalMode & FsbSpecs.FlagBasicHeaders) != 0;
+
+                    uint inheritedMode = 0;
+                    int inheritedFrequency = DEFAULT_FREQUENCY;
+                    ushort inheritedChannels = 1;
+                    uint inheritedLoopStart = 0;
+                    uint inheritedLoopEnd = 0;
+
+                    // Step 2: Iterate through all sample headers.
+                    // Legacy formats store all headers contiguously before the audio data block.
+                    for (int i = 0; i < numSamples; i++)
+                    {
+                        fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
+
+                        uint lengthSamples;
+                        uint lengthCompressedBytes;
+                        string name;
+                        uint mode;
+                        int frequency;
+                        ushort channels;
+                        uint loopStart;
+                        uint loopEnd;
+                        long nextHeaderOffset;
+
+                        if (hasBasicHeaders && i > 0)
+                        {
+                            // Compact header: only the two length fields are stored on disk.
+                            lengthSamples = br.ReadUInt32();
+                            lengthCompressedBytes = br.ReadUInt32();
+
+                            name = null;
+                            mode = inheritedMode;
+                            frequency = inheritedFrequency;
+                            channels = inheritedChannels;
+                            loopStart = inheritedLoopStart;
+                            loopEnd = inheritedLoopEnd;
+                            nextHeaderOffset = sampleHeaderStart + FsbSpecs.CompactSampleHeaderSize;
+                        }
+                        else
+                        {
+                            // Full header, prefixed with a uint16 size field that is the entry stride.
+                            var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
+
+                            lengthSamples = sampleHeader.LengthSamples;
+                            lengthCompressedBytes = sampleHeader.LengthCompressedBytes;
+                            name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
+                            mode = sampleHeader.Mode;
+                            frequency = sampleHeader.DefFreq > 0 ? sampleHeader.DefFreq : DEFAULT_FREQUENCY;
+                            channels = sampleHeader.NumChannels > 0 ? sampleHeader.NumChannels : (ushort)1;
+                            loopStart = sampleHeader.LoopStart;
+                            loopEnd = sampleHeader.LoopEnd;
+                            nextHeaderOffset = sampleHeaderStart + sampleHeader.Size;
+
+                            // Cache this full header for the compact entries that follow, which carry no
+                            // playback attributes of their own.
+                            inheritedMode = mode;
+                            inheritedFrequency = frequency;
+                            inheritedChannels = channels;
+                            inheritedLoopStart = loopStart;
+                            inheritedLoopEnd = loopEnd;
+                        }
+
+                        // Construct the AudioInfo object from the raw header data.
+                        var info = new AudioInfo
+                        {
+                            Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
+                            Index = i,
+                            SourcePath = path,
+                            FileOffset = offset,
+                            DataOffset = (uint)(currentDataPointer - offset),
+                            DataLength = lengthCompressedBytes,
+                            Channels = channels,
+                            LengthPcm = lengthSamples,
+                            Bits = 16,
+                            Frequency = frequency,
+                            Type = SOUND_TYPE.RAW,
+                            Format = SOUND_FORMAT.NONE,
+                            Mode = (MODE)mode,
+                            LoopStart = loopStart,
+                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
+                        };
+
+                        // Decode flag bits to determine audio properties.
+                        if ((mode & (uint)FsbModeFlags.Bits8) != 0)
+                        {
+                            info.Bits = 8;
+                        }
+                        if ((mode & (uint)FsbModeFlags.Mono) != 0)
+                        {
+                            info.Channels = 1;
+                        }
+                        if ((mode & (uint)FsbModeFlags.Stereo) != 0)
+                        {
+                            info.Channels = 2;
+                        }
+
+                        // Convert loop points from samples to milliseconds for consistency.
+                        if (info.Frequency > 0)
+                        {
+                            info.LoopStart = (uint)(info.LoopStart * 1000.0 / info.Frequency);
+                            info.LoopEnd = (uint)(info.LoopEnd * 1000.0 / info.Frequency);
+                        }
+                        else
+                        {
+                            info.LoopStart = 0;
+                            info.LoopEnd = 0;
+                        }
+
+                        // Determine the specific audio format (e.g., MPEG, ADPCM, XMA).
+                        if ((mode & (uint)FsbModeFlags.Mpeg) != 0)
+                        {
+                            info.Type = SOUND_TYPE.MPEG;
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
+                        else if ((mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+                        {
+                            info.Type = SOUND_TYPE.RAW;
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
+                        else if ((mode & (uint)FsbModeFlags.Xma) != 0)
+                        {
+                            info.Type = SOUND_TYPE.XMA;
+                        }
+                        else if ((mode & (uint)FsbModeFlags.Vag) != 0)
+                        {
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
+                        else
+                        {
+                            if (info.Bits == 8)
+                            {
+                                info.Format = SOUND_FORMAT.PCM8;
+                            }
+                            else
+                            {
+                                info.Format = SOUND_FORMAT.PCM16;
+                            }
+                        }
+
+                        var node = new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                        {
+                            Tag = new AudioDataNode(info, offset, path)
+                        };
+                        parentNode.Nodes.Add(node);
+
+                        // Advance pointers for the next iteration.
+                        // The compressed sample data is contiguous: the data pointer simply follows the
+                        // accumulated compressed sizes, with no per-sample alignment padding.
+                        sampleHeaderStart = nextHeaderOffset;
+                        currentDataPointer += lengthCompressedBytes;
+                    }
+                }
+
+                progressReporter($"Manually parsed FSB{version}.", 100);
+                return true;
+            }
+            catch (Exception)
+            {
+                // Silently fail on manual parse errors; the caller will handle the boolean result.
+                return false;
+            }
+        }
+
+        #endregion
+        #endregion
+    }
+}
