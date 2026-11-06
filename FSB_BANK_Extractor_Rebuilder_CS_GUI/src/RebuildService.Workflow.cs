@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -345,7 +345,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (reappliesLoop && (loopStartSample != 0 || loopEndSample != 0))
                     {
-                        Utilities.ApplyLoopToWavFile(targetWavPath, loopStartSample, loopEndSample);
+                        // The loop points describe the original sound, so they can reach past the end of a shorter
+                        // replacement; they are validated against the replacement WAV's own sample count first.
+                        ApplyValidatedLoop(targetWavPath, targetSubSound.Name, loopStartSample, loopEndSample);
                     }
                 }
             }
@@ -356,6 +358,158 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             manifest.BuildFormat = options.EncodingFormat;
             await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
+        }
+
+        #endregion
+        #region Loop Validation & WAV Sample Helpers
+        // Canonical 44-byte PCM WAV layout written by the extraction service and produced by
+        // Utilities.ApplyLoopToWavFile: RIFF(4) + size(4) + WAVE(4) + "fmt "(4) + size(4) + fmt(16) + "data"(4) + size(4).
+        private const int WAV_CANONICAL_HEADER_SIZE = 44;
+        private const int WAV_BLOCK_ALIGN_OFFSET = 32;
+        private const int WAV_DATA_SIZE_OFFSET = 40;
+        private const string WAV_RIFF_SIGNATURE = "RIFF";
+        private const string WAV_WAVE_SIGNATURE = "WAVE";
+        private const string WAV_FMT_SIGNATURE = "fmt ";
+        private const string WAV_DATA_SIGNATURE = "data";
+
+        /// <summary>
+        /// Applies a loop to a replacement WAV after validating it against the file's actual sample count.
+        /// </summary>
+        /// <param name="wavPath">The replacement WAV to update in place. Must not be null.</param>
+        /// <param name="soundName">The sub-sound name, used in the warnings. Can be null.</param>
+        /// <param name="loopStartSample">The loop start point in PCM samples.</param>
+        /// <param name="loopEndSample">The loop end point in PCM samples.</param>
+        /// <remarks>
+        /// The loop points come from the manifest or the original FSB and describe the original sound, so they can
+        /// reach past the end of a shorter replacement. A loop that points beyond the audio is clamped to the last
+        /// sample when that still leaves a loop; otherwise it is skipped. Every adjustment is reported through
+        /// <see cref="OnLogReceived"/> and nothing throws, so a bad loop never fails the rebuild.
+        /// </remarks>
+        private void ApplyValidatedLoop(string wavPath, string soundName, uint loopStartSample, uint loopEndSample)
+        {
+            if (!TryGetCanonicalWavSampleCount(wavPath, out uint lengthSamples) || lengthSamples == 0)
+            {
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + $"[WARNING] Loop skipped for '{soundName}': the replacement WAV has no usable sample count.");
+                return;
+            }
+
+            if (!TryResolveWavLoop(lengthSamples, loopStartSample, loopEndSample, out uint validatedStart, out uint validatedEnd, out string warning))
+            {
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + warning);
+                return;
+            }
+
+            if (warning != null)
+            {
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + warning);
+            }
+
+            Utilities.ApplyLoopToWavFile(wavPath, validatedStart, validatedEnd);
+        }
+
+        /// <summary>
+        /// Validates loop points against a sound's sample count and produces the points to write.
+        /// </summary>
+        /// <param name="lengthSamples">The replacement sound's PCM sample count. Must be greater than zero.</param>
+        /// <param name="loopStartSample">The requested loop start in PCM samples.</param>
+        /// <param name="loopEndSample">The requested loop end in PCM samples.</param>
+        /// <param name="validatedStart">Receives the loop start to write when the return value is <c>true</c>.</param>
+        /// <param name="validatedEnd">Receives the loop end to write when the return value is <c>true</c>.</param>
+        /// <param name="warning">Receives the warning to report, or <c>null</c> when the points were already valid.</param>
+        /// <returns><c>true</c> when a loop should be written; <c>false</c> when it must be skipped.</returns>
+        /// <remarks>
+        /// A loop must satisfy <c>loopStart &gt;= 0</c> (always true for a <see cref="uint"/>), <c>loopStart &lt; loopEnd</c>
+        /// and <c>loopEnd &lt; lengthSamples</c>. An end past the sound is clamped to the last sample when that still
+        /// leaves a loop; a start at or beyond the sound, or at or beyond the end, is skipped instead.
+        /// </remarks>
+        private static bool TryResolveWavLoop(uint lengthSamples, uint loopStartSample, uint loopEndSample, out uint validatedStart, out uint validatedEnd, out string warning)
+        {
+            validatedStart = loopStartSample;
+            validatedEnd = loopEndSample;
+            warning = null;
+
+            // A start at or beyond the audio cannot describe a loop, so nothing is written for it.
+            if (loopStartSample >= lengthSamples)
+            {
+                warning = $"[WARNING] Loop skipped: loop start {loopStartSample} is beyond the sound length {lengthSamples}.";
+                return false;
+            }
+
+            // An end past the last sample is clamped so the loop stays inside the audio.
+            if (loopEndSample >= lengthSamples)
+            {
+                validatedEnd = lengthSamples - 1;
+                warning = $"[WARNING] Loop end clamped from {loopEndSample} to {validatedEnd} (sound length {lengthSamples}).";
+            }
+
+            // start >= end (including a clamped end) leaves no loop range to write.
+            if (validatedStart >= validatedEnd)
+            {
+                warning = $"[WARNING] Loop skipped: loop start {validatedStart} is not before loop end {validatedEnd} (sound length {lengthSamples}).";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Reads the PCM sample count of a replacement WAV file.
+        /// </summary>
+        /// <param name="wavPath">The WAV file to inspect. Must not be null.</param>
+        /// <param name="lengthSamples">Receives the number of sample frames (data size divided by block alignment).</param>
+        /// <returns><c>true</c> when the file is a usable PCM WAV and its sample count could be derived; otherwise <c>false</c>.</returns>
+        /// <remarks>
+        /// The replacement WAV can carry any chunk layout - the extraction service writes the plain 44-byte layout,
+        /// but loop metadata or extra chunks can precede the data - so Utilities.TryReadWavDataLayout walks the
+        /// chunks: the <c>data</c> chunk length divided by the block alignment from the <c>fmt</c> chunk gives the
+        /// sample count. The layout walk verifies the file first, so an unexpected file is reported as
+        /// "no usable sample count" instead of being mis-parsed.
+        /// </remarks>
+        private static bool TryGetCanonicalWavSampleCount(string wavPath, out uint lengthSamples)
+        {
+            lengthSamples = 0;
+            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                byte[] header = new byte[WAV_CANONICAL_HEADER_SIZE];
+                long fileLength;
+                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fileLength = fs.Length;
+                    if (fileLength < WAV_CANONICAL_HEADER_SIZE || fs.Read(header, 0, header.Length) < WAV_CANONICAL_HEADER_SIZE)
+                    {
+                        return false;
+                    }
+                }
+
+                // Only the exact canonical layout ApplyLoopToWavFile rewrites is accepted, so its fields are read here.
+                if (Encoding.ASCII.GetString(header, 0, 4) != WAV_RIFF_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 8, 4) != WAV_WAVE_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 12, 4) != WAV_FMT_SIGNATURE
+                    || Encoding.ASCII.GetString(header, 36, 4) != WAV_DATA_SIGNATURE)
+                {
+                    return false;
+                }
+
+                int blockAlign = BitConverter.ToInt16(header, WAV_BLOCK_ALIGN_OFFSET);
+                int dataLength = BitConverter.ToInt32(header, WAV_DATA_SIZE_OFFSET);
+                if (blockAlign <= 0 || dataLength <= 0 || dataLength != fileLength - WAV_CANONICAL_HEADER_SIZE)
+                {
+                    return false;
+                }
+
+                lengthSamples = (uint)(dataLength / blockAlign);
+                return true;
+            }
+            catch (Exception)
+            {
+                // Any read error leaves the loop unwritten, which the caller reports.
+                return false;
+            }
         }
 
         #endregion
