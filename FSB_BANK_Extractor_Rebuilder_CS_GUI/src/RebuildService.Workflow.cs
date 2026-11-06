@@ -177,12 +177,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     subSound.getLength(out uint lenBytes, TIMEUNIT.PCMBYTES);
                                     subSound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                                     subSound.getDefaults(out float rate, out _);
-                                    subSound.getLoopPoints(out uint loopStart, TIMEUNIT.MS, out uint loopEnd, TIMEUNIT.MS);
                                     subSound.getLoopPoints(out uint loopStartSample, TIMEUNIT.PCM, out uint loopEndSample, TIMEUNIT.PCM);
                                     subSound.getName(out string name, MAX_NAME_LENGTH);
 
                                     // Loop presence comes from the FSB5 type-3 flag; the sample-accurate points come
                                     // from getLoopPoints(PCM), which fsbankcl copies verbatim into the rebuilt header.
+                                    // The millisecond loop points are deliberately not queried any more: the manifest
+                                    // stores samples only, and the legacy loop_*_ms keys are read-only fallbacks.
                                     bool hasLoop = loopInfos != null && i < loopInfos.Length && loopInfos[i].HasLoop;
 
                                     // Validate and correct sample rate if necessary.
@@ -231,8 +232,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         Name = name,
                                         OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
                                         Looping = hasLoop,
-                                        LoopStart = loopStart,
-                                        LoopEnd = loopEnd,
                                         LoopStartSamples = loopStartSample,
                                         LoopEndSamples = loopEndSample,
                                     }, fullWavPath));
@@ -315,20 +314,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // The decoder writes a plain WAV header, so the original loop has to be re-applied; otherwise a
                     // replaced looping sub-sound would silently lose its loop. Prefer the sample-accurate points the
-                    // manifest now stores; manifests written before those fields existed deserialize them as 0, so
-                    // fall back to the millisecond values (converted at the replaced sound's rate) and finally to the
-                    // live loop state read from the source FSB.
+                    // manifest stores; manifests written before those fields existed deserialize them as 0, so fall
+                    // back to the legacy read-only millisecond values (converted at the replaced sound's rate) and
+                    // finally to the live loop state read from the source FSB.
                     int loopIndex = targetSubSound.Index;
                     uint loopStartSample = targetSubSound.LoopStartSamples;
                     uint loopEndSample = targetSubSound.LoopEndSamples;
 
                     if (loopStartSample == 0 && loopEndSample == 0)
                     {
-                        if (targetSubSound.LoopStart != 0 || targetSubSound.LoopEnd != 0)
+                        uint legacyLoopStart = targetSubSound.LoopStart ?? 0;
+                        uint legacyLoopEnd = targetSubSound.LoopEnd ?? 0;
+
+                        if (legacyLoopStart != 0 || legacyLoopEnd != 0)
                         {
                             double loopRate = tempInfo.Frequency > 0 ? tempInfo.Frequency : MIN_SAMPLE_RATE;
-                            loopStartSample = (uint)(targetSubSound.LoopStart * loopRate / 1000.0);
-                            loopEndSample = (uint)(targetSubSound.LoopEnd * loopRate / 1000.0);
+                            loopStartSample = (uint)(legacyLoopStart * loopRate / 1000.0);
+                            loopEndSample = (uint)(legacyLoopEnd * loopRate / 1000.0);
                         }
                         else if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length)
                         {

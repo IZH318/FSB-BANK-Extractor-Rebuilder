@@ -70,24 +70,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public bool Looping { get; set; }
 
         /// <summary>
-        /// Gets or sets the loop start point in milliseconds.
+        /// Gets or sets the legacy loop start point in milliseconds. Read-only legacy fallback: never written.
         /// </summary>
-        [JsonProperty("loop_start_ms")]
-        public uint LoopStart { get; set; }
+        /// <remarks>
+        /// Populated only while deserializing a manifest written before <see cref="LoopStartSamples"/> existed.
+        /// The current code never assigns it, so the <c>loop_start_ms</c> key is omitted from the serialized JSON
+        /// (see <see cref="ShouldSerializeLoopStart"/>), and the consumer converts the value to PCM samples at the
+        /// replacement's rate whenever the sample fields are absent.
+        /// </remarks>
+        [JsonProperty("loop_start_ms", NullValueHandling = NullValueHandling.Ignore)]
+        public uint? LoopStart { get; set; }
 
         /// <summary>
-        /// Gets or sets the loop end point in milliseconds.
+        /// Gets or sets the legacy loop end point in milliseconds. Read-only legacy fallback: never written.
         /// </summary>
-        [JsonProperty("loop_end_ms")]
-        public uint LoopEnd { get; set; }
+        /// <remarks>
+        /// Populated only while deserializing a manifest written before <see cref="LoopEndSamples"/> existed.
+        /// The current code never assigns it, so the <c>loop_end_ms</c> key is omitted from the serialized JSON
+        /// (see <see cref="ShouldSerializeLoopEnd"/>), and the consumer converts the value to PCM samples at the
+        /// replacement's rate whenever the sample fields are absent.
+        /// </remarks>
+        [JsonProperty("loop_end_ms", NullValueHandling = NullValueHandling.Ignore)]
+        public uint? LoopEnd { get; set; }
+
+        /// <summary>
+        /// Suppresses serialization of the legacy <see cref="LoopStart"/> fallback.
+        /// </summary>
+        /// <returns>Always <c>false</c>: the legacy millisecond value is read-only and is never written back.</returns>
+        public bool ShouldSerializeLoopStart()
+        {
+            return false;
+        }
+
+        /// <summary>
+        /// Suppresses serialization of the legacy <see cref="LoopEnd"/> fallback.
+        /// </summary>
+        /// <returns>Always <c>false</c>: the legacy millisecond value is read-only and is never written back.</returns>
+        public bool ShouldSerializeLoopEnd()
+        {
+            return false;
+        }
 
         /// <summary>
         /// Gets or sets the loop start point in PCM samples.
         /// </summary>
         /// <remarks>
-        /// Serialized additively alongside the millisecond fields above. A manifest written before this field
-        /// existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), so the
-        /// millisecond value remains the fallback; the added key is likewise ignored by any older reader.
+        /// The sample-accurate loop points are what this build writes and reads. A manifest written before this
+        /// field existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), in
+        /// which case the read-only legacy <see cref="LoopStart"/> millisecond value above remains the fallback.
         /// </remarks>
         [JsonProperty("loop_start_samples")]
         public uint LoopStartSamples { get; set; }
@@ -96,9 +126,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets or sets the loop end point in PCM samples.
         /// </summary>
         /// <remarks>
-        /// Serialized additively alongside the millisecond fields above. A manifest written before this field
-        /// existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), so the
-        /// millisecond value remains the fallback; the added key is likewise ignored by any older reader.
+        /// The sample-accurate loop points are what this build writes and reads. A manifest written before this
+        /// field existed simply deserializes it as 0 (Newtonsoft.Json leaves a missing member at its default), in
+        /// which case the read-only legacy <see cref="LoopEnd"/> millisecond value above remains the fallback.
         /// </remarks>
         [JsonProperty("loop_end_samples")]
         public uint LoopEndSamples { get; set; }
