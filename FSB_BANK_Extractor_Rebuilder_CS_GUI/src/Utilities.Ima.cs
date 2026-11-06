@@ -15,8 +15,8 @@
  * Block layout (the IMA ADPCM multichannel layout, verified against the real 8-channel
  * bank): one block covers 36 * channels bytes and starts with a header area of 4 * channels
  * bytes -- an int16 predictor per channel, then an index byte plus a pad byte per channel --
- * followed by 32 * channels data bytes arranged as groups of four bytes per channel
- * (group g of channel c lives at 4 * channels + (g * channels + c) * 4). Each block yields
+ * followed by 32 * channels data bytes arranged as groups of two bytes per channel
+ * (data byte i of channel c lives at 4 * channels + ((i / 2) * channels + c) * 2 + (i % 2)). Each block yields
  * exactly 64 PCM frames per channel: the header predictor plus the block's first 63 nibbles.
  * For a mono stream this reduces to the familiar 4-byte header + 32 data bytes layout, which
  * is why the previous per-channel 36-byte model matched FMOD on mono banks.
@@ -107,8 +107,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Block layout: <c>36 * channels</c> bytes per block. Header area: an int16 predictor per channel at
         /// <c>blockBase + c * 2</c>, then an index byte (plus pad) per channel at
         /// <c>blockBase + 2 * channels + c * 2</c>. Data area starts at <c>blockBase + 4 * channels</c> and
-        /// stores four-byte groups per channel: data byte <c>i</c> of channel <c>c</c> lives at
-        /// <c>dataBase + ((i / 4) * channels + c) * 4 + (i % 4)</c>. Every read is bounded by the actual array
+        /// interleaves two bytes per channel in each four-nibble group: data byte <c>i</c> of channel <c>c</c> lives
+        /// at <c>dataBase + ((i / 2) * channels + c) * 2 + (i % 2)</c>. Every read is bounded by the actual array
         /// length, so a truncated final block cannot index past the end.
         /// </remarks>
         public static byte[] DecodeImaAdpcmToPcm16(byte[] imaData, int channels, int declaredSampleCount)
@@ -169,18 +169,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int minFrames = int.MaxValue;
             for (int channel = 0; channel < channels; channel++)
             {
-                int dataBytes = 0;
-                for (int i = 0; i < IMA_DATA_BYTES_PER_BLOCK; i++)
+                int availableNibbles = 0;
+                for (int n = 0; n < IMA_NIBBLES_PER_BLOCK; n++)
                 {
-                    int byteIndex = ((i / 4) * channels + channel) * 4 + (i % 4);
-                    if (4 * channels + byteIndex >= remainder)
+                    int byteIndex = 4 * channels + GetImaDataByteIndex(channels, channel, n);
+                    if (byteIndex >= remainder)
                     {
                         break;
                     }
-                    dataBytes++;
+                    availableNibbles++;
                 }
 
-                int frames = dataBytes == 0 ? 1 : 1 + Math.Min(dataBytes * 2, IMA_NIBBLES_PER_BLOCK);
+                int frames = 1 + availableNibbles; // predictor frame + the nibbles the bytes still hold
                 if (frames < minFrames)
                 {
                     minFrames = frames;
@@ -188,6 +188,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return minFrames == int.MaxValue ? 0 : minFrames;
+        }
+
+        /// <summary>
+        /// Returns the offset of the data byte that carries nibble <paramref name="nibbleIndex"/> for
+        /// <paramref name="channel"/>, relative to the start of the block's data area.
+        /// </summary>
+        /// <remarks>
+        /// The block interleaves two bytes per channel in each four-sample group, which is the layout the
+        /// official FSB IMA decoder uses: group <c>g = nibbleIndex / 4</c> spans <c>2 * channels</c> bytes and
+        /// channel <c>c</c> occupies its bytes <c>c * 2</c> and <c>c * 2 + 1</c> (low nibble first).
+        /// </remarks>
+        private static int GetImaDataByteIndex(int channels, int channel, int nibbleIndex)
+        {
+            int group = nibbleIndex >> 2;
+            int withinGroup = (nibbleIndex & 3) >> 1;
+            return (group * 2 * channels) + (channel * 2) + withinGroup;
         }
 
         /// <summary>
@@ -220,9 +236,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int n = 0; n < IMA_NIBBLES_PER_BLOCK; n++)
                 {
-                    int dataByte = n >> 1;
-                    int byteIndex = ((dataByte / 4) * channels + channel) * 4 + (dataByte % 4);
-                    int position = dataBase + byteIndex;
+                    int position = dataBase + GetImaDataByteIndex(channels, channel, n);
                     if (position >= imaData.Length)
                     {
                         break;
