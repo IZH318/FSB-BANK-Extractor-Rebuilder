@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -357,21 +357,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             int failCount = failedExtractions.Count;
             return (totalFiles - failCount, failCount, totalExtractedBytes);
-        }
-
-        #endregion
-        #region CSV Export
-        /// <summary>
-        /// Asynchronously exports the structure of all loaded nodes to a CSV file.
-        /// </summary>
-        /// <param name="nodes">The root collection of TreeNodes to export. Must not be null.</param>
-        /// <param name="filePath">The path where the CSV file will be saved. Must be a valid and writable path.</param>
-        public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath)
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine(CSV_HEADER);
-            ExportNodesRecursive(nodes, sb, "");
-            await Utilities.WriteAllTextAsync(filePath, sb.ToString());
         }
 
         #endregion
