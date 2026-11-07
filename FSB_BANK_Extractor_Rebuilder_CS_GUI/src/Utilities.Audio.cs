@@ -84,6 +84,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
+            byte[] wavBytes = GetDecodedWavBytesCore(coreSystem, coreSystemLock, info);
+            if (wavBytes != null)
+            {
+                return wavBytes;
+            }
+
+            // Some legacy FSB codecs (Ogg Vorbis / CELT) have no decoder here or in the linked FMOD build, so they
+            // are handed to the bundled vgmstream build next to the executable. When that build is absent the caller
+            // keeps its existing failure path instead of receiving partial audio.
+            if (RequiresExternalDecoding(info))
+            {
+                wavBytes = TryDecodeWithVgmstream(info);
+            }
+
+            return wavBytes;
+        }
+
+        #endregion
+        #region Managed FMOD Decode Core
+        private static byte[] GetDecodedWavBytesCore(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
+        {
             Sound s = new Sound();
             Sound sub = new Sound();
             byte[] resultBytes = null;

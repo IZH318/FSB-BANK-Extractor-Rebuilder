@@ -162,6 +162,7 @@
     <Compile Include="src\Utilities.Fsb5.cs" />
     <Compile Include="src\Utilities.Ima.cs" />
     <Compile Include="src\Utilities.IO.cs" />
+    <Compile Include="src\Utilities.Tools.cs" />
     <EmbeddedResource Include="src\Forms\AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
       <SubType>Designer</SubType>

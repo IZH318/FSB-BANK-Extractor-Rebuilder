@@ -1,0 +1,248 @@
+/**
+ * @file Utilities.Tools.cs
+ * @brief Partial of the Utilities helper class: external tool discovery and decoding delegation.
+ * @author (Github) IZH318 (https://github.com/IZH318)
+ *
+ * @details
+ * One part of the partial <c>Utilities</c> class. Legacy FSB3/4 payloads flagged as Ogg Vorbis or CELT have no
+ * decoder in the FMOD build it links against; legacy CELT is decoded in-process with libcelt first, and
+ * what that cannot cover is handed to the bundled command-line decoder next to the executable:
+ *   vgmstream\vgmstream-cli.exe   (vgmstream r2168)
+ *   ffmpeg\ffmpeg.exe             (FFmpeg 7.1.1 essentials build)
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
+ *  - Last Update: 2026-11-07
+ */
+
+using System;
+using System.Diagnostics;
+using System.IO;
+using FMOD;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public static partial class Utilities
+    {
+        #region External Tool Discovery & Delegation
+
+        /// <summary>
+        /// Folder, next to the executable, where an optional vgmstream build may be placed.
+        /// </summary>
+        private const string VGMSTREAM_FOLDER_NAME = "vgmstream";
+
+        /// <summary>
+        /// File name of the vgmstream command-line decoder inside <see cref="VGMSTREAM_FOLDER_NAME"/>.
+        /// </summary>
+        private const string VGMSTREAM_EXE_NAME = "vgmstream-cli.exe";
+
+        /// <summary>
+        /// vgmstream release the application is prepared for.
+        /// </summary>
+        private const string VGMSTREAM_EXPECTED_VERSION = "r2168";
+
+        /// <summary>
+        /// Folder, next to the executable, that holds the bundled FFmpeg build.
+        /// </summary>
+        private const string FFMPEG_FOLDER_NAME = "ffmpeg";
+
+        /// <summary>
+        /// File name of the FFmpeg command-line encoder inside <see cref="FFMPEG_FOLDER_NAME"/>.
+        /// </summary>
+        private const string FFMPEG_EXE_NAME = "ffmpeg.exe";
+
+        /// <summary>
+        /// FFmpeg release the application is prepared for.
+        /// </summary>
+        private const string FFMPEG_EXPECTED_VERSION = "7.1.1";
+
+        /// <summary>
+        /// Timeout applied to a single external decode so a stuck tool cannot block the caller forever.
+        /// </summary>
+        private const int EXTERNAL_DECODE_TIMEOUT_MS = 120000;
+
+        /// <summary>
+        /// Per-sample flag (FSOUND_OGG / FSOUND_CELT) marking a compressed Ogg Vorbis or CELT payload.
+        /// </summary>
+        private const uint LEGACY_FLAG_OGG_CELT = 0x08000000;
+
+        /// <summary>
+        /// Gets the full path of the optional vgmstream command-line decoder.
+        /// </summary>
+        /// <returns><c>&lt;application folder&gt;\vgmstream\vgmstream-cli.exe</c>.</returns>
+        public static string GetVgmstreamToolPath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, VGMSTREAM_FOLDER_NAME, VGMSTREAM_EXE_NAME);
+        }
+
+        /// <summary>
+        /// Gets the full path of the bundled FFmpeg executable.
+        /// </summary>
+        /// <returns><c>&lt;application folder&gt;\ffmpeg\ffmpeg.exe</c>.</returns>
+        public static string GetFfmpegToolPath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, FFMPEG_FOLDER_NAME, FFMPEG_EXE_NAME);
+        }
+
+        /// <summary>
+        /// Reports whether the vgmstream decoder is present.
+        /// </summary>
+        /// <returns><c>true</c> when <c>vgmstream\vgmstream-cli.exe</c> exists next to the executable.</returns>
+        public static bool IsVgmstreamAvailable()
+        {
+            return File.Exists(GetVgmstreamToolPath());
+        }
+
+        /// <summary>
+        /// Reports whether the bundled FFmpeg executable is present.
+        /// </summary>
+        /// <returns><c>true</c> when <c>ffmpeg\ffmpeg.exe</c> exists next to the executable.</returns>
+        public static bool IsFfmpegAvailable()
+        {
+            return File.Exists(GetFfmpegToolPath());
+        }
+
+        /// <summary>
+        /// Describes the expected external tool versions, for diagnostics and user guidance.
+        /// </summary>
+        /// <returns>A human readable summary of the tool folders, expected versions and whether they were found.</returns>
+        public static string DescribeExternalTools()
+        {
+            return string.Format(
+                "vgmstream {0}: {1} ({2}); FFmpeg {3}: {4} ({5})",
+                VGMSTREAM_EXPECTED_VERSION,
+                IsVgmstreamAvailable() ? "found" : "missing",
+                GetVgmstreamToolPath(),
+                FFMPEG_EXPECTED_VERSION,
+                IsFfmpegAvailable() ? "found" : "missing",
+                GetFfmpegToolPath());
+        }
+
+        /// <summary>
+        /// Reports whether the sample carries the legacy Ogg Vorbis / CELT codec flag.
+        /// </summary>
+        /// <param name="info">The sub-sound metadata.</param>
+        /// <returns><c>true</c> for Ogg Vorbis / CELT bitstreams, which are tried in-process first and then through vgmstream.</returns>
+        public static bool RequiresExternalDecoding(AudioInfo info)
+        {
+            return ((uint)info.Mode & LEGACY_FLAG_OGG_CELT) != 0;
+        }
+
+        /// <summary>
+        /// Decodes one sub-sound through the vgmstream command-line decoder when it is available.
+        /// </summary>
+        /// <param name="info">The sub-sound to decode.</param>
+        /// <returns>The decoded WAV bytes, or <c>null</c> when the tool is missing or the decode failed.</returns>
+        /// <remarks>
+        /// vgmstream expects a container file at offset 0, so sub-sounds that live inside a bank are carved out to a
+        /// temporary file first. The subsong index is one-based, while <see cref="AudioInfo.Index"/> is zero-based.
+        /// Temporary files are always removed, and a non-zero exit code or a missing output file is reported as a
+        /// failure so the caller keeps its existing error path.
+        /// </remarks>
+        public static byte[] TryDecodeWithVgmstream(AudioInfo info)
+        {
+            string toolPath = GetVgmstreamToolPath();
+            if (!File.Exists(toolPath) || !File.Exists(info.SourcePath))
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"vgmstream delegation skipped for '{info.Name}': tool present={File.Exists(toolPath)}, source present={File.Exists(info.SourcePath)}. Expected {VGMSTREAM_EXPECTED_VERSION} at {toolPath}.");
+                return null;
+            }
+
+            string tempRoot = Path.Combine(Path.GetTempPath(), "fsbvgm_" + Guid.NewGuid().ToString("N"));
+            string containerPath = info.SourcePath;
+            bool carved = false;
+
+            try
+            {
+                Directory.CreateDirectory(tempRoot);
+
+                if (info.FileOffset > 0)
+                {
+                    // The sub-sound belongs to an embedded FSB chunk; vgmstream only inspects the start of the file,
+                    // so the file is copied from the chunk offset to the end of the file. No chunk length is read
+                    // from the container, so any bytes stored after the chunk are copied along with it.
+                    containerPath = Path.Combine(tempRoot, "chunk.fsb");
+                    using (FileStream source = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (FileStream target = new FileStream(containerPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        source.Seek(info.FileOffset, SeekOrigin.Begin);
+                        source.CopyTo(target);
+                    }
+                    carved = true;
+                }
+
+                string outputPath = Path.Combine(tempRoot, "decoded.wav");
+                string arguments = string.Format(
+                    "-s {0} -o \"{1}\" \"{2}\"",
+                    info.Index + 1,
+                    outputPath,
+                    containerPath);
+
+                ProcessStartInfo startInfo = new ProcessStartInfo(toolPath, arguments)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = Path.GetDirectoryName(toolPath)
+                };
+
+                using (Process process = new Process())
+                {
+                    process.StartInfo = startInfo;
+                    process.Start();
+
+                    // Read stdout to the end and then stderr: a decoder that fills the stderr pipe while stdout is
+                    // still open blocks the child and this read never returns, so the timeout below is never reached.
+                    string stdout = process.StandardOutput.ReadToEnd();
+                    string stderr = process.StandardError.ReadToEnd();
+
+                    if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS))
+                    {
+                        try { process.Kill(); } catch (Exception) { }
+                        System.Diagnostics.Debug.WriteLine($"vgmstream timed out decoding '{info.Name}'.");
+                        return null;
+                    }
+
+                    if (process.ExitCode != 0 || !File.Exists(outputPath))
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"vgmstream failed for '{info.Name}' (exit {process.ExitCode}): {stderr}{stdout}");
+                        return null;
+                    }
+
+                    byte[] wav = File.ReadAllBytes(outputPath);
+                    return wav.Length > 44 ? wav : null;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"vgmstream delegation failed for '{info.Name}': {ex.Message}");
+                return null;
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempRoot))
+                    {
+                        Directory.Delete(tempRoot, true);
+                    }
+                }
+                catch (Exception)
+                {
+                    // A leftover temp folder is harmless; the OS cleans the temp directory.
+                }
+
+                if (carved)
+                {
+                    System.Diagnostics.Debug.WriteLine($"vgmstream: removed temporary container for '{info.Name}'.");
+                }
+            }
+        }
+
+        #endregion
+    }
+}
