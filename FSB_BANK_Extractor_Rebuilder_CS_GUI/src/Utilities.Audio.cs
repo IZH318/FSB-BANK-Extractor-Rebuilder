@@ -175,6 +175,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // non-interleaved payload (measured on Manhunt 2's 8-channel STREAMS.fsb). Mono/stereo samples in
                 // the Xbox IMA frame layout are decoded in-process as well, so the managed decoders own IMA ADPCM.
                 bool isImaAdpcm = ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+
+                // Uncompressed PCM needs no decoder: the payload already is the WAV data chunk, so it is wrapped
+                // directly. Routing it through FMOD's in-memory stream used to fail for FSB3 containers (their raw
+                // memory streams are not a container FMOD accepts), which made every PCM sub-sound of such files
+                // unextractable even though its layout was parsed correctly.
+                if (!isImaAdpcm
+                    && info.Type == SOUND_TYPE.RAW
+                    && (info.Format == SOUND_FORMAT.PCM8 || info.Format == SOUND_FORMAT.PCM16))
+                {
+                    int bitsPerSample = info.Format == SOUND_FORMAT.PCM8 ? 8 : 16;
+                    byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, false);
+                    byte[] pcmWav = new byte[pcmHeader.Length + rawAudioData.Length];
+                    Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
+                    Buffer.BlockCopy(rawAudioData, 0, pcmWav, pcmHeader.Length, rawAudioData.Length);
+                    return pcmWav;
+                }
+
                 if (isImaAdpcm && info.Channels > 2)
                 {
                     return DecodeMultichannelImaToWav(rawAudioData, info);
