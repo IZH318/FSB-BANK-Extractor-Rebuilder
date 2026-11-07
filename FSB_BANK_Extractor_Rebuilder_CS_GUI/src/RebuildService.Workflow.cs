@@ -135,8 +135,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 finalManifest.BuildFormat = buildType;
+
+                // FMOD only opens FSB5 containers, so an FSB3/4 source yields no sub-sounds through it. Those
+                // containers are enumerated with the application's own legacy parser instead, which keeps the
+                // build list populated instead of producing an empty soundbank.
                 if (totalNumSubSounds == 0)
                 {
+                    TryBuildLegacyWorkspace(tempFsbPath, audioSourcePath, progress, finalManifest, finalPaths);
                     return new { Manifest = finalManifest, Paths = finalPaths };
                 }
 
@@ -300,6 +305,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // value would put a loop end beyond the encoded audio back into the container.
             Utilities.Fsb5LoopInfo[] validatedLoops = originalLoops == null ? null : (Utilities.Fsb5LoopInfo[])originalLoops.Clone();
 
+            // A legacy FSB3/4 source has no FSB5 sample-header loop table, so the loop state recorded in the manifest
+            // (written from the legacy sample headers) becomes the injection source instead of nothing at all.
+            if (validatedLoops == null && manifest.SubSounds.Count > 0)
+            {
+                int highestIndex = 0;
+                foreach (SubSoundManifestInfo sub in manifest.SubSounds)
+                {
+                    if (sub.Index > highestIndex)
+                    {
+                        highestIndex = sub.Index;
+                    }
+                }
+
+                validatedLoops = new Utilities.Fsb5LoopInfo[highestIndex + 1];
+                foreach (SubSoundManifestInfo sub in manifest.SubSounds)
+                {
+                    if (!sub.Looping || sub.Index < 0 || sub.Index >= validatedLoops.Length)
+                    {
+                        continue;
+                    }
+
+                    validatedLoops[sub.Index].HasLoop = true;
+                    validatedLoops[sub.Index].LoopStartSample = sub.LoopStartSamples;
+                    validatedLoops[sub.Index].LoopEndSample = sub.LoopEndSamples;
+                }
+            }
+
             try
             {
                 foreach (var item in replacements)
@@ -377,6 +409,122 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             manifest.BuildFormat = options.EncodingFormat;
             await Utilities.WriteAllTextAsync(manifestPath, JsonConvert.SerializeObject(manifest, Formatting.Indented));
             return validatedLoops;
+        }
+
+        #endregion
+        #region Legacy FSB3/4 Workspace Extraction
+        /// <summary>
+        /// Enumerates and extracts the sub-sounds of an FSB3/4 container that FMOD cannot open, filling the manifest
+        /// and the build list with one WAV per sub-sound.
+        /// </summary>
+        /// <param name="fsbPath">The extracted source FSB chunk. Must not be null.</param>
+        /// <param name="audioSourcePath">The workspace folder that receives the extracted WAVs. Must not be null.</param>
+        /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <param name="manifest">The manifest to fill. Must not be null.</param>
+        /// <param name="paths">The build list to fill. Must not be null.</param>
+        /// <returns><c>true</c> when at least one sub-sound was extracted; otherwise <c>false</c>.</returns>
+        /// <remarks>
+        /// Loop points are restored from the sample-accurate values kept by the legacy parser. A loop that would
+        /// reach past the decoded audio is clamped to the last sample, and one that leaves no range is dropped, so a
+        /// rebuilt container never points outside its own audio.
+        /// </remarks>
+        private bool TryBuildLegacyWorkspace(string fsbPath, string audioSourcePath, IProgress<ProgressReport> progress,
+            FsbManifest manifest, List<string> paths)
+        {
+            char version;
+            using (FileStream probe = new FileStream(fsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (probe.Length < 4)
+                {
+                    return false;
+                }
+
+                byte[] signature = new byte[4];
+                if (probe.Read(signature, 0, signature.Length) < signature.Length)
+                {
+                    return false;
+                }
+
+                version = (char)signature[3];
+            }
+
+            if (version != '3' && version != '4')
+            {
+                return false;
+            }
+
+            System.Windows.Forms.TreeNode root = new System.Windows.Forms.TreeNode(Path.GetFileName(fsbPath));
+            if (!AssetLoader.ParseLegacyFsb(fsbPath, 0, root, version, (message, percent) => { }))
+            {
+                return false;
+            }
+
+            List<AudioInfo> infos = new List<AudioInfo>();
+            foreach (System.Windows.Forms.TreeNode node in root.Nodes)
+            {
+                if (node.Tag is AudioDataNode data)
+                {
+                    infos.Add(data.CachedAudio);
+                }
+            }
+
+            if (infos.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < infos.Count; i++)
+            {
+                AudioInfo info = infos[i];
+                string indexFolder = info.Index.ToString("D3");
+                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                Directory.CreateDirectory(subDirectoryPath);
+
+                string fileNameOnly = Utilities.SanitizeFileName(info.Name) + EXTENSION_WAV;
+                string wavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+
+                long written = _extractionService.ExtractSingleWavAsync(info, wavPath, null, true).GetAwaiter().GetResult();
+                if (written <= 0)
+                {
+                    continue;
+                }
+
+                bool looping = info.LoopStartSamples != 0 || info.LoopEndSamples != 0;
+                if (looping)
+                {
+                    uint loopEnd = info.LoopEndSamples;
+                    if (info.LengthPcm > 0 && loopEnd >= info.LengthPcm)
+                    {
+                        loopEnd = info.LengthPcm - 1;
+                    }
+
+                    if (info.LoopStartSamples >= loopEnd)
+                    {
+                        looping = false;
+                    }
+                    else
+                    {
+                        Utilities.ApplyLoopToWavFile(wavPath, info.LoopStartSamples, loopEnd);
+                    }
+                }
+
+                manifest.SubSounds.Add(new SubSoundManifestInfo
+                {
+                    Index = info.Index,
+                    Name = info.Name,
+                    OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
+                    Looping = looping,
+                    LoopStartSamples = info.LoopStartSamples,
+                    LoopEndSamples = info.LoopEndSamples
+                });
+                paths.Add(wavPath);
+
+                progress?.Report(new ProgressReport(
+                    string.Format("Extracting original sound {0}/{1}...", i + 1, infos.Count),
+                    15 + (int)((i + 1) / (float)infos.Count * 80)));
+            }
+
+            return paths.Count > 0;
         }
 
         #endregion
@@ -580,7 +728,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Restore any whole-file loops fsbankcl normalised away before the size check and padding so that
                 // both account for the bytes the inserted loop flags add.
-                newSize = ApplyLoopFallback(outputPath, originalLoops, progress);
+                newSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
 
                 // If the file is oversized, require user confirmation.
                 if (newSize > targetSize && !forceOversize)
@@ -670,7 +818,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
             // target and the reported size stay exact.
-            long finalSize = ApplyLoopFallback(outputPath, originalLoops, progress);
+            long finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
             if (finalSize < targetSize)
             {
                 progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98));

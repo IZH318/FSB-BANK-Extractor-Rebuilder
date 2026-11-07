@@ -433,7 +433,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
         /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
-        private bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        internal static bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
         {
             try
             {
@@ -651,9 +651,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Type = SOUND_TYPE.RAW,
                             Format = SOUND_FORMAT.NONE,
                             Mode = (MODE)mode,
-
                             LoopStart = loopStart,
-                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
+                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd,
+                            LoopStartSamples = loopStart,
+                            LoopEndSamples = loopEnd
                         };
 
                         // Decode flag bits to determine audio properties.

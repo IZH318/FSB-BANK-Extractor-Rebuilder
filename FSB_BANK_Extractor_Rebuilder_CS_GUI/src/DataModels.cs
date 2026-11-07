@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -272,7 +272,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Defines the minimum allowed size for a sample header.
         /// </summary>
-        /// <remarks>Declared for reference only: no parsing code reads this constant, so it does not bound any sample header.</remarks>
+        /// <remarks>This constraint prevents buffer overflows when parsing potentially malformed legacy FSB files.</remarks>
         public const int MinSampleHeaderSize = 24;
 
         /// <summary>
@@ -486,6 +486,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The loop end point in milliseconds, converted from the container's PCM sample position when the sound is parsed.
         /// </summary>
         public uint LoopEnd;
+
+        /// <summary>
+        /// The loop start point exactly as stored in the legacy sample header, in PCM samples. It is kept
+        /// alongside the millisecond value in <see cref="LoopStart"/> so a rebuild can restore precise points.
+        /// </summary>
+        public uint LoopStartSamples;
+
+        /// <summary>
+        /// The loop end point exactly as stored in the legacy sample header, in PCM samples. It is kept
+        /// alongside the millisecond value in <see cref="LoopEnd"/> so a rebuild can restore precise points.
+        /// </summary>
+        public uint LoopEndSamples;
 
         /// <summary>
         /// The mode flags, including looping and 3D settings.

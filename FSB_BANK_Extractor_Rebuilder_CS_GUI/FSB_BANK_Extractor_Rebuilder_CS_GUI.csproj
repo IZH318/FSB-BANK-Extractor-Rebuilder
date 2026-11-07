@@ -160,6 +160,7 @@
     <Compile Include="src\Utilities.Audio.cs" />
     <Compile Include="src\Utilities.AudioInfo.cs" />
     <Compile Include="src\Utilities.Fsb5.cs" />
+    <Compile Include="src\Utilities.FsbLoops.cs" />
     <Compile Include="src\Utilities.Ima.cs" />
     <Compile Include="src\Utilities.IO.cs" />
     <Compile Include="src\Utilities.Tools.cs" />

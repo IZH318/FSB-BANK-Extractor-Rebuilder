@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-07
  */
 
 using System;
@@ -83,6 +83,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 progress?.Report(new ProgressReport($"Restored {injected} whole-file loop(s) dropped by fsbankcl.", -1));
             }
             return new FileInfo(outputPath).Length;
+        }
+
+        /// <summary>
+        /// Restores the sub-sound loop state of a freshly built container, choosing the writer that matches its version.
+        /// </summary>
+        /// <param name="outputPath">The built container. Must not be <c>null</c>.</param>
+        /// <param name="loops">The per-sub-sound loop state to apply. Can be <c>null</c>.</param>
+        /// <param name="progress">The progress reporter. Can be <c>null</c>.</param>
+        /// <returns>The size of the container after the patch; the FSB5 writer can grow the container when it inserts loop flags, while the FSB3/4 writer leaves its size unchanged.</returns>
+        /// <remarks>
+        /// FSB5 keeps its loops in the sample-header extra-flag chain and is patched by
+        /// <see cref="Utilities.InjectLoopFlags"/>; FSB3/4 keep the start/end pair and the LOOP_NORMAL bit in every
+        /// sample header and are patched in place by <see cref="Utilities.InjectLegacyLoops"/>.
+        /// </remarks>
+        private long ApplyLoopFallbackForContainer(string outputPath, Utilities.Fsb5LoopInfo[] loops, IProgress<ProgressReport> progress)
+        {
+            char version = Utilities.GetFsbVersion(outputPath, 0);
+            if (version == '3' || version == '4')
+            {
+                int patched = Utilities.InjectLegacyLoops(outputPath, loops);
+                if (patched > 0)
+                {
+                    progress?.Report(new ProgressReport($"Restored {patched} loop(s) in the rebuilt container.", -1));
+                }
+
+                return new FileInfo(outputPath).Length;
+            }
+
+            return ApplyLoopFallback(outputPath, loops, progress);
         }
 
         #endregion
