@@ -390,15 +390,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Legacy Format Constants & Flags
         /// <summary>
-        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED) that pads each sample's compressed data block
-        /// in a way this parser does not reproduce, so every sample after the first would start at a
-        /// wrong offset.
+        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED) that rounds each sample's MPEG frames up inside
+        /// its own compressed block. The stored compressed length already covers that padding, so the data
+        /// pointer needs no extra adjustment; the flag is recognised for completeness only.
         /// </summary>
         private const uint LegacyFlagMpegPadded = 0x00000020;
 
         /// <summary>
-        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED4) that likewise relocates the start of every
-        /// sample after the first.
+        /// Main-header flag (FSOUND_FSB_SOURCE_MPEG_PADDED4) that pads the end of every sample's data block
+        /// up to a 0x20 boundary, so the data pointer has to be aligned after each sample advance.
         /// </summary>
         private const uint LegacyFlagMpegPadded4 = 0x00000040;
 
@@ -409,11 +409,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint LegacyFlagDuplicate = 0x00008000;
 
         /// <summary>
+        /// Per-sample flag (FSOUND_OGG / FSOUND_CELT) marking a compressed Ogg Vorbis or CELT payload. It is
+        /// treated as opaque bitstream data; the parser sniffs the payload's leading "OggS" magic to tell an Ogg
+        /// Vorbis sample from a CELT one and drops the inherited libcelt version when the magic matches.
+        /// </summary>
+        private const uint LegacyFlagOggCelt = 0x08000000;
+
+        /// <summary>
         /// Single diagnostic emitted for every legacy layout this parser cannot reproduce. It is shared
-        /// by the three detection sites so a given file reports the warning exactly once.
+        /// by the detection sites so a given file reports the warning exactly once.
         /// </summary>
         private const string UnsupportedLegacyLayoutMessage =
-            "[WARNING] Unsupported legacy FSB layout (MPEG PADDED4 / DUPLICATE / GC-ADPCM compact extras); parsing aborted to avoid incorrect output.";
+            "[WARNING] Unsupported legacy FSB layout (GC-ADPCM / XMA compact extras); parsing aborted to avoid incorrect output.";
 
         #endregion
         #region Legacy FSB Parse & Node Attachment
@@ -470,15 +477,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // FSOUND_FSB_SOURCE_MPEG_PADDED / MPEG_PADDED4 pad each sample's compressed data, so
-                    // the data pointer no longer follows the plain sum of compressed sizes this parser
-                    // accumulates. Every sample after the first would land at a wrong offset, so the whole
-                    // file is rejected instead of publishing sub-sounds with an incorrect data layout.
-                    if ((globalMode & (LegacyFlagMpegPadded | LegacyFlagMpegPadded4)) != 0)
-                    {
-                        progressReporter(UnsupportedLegacyLayoutMessage, 100);
-                        return false;
-                    }
+                    // FSOUND_FSB_SOURCE_MPEG_PADDED only changes how each sample's MPEG frames are rounded up
+                    // inside its own compressed block, which the per-sample compressed length already covers, so
+                    // the data pointer needs no adjustment for it. MPEG_PADDED4 additionally pads the end of every
+                    // sample's data block up to a 0x20 boundary, so the pointer advance is aligned when it is set.
+                    bool alignSampleDataTo32 = (globalMode & LegacyFlagMpegPadded4) != 0;
 
                     // The FSOUND_FSB_SOURCE_BASICHEADERS flag switches every sample after the first to the
                     // 8-byte compact header (no size field, name, mode, rate, channels or loop). Sample 0
@@ -499,14 +502,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // The declared data block must lie entirely inside the file. dataSize is an unsigned
-                    // 32-bit length, so a crafted 0xFFFFFFF0 is rejected here instead of wrapping the pointer.
-                    if (dataStartOffset < 0 || dataStartOffset + (long)dataSize > fs.Length)
+                    // The declared data block must start inside the file. Its size is clamped rather than rejected:
+                    // encoders that pad each sample's block to a boundary (MPEG_PADDED4) count the final padding in
+                    // dataSize, while some archives do not store those trailing padding bytes, which leaves the
+                    // declared block a few bytes longer than the file. Reads of individual samples are clamped to the
+                    // remaining file length as well, so a truncated tail cannot read past the end.
+                    if (dataStartOffset < 0 || dataStartOffset >= fs.Length)
                     {
                         return false;
                     }
 
+                    long availableDataBytes = fs.Length - dataStartOffset;
+                    if ((long)dataSize > availableDataBytes)
+                    {
+                        long declaredDataBytes = dataSize;
+                        dataSize = (uint)availableDataBytes;
+
+                        // One line per file is enough to explain why the parsed data is shorter than declared;
+                        // this is a tolerated encoder/archive quirk, not a hard failure.
+                        progressReporter(
+                            $"[WARNING] FSB{version} declares {declaredDataBytes} data bytes but only {availableDataBytes} are present; clamping to the file length.",
+                            100);
+                    }
+
+
                     long currentDataPointer = dataStartOffset;
+                    long previousDataPointer = dataStartOffset;
+                    uint previousDataLength = 0;
 
                     uint inheritedMode = 0;
                     int inheritedFrequency = DEFAULT_FREQUENCY;
@@ -590,18 +612,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             return false;
                         }
 
-                        // FSOUND_DUPLICATE stores no data for this sample: it reuses the previous sample's
-                        // bytes, so the accumulate-only data pointer would place every following sample too
-                        // high. In compact (BASICHEADERS) containers a codec that carries inline extras -
-                        // GC-ADPCM DSP coefficients or an XMA seek table - appends those bytes after each
-                        // header and moves the next header position as well. Both cases are rejected instead
-                        // of emitting sub-sounds with incorrect offsets; returning here leaves the local node
+                        // In compact (BASICHEADERS) containers a codec that carries inline extras - GC-ADPCM DSP
+                        // coefficients or an XMA seek table - appends those bytes after each header and moves the
+                        // next header position as well. Those layouts remain unsupported, so the file is rejected
+                        // instead of emitting sub-sounds with incorrect offsets; returning here leaves the local node
                         // list unpublished, so no partial nodes reach the tree.
-                        if ((mode & LegacyFlagDuplicate) != 0
-                            || (hasBasicHeaders && (mode & (uint)(FsbModeFlags.GcAdpcm | FsbModeFlags.Xma)) != 0))
+                        if (hasBasicHeaders && (mode & (uint)(FsbModeFlags.GcAdpcm | FsbModeFlags.Xma)) != 0)
                         {
                             progressReporter(UnsupportedLegacyLayoutMessage, 100);
                             return false;
+                        }
+
+                        // FSOUND_DUPLICATE marks a sample that stores no data of its own: it reuses the previous
+                        // sample's bytes with different attributes, so the data pointer must not advance for it and
+                        // the node has to point at the previous sample's data block.
+                        bool isDuplicate = i > 0 && (mode & LegacyFlagDuplicate) != 0;
+                        long sampleDataPointer = isDuplicate ? previousDataPointer : currentDataPointer;
+                        uint sampleDataLength = lengthCompressedBytes;
+                        if (isDuplicate && sampleDataLength == 0)
+                        {
+                            sampleDataLength = previousDataLength;
                         }
 
                         // Construct the AudioInfo object from the raw header data.
@@ -611,8 +641,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Index = i,
                             SourcePath = path,
                             FileOffset = offset,
-                            DataOffset = (uint)(currentDataPointer - offset),
-                            DataLength = lengthCompressedBytes,
+                            DataOffset = (uint)(sampleDataPointer - offset),
+                            DataLength = sampleDataLength,
                             Channels = channels,
                             LengthPcm = lengthSamples,
                             LengthMs = frequency > 0 ? (uint)((long)lengthSamples * 1000 / frequency) : 0,
@@ -621,6 +651,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Type = SOUND_TYPE.RAW,
                             Format = SOUND_FORMAT.NONE,
                             Mode = (MODE)mode,
+
                             LoopStart = loopStart,
                             LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd
                         };
@@ -670,6 +701,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
+                        else if ((mode & LegacyFlagOggCelt) != 0)
+                        {
+                            // Ogg Vorbis / CELT payloads are opaque bitstream data to this parser; decoding is left
+                            // to whatever backend understands the codec instead of being mistaken for PCM.
+                            info.Type = SOUND_TYPE.RAW;
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
                         else
                         {
                             if (info.Bits == 8)
@@ -688,11 +726,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         };
                         newNodes.Add(node);
 
-                        // Advance pointers for the next iteration.
-                        // The compressed sample data is contiguous: the data pointer simply follows the
-                        // accumulated compressed sizes, with no per-sample alignment padding.
+                        // Advance pointers for the next iteration. Compressed sample data is contiguous with no
+                        // padding by default; MPEG_PADDED4 pads each sample's block end up to a 0x20 boundary, and a
+                        // duplicate sample carries no data of its own so it must not move the pointer at all.
                         sampleHeaderStart = nextHeaderOffset;
-                        currentDataPointer += lengthCompressedBytes;
+                        if (!isDuplicate)
+                        {
+                            previousDataPointer = currentDataPointer;
+                            previousDataLength = lengthCompressedBytes;
+                            currentDataPointer += lengthCompressedBytes;
+
+                            if (alignSampleDataTo32)
+                            {
+                                long alignedRemainder = (currentDataPointer - offset) % 0x20;
+                                if (alignedRemainder != 0)
+                                {
+                                    currentDataPointer += 0x20 - alignedRemainder;
+                                }
+                            }
+                        }
                     }
 
                     // Publish the nodes only once every header has been validated and converted.

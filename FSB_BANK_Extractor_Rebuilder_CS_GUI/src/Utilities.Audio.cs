@@ -191,6 +191,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ex.format = info.Format != SOUND_FORMAT.NONE ? info.Format : SOUND_FORMAT.PCM16;
                 }
 
+                // A memory buffer carries no filename, so FMOD has to guess the codec from the payload. Layer II
+                // streams from FSB3/4 containers are not recognised that way and are rejected, which is why the
+                // codec is stated explicitly for MPEG content.
+                if (info.Type == SOUND_TYPE.MPEG)
+                {
+                    ex.suggestedsoundtype = SOUND_TYPE.MPEG;
+                }
+
                 // Attempt primary creation method.
                 // MODE.OPENONLY is mandatory for this in-memory stream: without it FMOD's readData
                 // stops early (measured 47-98% of the declared PCM) even though the reported sound
@@ -250,6 +258,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 int finalRate = (int)(rate < MIN_VALID_SAMPLE_RATE ? info.Frequency : rate);
 
+                // An MPEG stream has no exact PCM byte count: FMOD reports a decoder estimate and can end the stream
+                // before reaching it, which used to be treated as a failed decode. Those samples are decoded to EOF
+                // and their WAV header is rebuilt from the bytes actually produced, so header and data always agree.
+                bool isMpegStream = info.Type == SOUND_TYPE.MPEG;
+
                 // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
                 using (MemoryStream ms = new MemoryStream())
                 {
@@ -260,14 +273,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     byte[] buf = new byte[AppConstants.BufferSizeMedium];
                     uint totalRead = 0;
                     uint read;
-                    while (totalRead < lenBytes)
+                    while (isMpegStream || totalRead < lenBytes)
                     {
                         // Clamp the request to the remaining declared PCM bytes: an oversized request
                         // makes FMOD end the stream early with ERR_FILE_EOF and truncates the tail.
-                        uint remaining = (uint)(lenBytes - totalRead);
-                        if (remaining < (uint)buf.Length)
+                        if (!isMpegStream)
                         {
-                            buf = new byte[remaining];
+                            uint remaining = (uint)(lenBytes - totalRead);
+                            if (remaining < (uint)buf.Length)
+                            {
+                                buf = new byte[remaining];
+                            }
                         }
 
                         lock (coreSystemLock)
@@ -282,10 +298,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         totalRead += read;
                     }
 
+                    if (isMpegStream)
+                    {
+                        // The declared PCM length cannot be trusted for MPEG, so the header is rebuilt from the bytes
+                        // FMOD actually produced.
+                        if (totalRead == 0)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: FMOD produced no PCM for the MPEG sample '{info.Name}'.");
+                            return null;
+                        }
+
+                        byte[] actualHeader = CreateWavHeader((int)totalRead, finalRate, ch, 16, false);
+                        ms.Seek(0, SeekOrigin.Begin);
+                        ms.Write(actualHeader, 0, actualHeader.Length);
+                    }
+
                     // A short read means FMOD could not deliver the PCM length it declared, which
                     // would produce a WAV whose header overstates the data chunk. Report the failure
-                    // instead of returning a silently truncated file.
-                    if (totalRead < lenBytes)
+                    // instead of returning a silently truncated file. MPEG is exempt: its declared length is an
+                    // estimate and the header above is rebuilt from the real payload.
+                    if (!isMpegStream && totalRead < lenBytes)
                     {
                         System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: incomplete decode ({totalRead} of {lenBytes} PCM bytes) for '{info.Name}'.");
                         return null;
