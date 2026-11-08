@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -709,6 +709,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool forceOversize,
             Utilities.Fsb5LoopInfo[] originalLoops)
         {
+            // Check the tool once up front: a build without the bundled FSBank executable would otherwise report
+            // the same failure for every quality trial of the search.
+            if (!Utilities.IsFsBankAvailable())
+            {
+                string missingMessage = $"fsbankcl.exe was not found at {Utilities.GetFsBankToolPath()}.";
+                progress?.Report(new ProgressReport($"[ERROR] {missingMessage}", 100));
+                return new RebuildResult { Status = RebuildStatus.Failed, Message = missingMessage };
+            }
+
             bool canAdjustQuality = options.EncodingFormat == SOUND_TYPE.VORBIS;
 
             // Handle fixed-format builds (non-Vorbis).

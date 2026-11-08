@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -52,6 +52,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         [STAThread]
         static void Main()
         {
+            // Point the DLL search path at this build's FMOD before anything else can touch it: the modules are
+            // resolved by name on the first FMOD call, and each architecture keeps its own copy.
+            NativeFmod.EnsureLoaded();
+
             // Install both global handlers before any window exists. A failure that escapes the message loop
             // (Application.ThreadException) or any other thread (AppDomain.UnhandledException) is then written
             // to a log file instead of ending the process without a trace.

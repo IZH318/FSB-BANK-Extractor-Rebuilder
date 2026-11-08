@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -530,6 +530,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The length of the raw audio data in bytes.
         /// </summary>
         public uint DataLength;
+
+        /// <summary>
+        /// The libcelt bitstream version of a legacy Ogg Vorbis / CELT sample, or 0 when the container does not
+        /// state one. Only FSB3.1/FSB4 write the value, and it decides which bundled libcelt build can decode the
+        /// payload (<c>0x80000009</c> = libcelt 0.6.1, <c>0x80000010</c> = libcelt 0.11.0).
+        /// </summary>
+        public uint CeltLibVersion;
 
         // Extended FMOD Info (For Detailed View).
 

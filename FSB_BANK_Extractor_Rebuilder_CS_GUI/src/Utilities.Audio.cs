@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -90,12 +90,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return wavBytes;
             }
 
-            // Some legacy FSB codecs (Ogg Vorbis / CELT) have no decoder here or in the linked FMOD build, so they
-            // are handed to the bundled vgmstream build next to the executable. When that build is absent the caller
-            // keeps its existing failure path instead of receiving partial audio.
+            // Some legacy FSB codecs (Ogg Vorbis / CELT) have no decoder here or in the linked FMOD build. Legacy
+            // CELT is decoded in-process with the bundled libcelt first, and only what that cannot cover is handed
+            // to the bundled vgmstream build next to the executable. When that build is absent too the caller keeps
+            // its existing failure path instead of receiving partial audio.
             if (RequiresExternalDecoding(info))
             {
-                wavBytes = TryDecodeWithVgmstream(info);
+                wavBytes = TryDecodeLegacyCeltToWav(info);
+                if (wavBytes == null)
+                {
+                    wavBytes = TryDecodeWithVgmstream(info);
+                }
             }
 
             return wavBytes;

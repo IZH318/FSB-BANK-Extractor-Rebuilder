@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -40,6 +40,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// </summary>
     public partial class FmodManager : IDisposable
     {
+        /// <summary>
+        /// Makes the FMOD build that matches this process loadable before any instance touches the API.
+        /// </summary>
+        /// <remarks>
+        /// The application entry point does the same; repeating it here keeps secondary entry points (tests and
+        /// tools that host <see cref="FmodManager"/> directly) working without duplicating the setup.
+        /// </remarks>
+        static FmodManager()
+        {
+            NativeFmod.EnsureLoaded();
+        }
+
         #region 1. Configuration & Constants
 
         /// <summary>

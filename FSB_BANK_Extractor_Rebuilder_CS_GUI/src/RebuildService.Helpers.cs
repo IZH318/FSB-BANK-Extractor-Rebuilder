@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -212,17 +212,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string qualityArg = options.EncodingFormat == SOUND_TYPE.VORBIS ? FSBANKCL_QUALITY_PREFIX + options.Quality : "";
             var totalFiles = File.ReadLines(sourceAudioPath).Count();
 
+            // The tool is a native program that lives in the shared runtime\fmod\fsbank folder; the rebuild
+            // entry point checks that it exists before any trial runs.
+            string fsBankToolPath = Utilities.GetFsBankToolPath();
+
             using (var process = new Process())
             {
                 try
                 {
-                    process.StartInfo.FileName = AppConstants.FsBankExecutable;
+                    process.StartInfo.FileName = fsBankToolPath;
                     process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
                     process.StartInfo.RedirectStandardOutput = true;
                     process.StartInfo.RedirectStandardError = true;
                     process.StartInfo.UseShellExecute = false;
                     process.StartInfo.CreateNoWindow = true;
-                    process.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                    // Run from the tool's own folder so the libraries it ships with resolve next to it.
+                    process.StartInfo.WorkingDirectory = Path.GetDirectoryName(fsBankToolPath);
 
                     var processOutput = new StringBuilder();
                     var processError = new StringBuilder();

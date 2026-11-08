@@ -61,21 +61,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             token.Register(() => _isClosing = true);
 
-            // Report the external decoder layout once per process: the flag is static, so the report is emitted for
-            // the first load only, not per session. A missing vgmstream build is what makes CELT (and other
-            // compressor payloads) unextractable, so it should be visible before a user runs into such a file.
+            // Report the external tool layout once per load. Those tools are optional now: legacy CELT is decoded
+            // in-process, and the external decoder is only a fallback for payloads that decoder does not recognise.
             if (!_externalToolsReported)
             {
                 _externalToolsReported = true;
-
-                string tools = Utilities.DescribeExternalTools();
-                if (!Utilities.IsVgmstreamAvailable())
-                {
-                    tools = "[WARNING] " + tools
-                        + " - place the vgmstream build in the vgmstream folder next to the executable; CELT and XMA payloads cannot be decoded without it.";
-                }
-
-                progress?.Report(new ProgressReport(tools, -1));
+                progress?.Report(new ProgressReport(Utilities.DescribeExternalTools(), -1));
             }
 
             // Step 1: Unload all previously loaded banks to ensure a clean state.

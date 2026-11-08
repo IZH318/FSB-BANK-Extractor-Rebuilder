@@ -417,6 +417,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint LegacyFlagOggCelt = 0x08000000;
 
         /// <summary>
+        /// libcelt bitstream version (0.6.1) stored in the extra data of an Ogg Vorbis / CELT sample. Older FSB4
+        /// containers (FMOD ~4.33) were produced with this library.
+        /// </summary>
+        private const uint CELT_LIB_VERSION_0_6_1 = 0x80000009;
+
+        /// <summary>
+        /// libcelt bitstream version (0.11.0) stored in the extra data of an Ogg Vorbis / CELT sample. Newer FSB4
+        /// containers (FMOD ~4.34) and FSB5 were produced with this library.
+        /// </summary>
+        private const uint CELT_LIB_VERSION_0_11_0 = 0x80000010;
+
+        /// <summary>
         /// Single diagnostic emitted for every legacy layout this parser cannot reproduce. It is shared
         /// by the detection sites so a given file reports the warning exactly once.
         /// </summary>
@@ -537,6 +549,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint inheritedLoopStart = 0;
                     uint inheritedLoopEnd = 0;
 
+                    // FSB stores the libcelt version once per container (in the first sub-sound's extra data), not in
+                    // every sample header, so the first value found is carried over to the remaining sub-sounds.
+                    uint containerCeltLibVersion = 0;
+
                     // Step 2: Iterate through all sample headers.
                     // Legacy formats store all headers contiguously before the audio data block.
                     // Samples were collected locally and published only after the whole table has been parsed, so
@@ -554,6 +570,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         ushort channels;
                         uint loopStart;
                         uint loopEnd;
+                        uint celtLibVersion = 0;
                         long nextHeaderOffset;
 
                         if (hasBasicHeaders && i > 0)
@@ -596,6 +613,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             loopStart = sampleHeader.LoopStart;
                             loopEnd = sampleHeader.LoopEnd;
                             nextHeaderOffset = sampleHeaderStart + sampleHeader.Size;
+
+                            // Ogg Vorbis / CELT samples carry the libcelt bitstream version in the extra data that
+                            // follows the fixed part of the header (FSB4 writes it at 0x50, FSB3.1 at 0x50 and
+                            // FSB3.0 at 0x40). The value is one of two known constants, so reading both candidate
+                            // offsets and keeping the one that matches avoids depending on the container version.
+                            if ((mode & LegacyFlagOggCelt) != 0 && sampleHeader.Size > 0x40)
+                            {
+                                long savedPosition = br.BaseStream.Position;
+                                foreach (int candidateOffset in new[] { 0x50, 0x40 })
+                                {
+                                    if (candidateOffset >= sampleHeader.Size) continue;
+                                    br.BaseStream.Position = sampleHeaderStart + candidateOffset;
+                                    uint candidate = br.ReadUInt32();
+                                    if (candidate == CELT_LIB_VERSION_0_6_1 || candidate == CELT_LIB_VERSION_0_11_0)
+                                    {
+                                        celtLibVersion = candidate;
+                                        containerCeltLibVersion = candidate;
+                                        break;
+                                    }
+                                }
+                                br.BaseStream.Position = savedPosition;
+                            }
 
                             // Cache this full header for the compact entries that follow, which carry no
                             // playback attributes of their own.
@@ -644,6 +683,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             FileOffset = offset,
                             DataOffset = (uint)(sampleDataPointer - offset),
                             DataLength = sampleDataLength,
+                            CeltLibVersion = celtLibVersion != 0 ? celtLibVersion : containerCeltLibVersion,
                             Channels = channels,
                             LengthPcm = lengthSamples,
                             LengthMs = frequency > 0 ? (uint)((long)lengthSamples * 1000 / frequency) : 0,

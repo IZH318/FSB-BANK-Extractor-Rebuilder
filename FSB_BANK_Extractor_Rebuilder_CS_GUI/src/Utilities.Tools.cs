@@ -6,9 +6,10 @@
  * @details
  * One part of the partial <c>Utilities</c> class. Legacy FSB3/4 payloads flagged as Ogg Vorbis or CELT have no
  * decoder in the FMOD build it links against; legacy CELT is decoded in-process with libcelt first, and
- * what that cannot cover is handed to the bundled command-line decoder next to the executable:
+ * what that cannot cover is handed to the optional vgmstream command-line decoder next to the executable:
  *   vgmstream\vgmstream-cli.exe   (vgmstream r2168)
  *   ffmpeg\ffmpeg.exe             (FFmpeg 7.1.1 essentials build)
+ *   fsbank\fsbankcl.exe       (FSBank build tool, per architecture)
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -58,6 +59,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string FFMPEG_EXPECTED_VERSION = "7.1.1";
 
         /// <summary>
+        /// Folder, next to the executable, that holds the bundled FSBank build tool.
+        /// </summary>
+        private const string FSBANK_FOLDER_NAME = "fsbank";
+
+        /// <summary>
         /// Timeout applied to a single external decode so a stuck tool cannot block the caller forever.
         /// </summary>
         private const int EXTERNAL_DECODE_TIMEOUT_MS = 120000;
@@ -74,6 +80,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static string GetVgmstreamToolPath()
         {
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, VGMSTREAM_FOLDER_NAME, VGMSTREAM_EXE_NAME);
+        }
+
+        /// <summary>
+        /// Gets the full path of the bundled FSBank command-line build tool.
+        /// </summary>
+        /// <returns><c>&lt;application folder&gt;\fsbank\fsbankcl.exe</c>.</returns>
+        /// <remarks>
+        /// The FSBank tool is started as its own process, so one copy serves both architectures: the 2.03.11 SDK
+        /// ships it for x64 only, and an x86 build can run it exactly like the x86 vgmstream build is run by the
+        /// x64 one.
+        /// </remarks>
+        public static string GetFsBankToolPath()
+        {
+            return Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                FSBANK_FOLDER_NAME,
+                AppConstants.FsBankExecutable);
+        }
+
+        /// <summary>
+        /// Reports whether the FSBank build tool could be located.
+        /// </summary>
+        /// <returns><c>true</c> when <see cref="GetFsBankToolPath"/> exists on disk.</returns>
+        public static bool IsFsBankAvailable()
+        {
+            return File.Exists(GetFsBankToolPath());
         }
 
         /// <summary>
