@@ -77,6 +77,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             char version = Utilities.GetFsbVersion(path, offset);
+
+            // GetFsbVersion reports an unknown signature as '0'. A password-protected container hides even that
+            // signature, so an unknown version at the start of the file is the point where decryption is attempted;
+            // the decrypted copy is parsed in its place, which keeps extraction and playback unchanged because they
+            // read from the same path the parser reports.
+            bool knownVersion = version >= FSB_VERSION_1 && version <= FSB_VERSION_5;
+            if (!knownVersion && offset == 0)
+            {
+                string decryptedPath;
+                if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath))
+                {
+                    path = decryptedPath;
+                    version = Utilities.GetFsbVersion(path, 0);
+                }
+            }
+
             if (version == '\0')
             {
                 progressReporter($"[ERROR] Could not determine FSB version at offset 0x{offset:X}", 100);
@@ -563,6 +579,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint CELT_LIB_VERSION_0_11_0 = 0x80000010;
 
         /// <summary>
+        /// Main-header flag (FSOUND_FSB_SOURCE_NOTINTERLEAVED) that stores each channel's payload in one contiguous
+        /// run instead of interleaving the channels, which matters for PSX (VAG) and GC-ADPCM content.
+        /// </summary>
+        private const uint LegacyFlagNotInterleaved = 0x00000010;
+
+        /// <summary>
         /// Single diagnostic emitted for every legacy layout this parser cannot reproduce. It is shared
         /// by the detection sites so a given file reports the warning exactly once.
         /// </summary>
@@ -853,6 +875,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             DataOffset = (uint)(sampleDataPointer - offset),
                             DataLength = sampleDataLength,
                             CeltLibVersion = celtLibVersion != 0 ? celtLibVersion : containerCeltLibVersion,
+                            NonInterleaved = (globalMode & LegacyFlagNotInterleaved) != 0,
                             Channels = channels,
                             LengthPcm = lengthSamples,
                             LengthMs = frequency > 0 ? (uint)((long)lengthSamples * 1000 / frequency) : 0,

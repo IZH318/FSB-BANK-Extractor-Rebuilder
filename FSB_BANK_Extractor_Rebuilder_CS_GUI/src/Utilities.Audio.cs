@@ -202,6 +202,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return DecodeMultichannelImaToWav(rawAudioData, info);
                 }
 
+                // VAG (PlayStation ADPCM) payloads are plain 16-byte block streams, so they are decoded in-process.
+                // FMOD cannot open the FSB3/4 containers they come from, and the payload carries no VAG file header
+                // that an external decoder could use.
+                if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+                {
+                    byte[] vagWav = DecodeVagToWav(rawAudioData, info);
+                    if (vagWav != null)
+                    {
+                        return vagWav;
+                    }
+                }
+
                 // Prepend a temporary WAV/RIFF header if the format is mono/stereo IMA ADPCM.
                 // FMOD's createSound requires a header hint for certain raw compressed formats.
                 if (isImaAdpcm)

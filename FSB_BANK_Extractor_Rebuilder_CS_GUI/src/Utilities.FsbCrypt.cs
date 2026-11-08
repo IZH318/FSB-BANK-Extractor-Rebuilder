@@ -1,0 +1,325 @@
+/**
+ * @file Utilities.FsbCrypt.cs
+ * @brief Partial of the Utilities helper class: decryption of password-protected FSB containers.
+ *
+ * @details
+ * One part of the partial <c>Utilities</c> class. Some FSB files are XOR/permutation encrypted with a keyword, which
+ * hides even the signature, so they have to be decrypted before the header can be parsed. The two algorithms match
+ * the ones fsbext implements (Luigi Auriemma, GPL-2.0-or-later): every byte is passed through a fixed bit
+ * permutation, combined with the password repeated over the file. Algorithm 0 applies the permutation after the
+ * XOR, algorithm 1 before it.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-09
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public static partial class Utilities
+    {
+        #region Encrypted FSB Decryption
+
+        #region FSB Signature Constant
+        /// <summary>
+        /// Length of the FSB signature the decryption is validated against.
+        /// </summary>
+        private const int FSB_SIGNATURE_SIZE = 4;
+
+        #endregion
+        #region Decrypted Copy Cache, Cleanup & Session State
+        private static readonly object DecryptedCacheLock = new object();
+        private static readonly Dictionary<string, string> DecryptedFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static bool _decryptedCleanupRegistered;
+
+        /// <summary>
+        /// Password used for encrypted containers during this session, or <c>null</c> when none was supplied yet.
+        /// </summary>
+        public static string FsbPassword { get; set; }
+
+        #endregion
+        #region Byte Permutation & Keystream Transform
+        /// <summary>
+        /// Applies the FSB byte permutation used by both encryption algorithms.
+        /// </summary>
+        /// <param name="value">The byte to permute.</param>
+        /// <returns>The permuted byte.</returns>
+        private static byte PermuteFsbByte(byte value)
+        {
+            int t = value;
+            int high = (((((t & 64) | (t >> 2)) >> 2) | (t & 32)) >> 2) | (t & 16);
+            high >>= 1;
+            int low = (((((t & 2) | (t << 2)) << 2) | (t & 4)) << 2) | (t & 8);
+            low <<= 1;
+            return (byte)((high | low) & 0xFF);
+        }
+
+        /// <summary>
+        /// Applies the FSB transform, in place, to the payload of a container that has to be decrypted.
+        /// </summary>
+        /// <param name="data">Buffer to transform.</param>
+        /// <param name="offset">Offset of the first byte to transform.</param>
+        /// <param name="count">Number of bytes to transform.</param>
+        /// <param name="password">Password; an empty password still applies the permutation.</param>
+        /// <param name="algorithm">0 = permute after XOR, 1 = permute before XOR.</param>
+        /// <param name="keyPosition">Running position inside the password, carried across buffers.</param>
+        public static void CryptFsbBuffer(byte[] data, int offset, int count, string password, int algorithm, ref int keyPosition)
+        {
+            if (data == null)
+            {
+                return;
+            }
+
+            byte[] key = string.IsNullOrEmpty(password) ? new byte[1] : Encoding.ASCII.GetBytes(password);
+            int position = keyPosition % key.Length;
+
+            for (int i = 0; i < count; i++)
+            {
+                int index = offset + i;
+                if (algorithm == 0)
+                {
+                    data[index] = PermuteFsbByte((byte)(data[index] ^ key[position]));
+                }
+                else
+                {
+                    data[index] = (byte)(PermuteFsbByte(data[index]) ^ key[position]);
+                }
+
+                position++;
+                if (position >= key.Length)
+                {
+                    position = 0;
+                }
+            }
+
+            keyPosition = position;
+        }
+
+        #endregion
+        #region FSB Signature & Container Shape Validation
+        /// <summary>
+        /// Reports whether the buffer starts with an FSB signature.
+        /// </summary>
+        /// <param name="data">Buffer to inspect.</param>
+        /// <param name="offset">Offset of the candidate signature.</param>
+        /// <returns><c>true</c> for "FSB" followed by a digit.</returns>
+        private static bool HasFsbSignature(byte[] data, int offset)
+        {
+            if (data == null || data.Length < offset + FSB_SIGNATURE_SIZE)
+            {
+                return false;
+            }
+
+            return data[offset] == (byte)'F'
+                && data[offset + 1] == (byte)'S'
+                && data[offset + 2] == (byte)'B'
+                && data[offset + 3] >= (byte)'0'
+                && data[offset + 3] <= (byte)'9';
+        }
+
+        #endregion
+        #region FSB File Decrypt Entry Points (TryDecryptFsbFile)
+        /// <summary>
+        /// Decrypts an encrypted container into a temporary file so the normal parser can read it.
+        /// </summary>
+        /// <param name="sourcePath">Encrypted container path.</param>
+        /// <param name="password">Password to try.</param>
+        /// <param name="decryptedPath">Receives the decrypted copy path when the call succeeds.</param>
+        /// <returns><c>true</c> when the file decrypted into a valid FSB container.</returns>
+        /// <remarks>
+        /// Both algorithms are tried because the container does not state which one produced it. The temporary copy is
+        /// removed when the process exits, and each (source file, password) pair is decrypted only once per session while its copy is cached.
+        /// </remarks>
+        public static bool TryDecryptFsbFile(string sourcePath, string password, out string decryptedPath)
+        {
+            decryptedPath = null;
+            if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+            {
+                return false;
+            }
+
+            lock (DecryptedCacheLock)
+            {
+                // The cache is keyed by password as well: the same file decrypted with another password is a
+                // different result, and reusing the first one would accept an invalid password.
+                string cacheKey = sourcePath + "\n" + (password ?? string.Empty);
+                if (DecryptedFiles.TryGetValue(cacheKey, out decryptedPath) && File.Exists(decryptedPath))
+                {
+                    return true;
+                }
+
+                byte[] original;
+                try
+                {
+                    original = File.ReadAllBytes(sourcePath);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot read '{sourcePath}': {ex.Message}");
+                    return false;
+                }
+
+                for (int algorithm = 0; algorithm < 2; algorithm++)
+                {
+                    byte[] candidate = (byte[])original.Clone();
+                    int keyPosition = 0;
+                    CryptFsbBuffer(candidate, 0, candidate.Length, password, algorithm, ref keyPosition);
+
+                    if (!HasFsbSignature(candidate, 0))
+                    {
+                        continue;
+                    }
+
+                    string tempPath = Path.Combine(Path.GetTempPath(),
+                        "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+                    try
+                    {
+                        File.WriteAllBytes(tempPath, candidate);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{tempPath}': {ex.Message}");
+                        return false;
+                    }
+
+                    DecryptedFiles[cacheKey] = tempPath;
+                    RegisterDecryptedCleanup();
+                    decryptedPath = tempPath;
+                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {algorithm}.");
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        #endregion
+        #region Process-Exit Cleanup
+        /// <summary>
+        /// Registers the process-exit cleanup for decrypted temporary files.
+        /// </summary>
+        private static void RegisterDecryptedCleanup()
+        {
+            if (_decryptedCleanupRegistered)
+            {
+                return;
+            }
+
+            _decryptedCleanupRegistered = true;
+            AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
+            {
+                lock (DecryptedCacheLock)
+                {
+                    foreach (string path in DecryptedFiles.Values)
+                    {
+                        try
+                        {
+                            if (File.Exists(path))
+                            {
+                                File.Delete(path);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // A leftover file in the temp directory is harmless.
+                        }
+                    }
+
+                    DecryptedFiles.Clear();
+                }
+            };
+        }
+
+        #endregion
+        #region FSB Password Prompt
+        /// <summary>
+        /// Returns the session password, showing the dialog on every call that finds none known yet; once a password is set it is reused without asking.
+        /// </summary>
+        /// <param name="fileName">File that triggered the request, shown in the dialog.</param>
+        /// <returns><c>true</c> when a password is available afterwards.</returns>
+        /// <remarks>
+        /// Headless callers (the verification harnesses) have no main window, so the dialog is skipped there and the
+        /// caller keeps its normal failure path unless it set <see cref="FsbPassword"/> directly.
+        /// </remarks>
+        public static bool EnsureFsbPassword(string fileName)
+        {
+            if (!string.IsNullOrEmpty(FsbPassword))
+            {
+                return true;
+            }
+
+            if (System.Windows.Forms.Application.OpenForms.Count == 0)
+            {
+                return false;
+            }
+
+            var owner = System.Windows.Forms.Application.OpenForms[0];
+            string answer = null;
+            try
+            {
+                owner.Invoke((Action)(() =>
+                {
+                    using (var form = new FsbPasswordForm(fileName))
+                    {
+                        if (form.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
+                        {
+                            answer = form.Password;
+                        }
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("EnsureFsbPassword: dialog failed: " + ex.Message);
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(answer))
+            {
+                return false;
+            }
+
+            FsbPassword = answer;
+            return true;
+        }
+
+        #endregion
+        #region Encrypted-FSB Decrypt Entry Points
+        /// <summary>
+        /// Decrypts a container that failed the signature check, using the session password.
+        /// </summary>
+        /// <param name="path">Container path that could not be read as a plain FSB file.</param>
+        /// <param name="progressReporter">Optional status reporter.</param>
+        /// <param name="decryptedPath">Receives the decrypted copy path on success.</param>
+        /// <returns><c>true</c> when a decrypted container is available for parsing.</returns>
+        public static bool TryDecryptEncryptedFsb(string path, Action<string, int> progressReporter, out string decryptedPath)
+        {
+            decryptedPath = null;
+
+            if (!EnsureFsbPassword(Path.GetFileName(path)))
+            {
+                return false;
+            }
+
+            if (!TryDecryptFsbFile(path, FsbPassword, out decryptedPath))
+            {
+                progressReporter?.Invoke(
+                    $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but the supplied keyword did not decrypt it.", 100);
+                return false;
+            }
+
+            progressReporter?.Invoke(
+                $"[DECRYPT] '{Path.GetFileName(path)}' is password protected; parsing a decrypted copy.", 100);
+            return true;
+        }
+
+        #endregion
+        #endregion
+    }
+}

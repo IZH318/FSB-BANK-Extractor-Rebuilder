@@ -559,6 +559,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public uint CeltLibVersion;
 
+        /// <summary>
+        /// Whether the container stores the per-channel payloads one after another instead of interleaving them.
+        /// FSB sets this for PSX/DSP content so the decoder knows the block layout of multi-channel samples.
+        /// </summary>
+        public bool NonInterleaved;
+
         // Extended FMOD Info (For Detailed View).
 
         /// <summary>
