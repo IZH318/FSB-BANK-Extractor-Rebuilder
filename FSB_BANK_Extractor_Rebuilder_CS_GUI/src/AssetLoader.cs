@@ -141,6 +141,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const char FSB_VERSION_3 = '3';
 
         /// <summary>
+        /// Represents the character identifier for FSB version 2.
+        /// </summary>
+        private const char FSB_VERSION_2 = '2';
+
+        /// <summary>
         /// Represents the character identifier for FSB version 1.
         /// </summary>
         private const char FSB_VERSION_1 = '1';

@@ -227,6 +227,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int HeaderSize_FSB3 = 24;
 
         /// <summary>
+        /// Size of the FSB2 main header in bytes (signature, sample count, sample-header size, data size).
+        /// </summary>
+        public const int HeaderSize_FSB2 = 16;
+
+        /// <summary>
+        /// Size of the FSB1 main header in bytes (signature, sample count, data size, unused field).
+        /// </summary>
+        public const int HeaderSize_FSB1 = 16;
+
+        /// <summary>
+        /// Fixed size of an FSB1 sample header in bytes. FSB1 has no per-entry size field, so every entry is exactly
+        /// this wide and carries a 32-byte name (the later formats store 30 bytes after a 2-byte size field).
+        /// </summary>
+        public const int Fsb1SampleHeaderSize = 64;
+
+        /// <summary>
+        /// Length of the FSB1 sample name field, which is wider than the later formats' 30-byte field.
+        /// </summary>
+        public const int Fsb1NameFieldLength = 32;
+
+        /// <summary>
         /// Defines the offset to the number of samples in FSB3.
         /// </summary>
         public const int Offset_FSB3_NumSamples = 0x04;

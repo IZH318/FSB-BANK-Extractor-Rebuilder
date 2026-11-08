@@ -91,10 +91,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
                     break;
 
+                case FSB_VERSION_1:
+                case FSB_VERSION_2:
                 case FSB_VERSION_3:
                 case FSB_VERSION_4:
-                    // Legacy versions (FSB3/4) often fail in the modern FMOD API.
-                    // We dispatch to the custom binary parser for robust handling.
+                    // Legacy versions (FSB1/2/3/4) are not opened by the modern FMOD API, so the custom binary
+                    // parser handles their headers and per-sample data offsets.
                     bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
                     if (!success)
                     {
@@ -378,6 +380,138 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public ushort NumChannels;
         }
 
+        /// <summary>
+        /// Represents the 16-byte FSB2 main header. Unlike FSB3/FSB4 it carries no version or mode fields.
+        /// </summary>
+        /// <remarks>
+        /// The FSB1/FSB2 layouts below follow the public FSB specification that fsbext implements
+        /// (Luigi Auriemma, GPL-2.0-or-later, http://aluigi.org).
+        /// </remarks>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB2Header
+        {
+            /// <summary>
+            /// The 4-byte file signature ("FSB2").
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+
+            /// <summary>
+            /// The number of samples contained in the file.
+            /// </summary>
+            public int NumSamples;
+
+            /// <summary>
+            /// The size of the sample headers block in bytes.
+            /// </summary>
+            public int SHdrSize;
+
+            /// <summary>
+            /// The size of the data block in bytes.
+            /// </summary>
+            public int DataSize;
+        }
+
+        /// <summary>
+        /// Represents the 16-byte FSB1 main header.
+        /// </summary>
+        /// <remarks>
+        /// FSB1 stores the data size where FSB2 stores the sample-header size, keeps one spare field, and has no
+        /// version or mode fields. The sample headers are fixed-size entries, so the header size is derived from the
+        /// sample count instead of being stored.
+        /// </remarks>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct FSB1Header
+        {
+            /// <summary>
+            /// The 4-byte file signature ("FSB1").
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public byte[] Signature;
+
+            /// <summary>
+            /// The number of samples contained in the file.
+            /// </summary>
+            public int NumSamples;
+
+            /// <summary>
+            /// The size of the data block in bytes.
+            /// </summary>
+            public int DataSize;
+
+            /// <summary>
+            /// Unused field that is zero in every known file.
+            /// </summary>
+            public int Unused;
+        }
+
+        /// <summary>
+        /// Represents a fixed 64-byte FSB1 sample header.
+        /// </summary>
+        /// <remarks>
+        /// The layout differs from the later formats: the 32-byte name comes first (no size prefix), the default
+        /// frequency follows the two length fields, and the entry has no extended information.
+        /// </remarks>
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct LegacySampleHeader1
+        {
+            /// <summary>
+            /// The name of the sample.
+            /// </summary>
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = FsbSpecs.Fsb1NameFieldLength)]
+            public byte[] Name;
+
+            /// <summary>
+            /// The length of the audio data in samples (PCM).
+            /// </summary>
+            public uint LengthSamples;
+
+            /// <summary>
+            /// The compressed size of the audio data in bytes.
+            /// </summary>
+            public uint LengthCompressedBytes;
+
+            /// <summary>
+            /// The default playback frequency (sample rate).
+            /// </summary>
+            public int DefFreq;
+
+            /// <summary>
+            /// The default priority.
+            /// </summary>
+            public ushort DefPri;
+
+            /// <summary>
+            /// The number of audio channels.
+            /// </summary>
+            public ushort NumChannels;
+
+            /// <summary>
+            /// The default volume level.
+            /// </summary>
+            public ushort DefVol;
+
+            /// <summary>
+            /// The default pan position.
+            /// </summary>
+            public ushort DefPan;
+
+            /// <summary>
+            /// The mode flags specific to this sample.
+            /// </summary>
+            public uint Mode;
+
+            /// <summary>
+            /// The loop start point in samples.
+            /// </summary>
+            public uint LoopStart;
+
+            /// <summary>
+            /// The loop end point in samples.
+            /// </summary>
+            public uint LoopEnd;
+        }
+
         #endregion
 
         #region Legacy Sample Count Cap
@@ -485,6 +619,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
                     }
+                    else if (version == FSB_VERSION_2)
+                    {
+                        var header = Utilities.ReadStruct<FSB2Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = header.SHdrSize;
+                        globalMode = 0;
+                        dataSize = (uint)header.DataSize;
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + FsbSpecs.HeaderSize_FSB2 + shdrSize;
+                    }
+                    else if (version == FSB_VERSION_1)
+                    {
+                        var header = Utilities.ReadStruct<FSB1Header>(br);
+                        numSamples = header.NumSamples;
+                        shdrSize = numSamples * FsbSpecs.Fsb1SampleHeaderSize;
+                        globalMode = 0;
+                        dataSize = (uint)header.DataSize;
+                        sampleHeaderStart = fs.Position;
+                        dataStartOffset = offset + FsbSpecs.HeaderSize_FSB1 + shdrSize;
+                    }
                     else
                     {
                         return false;
@@ -573,7 +727,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint celtLibVersion = 0;
                         long nextHeaderOffset;
 
-                        if (hasBasicHeaders && i > 0)
+                        if (version == FSB_VERSION_1)
+                        {
+                            // FSB1 entries are fixed-size, carry no size field, and keep the sample name in a wider
+                            // 32-byte field before the length fields and the default frequency.
+                            var legacyHeader = Utilities.ReadStruct<LegacySampleHeader1>(br);
+                            lengthSamples = legacyHeader.LengthSamples;
+                            lengthCompressedBytes = legacyHeader.LengthCompressedBytes;
+                            name = Encoding.ASCII.GetString(legacyHeader.Name).TrimEnd('\0');
+                            mode = legacyHeader.Mode;
+                            frequency = legacyHeader.DefFreq > 0 ? legacyHeader.DefFreq : DEFAULT_FREQUENCY;
+                            channels = legacyHeader.NumChannels > 0 ? legacyHeader.NumChannels : (ushort)1;
+                            loopStart = legacyHeader.LoopStart;
+                            loopEnd = legacyHeader.LoopEnd;
+                            nextHeaderOffset = sampleHeaderStart + FsbSpecs.Fsb1SampleHeaderSize;
+                        }
+                        else if (hasBasicHeaders && i > 0)
                         {
                             // Compact header: only the two length fields are stored on disk.
                             lengthSamples = br.ReadUInt32();
