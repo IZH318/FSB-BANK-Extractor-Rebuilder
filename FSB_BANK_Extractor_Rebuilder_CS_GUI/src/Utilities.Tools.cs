@@ -80,6 +80,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets the full path of the bundled FFmpeg executable.
         /// </summary>
         /// <returns><c>&lt;application folder&gt;\ffmpeg\ffmpeg.exe</c>.</returns>
+        /// <remarks>
+        /// FFmpeg keeps its own folder because it is an independent backend, not a dependency of vgmstream: the
+        /// vgmstream build links its own FFmpeg libraries, and this executable is only used when this application
+        /// needs a decoder or encoder of its own.
+        /// </remarks>
         public static string GetFfmpegToolPath()
         {
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, FFMPEG_FOLDER_NAME, FFMPEG_EXE_NAME);
