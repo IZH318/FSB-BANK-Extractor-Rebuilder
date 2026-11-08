@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file Utilities.Tools.cs
  * @brief Partial of the Utilities helper class: external tool discovery and decoding delegation.
  * @author (Github) IZH318 (https://github.com/IZH318)
@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -150,6 +150,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
+            // During a batch extraction the whole container is converted once and every sub-sound is served from
+            // that output, so a file with hundreds of delegated sub-sounds costs a single external process.
+            if (ExternalDecodeBatchMode && TryDecodeFromContainerCache(info, out byte[] batchedWav))
+            {
+                return batchedWav;
+            }
+
             string tempRoot = Path.Combine(Path.GetTempPath(), "fsbvgm_" + Guid.NewGuid().ToString("N"));
             string containerPath = info.SourcePath;
             bool carved = false;
@@ -243,6 +250,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Enables container-at-once decoding for the duration of a batch extraction.
+        /// </summary>
+        public static bool ExternalDecodeBatchMode { get; set; }
+
+        private static readonly object ExternalDecodeCacheLock = new object();
+        private static readonly System.Collections.Generic.Dictionary<string, string> ExternalDecodeFolders =
+            new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static bool _externalDecodeCleanupRegistered;
+
+        private static bool TryDecodeFromContainerCache(AudioInfo info, out byte[] wavBytes)
+        {
+            wavBytes = null;
+            string key = info.SourcePath + "|" + info.FileOffset;
+            string folder;
+
+            lock (ExternalDecodeCacheLock)
+            {
+                if (!ExternalDecodeFolders.TryGetValue(key, out folder) || !Directory.Exists(folder))
+                {
+                    folder = DecodeWholeContainer(info);
+                    if (folder == null)
+                    {
+                        return false;
+                    }
+
+                    ExternalDecodeFolders[key] = folder;
+                    RegisterExternalDecodeCleanup();
+                }
+            }
+
+            string decodedPath = Path.Combine(folder, (info.Index + 1).ToString("D4") + ".wav");
+            if (!File.Exists(decodedPath))
+            {
+                return false;
+            }
+
+            wavBytes = File.ReadAllBytes(decodedPath);
+            return wavBytes.Length > 44;
+        }
         #endregion
     }
 }

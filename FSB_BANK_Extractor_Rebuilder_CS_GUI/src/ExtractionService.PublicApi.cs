@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -99,6 +99,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
+                // Ask the delegated decoder for one conversion per container instead of one per sub-sound.
+                Utilities.ExternalDecodeBatchMode = true;
+
                 // This entire block is executed on a background thread.
                 await Task.Run(async () =>
                 {
@@ -353,6 +356,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // session starts empty.
                 DisposeLoggers();
                 _loggers.Clear();
+                Utilities.ExternalDecodeBatchMode = false;
             }
 
             int failCount = failedExtractions.Count;
