@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -208,6 +208,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 root.Nodes.Add(fsbNode);
 
                 ParseFsbFromSource(path, offset, fsbNode, progressReporter);
+
+                // A container that produced no sub-sounds would otherwise appear as an empty node with no
+                // explanation; the placeholder makes the failure visible in the tree.
+                if (fsbNode.Nodes.Count == 0)
+                {
+                    AddUnparsedPlaceholder(fsbNode, Utilities.GetFsbVersion(path, offset));
+                }
             }
         }
 
@@ -310,6 +317,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             root.Tag = new FsbFileNode(path, 0);
             ParseFsbFromSource(path, 0, root, progressReporter);
+
+            // A container that produced no sub-sounds would otherwise appear as an empty node with no explanation;
+            // the placeholder makes the failure visible in the tree.
+            if (root.Nodes.Count == 0)
+            {
+                AddUnparsedPlaceholder(root, Utilities.GetFsbVersion(path, 0));
+            }
+        }
+
+        #endregion
+        #region Unparsed Node Placeholder
+        /// <summary>
+        /// Adds a child node that explains why a container produced no sub-sounds.
+        /// </summary>
+        /// <param name="parentNode">The container node. Must not be <c>null</c>.</param>
+        /// <param name="version">The detected FSB version character, or <c>'0'</c> (Utilities.INVALID_FSB_VERSION_CHAR) when it could not be read.</param>
+        /// <remarks>
+        /// Without this marker a rejected container looked exactly like a file that simply contains no audio, so the
+        /// reason a file could not be opened was only visible in the log.
+        /// </remarks>
+        private static void AddUnparsedPlaceholder(TreeNode parentNode, char version)
+        {
+            string label = version == '\0'
+                ? "[Not parsed] unknown container: unsupported layout or unreadable file"
+                : $"[Not parsed] FSB{version}: unsupported layout or unreadable container";
+            parentNode.Nodes.Add(new TreeNode(label));
         }
 
         #endregion

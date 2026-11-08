@@ -24,7 +24,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -149,6 +149,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The FmodManager instance used to register cached containers and access FMOD systems.
         /// </summary>
         private readonly FmodManager _fmodManager;
+
+        /// <summary>
+        /// Set once the external decoder layout has been reported to the caller, so the message is not repeated for
+        /// every load. The flag is static, so it also suppresses the report for later sessions.
+        /// </summary>
+        private static bool _externalToolsReported;
 
         /// <summary>
         /// The FMOD Studio System instance for high-level operations like loading banks.

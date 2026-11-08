@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -60,6 +60,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             token.Register(() => _isClosing = true);
+
+            // Report the external decoder layout once per process: the flag is static, so the report is emitted for
+            // the first load only, not per session. A missing vgmstream build is what makes CELT (and other
+            // compressor payloads) unextractable, so it should be visible before a user runs into such a file.
+            if (!_externalToolsReported)
+            {
+                _externalToolsReported = true;
+
+                string tools = Utilities.DescribeExternalTools();
+                if (!Utilities.IsVgmstreamAvailable())
+                {
+                    tools = "[WARNING] " + tools
+                        + " - place the vgmstream build in the vgmstream folder next to the executable; CELT and XMA payloads cannot be decoded without it.";
+                }
+
+                progress?.Report(new ProgressReport(tools, -1));
+            }
 
             // Step 1: Unload all previously loaded banks to ensure a clean state.
             // This prevents ID collisions and ensures we aren't referencing stale data.

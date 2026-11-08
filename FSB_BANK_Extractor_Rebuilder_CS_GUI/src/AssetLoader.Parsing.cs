@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -80,6 +80,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (version == '\0')
             {
                 progressReporter($"[ERROR] Could not determine FSB version at offset 0x{offset:X}", 100);
+                AddUnparsedPlaceholder(parentNode, '?');
                 return;
             }
 
