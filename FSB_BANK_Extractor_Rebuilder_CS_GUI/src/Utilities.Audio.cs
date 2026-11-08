@@ -238,8 +238,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     length = (uint)rawAudioData.Length
                 };
 
-                // Provide format hints if it's raw PCM data.
-                if (!isImaAdpcm && info.Type == SOUND_TYPE.RAW)
+                // Provide format hints if it's raw PCM data and the payload is neither IMA ADPCM nor an Ogg stream.
+                // An Ogg payload is a self-describing container, so the raw hints would only confuse the decoder.
+                bool isOggVorbis = IsOggVorbisPayload(rawAudioData);
+                if (!isImaAdpcm && !isOggVorbis && info.Type == SOUND_TYPE.RAW)
                 {
                     ex.defaultfrequency = info.Frequency;
                     ex.numchannels = info.Channels;
@@ -248,10 +250,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // A memory buffer carries no filename, so FMOD has to guess the codec from the payload. Layer II
                 // streams from FSB3/4 containers are not recognised that way and are rejected, which is why the
-                // codec is stated explicitly for MPEG content.
+                // codec is stated explicitly for MPEG content. FSB Ogg Vorbis payloads are complete Ogg streams and
+                // are recognised from their header, but the type is stated anyway so a bare payload cannot be
+                // mistaken for raw PCM.
                 if (info.Type == SOUND_TYPE.MPEG)
                 {
                     ex.suggestedsoundtype = SOUND_TYPE.MPEG;
+                }
+                else if (isOggVorbis)
+                {
+                    ex.suggestedsoundtype = SOUND_TYPE.OGGVORBIS;
                 }
 
                 // Attempt primary creation method.
@@ -259,9 +267,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // stops early (measured 47-98% of the declared PCM) even though the reported sound
                 // length is correct, which would yield a truncated WAV.
                 RESULT res;
-                lock (coreSystemLock)
+                if (isOggVorbis)
                 {
-                    res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                    // Ogg payloads are opened as a compressed sample from a copied buffer, while every other format
+                    // uses the streaming OPENMEMORY_POINT path. The pointer variant is not usable here: FMOD rejects
+                    // a pinned buffer that is not aligned with ERR_MEMORY_CANTPOINT, so the bytes are handed over
+                    // with MODE.OPENMEMORY (copied).
+                    lock (coreSystemLock)
+                    {
+                        res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY | MODE.CREATECOMPRESSEDSAMPLE | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                    }
+                }
+                else
+                {
+                    lock (coreSystemLock)
+                    {
+                        res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out s);
+                    }
                 }
 
                 // Fallback strategy for MPEG formats which may require CREATESAMPLE.
@@ -274,7 +296,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Final fallback for raw data if standard methods fail.
-                if (res != RESULT.OK)
+                if (res != RESULT.OK && !isOggVorbis)
                 {
                     ex.defaultfrequency = info.Frequency;
                     ex.numchannels = info.Channels;
@@ -501,6 +523,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bw.Write(rawData);
                 return ms.ToArray();
             }
+        }
+
+        #endregion
+        #region Payload Signature Probe
+        /// <summary>
+        /// Reports whether a payload is a complete Ogg stream, recognised by its page signature.
+        /// </summary>
+        /// <param name="data">Payload bytes.</param>
+        /// <returns><c>true</c> when the payload starts with "OggS".</returns>
+        private static bool IsOggVorbisPayload(byte[] data)
+        {
+            return data != null
+                && data.Length >= 4
+                && data[0] == (byte)'O'
+                && data[1] == (byte)'g'
+                && data[2] == (byte)'g'
+                && data[3] == (byte)'S';
         }
 
         #endregion
