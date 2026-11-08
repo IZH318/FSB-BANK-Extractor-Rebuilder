@@ -268,6 +268,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     ex.suggestedsoundtype = SOUND_TYPE.MPEG;
                 }
+                else if (info.Type == SOUND_TYPE.XMA)
+                {
+                    // XMA payloads are raw packets, so FMOD needs the hint as well.
+                    ex.suggestedsoundtype = SOUND_TYPE.XMA;
+                }
                 else if (isOggVorbis)
                 {
                     ex.suggestedsoundtype = SOUND_TYPE.OGGVORBIS;

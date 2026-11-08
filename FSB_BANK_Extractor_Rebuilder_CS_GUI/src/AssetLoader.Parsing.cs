@@ -103,8 +103,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             switch (version)
             {
                 case FSB_VERSION_5:
-                    // FSB5 is modern and well-supported by the FMOD API.
+                    // FSB5 is modern and well-supported by the FMOD API. CELT banks are the exception: the bundled
+                    // FMOD build cannot open them, so they are enumerated and decoded in-house instead.
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
+                    if (parentNode.Nodes.Count == 0)
+                    {
+                        ParseFsb5CeltFallback(path, offset, parentNode, progressReporter);
+                    }
                     break;
 
                 case FSB_VERSION_1:
@@ -241,6 +246,73 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
                 Utilities.SafeClearHandle(ref subSound);
             }
+        }
+
+        #endregion
+        #region FSB5 In-House Codec Fallback
+        /// <summary>
+        /// Enumerates an FSB5 bank whose codec is CELT. The bundled FMOD build refuses such containers outright, so
+        /// the sample table is read here and every sub-sound is decoded from its raw CELT frames by libcelt.
+        /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <returns><c>true</c> when at least one sub-sound was registered.</returns>
+        private bool ParseFsb5CeltFallback(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        {
+            if (Utilities.ReadFsb5Codec(path, offset) != Utilities.Fsb5CodecCelt)
+            {
+                return false;
+            }
+
+            List<Utilities.Fsb5SampleEntry> entries = Utilities.ParseFsb5SampleTable(path, offset);
+            if (entries == null || entries.Count == 0)
+            {
+                return false;
+            }
+
+            var nodes = new List<TreeNode>(entries.Count);
+            foreach (Utilities.Fsb5SampleEntry entry in entries)
+            {
+                if (entry.DataLength == 0)
+                {
+                    continue;
+                }
+
+                var info = new AudioInfo
+                {
+                    Name = string.IsNullOrEmpty(entry.Name) ? "celt_" + entry.Index : entry.Name,
+                    SourcePath = path,
+                    FileOffset = offset,
+                    DataOffset = entry.DataOffset,
+                    DataLength = entry.DataLength,
+                    Mode = (FMOD.MODE)LegacyFlagOggCelt,
+                    Channels = (ushort)Math.Max(1, entry.Channels),
+                    Frequency = entry.Frequency > 0 ? entry.Frequency : 44100,
+                    // A declared length of zero lets the decoder consume every frame in the payload.
+                    LengthPcm = 0,
+                    Bits = 16,
+                    Type = SOUND_TYPE.RAW,
+                    Format = SOUND_FORMAT.BITSTREAM,
+                    // FSB5 always stores CELT in the newer libcelt bitstream revision.
+                    CeltLibVersion = 0x80000010
+                };
+
+                nodes.Add(new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                {
+                    Tag = new AudioDataNode(info, offset, path)
+                });
+            }
+
+            if (nodes.Count == 0)
+            {
+                return false;
+            }
+
+            parentNode.Nodes.AddRange(nodes.ToArray());
+            progressReporter($"[INFO] Parsed FSB5 CELT bank with {nodes.Count} sub-sound(s) in-house.", 100);
+            return true;
         }
 
         #endregion

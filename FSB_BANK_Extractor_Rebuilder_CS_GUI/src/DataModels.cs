@@ -553,8 +553,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public uint DataLength;
 
         /// <summary>
-        /// The libcelt bitstream version of a legacy Ogg Vorbis / CELT sample, or 0 when the container does not
-        /// state one. Only FSB3.1/FSB4 write the value, and it decides which bundled libcelt build can decode the
+        /// The libcelt bitstream version of an Ogg Vorbis / CELT sample, or 0 when it is not known. FSB3.1/FSB4
+        /// store it in the header; FSB5 CELT goes to libcelt 0.11.0 (0x80000010) from the parser instead. It decides which bundled libcelt build can decode the
         /// payload (<c>0x80000009</c> = libcelt 0.6.1, <c>0x80000010</c> = libcelt 0.11.0).
         /// </summary>
         public uint CeltLibVersion;
