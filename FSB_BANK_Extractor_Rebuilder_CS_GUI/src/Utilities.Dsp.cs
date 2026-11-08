@@ -1,0 +1,230 @@
+/**
+ * @file Utilities.Dsp.cs
+ * @brief Partial of the Utilities helper class: in-house decoding of legacy FSB GC-ADPCM (Nintendo DSP) audio.
+ *
+ * @details
+ * One part of the partial <c>Utilities</c> class. GameCube/Wii DSP-ADPCM payloads in FSB3/FSB4 containers are plain
+ * 8-byte frames (one header byte and 14 four-bit samples) that predict from 16 coefficients stored in the sample's
+ * extra data, so they can be decoded here without FMOD or an external tool. Frames of a multi-channel sample are
+ * byte-interleaved per channel at two-byte granularity, which is the layout FSB writes by default; containers marked
+ * as non-interleaved store each channel's frames in one contiguous run instead.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-09
+ */
+
+using System;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public static partial class Utilities
+    {
+        #region Legacy GC-ADPCM (Nintendo DSP) Decoding
+
+        /// <summary>
+        /// Size of one DSP-ADPCM frame in bytes.
+        /// </summary>
+        private const int DSP_FRAME_SIZE = 8;
+
+        /// <summary>
+        /// Samples stored in one DSP frame.
+        /// </summary>
+        private const int DSP_SAMPLES_PER_FRAME = 14;
+
+        /// <summary>
+        /// Coefficients stored per channel.
+        /// </summary>
+        private const int DSP_COEFS_PER_CHANNEL = 16;
+
+        /// <summary>
+        /// Decodes a GC-ADPCM payload into a PCM16 WAV file.
+        /// </summary>
+        /// <param name="rawData">Raw DSP frames of one sub-sound.</param>
+        /// <param name="info">Sub-sound metadata (channels, rate, declared length, coefficients, interleave).</param>
+        /// <returns>The decoded WAV bytes, or <c>null</c> when the payload or its coefficients cannot be used.</returns>
+        public static byte[] DecodeGcAdpcmToWav(byte[] rawData, AudioInfo info)
+        {
+            if (rawData == null || rawData.Length < DSP_FRAME_SIZE)
+            {
+                return null;
+            }
+
+            int channels = info.Channels;
+            if (channels < 1 || channels > 2)
+            {
+                return null;
+            }
+
+            short[] coefficients = info.DspCoefficients;
+            if (coefficients == null || coefficients.Length < channels * DSP_COEFS_PER_CHANNEL)
+            {
+                // Without coefficients the predictor cannot be reconstructed; the caller keeps its failure path.
+                return null;
+            }
+
+            int bytesPerChannel = rawData.Length / channels;
+            int framesPerChannel = bytesPerChannel / DSP_FRAME_SIZE;
+            if (framesPerChannel <= 0)
+            {
+                return null;
+            }
+
+            int availableFrames = framesPerChannel * DSP_SAMPLES_PER_FRAME;
+            int totalFrames = info.LengthPcm > 0 ? (int)info.LengthPcm : availableFrames;
+            if (totalFrames > availableFrames)
+            {
+                totalFrames = availableFrames;
+            }
+
+            if (totalFrames <= 0)
+            {
+                return null;
+            }
+
+            short[] pcm = new short[totalFrames * channels];
+            int[] previous1 = new int[channels];
+            int[] previous2 = new int[channels];
+
+            int interleavedStride = DSP_FRAME_SIZE * channels;
+            int planarStride = framesPerChannel * DSP_FRAME_SIZE;
+
+            for (int frame = 0; frame < framesPerChannel; frame++)
+            {
+                int frameOffset = frame * DSP_SAMPLES_PER_FRAME;
+                if (frameOffset >= totalFrames)
+                {
+                    break;
+                }
+
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    byte[] frameBytes;
+                    if (info.NonInterleaved || channels == 1)
+                    {
+                        // One contiguous run per channel (or a single channel, where both layouts are the same).
+                        int start = info.NonInterleaved
+                            ? channel * planarStride + frame * DSP_FRAME_SIZE
+                            : frame * DSP_FRAME_SIZE;
+                        if (start < 0 || start + DSP_FRAME_SIZE > rawData.Length)
+                        {
+                            return null;
+                        }
+
+                        frameBytes = new byte[DSP_FRAME_SIZE];
+                        Buffer.BlockCopy(rawData, start, frameBytes, 0, DSP_FRAME_SIZE);
+                    }
+                    else
+                    {
+                        frameBytes = ExtractInterleavedFrame(rawData, frame * interleavedStride, channel, channels);
+                    }
+
+                    if (!DecodeDspFrame(frameBytes, channel, coefficients, previous1, previous2, pcm, frameOffset, totalFrames, channels))
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            byte[] pcmBytes = new byte[totalFrames * channels * 2];
+            Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
+
+            int rate = info.Frequency > 0 ? info.Frequency : 32000;
+            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false);
+            byte[] wav = new byte[header.Length + pcmBytes.Length];
+            Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+            Buffer.BlockCopy(pcmBytes, 0, wav, header.Length, pcmBytes.Length);
+            return wav;
+        }
+
+        /// <summary>
+        /// Reassembles one channel's 8-byte frame from the byte-interleaved layout FSB uses for stereo DSP.
+        /// </summary>
+        /// <param name="rawData">The payload.</param>
+        /// <param name="frameStart">Offset of the interleaved frame group.</param>
+        /// <param name="channel">Channel to extract.</param>
+        /// <param name="channels">Channel count.</param>
+        /// <returns>The channel's frame bytes.</returns>
+        private static byte[] ExtractInterleavedFrame(byte[] rawData, int frameStart, int channel, int channels)
+        {
+            // Two-byte units alternate between the channels: (unit, channel) pairs per frame.
+            byte[] frame = new byte[DSP_FRAME_SIZE];
+            for (int i = 0; i < DSP_FRAME_SIZE; i++)
+            {
+                int source = frameStart + (i / 2) * 2 * channels + (i % 2) + 2 * channel;
+                frame[i] = source < rawData.Length ? rawData[source] : (byte)0;
+            }
+            return frame;
+        }
+
+        /// <summary>
+        /// Decodes one 8-byte DSP frame into the interleaved output buffer.
+        /// </summary>
+        /// <param name="frame">The frame bytes.</param>
+        /// <param name="channel">Channel the frame belongs to.</param>
+        /// <param name="coefficients">Coefficient table (16 per channel).</param>
+        /// <param name="previous1">Per-channel first history sample.</param>
+        /// <param name="previous2">Per-channel second history sample.</param>
+        /// <param name="pcm">Destination buffer.</param>
+        /// <param name="frameOffset">First destination frame for this block.</param>
+        /// <param name="frameCount">Total destination frames.</param>
+        /// <param name="channels">Channel count of the destination.</param>
+        /// <returns><c>true</c> in every case; the frame is decoded with clamped values, so no
+        /// failure reaches the caller.</returns>
+        private static bool DecodeDspFrame(byte[] frame, int channel, short[] coefficients, int[] previous1,
+            int[] previous2, short[] pcm, int frameOffset, int frameCount, int channels)
+        {
+            int scale = 1 << (frame[0] & 0x0F);
+            int coefIndex = (frame[0] >> 4) & 0x0F;
+            if (coefIndex > 7)
+            {
+                coefIndex = 7;
+            }
+
+            int baseIndex = channel * DSP_COEFS_PER_CHANNEL + coefIndex * 2;
+            int coefficient1 = coefficients[baseIndex];
+            int coefficient2 = coefficients[baseIndex + 1];
+            int history1 = previous1[channel];
+            int history2 = previous2[channel];
+
+            int frameIndex = frameOffset;
+            for (int i = 0; i < DSP_SAMPLES_PER_FRAME; i++)
+            {
+                int packed = frame[1 + i / 2];
+                int nibble = (i & 1) == 0 ? ((packed >> 4) & 0x0F) : (packed & 0x0F);
+                if (nibble >= 8)
+                {
+                    nibble -= 16;
+                }
+
+                int sample = ((nibble * scale) << 11);
+                sample = (sample + 1024 + coefficient1 * history1 + coefficient2 * history2) >> 11;
+                if (sample > short.MaxValue)
+                {
+                    sample = short.MaxValue;
+                }
+                else if (sample < short.MinValue)
+                {
+                    sample = short.MinValue;
+                }
+
+                history2 = history1;
+                history1 = sample;
+
+                if (frameIndex < frameCount)
+                {
+                    pcm[frameIndex * channels + channel] = (short)sample;
+                }
+
+                frameIndex++;
+            }
+
+            previous1[channel] = history1;
+            previous2[channel] = history2;
+            return true;
+        }
+
+        #endregion
+    }
+}

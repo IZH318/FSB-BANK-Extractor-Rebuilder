@@ -214,6 +214,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
+                // GC-ADPCM uses 8-byte DSP frames plus the coefficients stored in the sample extra data, so it is
+                // decoded in-process as well.
+                if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+                {
+                    byte[] dspWav = DecodeGcAdpcmToWav(rawAudioData, info);
+                    if (dspWav != null)
+                    {
+                        return dspWav;
+                    }
+                }
+
                 // Prepend a temporary WAV/RIFF header if the format is mono/stereo IMA ADPCM.
                 // FMOD's createSound requires a header hint for certain raw compressed formats.
                 if (isImaAdpcm)

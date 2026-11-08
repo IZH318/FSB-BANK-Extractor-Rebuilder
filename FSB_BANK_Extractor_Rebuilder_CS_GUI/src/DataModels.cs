@@ -565,6 +565,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public bool NonInterleaved;
 
+        /// <summary>
+        /// GC-ADPCM coefficients of the sample, 16 per channel in channel-major order, or <c>null</c> when the
+        /// container stores none. Each pair describes one predictor used by the 8-byte DSP frames.
+        /// </summary>
+        public short[] DspCoefficients;
+
         // Extended FMOD Info (For Detailed View).
 
         /// <summary>

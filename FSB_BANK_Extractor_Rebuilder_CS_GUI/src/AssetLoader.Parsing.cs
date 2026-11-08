@@ -585,6 +585,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint LegacyFlagNotInterleaved = 0x00000010;
 
         /// <summary>
+        /// Size of the fixed part of a sample header for FSB3.0/FSB2 containers (FSB3.1/FSB4 use 0x50). The bytes that
+        /// follow it are the per-sample extra data (CELT version, DSP coefficients, seek tables).
+        /// </summary>
+        private const int SampleHeaderMinSize_Short = 0x40;
+
+        /// <summary>
+        /// Fixed sample-header size for FSB3.1/FSB4 containers.
+        /// </summary>
+        private const int SampleHeaderMinSize_Long = 0x50;
+
+        /// <summary>
+        /// Per-channel block of GC-ADPCM extra data: 16 big-endian coefficients followed by 14 bytes of state.
+        /// </summary>
+        private const int DspCoefBlockSize = 0x2E;
+
+        /// <summary>
         /// Single diagnostic emitted for every legacy layout this parser cannot reproduce. It is shared
         /// by the detection sites so a given file reports the warning exactly once.
         /// </summary>
@@ -617,6 +633,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long dataStartOffset = 0;
                     uint globalMode = 0;
                     uint dataSize = 0;
+                    int sampleHeaderMinSize = SampleHeaderMinSize_Short;
 
                     // Step 1: Read the main FSB header based on the version.
                     // Each version has its own layout (FSB1 and FSB2 use a 16-byte header, FSB3 24 bytes, FSB4 48), so
@@ -630,6 +647,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         dataSize = (uint)header.DataSize;
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB4 + shdrSize;
+                        sampleHeaderMinSize = SampleHeaderMinSize_Long;
                     }
                     else if (version == FSB_VERSION_3)
                     {
@@ -640,6 +658,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         dataSize = (uint)header.DataSize;
                         sampleHeaderStart = fs.Position;
                         dataStartOffset = offset + FsbSpecs.HeaderSize_FSB3 + shdrSize;
+
+                        // FSB 3.1 sample headers carry 0x10 bytes of extra data, FSB 3.0 headers do not.
+                        sampleHeaderMinSize = header.Version == 0x00030001 ? SampleHeaderMinSize_Long : SampleHeaderMinSize_Short;
                     }
                     else if (version == FSB_VERSION_2)
                     {
@@ -747,6 +768,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint loopStart;
                         uint loopEnd;
                         uint celtLibVersion = 0;
+                        short[] dspCoefficients = null;
                         long nextHeaderOffset;
 
                         if (version == FSB_VERSION_1)
@@ -827,6 +849,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 br.BaseStream.Position = savedPosition;
                             }
 
+                            // GC-ADPCM keeps its 16 big-endian coefficients per channel in the sample extra data, one
+                            // 0x2E-byte block per channel, right after the fixed part of the header.
+                            if ((mode & (uint)FsbModeFlags.GcAdpcm) != 0 && sampleHeader.Size > sampleHeaderMinSize)
+                            {
+                                long savedPosition = br.BaseStream.Position;
+                                short[] coefficients = new short[channels * 16];
+                                try
+                                {
+                                    for (int channel = 0; channel < channels; channel++)
+                                    {
+                                        br.BaseStream.Position = sampleHeaderStart + sampleHeaderMinSize + channel * DspCoefBlockSize;
+                                        for (int coefficientIndex = 0; coefficientIndex < 16; coefficientIndex++)
+                                        {
+                                            coefficients[channel * 16 + coefficientIndex] = (short)((br.ReadByte() << 8) | br.ReadByte());
+                                        }
+                                    }
+
+                                    dspCoefficients = coefficients;
+                                }
+                                catch (EndOfStreamException)
+                                {
+                                    dspCoefficients = null;
+                                }
+                                finally
+                                {
+                                    br.BaseStream.Position = savedPosition;
+                                }
+                            }
+
                             // Cache this full header for the compact entries that follow, which carry no
                             // playback attributes of their own.
                             inheritedMode = mode;
@@ -876,6 +927,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             DataLength = sampleDataLength,
                             CeltLibVersion = celtLibVersion != 0 ? celtLibVersion : containerCeltLibVersion,
                             NonInterleaved = (globalMode & LegacyFlagNotInterleaved) != 0,
+                            DspCoefficients = dspCoefficients,
                             Channels = channels,
                             LengthPcm = lengthSamples,
                             LengthMs = frequency > 0 ? (uint)((long)lengthSamples * 1000 / frequency) : 0,
@@ -933,6 +985,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else if ((mode & (uint)FsbModeFlags.Vag) != 0)
                         {
+                            info.Format = SOUND_FORMAT.BITSTREAM;
+                        }
+                        else if ((mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+                        {
+                            // GC-ADPCM is decoded from 8-byte DSP frames plus the coefficient table, so it must not be
+                            // mistaken for raw PCM.
+                            info.Type = SOUND_TYPE.RAW;
                             info.Format = SOUND_FORMAT.BITSTREAM;
                         }
                         else if ((mode & LegacyFlagOggCelt) != 0)
