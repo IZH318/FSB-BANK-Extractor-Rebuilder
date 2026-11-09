@@ -27,7 +27,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -104,9 +104,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// or <c>null</c> when the arguments make a decode impossible (null data, a channel count outside 1..32).
         /// </returns>
         /// <remarks>
-        /// Block layout: <c>36 * channels</c> bytes per block. Header area: an int16 predictor per channel at
-        /// <c>blockBase + c * 2</c>, then an index byte (plus pad) per channel at
-        /// <c>blockBase + 2 * channels + c * 2</c>. Data area starts at <c>blockBase + 4 * channels</c> and
+        /// Block layout: <c>36 * channels</c> bytes per block. Header area: a four-byte slot per channel at
+        /// <c>blockBase + c * 4</c> -- an int16 predictor, then the step index byte at <c>blockBase + c * 4 + 2</c>
+        /// and a pad byte. Data area starts at <c>blockBase + 4 * channels</c> and
         /// interleaves two bytes per channel in each four-nibble group: data byte <c>i</c> of channel <c>c</c> lives
         /// at <c>dataBase + ((i / 2) * channels + c) * 2 + (i % 2)</c>. Every read is bounded by the actual array
         /// length, so a truncated final block cannot index past the end.
@@ -216,8 +216,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int channel = 0; channel < channels; channel++)
             {
-                int predictorOffset = blockBase + channel * 2;
-                int indexOffset = blockBase + 2 * channels + channel * 2;
+                int predictorOffset = blockBase + channel * 4;
+                int indexOffset = blockBase + channel * 4 + 2;
                 if (indexOffset >= imaData.Length || predictorOffset + 1 >= imaData.Length)
                 {
                     continue;

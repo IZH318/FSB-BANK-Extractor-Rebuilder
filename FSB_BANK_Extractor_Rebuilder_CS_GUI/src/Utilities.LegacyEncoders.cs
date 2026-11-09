@@ -341,8 +341,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int channel = 0; channel < channels; channel++)
                 {
                     int blockBase = planar ? channel * (blocks * 36) + block * 36 : block * 36 * channels;
-                    int predictorOffset = planar ? blockBase : blockBase + channel * 2;
-                    int headerIndexOffset = planar ? blockBase + 2 : blockBase + 2 * channels + channel * 2;
+                    int predictorOffset = planar ? blockBase : blockBase + channel * 4;
+                    int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 4 + 2;
                     int dataBase = blockBase + (planar ? 4 : 4 * channels);
 
                     // The header holds each channel's first sample and the data area holds the following 63 deltas
