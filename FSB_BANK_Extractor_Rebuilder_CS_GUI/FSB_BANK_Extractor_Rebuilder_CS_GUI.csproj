@@ -198,6 +198,7 @@
     <Compile Include="src\Utilities.Fsb5.cs" />
     <Compile Include="src\Utilities.FsbLoops.cs" />
     <Compile Include="src\Utilities.Dsp.cs" />
+    <Compile Include="src\Utilities.Mp3Encoder.cs" />
     <Compile Include="src\Utilities.VorbisEncoder.cs" />
     <Compile Include="src\Utilities.LegacyEncoders.cs" />
     <Compile Include="src\Utilities.LegacySplice.cs" />
@@ -269,6 +270,9 @@
     <Content Include="celt\x86\libcelt-0061.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="mp3\x86\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="mp3\x64\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="mp3\LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="vorbis\x86\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="vorbis\x64\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>

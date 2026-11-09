@@ -14,7 +14,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libvorbis, libogg
+ *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
  *  - Last Update: 2026-11-09
  */
 
@@ -292,7 +292,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
 
-                if (!TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason))
+                bool mpegOk = DetectMpegLayer(info) == 1
+                    ? TryEncodeMp3(pcm, channels, sampleRate, maxBytes, out payload, out sampleCount, out reason)
+                    : TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason);
+                if (!mpegOk)
                 {
                     return false;
                 }
