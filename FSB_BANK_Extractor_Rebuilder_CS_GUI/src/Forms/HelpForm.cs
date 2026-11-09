@@ -6,7 +6,7 @@
  * @details
  * This form uses a TabControl to separate help content by language (Korean and English).
  * The content has been thoroughly revised based on a deep analysis of the application's codebase.
- * It now accurately reflects features like the Hybrid Parsing Engine, FSB5-exclusive rebuilding,
+ * It now accurately reflects features like the Hybrid Parsing Engine, FSB1-5 rebuilding,
  * and the automatic temp-file cleanup, ensuring users have precise technical information.
  *
  * Technical Environment:

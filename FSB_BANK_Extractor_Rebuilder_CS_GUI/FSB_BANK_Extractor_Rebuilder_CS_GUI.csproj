@@ -197,6 +197,7 @@
     <Compile Include="src\Utilities.Fsb5.cs" />
     <Compile Include="src\Utilities.FsbLoops.cs" />
     <Compile Include="src\Utilities.Dsp.cs" />
+    <Compile Include="src\Utilities.LegacySplice.cs" />
     <Compile Include="src\Utilities.Fsb5Table.cs" />
     <Compile Include="src\Utilities.FsbCrypt.cs" />
     <Compile Include="src\Utilities.Ima.cs" />
