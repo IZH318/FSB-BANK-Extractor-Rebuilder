@@ -340,24 +340,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int block = 0; block < blocks; block++)
                 {
                     int start = block * 64;
+                    int blockBase = outPos;
+                    int headerIndexOffset = blockBase + 2 * channels + channel * 2;
+                    int dataBase = blockBase + 4 * channels;
 
-                    // The block header stores the block's first sample and the 32 data bytes hold the following
-                    // 63 deltas, which is the layout the decoder (and FMOD) expects: header sample + 63 nibbles.
+                    // The header holds each channel's first sample and the data area holds the following 63 deltas
+                    // per channel in four-nibble groups, which is the layout the decoder (and FMOD) expects.
                     if (start < frames)
                     {
                         predictor = pcm[start * channels + channel];
                     }
 
-                    if (originalPayload != null && outPos + 3 < originalPayload.Length)
+                    if (originalPayload != null && headerIndexOffset < originalPayload.Length)
                     {
-                        int originalSeed = originalPayload[outPos + 2];
+                        int originalSeed = originalPayload[headerIndexOffset];
                         stepIndex = originalSeed > 88 ? 88 : originalSeed;
                     }
 
-                    output[outPos] = (byte)(predictor & 0xFF);
-                    output[outPos + 1] = (byte)((predictor >> 8) & 0xFF);
-                    output[outPos + 2] = (byte)stepIndex;
-                    output[outPos + 3] = 0;
+                    output[blockBase + channel * 2] = (byte)(predictor & 0xFF);
+                    output[blockBase + channel * 2 + 1] = (byte)((predictor >> 8) & 0xFF);
+                    output[headerIndexOffset] = (byte)stepIndex;
 
                     for (int i = 0; i < 63; i++)
                     {
@@ -366,7 +368,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int step = ImaStepTable[stepIndex];
 
                         int originalNibble = -1;
-                        int originalPackedOffset = outPos + 4 + (i >> 1);
+                        int originalPackedOffset = dataBase + ((i >> 2) * 2 * channels) + channel * 2 + ((i & 3) >> 1);
                         if (originalPayload != null && originalPackedOffset < originalPayload.Length)
                         {
                             byte originalPacked = originalPayload[originalPackedOffset];
@@ -420,7 +422,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (stepIndex < 0) stepIndex = 0;
                         if (stepIndex > 88) stepIndex = 88;
 
-                        int byteIndex = outPos + 4 + i / 2;
+                        int byteIndex = dataBase + ((i >> 2) * 2 * channels) + channel * 2 + ((i & 3) >> 1);
                         if ((i & 1) == 0)
                         {
                             output[byteIndex] = (byte)(bestNibble & 0x0F);
