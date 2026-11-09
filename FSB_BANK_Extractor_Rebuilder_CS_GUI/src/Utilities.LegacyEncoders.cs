@@ -340,6 +340,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int block = 0; block < blocks; block++)
                 {
                     int start = block * 64;
+
+                    // The block header stores the block's first sample and the 32 data bytes hold the following
+                    // 63 deltas, which is the layout the decoder (and FMOD) expects: header sample + 63 nibbles.
+                    if (start < frames)
+                    {
+                        predictor = pcm[start * channels + channel];
+                    }
+
                     if (originalPayload != null && outPos + 3 < originalPayload.Length)
                     {
                         int originalSeed = originalPayload[outPos + 2];
@@ -351,16 +359,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     output[outPos + 2] = (byte)stepIndex;
                     output[outPos + 3] = 0;
 
-                    for (int i = 0; i < 64; i++)
+                    for (int i = 0; i < 63; i++)
                     {
-                        int frame = start + i;
+                        int frame = start + 1 + i;
                         int target = frame < frames ? pcm[frame * channels + channel] : 0;
                         int step = ImaStepTable[stepIndex];
+
+                        int originalNibble = -1;
+                        int originalPackedOffset = outPos + 4 + (i >> 1);
+                        if (originalPayload != null && originalPackedOffset < originalPayload.Length)
+                        {
+                            byte originalPacked = originalPayload[originalPackedOffset];
+                            originalNibble = (i & 1) == 0 ? (originalPacked & 0x0F) : (originalPacked >> 4);
+                        }
 
                         int bestNibble = 0;
                         int bestSample = predictor;
                         int bestError = int.MaxValue;
-                        for (int nibble = 0; nibble < 16; nibble++)
+
+                        // Re-encoding the sample's own audio keeps the original nibble whenever it reproduces the
+                        // target, which makes the stream byte-identical instead of re-picking a tie-broken nibble.
+                        if (originalNibble >= 0)
+                        {
+                            int delta = step >> 3;
+                            if ((originalNibble & 4) != 0) delta += step;
+                            if ((originalNibble & 2) != 0) delta += step >> 1;
+                            if ((originalNibble & 1) != 0) delta += step >> 2;
+                            int reconstructed = (originalNibble & 8) != 0 ? predictor - delta : predictor + delta;
+                            if (reconstructed > short.MaxValue) reconstructed = short.MaxValue;
+                            if (reconstructed < short.MinValue) reconstructed = short.MinValue;
+                            if (reconstructed == target)
+                            {
+                                bestNibble = originalNibble;
+                                bestSample = reconstructed;
+                                bestError = 0;
+                            }
+                        }
+
+                        for (int nibble = 0; nibble < 16 && bestError != 0; nibble++)
                         {
                             int delta = step >> 3;
                             if ((nibble & 4) != 0) delta += step;
@@ -387,11 +423,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int byteIndex = outPos + 4 + i / 2;
                         if ((i & 1) == 0)
                         {
-                            output[byteIndex] = (byte)(bestNibble << 4);
+                            output[byteIndex] = (byte)(bestNibble & 0x0F);
                         }
                         else
                         {
-                            output[byteIndex] |= (byte)bestNibble;
+                            output[byteIndex] |= (byte)(bestNibble << 4);
                         }
                     }
 
