@@ -255,7 +255,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
-                payload = EncodeImaAdpcm(pcm, channels, planar);
+                payload = EncodeImaAdpcm(pcm, channels, planar, ReadOriginalImaPayload(info));
                 sampleCount = (uint)(pcm.Length / channels);
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
@@ -325,7 +325,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
         /// <returns>The encoded payload.</returns>
-        private static byte[] EncodeImaAdpcm(short[] pcm, int channels, bool planar)
+        private static byte[] EncodeImaAdpcm(short[] pcm, int channels, bool planar, byte[] originalPayload)
         {
             int frames = pcm.Length / channels;
             int blocks = (frames + 63) / 64;
@@ -340,6 +340,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int block = 0; block < blocks; block++)
                 {
                     int start = block * 64;
+                    if (originalPayload != null && outPos + 3 < originalPayload.Length)
+                    {
+                        int originalSeed = originalPayload[outPos + 2];
+                        stepIndex = originalSeed > 88 ? 88 : originalSeed;
+                    }
+
                     output[outPos] = (byte)(predictor & 0xFF);
                     output[outPos + 1] = (byte)((predictor >> 8) & 0xFF);
                     output[outPos + 2] = (byte)stepIndex;
@@ -394,6 +400,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return output;
+        }
+
+        #endregion
+        #region Original IMA Payload Reading
+        /// <summary>
+        /// Reads the original IMA payload of a sample so its per-block step seeds can be reused.
+        /// </summary>
+        /// <param name="info">Sub-sound whose payload is read.</param>
+        /// <returns>The original payload, or <c>null</c> when it cannot be read.</returns>
+        private static byte[] ReadOriginalImaPayload(AudioInfo info)
+        {
+            try
+            {
+                int length = (int)info.DataLength;
+                long position = (long)info.FileOffset + info.DataOffset;
+                if (length <= 0 || position < 0)
+                {
+                    return null;
+                }
+
+                using (var stream = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (position + length > stream.Length)
+                    {
+                        return null;
+                    }
+
+                    byte[] buffer = new byte[length];
+                    stream.Seek(position, SeekOrigin.Begin);
+                    int read = 0;
+                    while (read < buffer.Length)
+                    {
+                        int chunk = stream.Read(buffer, read, buffer.Length - read);
+                        if (chunk <= 0)
+                        {
+                            break;
+                        }
+
+                        read += chunk;
+                    }
+
+                    return read == buffer.Length ? buffer : null;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         #endregion
