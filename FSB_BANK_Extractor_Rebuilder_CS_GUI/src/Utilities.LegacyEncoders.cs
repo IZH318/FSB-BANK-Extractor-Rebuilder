@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -86,6 +86,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static bool CanEncodeLegacyPayload(AudioInfo info, out string reason)
         {
             reason = null;
+
+            // XMA and ATRAC9 have no public encoder, so a legacy rebuild cannot keep their codec.
+            if (info.Type == FMOD.SOUND_TYPE.XMA || info.Type == FMOD.SOUND_TYPE.AT9)
+            {
+                reason = "인코더 없음: " + info.Type + "는 디코딩만 지원합니다.";
+                return false;
+            }
 
             if (((uint)info.Mode & (uint)FsbModeFlags.Mpeg) != 0 || info.Type == FMOD.SOUND_TYPE.MPEG)
             {
@@ -184,6 +191,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
+            if (info.Type == FMOD.SOUND_TYPE.XMA || info.Type == FMOD.SOUND_TYPE.AT9)
+            {
+                reason = "인코더 없음: " + info.Type + "는 디코딩만 지원합니다.";
+                return false;
+            }
+
             bool planar = info.NonInterleaved;
             byte[] payload;
             uint sampleCount;
@@ -255,7 +268,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
-                payload = EncodeImaAdpcm(pcm, channels, planar, ReadOriginalImaPayload(info));
+                // Up to two channels without the multichannel flag or a non-interleaved layout use the Xbox IMA
+                // frame layout; every other IMA sample takes the interleaved-header FSB layout the managed decoder
+                // already covers.
+                payload = UsesFsbImaLayout(info)
+                    ? EncodeImaAdpcm(pcm, channels, planar, ReadOriginalImaPayload(info))
+                    : EncodeXboxIma(pcm, channels, ReadOriginalImaPayload(info));
                 sampleCount = (uint)(pcm.Length / channels);
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)

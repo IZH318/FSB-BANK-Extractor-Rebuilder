@@ -663,3 +663,16 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 - **libcelt(BSD 계열)**: 런타임에 직접 호출(별도 프로세스 실행 아님). 라이선스 고지에 **원본 배포처·버전(0.6.1 / 0.11.0)** 을 명시합니다.
 - **fsbext(GPL-2.0-or-later)**: 포팅한 파일에 출처와 라이선스를 표기했고, 우리 GPL-3.0과 호환됩니다.
 - **vgmstream(ISC)**: 디코드 수식·프레임 규격만 재구현했으며, 위 표의 두 파일에 출처 표기를 추가해야 합니다.
+
+### 🧩 v3.4.0 추가 구현 — Xbox IMA / ATRAC9 / XMA
+
+| 구분 | 내용 | 출처 | 구현 파일 | 검증 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Xbox IMA** | 1~2채널 Xbox IMA 프레임(0x24바이트/채널, 헤더 샘플 + 63니블) 디코더·인코더. 3채널 이상 또는 `FSOUND_MULTICHANNEL`은 기존 FSB IMA 레이아웃 유지 | vgmstream `src/meta/fsb.c`(XBOX_IMA/FSB_IMA 분기), `src/coding/ima_decoder.c`; Fmod5Sharp `FmodImaAdPcmRebuilder`(교차 확인) | `src/Utilities.XboxIma.cs`, `src/Utilities.LegacyEncoders.cs` | **813/813** 실게임 IMA 샘플 재인코딩 바이트 일치(Witcher 2·Hard Reset·Manhunt 2·3ch 합성), 전체 FSB4 리빌드 12/12 페이로드 동일 |
+| **ATRAC9 (FSB5)** | FSB5 코덱 13 열거 + 타입 9 extra flag의 config로 슈퍼프레임 디코딩. 256샘플 인코더 지연 제거 | [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9) (MIT, Alex Barney) `CSharp/LibAtrac9` 이식 | `src/Utilities.At9.cs`, `src/Atrac9/*`, `src/Utilities.Fsb5Table.cs` | `.at9` 실샘플을 VGAudio와 교차 검증: 475,908프레임 **0 diff** |
+| **XMA1/XMA2** | 2048바이트 XMA 패킷 스케줄러 + WMA Pro 코어. FSB3=XMA1, FSB4/FSB5=XMA2. 다채널은 2ch 스트림으로 분해 | FFmpeg `libavcodec/wmaprodec.c`(LGPL-2.1+), [xma2-rs](https://github.com/echo000/xma2-rs)(Rust 이식본) | `src/Utilities.Xma.cs`, `src/Utilities.XmaTables.cs` | 합성 FSB4/FSB5 XMA 컨테이너 파싱·무예외 디코드 확인. **실제 XMA 픽스처 없음 → 미확인(3)** |
+| **정책** | XMA·ATRAC9는 공개 인코더가 없어 **디코딩 전용**. `CanEncodeLegacyPayload`/`TryEncodeLegacyPayload`가 `"인코더 없음: … 디코딩만 지원"` 사유로 거부 | — | `src/Utilities.LegacyEncoders.cs` | 합성 FSB4 XMA·FSB5 AT9에서 `encode=False` 확인 |
+
+- **FSB5 파서 보강**: 샘플 엔트리를 8바이트 `u64` 기준으로 다시 걷고, 일부 v1 뱅크의 `u64 + u32` 형태를 자동 판별합니다. extra flag 타입은 `(word >> 25) & 0x7F`로 읽어 채널(1)·샘플레이트(2)·AT9 config(9)를 정확히 해석합니다.
+- **디코드 경로**: `RequiresInMemoryDecoding`이 `SOUND_TYPE.AT9`/`SOUND_TYPE.XMA`를 항상 인메모리로 보내고, `GetDecodedWavBytes`가 FMOD 앞에서 `TryDecodeAt9ToWav`/`TryDecodeXmaToWav`를 호출합니다. FMOD가 열지 못하는 FSB5 CELT/AT9/XMA 뱅크는 `ParseFsb5CeltFallback`이 인하우스로 열거합니다.
+- **FSB5 IMA**: FSB5 코덱 7도 같은 인하우스 열거 경로로 등록해 `Mode=ImaAdpcm`으로 표시하고, 1~2채널은 Xbox IMA, 3채널 이상은 FSB IMA 디코더로 PCM을 만듭니다. Fmod5Sharp의 `xbox_imaad.fsb` / `imaadpcm_short.fsb` / `imaadpcm_long.fsb`에서 디코드·재인코딩 3/3 일치를 확인했습니다.

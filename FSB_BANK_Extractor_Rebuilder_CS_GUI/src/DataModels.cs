@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -376,6 +376,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         GcAdpcm = 0x02000000,
 
         /// <summary>
+        /// Indicates that the sample interleaves more than two channels (FSOUND_MULTICHANNEL).
+        /// For IMA ADPCM this selects the interleaved-header FSB layout instead of Xbox IMA.
+        /// </summary>
+        Multichannel = 0x04000000,
+
+        /// <summary>
+        /// Indicates that IMA ADPCM is true stereo rather than two interleaved mono streams
+        /// (FSOUND_IMAADPCMSTEREO).
+        /// </summary>
+        ImaAdpcmStereo = 0x20000000,
+
+        /// <summary>
         /// Indicates that tags should be ignored.
         /// </summary>
         /// <remarks>
@@ -570,6 +582,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// container stores none. Each pair describes one predictor used by the 8-byte DSP frames.
         /// </summary>
         public short[] DspCoefficients;
+
+        /// <summary>
+        /// ATRAC9 configuration word of an FSB5 AT9 sample, or 0 when the container stores none. The value is
+        /// kept in file (big-endian) order; <see cref="Utilities.TryDecodeAt9ToWav"/> turns it back into the
+        /// four bytes the decoder expects.
+        /// </summary>
+        public uint At9ConfigData;
+
+        /// <summary>
+        /// Size in bytes of the FSB5 AT9 extra-data block that carried the configuration.
+        /// </summary>
+        public int At9ConfigSize;
+
+        /// <summary>
+        /// XMA revision of the sample: 1 for XMA1 (FSB3), 2 for XMA2 (FSB4/FSB5), or 0 when unknown.
+        /// </summary>
+        public int XmaVersion;
+
+        /// <summary>
+        /// Codec identifier of the FSB5 container the sample came from, or 0 for legacy containers.
+        /// </summary>
+        public int Fsb5Codec;
 
         // Extended FMOD Info (For Detailed View).
 

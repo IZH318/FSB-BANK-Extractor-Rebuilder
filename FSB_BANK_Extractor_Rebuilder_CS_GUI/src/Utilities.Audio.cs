@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -48,6 +48,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static bool RequiresInMemoryDecoding(AudioInfo info)
         {
+            // ATRAC9, XMA and Opus are decoded by the managed decoders, so they must always take the
+            // in-memory WAV path rather than be handed to FMOD.
+            if (info.Type == SOUND_TYPE.AT9 || info.Type == SOUND_TYPE.XMA)
+            {
+                return true;
+            }
+
             if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
                 return true;
@@ -84,6 +91,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
+            // ATRAC9, XMA and Opus are decoded by the managed decoders: those codecs are handled here before FMOD.
+            if (info.Type == SOUND_TYPE.AT9)
+            {
+                byte[] at9Wav = TryDecodeAt9ToWav(info);
+                if (at9Wav != null)
+                {
+                    return at9Wav;
+                }
+            }
+            else if (info.Type == SOUND_TYPE.XMA)
+            {
+                byte[] xmaWav = TryDecodeXmaToWav(info);
+                if (xmaWav != null)
+                {
+                    return xmaWav;
+                }
+            }
+
             byte[] wavBytes = GetDecodedWavBytesCore(coreSystem, coreSystemLock, info);
             if (wavBytes != null)
             {
@@ -200,6 +225,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (isImaAdpcm && info.Channels > 2)
                 {
                     return DecodeMultichannelImaToWav(rawAudioData, info);
+                }
+
+                // Up to two channels without the multichannel flag or a non-interleaved layout use the Xbox IMA
+                // frame layout, which is decoded in-process so the sample no longer depends on FMOD's IMA WAV
+                // header handling.
+                if (isImaAdpcm && !UsesFsbImaLayout(info))
+                {
+                    byte[] xboxWav = DecodeXboxImaToWav(rawAudioData, info);
+                    if (xboxWav != null)
+                    {
+                        return xboxWav;
+                    }
                 }
 
                 // VAG (PlayStation ADPCM) payloads are plain 16-byte block streams, so they are decoded in-process.
@@ -446,6 +483,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Managed Audio Decoders
+        /// <summary>
+        /// Decodes a mono/stereo Xbox IMA ADPCM sample with the managed decoder and wraps it in a PCM16 WAV.
+        /// </summary>
+        /// <param name="rawAudioData">The raw Xbox IMA frames read from the container.</param>
+        /// <param name="info">The <see cref="AudioInfo"/> describing the sample.</param>
+        /// <returns>The complete PCM16 WAV file, or <c>null</c> when the payload cannot be decoded.</returns>
+        private static byte[] DecodeXboxImaToWav(byte[] rawAudioData, AudioInfo info)
+        {
+            byte[] pcm = DecodeXboxImaToPcm16(rawAudioData, info.Channels, (int)info.LengthPcm);
+            if (pcm == null || pcm.Length == 0)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed Xbox IMA decode produced no PCM for '{info.Name}' ({info.Channels} channels, {rawAudioData?.Length ?? 0} data bytes).");
+                return null;
+            }
+
+            int rate = info.Frequency;
+            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false);
+            byte[] wav = new byte[header.Length + pcm.Length];
+            Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+            Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
+            return wav;
+        }
+
         /// <summary>
         /// Decodes an IMA ADPCM sample that uses the interleaved-header FSB layout with the managed decoder and
         /// wraps it in a PCM16 WAV.

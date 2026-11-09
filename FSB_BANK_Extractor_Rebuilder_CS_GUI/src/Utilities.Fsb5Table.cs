@@ -4,17 +4,19 @@
  *
  * @details
  * One part of the partial <c>Utilities</c> class. FMOD cannot open FSB5 banks whose samples use a codec its build
- * lacks (CELT), so those banks are enumerated here instead: the sample table is walked to recover each sample's data
- * window, sample count, rate, channel count and the container codec, following the public FSB5 layout.
+ * lacks (CELT, ATRAC9, XMA), so those banks are enumerated here instead: the sample table is walked to recover each
+ * sample's data window, sample count, rate, channel count, container codec and the codec-specific extra data.
  *
- * A sample entry is an 8-byte mode word, a 32-bit sample count, and an optional chain of flag words. Bits 0..6 of the
- * mode word carry the flags (bit 0 = chain present, bits 1..4 = rate index, bits 5..6 = channels - 1) and the rest is
- * the data offset in 32-byte units.
+ * A sample entry starts with an 8-byte mode word and may add a 32-bit sample-count word (the form FMOD's tools emit
+ * for some version-1 banks) followed by an optional chain of flag words, each carrying a 7-bit payload type, a
+ * 24-bit payload size and a 1-bit continuation flag. Bits 0..6 of the mode word carry the flags (bit 0 = chain present,
+ * bits 1..4 = rate index, bits 5..6 = channel-count index: 0 = 1, 1 = 2, 2 = 6, 3 = 8 channels), bits 7..33 hold the
+ * data offset in 32-byte units and bits 34..63 hold the sample count.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -29,10 +31,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region FSB5 Sample Table
 
         #region Codec Identifier Constants
-        /// <summary>
-        /// Codec identifier FSB5 uses for CELT samples.
-        /// </summary>
+        /// <summary>Codec identifier FSB5 uses for GameCube ADPCM samples.</summary>
+        public const int Fsb5CodecGcadpcm = 6;
+
+        /// <summary>Codec identifier FSB5 uses for IMA ADPCM samples.</summary>
+        public const int Fsb5CodecImaAdpcm = 7;
+
+        /// <summary>Codec identifier FSB5 uses for VAG samples.</summary>
+        public const int Fsb5CodecVag = 8;
+
+        /// <summary>Codec identifier FSB5 uses for XMA samples.</summary>
+        public const int Fsb5CodecXma = 10;
+
+        /// <summary>Codec identifier FSB5 uses for MPEG samples.</summary>
+        public const int Fsb5CodecMpeg = 11;
+
+        /// <summary>Codec identifier FSB5 uses for CELT samples.</summary>
         public const int Fsb5CodecCelt = 12;
+
+        /// <summary>Codec identifier FSB5 uses for ATRAC9 samples.</summary>
+        public const int Fsb5CodecAt9 = 13;
+
+        /// <summary>Codec identifier FSB5 uses for Vorbis samples.</summary>
+        public const int Fsb5CodecVorbis = 15;
 
         #endregion
         #region Header & Codec Format Constants
@@ -41,7 +62,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static readonly int[] Fsb5SampleRates =
         {
-            4000, 8000, 11000, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000, 44100, 44100, 44100, 44100, 44100
+            4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000, 44100, 44100, 44100, 44100, 44100
         };
 
         #endregion
@@ -82,9 +103,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int Channels;
 
             /// <summary>
-            /// Codec identifier of the container (12 = CELT).
+            /// Codec identifier of the container (6 GC-ADPCM, 7 IMA, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis).
             /// </summary>
             public int Codec;
+
+            /// <summary>
+            /// ATRAC9 configuration word (big-endian value from the type-9 extra flag), or 0.
+            /// </summary>
+            public uint At9ConfigData;
+
+            /// <summary>
+            /// Size in bytes of the AT9 extra-data block, or 0.
+            /// </summary>
+            public int At9ConfigSize;
 
             /// <summary>
             /// Name stored in the container's name table, or an empty string.
@@ -160,130 +191,154 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return null;
                     }
 
-                    int headerSize = version == 1 ? FsbSpecs.HeaderSize_FSB5_V1 : FsbSpecs.HeaderSize_FSB5_V0;
+                    int headerSize = FsbSpecs.GetFsb5HeaderSize(version);
                     long tableStart = fsbOffset + headerSize;
                     long tableEnd = tableStart + sampleHeadersSize;
                     long nameStart = tableEnd;
-                    long dataStart = tableEnd + nameTableSize;
+                    long dataStart = nameStart + nameTableSize;
 
-                    if (dataStart + dataSize > stream.Length)
+                    if (sampleHeadersSize > 64u * 1024 * 1024 || nameTableSize > 64u * 1024 * 1024)
+                    {
+                        return null;
+                    }
+                    if (tableStart < 0 || dataStart + dataSize > stream.Length)
+                    {
+                        return null;
+                    }
+
+                    byte[] table = ReadBytesAt(stream, tableStart, (int)sampleHeadersSize);
+                    byte[] nameTable = nameTableSize > 0 ? ReadBytesAt(stream, nameStart, (int)nameTableSize) : null;
+                    if (table == null)
                     {
                         return null;
                     }
 
                     var entries = new List<Fsb5SampleEntry>(numSamples);
-                    int entryUnit = numSamples > 0 ? (int)(sampleHeadersSize / (uint)numSamples) : 0;
-                    long cursor = tableStart;
+                    var entryDataOffsets = new List<int>(numSamples);
+                    int cursor = 0;
 
                     for (int i = 0; i < numSamples; i++)
                     {
-                        // FSBank can write two sample-entry widths: 8-byte entries pack the flags/offset in the low
-                        // dword and the sample count in the high dword, while wider banks use a 64-bit mode field
-                        // followed by a separate sample count.
-                        bool compactEntry = entryUnit > 0 && entryUnit < 12;
-                        int entryBytes = compactEntry ? 8 : 12;
-                        if (cursor + entryBytes > tableEnd)
+                        if (cursor + 8 > table.Length)
                         {
                             return null;
                         }
 
-                        stream.Seek(cursor, SeekOrigin.Begin);
-                        ulong mode;
-                        uint sampleCountField;
-                        uint dataOffsetUnits;
-                        if (compactEntry)
+                        ulong mode = BitConverter.ToUInt64(table, cursor);
+                        uint sampleCount = (uint)((mode >> 34) & 0x3FFFFFFF);
+                        int entryBase = 8;
+
+                        // Some FSB5 version-1 banks (including FMOD's CELT output) append a separate 32-bit
+                        // sample count and leave the count bits of the mode word zero. Detect that form only
+                        // when the following word is plausibly a sample count.
+                        if (sampleCount == 0 && cursor + 12 <= table.Length)
                         {
-                            uint low = reader.ReadUInt32();
-                            uint high = reader.ReadUInt32();
-                            cursor += 8;
-                            mode = low;
-                            sampleCountField = high;
-                            dataOffsetUnits = (low >> 7) & 0x01FFFFFF;
-                        }
-                        else
-                        {
-                            mode = reader.ReadUInt64();
-                            sampleCountField = reader.ReadUInt32();
-                            cursor += 12;
-                            dataOffsetUnits = (uint)((mode >> 7) & 0x1FFFFFFF);
+                            uint separate = BitConverter.ToUInt32(table, cursor + 8);
+                            uint candidate = separate >> 2;
+                            if ((separate & 0x03) == 0 && candidate >= 16 && candidate <= 0x3FFFFFF)
+                            {
+                                sampleCount = candidate;
+                                entryBase = 12;
+                            }
                         }
 
                         uint flags = (uint)(mode & 0x7F);
-                        int channels = (int)((flags >> 5) & 0x03) + 1;
                         int rateIndex = (int)((flags >> 1) & 0x0F);
-                        int frequency = Fsb5SampleRates[rateIndex];
+                        int frequency = rateIndex < Fsb5SampleRates.Length ? Fsb5SampleRates[rateIndex] : 0;
+                        int channels = ((int)(flags >> 5) & 0x03) switch
+                        {
+                            0 => 1,
+                            1 => 2,
+                            2 => 6,
+                            _ => 8
+                        };
+                        int dataOffsetUnits = (int)((mode >> 7) & 0x07FFFFFF);
+                        entryDataOffsets.Add(dataOffsetUnits);
 
-                        // Optional flag chain: each word carries a 23-bit payload size (bits 1..23), an 8-bit type
-                        // byte and a continue bit.
+                        cursor += entryBase;
+
+                        uint at9Config = 0;
+                        int at9Size = 0;
+
                         if ((flags & 0x01) != 0)
                         {
                             uint word;
                             do
                             {
-                                if (cursor + 4 > tableEnd)
+                                if (cursor + 4 > table.Length)
                                 {
                                     return null;
                                 }
 
-                                stream.Seek(cursor, SeekOrigin.Begin);
-                                word = reader.ReadUInt32();
+                                word = BitConverter.ToUInt32(table, cursor);
                                 cursor += 4;
 
                                 int payloadSize = (int)((word & 0x00FFFFFF) >> 1);
-                                int payloadType = (int)(word >> 24);
-                                long payloadStart = cursor;
-
-                                if (payloadType == 0x02 && payloadSize >= 1)
-                                {
-                                    stream.Seek(payloadStart, SeekOrigin.Begin);
-                                    channels = reader.ReadByte();
-                                }
-                                else if (payloadType == 0x04 && payloadSize >= 4)
-                                {
-                                    stream.Seek(payloadStart, SeekOrigin.Begin);
-                                    frequency = reader.ReadInt32();
-                                }
-
-                                cursor += payloadSize;
-                                if (cursor > tableEnd)
+                                int payloadType = (int)((word >> 25) & 0x7F);
+                                if (payloadSize < 0 || cursor + payloadSize > table.Length)
                                 {
                                     return null;
                                 }
+
+                                switch (payloadType)
+                                {
+                                    case 0x01: // channels
+                                        if (payloadSize >= 1)
+                                        {
+                                            channels = table[cursor];
+                                        }
+                                        break;
+                                    case 0x02: // sample rate
+                                        if (payloadSize >= 4)
+                                        {
+                                            frequency = BitConverter.ToInt32(table, cursor);
+                                        }
+                                        break;
+                                    case 0x09: // ATRAC9 configuration
+                                        if (payloadSize >= 4)
+                                        {
+                                            // Newer banks prepend a 32-bit frame size; the configuration
+                                            // itself always starts with the 0xFE sync byte.
+                                            int configOffset = table[cursor] != 0xFE && payloadSize >= 8 ? 4 : 0;
+                                            at9Config = ReadUInt32BigEndian(table, cursor + configOffset);
+                                            at9Size = payloadSize;
+                                        }
+                                        break;
+                                }
+
+                                cursor += payloadSize;
                             }
                             while ((word & 0x01) != 0);
-                        }
-
-                        // Bits 7.. hold the data offset in 32-byte units (computed with the entry width above).
-                        string name = string.Empty;
-                        long nameOffset = nameStart + (long)i * 0x20;
-                        if (nameOffset + 0x20 <= stream.Length)
-                        {
-                            stream.Seek(nameOffset, SeekOrigin.Begin);
-                            byte[] rawName = reader.ReadBytes(0x20);
-                            int end = Array.IndexOf(rawName, (byte)0);
-                            name = Encoding.ASCII.GetString(rawName, 0, end < 0 ? rawName.Length : end);
                         }
 
                         entries.Add(new Fsb5SampleEntry
                         {
                             Index = i,
-                            DataOffset = (uint)(headerSize + sampleHeadersSize + nameTableSize) + dataOffsetUnits * 32,
-                            SampleCount = (int)(sampleCountField >> 2),
+                            DataOffset = 0,
+                            DataLength = 0,
+                            SampleCount = (int)sampleCount,
                             Frequency = frequency,
                             Channels = channels,
                             Codec = codec,
-                            Name = name
+                            At9ConfigData = at9Config,
+                            At9ConfigSize = at9Size,
+                            Name = ResolveFsb5Name(nameTable, i)
                         });
                     }
 
-                    // The next entry's offset bounds this entry's data; the last one ends with the data section.
+                    // Bits 7.. of the mode word hold the data offset; convert every entry once the table has
+                    // been walked so the next entry's offset can bound the current one.
+                    uint dataSectionStart = (uint)(headerSize + sampleHeadersSize + nameTableSize);
                     for (int i = 0; i < entries.Count; i++)
                     {
                         Fsb5SampleEntry entry = entries[i];
+                        uint start = dataSectionStart + (uint)entryDataOffsets[i] * 32u;
                         uint end = i + 1 < entries.Count
-                            ? entries[i + 1].DataOffset
-                            : (uint)(headerSize + sampleHeadersSize + nameTableSize + dataSize);
-                        entry.DataLength = end > entry.DataOffset ? end - entry.DataOffset : 0;
+                            ? dataSectionStart + (uint)entryDataOffsets[i + 1] * 32u
+                            : dataSectionStart + dataSize;
+
+                        entry.DataOffset = start;
+                        entry.DataLength = end > start ? end - start : 0;
                         entries[i] = entry;
                     }
 
@@ -295,6 +350,82 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine("ParseFsb5SampleTable: " + ex.Message);
                 return null;
             }
+        }
+
+        #endregion
+        #region Name Table Layout & Resolution
+        /// <summary>
+        /// Resolves one sample's name from the FSB5 name table.
+        /// </summary>
+        private static string ResolveFsb5Name(byte[] nameTable, int index)
+        {
+            if (nameTable == null || nameTable.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            int nameOffset = -1;
+            if (nameTable.Length >= 4 * (index + 1))
+            {
+                uint relative = BitConverter.ToUInt32(nameTable, 4 * index);
+                if (relative < nameTable.Length)
+                {
+                    nameOffset = (int)relative;
+                }
+            }
+
+            // The synthetic CELT fixture (and a few hand-built banks) store fixed 0x20-byte names without
+            // the usual offset table, so fall back to that layout when the offset is not usable.
+            if (nameOffset < 0 && (index + 1) * 0x20 <= nameTable.Length)
+            {
+                nameOffset = index * 0x20;
+            }
+
+            if (nameOffset < 0 || nameOffset >= nameTable.Length)
+            {
+                return string.Empty;
+            }
+
+            int end = Array.IndexOf(nameTable, (byte)0, nameOffset);
+            if (end < 0)
+            {
+                end = nameTable.Length;
+            }
+
+            return Encoding.ASCII.GetString(nameTable, nameOffset, end - nameOffset);
+        }
+
+        #endregion
+        #region Stream & Endianness Helpers
+        /// <summary>
+        /// Reads an exact byte range from a stream.
+        /// </summary>
+        private static byte[] ReadBytesAt(Stream stream, long offset, int length)
+        {
+            byte[] buffer = new byte[length];
+            stream.Seek(offset, SeekOrigin.Begin);
+            int read = 0;
+            while (read < length)
+            {
+                int chunk = stream.Read(buffer, read, length - read);
+                if (chunk <= 0)
+                {
+                    return null;
+                }
+
+                read += chunk;
+            }
+
+            return buffer;
+        }
+
+        /// <summary>
+        /// Reads a big-endian 32-bit value from a byte array.
+        /// </summary>
+        private static uint ReadUInt32BigEndian(byte[] data, int offset)
+        {
+            return ((uint)data[offset] << 24) | ((uint)data[offset + 1] << 16)
+                | ((uint)data[offset + 2] << 8) | data[offset + 3];
         }
 
         #endregion
