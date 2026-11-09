@@ -9,12 +9,12 @@
  * what that cannot cover is handed to the optional vgmstream command-line decoder next to the executable:
  *   vgmstream\vgmstream-cli.exe   (vgmstream r2168)
  *   ffmpeg\ffmpeg.exe             (FFmpeg 7.1.1 essentials build)
- *   fsbank\fsbankcl.exe       (FSBank build tool, per architecture)
+ *   runtime\fmod\fsbank\fsbankcl.exe (FSBank build tool, shared by both architectures)
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -59,7 +59,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string FFMPEG_EXPECTED_VERSION = "7.1.1";
 
         /// <summary>
-        /// Folder, next to the executable, that holds the bundled FSBank build tool.
+        /// Sub-folder of <see cref="RUNTIME_FOLDER_NAME"/> that holds all FMOD-provided files.
+        /// </summary>
+        private const string FMOD_FOLDER_NAME = "fmod";
+
+        /// <summary>
+        /// Folder under <see cref="FMOD_FOLDER_NAME"/> that holds the bundled FSBank build tool.
         /// </summary>
         private const string FSBANK_FOLDER_NAME = "fsbank";
 
@@ -85,18 +90,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Gets the full path of the bundled FSBank command-line build tool.
         /// </summary>
-        /// <returns><c>&lt;application folder&gt;\fsbank\fsbankcl.exe</c>.</returns>
+        /// <returns><c>&lt;application folder&gt;\runtime\fmod\fsbank\fsbankcl.exe</c>.</returns>
         /// <remarks>
         /// The FSBank tool is started as its own process, so one copy serves both architectures: the 2.03.11 SDK
         /// ships it for x64 only, and an x86 build can run it exactly like the x86 vgmstream build is run by the
-        /// x64 one.
+        /// x64 one. The old <c>fsbank\fsbankcl.exe</c> location is still accepted as a fallback.
         /// </remarks>
         public static string GetFsBankToolPath()
         {
-            return Path.Combine(
-                AppDomain.CurrentDomain.BaseDirectory,
+            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string primary = Path.Combine(
+                baseDirectory,
+                RUNTIME_FOLDER_NAME,
+                FMOD_FOLDER_NAME,
                 FSBANK_FOLDER_NAME,
                 AppConstants.FsBankExecutable);
+
+            if (File.Exists(primary))
+            {
+                return primary;
+            }
+
+            return Path.Combine(baseDirectory, FSBANK_FOLDER_NAME, AppConstants.FsBankExecutable);
         }
 
         /// <summary>

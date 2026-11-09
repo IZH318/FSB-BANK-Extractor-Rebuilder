@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -53,6 +53,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const ushort WAV_FORMAT_IMA_ADPCM = 0x0011;
         private const int PCM_CHUNK_SIZE = 16;
         private const int IMA_ADPCM_CHUNK_SIZE = 20;
+
+        // Root folder that holds the bundled runtime dependencies.
+        private const string RUNTIME_FOLDER_NAME = "runtime";
 
         // FMOD specific constants.
         private const int MAX_NAME_LENGTH = 256;

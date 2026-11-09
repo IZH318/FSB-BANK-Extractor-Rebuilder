@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -74,7 +74,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Library State & Native Interop
         /// <summary>
-        /// Folder, next to the executable, that is searched first for the libcelt builds this decoder loads.
+        /// Folder under <see cref="RUNTIME_FOLDER_NAME"/> that is searched first for the libcelt builds this
+        /// decoder loads.
         /// </summary>
         private const string CELT_FOLDER_NAME = "celt";
 
@@ -413,22 +414,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Returns the paths a libcelt build may live at, most specific first.
         /// </summary>
         /// <remarks>
-        /// A dedicated <c>celt\&lt;arch&gt;</c> folder wins, so the decoder can be moved out of the vgmstream folder
-        /// without a code change. Otherwise the copies vgmstream ships are used: the x86 files sit in its folder root
-        /// and the x64 ones in its architecture sub-folder.
+        /// A dedicated <c>runtime\celt\&lt;arch&gt;</c> folder wins, so the decoder can be moved out of the vgmstream
+        /// folder without a code change. Otherwise the copies vgmstream ships are used: the x86 files sit in its
+        /// folder root and the x64 ones in its architecture sub-folder. Older layouts next to the executable are
+        /// still accepted as a fallback.
         /// </remarks>
         private static IEnumerable<string> GetCeltLibraryCandidates(string fileName)
         {
             string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
             string architecture = NativeFmod.ArchFolderName;
+            string runtimeRoot = Path.Combine(baseDirectory, RUNTIME_FOLDER_NAME);
 
-            string dedicatedRoot = Path.Combine(baseDirectory, CELT_FOLDER_NAME);
+            string dedicatedRoot = Path.Combine(runtimeRoot, CELT_FOLDER_NAME);
             yield return Path.Combine(dedicatedRoot, architecture, fileName);
             yield return Path.Combine(dedicatedRoot, fileName);
 
-            string sharedRoot = Path.Combine(baseDirectory, CELT_SHARED_LIBRARY_FOLDER_NAME);
+            string sharedRoot = Path.Combine(runtimeRoot, CELT_SHARED_LIBRARY_FOLDER_NAME);
             yield return Path.Combine(sharedRoot, architecture, fileName);
             yield return Path.Combine(sharedRoot, fileName);
+
+            string legacyDedicatedRoot = Path.Combine(baseDirectory, CELT_FOLDER_NAME);
+            yield return Path.Combine(legacyDedicatedRoot, architecture, fileName);
+            yield return Path.Combine(legacyDedicatedRoot, fileName);
+
+            string legacySharedRoot = Path.Combine(baseDirectory, CELT_SHARED_LIBRARY_FOLDER_NAME);
+            yield return Path.Combine(legacySharedRoot, architecture, fileName);
+            yield return Path.Combine(legacySharedRoot, fileName);
         }
 
         #endregion

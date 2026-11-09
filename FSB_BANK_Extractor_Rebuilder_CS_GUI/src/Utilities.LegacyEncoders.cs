@@ -98,7 +98,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!IsTwoLameAvailable())
                 {
-                    reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다. mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll 을 확인하세요.";
+                    reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다. runtime\\mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll 을 확인하세요.";
                     return false;
                 }
 
@@ -1312,8 +1312,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _twoLameProbed = true;
             string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string runtimeRoot = Path.Combine(baseDirectory, RUNTIME_FOLDER_NAME);
             string[] candidates =
             {
+                Path.Combine(runtimeRoot, "mp2", NativeFmod.ArchFolderName, "twolame.dll"),
+                Path.Combine(runtimeRoot, "mp2", "twolame.dll"),
                 Path.Combine(baseDirectory, "mp2", NativeFmod.ArchFolderName, "twolame.dll"),
                 Path.Combine(baseDirectory, "mp2", "twolame.dll"),
                 Path.Combine(baseDirectory, "twolame.dll")

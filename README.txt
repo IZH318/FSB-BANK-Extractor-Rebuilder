@@ -19,16 +19,18 @@
 - FSB_BANK_Extractor_Rebuilder_CS_GUI.exe (실행 파일)
 - Newtonsoft.Json.dll (라이브러리)
 - README.txt (안내문)
-- FMOD_LICENSE.TXT (라이선스)
+- LICENSES\ (FMOD, libcelt, TwoLAME, LAME, libvorbis/libogg 라이선스)
 
 3. 사용자가 직접 넣어야 할 파일 (누락 시 기능 제한)
 * 모든 파일은 FMOD Engine 설치 폴더에서 가져와야 합니다.
 
 A. [필수 실행용] - FMOD Engine 설치 폴더의 'api' 경로에서 복사하세요.
+   - 대상: runtime\fmod\native\x86 또는 runtime\fmod\native\x64
    - fmod.dll
    - fmodstudio.dll
 
 B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복사하세요. (선택 사항)
+   - 대상: runtime\fmod\fsbank
    - fsbankcl.exe
    - opus.dll
    - Qt6Core.dll
@@ -51,11 +53,11 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
    - 사용자의 운영체제에 맞는 아키텍처를 선택하여 아래 경로에서 파일을 복사합니다. (x86과 x64 파일을 섞어서 사용하지 마십시오.)
 
    [실행용 파일]
-   - 64비트(x64)용: 'api\core\lib\x64' 및 'api\studio\lib\x64' 경로에서 fmod.dll, fmodstudio.dll을 복사합니다.
-   - 32비트(x86)용: 'api\core\lib\x86' 및 'api\studio\lib\x86' 경로에서 fmod.dll, fmodstudio.dll을 복사합니다.
+   - 64비트(x64)용: 'api\core\lib\x64' 및 'api\studio\lib\x64' 경로에서 fmod.dll, fmodstudio.dll을 복사해 `runtime\fmod\native\x64`에 넣습니다.
+   - 32비트(x86)용: 'api\core\lib\x86' 및 'api\studio\lib\x86' 경로에서 fmod.dll, fmodstudio.dll을 복사해 `runtime\fmod\native\x86`에 넣습니다.
 
    [리빌드용 파일]
-   - 'bin' 폴더에서 'fsbankcl.exe' 및 위에 명시된 모든 관련 DLL들을 복사해 넣습니다.
+   - 'bin' 폴더에서 'fsbankcl.exe' 및 위에 명시된 모든 관련 DLL들을 복사해 `runtime\fmod\fsbank`에 넣습니다.
 
 4. 폴더 구조 확인:
    - 파일을 다 넣었을 때 아래와 같은 구조가 되어야 합니다.
@@ -64,10 +66,24 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
    [폴더]
    +-- FSB_BANK_Extractor_Rebuilder_CS_GUI.exe
    +-- Newtonsoft.Json.dll
-   +-- fmod.dll            <-- (x64 또는 x86 버전을 여기에 복사)
-   +-- fmodstudio.dll      <-- (x64 또는 x86 버전을 여기에 복사)
-   +-- fsbankcl.exe        <-- (리빌드 기능 사용 시 복사)
-   +-- (기타 리빌드용 DLL) <-- (리빌드 기능 사용 시 복사)
+   +-- LICENSES\
+       +-- FMOD_LICENSE.TXT
+       +-- LIBCELT-0061_LICENSE.txt
+       +-- LIBCELT-0110_LICENSE.txt
+       +-- TWOLAME_LICENSE.txt
+       +-- LAME_LICENSE.txt
+       +-- LIBVORBIS_LICENSE.txt
+       +-- LIBOGG_LICENSE.txt
+   +-- runtime\
+       +-- celt\
+       +-- fmod\
+           +-- native\
+               +-- x86\   <-- (32비트 fmod.dll, fmodstudio.dll)
+               +-- x64\   <-- (64비트 fmod.dll, fmodstudio.dll)
+           +-- fsbank\    <-- (리빌드 기능 사용 시 fsbankcl.exe 및 관련 DLL)
+       +-- mp2\
+       +-- mp3\
+       +-- vorbis\
 
 5. 프로그램 실행:
    - FSB_BANK_Extractor_Rebuilder_CS_GUI.exe 을 실행합니다.
@@ -76,11 +92,11 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
 --- 오류 발생 시 ---
 
 1. 실행 즉시 종료됨 / 오류 메시지 발생:
-   - 'fmod.dll' 또는 'fmodstudio.dll'이 폴더에 없거나 아키텍처가 맞지 않는 경우입니다.
+   - `runtime\fmod\native\x86` 또는 `runtime\fmod\native\x64`에 'fmod.dll' 또는 'fmodstudio.dll'이 없거나 아키텍처가 맞지 않는 경우입니다.
    - (예: 64비트 윈도우에서 32비트(x86)용 dll을 사용하면 성능이 저하될 수 있으며, 반대의 경우 실행되지 않을 수 있습니다.)
 
 2. 리빌드(Rebuild) 실패:
-   - 'fsbankcl.exe'가 없거나, 'Qt6*.dll' 같은 의존성 파일들이 누락된 경우입니다. 'bin' 폴더의 관련 파일들을 모두 복사했는지 확인하세요.
+   - `runtime\fmod\fsbank`에 'fsbankcl.exe'가 없거나, 'Qt6*.dll' 같은 의존성 파일들이 누락된 경우입니다. 'bin' 폴더의 관련 파일들을 모두 복사했는지 확인하세요.
 
 3. 윈도우 보안 차단 해제:
    - 외부에서 가져온 DLL 파일을 윈도우가 차단할 수 있습니다.
@@ -116,16 +132,18 @@ It is strongly recommended to use files that match your OS architecture. (e.g., 
 - FSB_BANK_Extractor_Rebuilder_CS_GUI.exe (Executable)
 - Newtonsoft.Json.dll (Library)
 - README.txt
-- FMOD_LICENSE.TXT
+- LICENSES\ (FMOD, libcelt, TwoLAME, LAME, libvorbis/libogg licenses)
 
 3. Missing Files (You must copy these)
 * All files must be copied from the FMOD Engine Installation Folder.
 
 A. [Required for Execution] - Copy from the 'api' path in your FMOD Engine folder:
+   - Target: runtime\fmod\native\x86 or runtime\fmod\native\x64
    - fmod.dll
    - fmodstudio.dll
 
 B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folder (Optional):
+   - Target: runtime\fmod\fsbank
    - fsbankcl.exe
    - opus.dll
    - Qt6Core.dll
@@ -148,11 +166,11 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
    - Choose the architecture that matches your OS and copy the files from the paths below. (Do NOT mix x86 and x64 files.)
 
    [For Runtime]
-   - For 64-bit (x64): Copy fmod.dll and fmodstudio.dll from 'api\core\lib\x64' and 'api\studio\lib\x64'.
-   - For 32-bit (x86): Copy fmod.dll and fmodstudio.dll from 'api\core\lib\x86' and 'api\studio\lib\x86'.
+   - For 64-bit (x64): Copy fmod.dll and fmodstudio.dll from 'api\core\lib\x64' and 'api\studio\lib\x64' into `runtime\fmod\native\x64`.
+   - For 32-bit (x86): Copy fmod.dll and fmodstudio.dll from 'api\core\lib\x86' and 'api\studio\lib\x86' into `runtime\fmod\native\x86`.
 
    [For Rebuilding]
-   - Go to the 'bin' folder and copy 'fsbankcl.exe' and all other related DLLs listed above.
+   - Go to the 'bin' folder and copy 'fsbankcl.exe' and all other related DLLs listed above into `runtime\fmod\fsbank`.
 
 4. Verify Folder Structure:
    - After copying, your folder should look like this:
@@ -161,10 +179,24 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
    [Folder]
    +-- FSB_BANK_Extractor_Rebuilder_CS_GUI.exe
    +-- Newtonsoft.Json.dll
-   +-- fmod.dll            <-- (Copy x64 or x86 version here)
-   +-- fmodstudio.dll      <-- (Copy x64 or x86 version here)
-   +-- fsbankcl.exe        <-- (Copy if using rebuild)
-   +-- (Other Rebuild DLLs)<-- (Copy if using rebuild)
+   +-- LICENSES\
+       +-- FMOD_LICENSE.TXT
+       +-- LIBCELT-0061_LICENSE.txt
+       +-- LIBCELT-0110_LICENSE.txt
+       +-- TWOLAME_LICENSE.txt
+       +-- LAME_LICENSE.txt
+       +-- LIBVORBIS_LICENSE.txt
+       +-- LIBOGG_LICENSE.txt
+   +-- runtime\
+       +-- celt\
+       +-- fmod\
+           +-- native\
+               +-- x86\   <-- (32-bit fmod.dll, fmodstudio.dll)
+               +-- x64\   <-- (64-bit fmod.dll, fmodstudio.dll)
+           +-- fsbank\    <-- (fsbankcl.exe and related DLLs for rebuilding)
+       +-- mp2\
+       +-- mp3\
+       +-- vorbis\
 
 5. Run the Program:
    - Launch FSB_BANK_Extractor_Rebuilder_CS_GUI.exe
@@ -173,11 +205,11 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
 --- Troubleshooting ---
 
 1. Program crashes immediately / Error message:
-   - This happens if 'fmod.dll' or 'fmodstudio.dll' is missing or has a mismatched architecture.
+   - This happens if 'fmod.dll' or 'fmodstudio.dll' is missing from `runtime\fmod\native\x86` or `runtime\fmod\native\x64`, or has a mismatched architecture.
    - (e.g., Using 32-bit (x86) DLLs on a 64-bit OS may result in performance issues, and the reverse may not run at all.)
 
 2. Rebuild Failed:
-   - This happens if 'fsbankcl.exe' is missing, or its dependencies like 'Qt6*.dll' are missing. Ensure all related files from the 'bin' folder are copied.
+   - This happens if 'fsbankcl.exe' is missing from `runtime\fmod\fsbank`, or its dependencies like 'Qt6*.dll' are missing. Ensure all related files from the 'bin' folder are copied.
 
 3. Unblock Files:
    - Windows might block copied DLL files.

@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-10
  */
 
 using System.Windows.Forms;
@@ -91,7 +91,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  * 중요 제약 사항:\n" +
                 "    - 리빌드 기능은 오직 'FSB5' 포맷만 지원합니다.\n" +
                 "  * 필수 조건:\n" +
-                "    - 프로그램 실행 폴더에 FMOD 공식 빌드 툴인 'fsbankcl.exe' 파일이 반드시 존재해야 합니다.\n" +
+                "    - 프로그램 실행 폴더의 'runtime\\fmod\\fsbank' 폴더에 FMOD 공식 빌드 툴인 'fsbankcl.exe' 파일이 반드시 존재해야 합니다.\n" +
                 "  - 리빌드 매니저: 'Rebuild Manager...' 메뉴 선택 시, 교체할 파일 목록을 관리하는 전용 창이 열립니다.\n" +
                 "    * 일괄/단일 관리: 여러 파일을 한 번에 교체하거나, 목록에서 특정 파일만 선택하여 교체할 수 있습니다.\n" +
                 "    * 자동 매칭 (Auto-Match from Folder): 지정한 폴더 내에서 교체할 파일을 자동으로 찾아주는 기능입니다.\n" +
@@ -217,7 +217,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  * Important Restrictions:\n" +
                 "    - Rebuilding is supported ONLY for the 'FSB5' format.\n" +
                 "  * Prerequisites:\n" +
-                "    - The official FMOD build tool 'fsbankcl.exe' must exist in the application's execution directory.\n" +
+                "    - The official FMOD build tool 'fsbankcl.exe' must exist in the application's 'runtime\\fmod\\fsbank' folder.\n" +
                 "  - Rebuild Manager: Selecting 'Rebuild Manager...' opens a dedicated window to manage the file replacement list.\n" +
                 "    * Batch/Single Management: Replace multiple files at once or select specific files from the list.\n" +
                 "    * Auto-Match from Folder: Automatically finds replacement files within a specified folder.\n" +

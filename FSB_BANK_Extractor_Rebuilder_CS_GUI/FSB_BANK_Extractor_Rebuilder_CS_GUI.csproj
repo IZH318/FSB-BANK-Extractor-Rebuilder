@@ -105,10 +105,10 @@
     <Compile Include="src\Forms\AudioAnalyzerForm.Designer.cs">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>
-    <Compile Include="fmod.cs" />
-    <Compile Include="fmod_dsp.cs" />
-    <Compile Include="fmod_errors.cs" />
-    <Compile Include="fmod_studio.cs" />
+    <Compile Include="src\fmod_cs\fmod.cs" />
+    <Compile Include="src\fmod_cs\fmod_dsp.cs" />
+    <Compile Include="src\fmod_cs\fmod_errors.cs" />
+    <Compile Include="src\fmod_cs\fmod_studio.cs" />
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Constants.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
     </Compile>
@@ -279,67 +279,85 @@
   <ItemGroup>
     <Content Include="02fb9213-26ba-4ab3-83ed-a31c0ca34a49 %28Edit%29.ico" />
     <!-- Both FMOD builds travel with the application; the running process preloads the one matching its bitness. -->
-    <Content Include="native\x86\fmod.dll">
+    <Content Include="runtime\fmod\native\x86\fmod.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="native\x86\fmodstudio.dll">
+    <Content Include="runtime\fmod\native\x86\fmodstudio.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="native\x64\fmod.dll">
+    <Content Include="runtime\fmod\native\x64\fmod.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="native\x64\fmodstudio.dll">
+    <Content Include="runtime\fmod\native\x64\fmodstudio.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <!-- libcelt builds for the in-house CELT decoder; the process loads the folder that matches its bitness. -->
-    <Content Include="celt\x86\libcelt-0061.dll">
+    <Content Include="runtime\celt\x86\libcelt-0061.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="mp3\x86\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="mp3\x64\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="mp3\LICENSE.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="vorbis\x86\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="vorbis\x64\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="vorbis\x64\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
-    <Content Include="mp2\x86\twolame.dll">
+    <Content Include="runtime\celt\x86\libcelt-0110.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="mp2\x64\twolame.dll">
+    <Content Include="runtime\celt\x64\libcelt-0061.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="celt\x86\libcelt-0110.dll">
+    <Content Include="runtime\celt\x64\libcelt-0110.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="celt\x64\libcelt-0061.dll">
+    <Content Include="runtime\mp3\x86\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\mp3\x64\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x86\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x64\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x64\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\mp2\x86\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="celt\x64\libcelt-0110.dll">
+    <Content Include="runtime\mp2\x64\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="FMOD_LICENSE.TXT">
+    <!-- Third-party license texts, kept in one place and copied to the output root. -->
+    <Content Include="LICENSES\FMOD_LICENSE.TXT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBCELT-0061_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBCELT-0110_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\TWOLAME_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LAME_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBVORBIS_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBOGG_LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <!-- FSBank build tool and the libraries it loads. It runs as its own process, so one copy serves both builds. -->
-    <Content Include="fsbank\fsbankcl.exe">
+    <Content Include="runtime\fmod\fsbank\fsbankcl.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\libfsbvorbis64.dll">
+    <Content Include="runtime\fmod\fsbank\libfsbvorbis64.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\opus.dll">
+    <Content Include="runtime\fmod\fsbank\opus.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\Qt6Core.dll">
+    <Content Include="runtime\fmod\fsbank\Qt6Core.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\Qt6Gui.dll">
+    <Content Include="runtime\fmod\fsbank\Qt6Gui.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\Qt6Network.dll">
+    <Content Include="runtime\fmod\fsbank\Qt6Network.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbank\Qt6Widgets.dll">
+    <Content Include="runtime\fmod\fsbank\Qt6Widgets.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="..\README.txt">

@@ -394,29 +394,42 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 ├─ packages.config
 │
 ├─ # Project Code Folder
-├─ src
+├─ src/
+│   └─ fmod_cs/
+│       ├─ fmod.cs
+│       ├─ fmod_dsp.cs
+│       ├─ fmod_errors.cs
+│       └─ fmod_studio.cs
 │
 ├─ 02fb9213-26ba-4ab3-83ed-a31c0ca34a49 (Edit).ico
-├─ FMOD_LICENSE.TXT
 │
-├─ # FMOD C# Wrapper Files (Copy Required)
-├─ fmod.cs
-├─ fmod_dsp.cs
-├─ fmod_errors.cs
-├─ fmod_studio.cs
+├─ LICENSES/
+│   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBCELT-0061_LICENSE.txt
+│   ├─ LIBCELT-0110_LICENSE.txt
+│   ├─ TWOLAME_LICENSE.txt
+│   ├─ LAME_LICENSE.txt
+│   ├─ LIBVORBIS_LICENSE.txt
+│   └─ LIBOGG_LICENSE.txt
 │
-├─ # FMOD Runtime Binaries (Copy Required)
-├─ fmod.dll
-├─ fmodstudio.dll
-│
-├─ # FMOD Bank Tool & Dependencies (Copy Required)
-├─ fsbankcl.exe
-├─ libfsbvorbis64.dll
-├─ opus.dll
-├─ Qt6Core.dll
-├─ Qt6Gui.dll
-├─ Qt6Network.dll
-└─ Qt6Widgets.dll
+└─ runtime/
+    ├─ celt/
+    │   ├─ x86/
+    │   └─ x64/
+    ├─ fmod/
+    │   ├─ native/
+    │   │   ├─ x86/
+    │   │   └─ x64/
+    │   └─ fsbank/
+    ├─ mp2/
+    │   ├─ x86/
+    │   └─ x64/
+    ├─ mp3/
+    │   ├─ x86/
+    │   └─ x64/
+    └─ vorbis/
+        ├─ x86/
+        └─ x64/
 ```
 
 <BR>
@@ -429,22 +442,36 @@ Users must manually obtain and place the `dll` and `exe` files listed below.
 (User Defined Folder)/
 │
 ├─ FSB_BANK_Extractor_Rebuilder_CS_GUI.exe
-├─ FMOD_LICENSE.TXT
 ├─ README.txt
 ├─ Newtonsoft.Json.dll
 │
-├─ # FMOD Runtime Binaries (Copy from FMOD Engine Install Folder)
-├─ fmod.dll
-├─ fmodstudio.dll
+├─ LICENSES/
+│   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBCELT-0061_LICENSE.txt
+│   ├─ LIBCELT-0110_LICENSE.txt
+│   ├─ TWOLAME_LICENSE.txt
+│   ├─ LAME_LICENSE.txt
+│   ├─ LIBVORBIS_LICENSE.txt
+│   └─ LIBOGG_LICENSE.txt
 │
-├─ # FMOD Bank Tool & Dependencies (Copy from FMOD Engine Install Folder)
-├─ fsbankcl.exe
-├─ libfsbvorbis64.dll
-├─ opus.dll
-├─ Qt6Core.dll
-├─ Qt6Gui.dll
-├─ Qt6Network.dll
-└─ Qt6Widgets.dll
+└─ runtime/
+    ├─ celt/
+    │   ├─ x86/
+    │   └─ x64/
+    ├─ fmod/
+    │   ├─ native/
+    │   │   ├─ x86/    <-- (Copy from FMOD Engine Install Folder)
+    │   │   └─ x64/    <-- (Copy from FMOD Engine Install Folder)
+    │   └─ fsbank/     <-- (Copy from the 'bin' folder of FMOD Engine)
+    ├─ mp2/
+    │   ├─ x86/
+    │   └─ x64/
+    ├─ mp3/
+    │   ├─ x86/
+    │   └─ x64/
+    └─ vorbis/
+        ├─ x86/
+        └─ x64/
 ```
 
 <BR>
@@ -574,18 +601,18 @@ Users must manually obtain and place the `dll` and `exe` files listed below.
 - **FMOD**
    - This project was created for personal, non-commercial use and includes the FMOD Engine, which is subject to the **FMOD Engine License Agreement** provided by Firelight Technologies Pty Ltd.
    
-   - The full text of the **FMOD Engine License Agreement** for this project is included in the **FMOD_LICENSE.TXT** file.
+   - The full text of the **FMOD Engine License Agreement** for this project is included in the **LICENSES/FMOD_LICENSE.TXT** file.
    
-   - **Please refer to the FMOD_LICENSE.TXT file for the specific terms and conditions of the FMOD Engine license applicable to this project.**
+   - **Please refer to the LICENSES/FMOD_LICENSE.TXT file for the specific terms and conditions of the FMOD Engine license applicable to this project.**
    
    - General information about FMOD licensing can be found on the official FMOD website ([FMOD Licensing](https://www.fmod.com/licensing)) and in the general **FMOD End User License Agreement (EULA)** ([FMOD End User License Agreement](https://www.fmod.com/licensing#fmod-end-user-license-agreement)).
    
-   - **Key points regarding the use of the FMOD Engine in this project (Summary - see FMOD_LICENSE.TXT for details):**
+   - **Key points regarding the use of the FMOD Engine in this project (Summary - see LICENSES/FMOD_LICENSE.TXT for details):**
      
-      - **License:** The **FMOD_LICENSE.TXT** file contains the definitive license terms for the FMOD Engine in this project.
-      - **Non-Commercial Use:** This project may be used only for personal, educational, or hobby purposes, and is licensed for non-commercial use under the terms of the attached **FMOD_LICENSE.TXT**. It cannot be used for commercial purposes, revenue generation, or any form of monetary gain.
-      - **Attribution (When Distributing the Program):** If you distribute a program built with the FMOD Engine for non-commercial purposes permitted by the license, you must include the "FMOD" and "Firelight Technologies Pty Ltd." attribution within the program as specified in the general FMOD EULA and **FMOD_LICENSE.TXT** file.
-      - **Redistribution Restrictions:** Redistribution of FMOD Engine components in this project follows the terms specified in the **FMOD_LICENSE.TXT** file and the general FMOD EULA. Generally, only runtime libraries are allowed for redistribution in a non-commercial context. <BR> <BR>
+      - **License:** The **LICENSES/FMOD_LICENSE.TXT** file contains the definitive license terms for the FMOD Engine in this project.
+      - **Non-Commercial Use:** This project may be used only for personal, educational, or hobby purposes, and is licensed for non-commercial use under the terms of the attached **LICENSES/FMOD_LICENSE.TXT**. It cannot be used for commercial purposes, revenue generation, or any form of monetary gain.
+      - **Attribution (When Distributing the Program):** If you distribute a program built with the FMOD Engine for non-commercial purposes permitted by the license, you must include the "FMOD" and "Firelight Technologies Pty Ltd." attribution within the program as specified in the general FMOD EULA and **LICENSES/FMOD_LICENSE.TXT** file.
+      - **Redistribution Restrictions:** Redistribution of FMOD Engine components in this project follows the terms specified in the **LICENSES/FMOD_LICENSE.TXT** file and the general FMOD EULA. Generally, only runtime libraries are allowed for redistribution in a non-commercial context. <BR> <BR>
 
 - **Icons Used in This Project:**
 

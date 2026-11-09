@@ -4,8 +4,8 @@
  *
  * @details
  * FSB3/4 Vorbis samples store a complete Ogg stream, so a replacement can be produced with the bundled libvorbis
- * build. Only the encoder side of libvorbis and libogg is used; both are loaded from the architecture folder next to
- * the executable, which keeps x86 and x64 builds working with the same code.
+ * build. Only the encoder side of libvorbis and libogg is used; both are loaded from the architecture folder under
+ * runtime\vorbis, which keeps x86 and x64 builds working with the same code.
  *
  * The encoder tries a descending quality ladder until the produced stream fits the original sample window, because
  * the container is patched in place and every following sample must stay where it is.
@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -144,8 +144,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _vorbisProbed = true;
             string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string runtimeRoot = Path.Combine(baseDirectory, RUNTIME_FOLDER_NAME);
             string[] folders =
             {
+                Path.Combine(runtimeRoot, "vorbis", NativeFmod.ArchFolderName),
+                Path.Combine(runtimeRoot, "vorbis"),
                 Path.Combine(baseDirectory, "vorbis", NativeFmod.ArchFolderName),
                 Path.Combine(baseDirectory, "vorbis")
             };

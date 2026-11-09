@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -317,9 +317,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Check if the required external tool exists.
-            if (!File.Exists(AppConstants.FsBankExecutable))
+            if (!Utilities.IsFsBankAvailable())
             {
-                MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found in the application directory.\nPlease place it alongside the extractor.", UiConstants.MsgToolNotFound, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}", UiConstants.MsgToolNotFound, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 

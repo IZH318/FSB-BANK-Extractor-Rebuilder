@@ -4,14 +4,14 @@
  *
  * @details
  * The x86 and x64 FMOD builds share the same file names (`fmod.dll`, `fmodstudio.dll`), so both cannot sit next to
- * the executable at once. Each build is kept in its own folder under `native\<arch>\` and the folder that matches
- * the running process is added to the DLL search path before the first FMOD call. This keeps a single output folder
- * for both builds and leaves room for a second (legacy) engine in its own folder later.
+ * the executable at once. Each build is kept in its own folder under `runtime\fmod\native\<arch>\` and the folder
+ * that matches the running process is added to the DLL search path before the first FMOD call. This keeps a single
+ * output folder for both builds and leaves room for a second (legacy) engine in its own folder later.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio native libraries (fmod.dll, fmodstudio.dll)
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -26,7 +26,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     internal static class NativeFmod
     {
         /// <summary>
-        /// Folder, next to the executable, that holds the per-architecture FMOD builds.
+        /// Root folder, next to the executable, that holds the bundled runtime dependencies.
+        /// </summary>
+        private const string RUNTIME_FOLDER_NAME = "runtime";
+
+        /// <summary>
+        /// Sub-folder of <see cref="RUNTIME_FOLDER_NAME"/> that holds all FMOD-provided files.
+        /// </summary>
+        private const string FMOD_FOLDER_NAME = "fmod";
+
+        /// <summary>
+        /// Folder under <see cref="FMOD_FOLDER_NAME"/> that holds the per-architecture FMOD builds.
         /// </summary>
         private const string NATIVE_FOLDER_NAME = "native";
 
@@ -58,8 +68,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Folder name of the architecture this process runs as, either <c>x86</c> or <c>x64</c>.
         /// </summary>
         /// <remarks>
-        /// The FMOD runtime builds and the libcelt DLL use this folder name so a single output directory can
-        /// carry both. The FSBank tool is architecture-neutral and lives in the sibling <c>fsbank</c> folder.
+        /// The FMOD runtime builds and the bundled native encoders (MP3, MP2, Vorbis, CELT) use this name.
+        /// The FSBank tool is architecture-neutral and lives in the sibling <c>fmod\fsbank</c> folder.
         /// </remarks>
         public static string ArchFolderName
         {
@@ -85,15 +95,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 _loaded = true;
 
+                string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
                 string folder = Path.Combine(
-                    AppDomain.CurrentDomain.BaseDirectory,
+                    baseDirectory,
+                    RUNTIME_FOLDER_NAME,
+                    FMOD_FOLDER_NAME,
                     NATIVE_FOLDER_NAME,
                     ArchFolderName);
 
                 if (!Directory.Exists(folder))
                 {
-                    // No per-architecture layout: fall back to the plain search order next to the executable.
-                    return;
+                    // Older layouts kept native\<arch> directly next to the executable.
+                    string legacyFolder = Path.Combine(baseDirectory, NATIVE_FOLDER_NAME, ArchFolderName);
+                    if (!Directory.Exists(legacyFolder))
+                    {
+                        // No per-architecture layout: fall back to the plain search order next to the executable.
+                        return;
+                    }
+
+                    folder = legacyFolder;
                 }
 
                 SetDllDirectory(folder);

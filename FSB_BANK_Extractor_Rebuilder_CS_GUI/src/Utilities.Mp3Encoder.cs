@@ -3,15 +3,15 @@
  * @brief Partial of the Utilities helper class: MPEG Layer III encoding for legacy FSB rebuilds.
  *
  * @details
- * Some FSB3/4 banks store MPEG Layer III samples. A LAME build bundled in mp3\x86|x64 is called in-process for both
- * architectures. LAME writes the encoded bytes into the output buffer it is handed during the call and reports
- * the count through its return value, so every encode and flush call is given its own buffer. The same bitrate ladder used for MP2 keeps
- * the replacement inside the original sample window.
+ * Some FSB3/4 banks store MPEG Layer III samples. A LAME build bundled in runtime\mp3\x86|x64 is called in-process
+ * for both architectures. LAME writes the encoded bytes into the output buffer it is handed during the call and
+ * reports the count through its return value, so every encode and flush call is given its own buffer. The same bitrate ladder used
+ * for MP2 keeps the replacement inside the original sample window.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-10
  */
 
 using System;
@@ -56,8 +56,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _lameProbed = true;
             string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string runtimeRoot = Path.Combine(baseDirectory, RUNTIME_FOLDER_NAME);
             string[] candidates =
             {
+                Path.Combine(runtimeRoot, "mp3", NativeFmod.ArchFolderName, "libmp3lame.dll"),
+                Path.Combine(runtimeRoot, "mp3", "libmp3lame.dll"),
                 Path.Combine(baseDirectory, "mp3", NativeFmod.ArchFolderName, "libmp3lame.dll"),
                 Path.Combine(baseDirectory, "mp3", "libmp3lame.dll")
             };
