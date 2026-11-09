@@ -1,0 +1,890 @@
+﻿/**
+ * @file Utilities.LegacyEncoders.cs
+ * @brief Partial of the Utilities helper class: encoders that produce payloads for legacy FSB1/2/3/4 codecs.
+ *
+ * @details
+ * One part of the partial <c>Utilities</c> class. A legacy container must keep the codec each sample was stored with,
+ * because the FMOD runtime the game shipped with can only decode the formats that existed when the bank was built.
+ * The encoders here therefore produce payloads in the sample's own codec, using only managed code plus the native
+ * libraries the application already ships (libcelt for CELT, TwoLAME for MP2, libmp3lame for MP3 and
+ * libvorbis/libogg for Ogg Vorbis).
+ *
+ * Every encoder writes blocks in the exact layout the corresponding decoder expects, so an encoded payload can be
+ * spliced into the original container without touching anything else.
+ *
+ * Technical Environment:
+ *  - Target Framework: .NET Framework 4.8
+ *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME
+ *  - Last Update: 2026-11-09
+ */
+
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
+{
+    public static partial class Utilities
+    {
+        #region Legacy Payload Encoders
+
+        #region Encoder Constants, Tables & Result Types
+        /// <summary>
+        /// Mode flag FSB3/FSB4 use for Ogg Vorbis and CELT payloads.
+        /// </summary>
+        private const uint LegacyFlagCelt = 0x08000000;
+
+        /// <summary>
+        /// Result of one legacy payload encoding.
+        /// </summary>
+        public struct LegacyEncodedPayload
+        {
+            /// <summary>Encoded bytes to splice into the container.</summary>
+            public byte[] Payload;
+
+            /// <summary>Sample count the payload decodes to, written to the sample header.</summary>
+            public uint SampleCount;
+        }
+
+        /// <summary>
+        /// IMA ADPCM step table used by the encoders here; the decoder has its own
+        /// IMA_STEP_TABLE in Utilities.Ima.cs.
+        /// </summary>
+        private static readonly int[] ImaStepTable =
+        {
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88,
+            97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+            724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660,
+            4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+            18500, 20350, 22385, 24623, 27086, 29794, 32767
+        };
+
+        /// <summary>
+        /// Step index adjustment table used by the IMA ADPCM encoders; it is indexed by the whole nibble,
+        /// unlike the decoder's eight-entry IMA_INDEX_ADJUST in Utilities.Ima.cs.
+        /// </summary>
+        private static readonly int[] ImaIndexTable = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
+
+        /// <summary>
+        /// PlayStation ADPCM predictor coefficients, matching the decoder's table.
+        /// </summary>
+        private static readonly double[,] VagCoefficients =
+        {
+            { 0.0, 0.0 }, { 60.0 / 64.0, 0.0 }, { 115.0 / 64.0, -52.0 / 64.0 },
+            { 98.0 / 64.0, -55.0 / 64.0 }, { 122.0 / 64.0, -60.0 / 64.0 }
+        };
+
+        #endregion
+        #region Encoder Capability Checks
+        /// <summary>
+        /// Reports whether the current build can encode a payload for the given sub-sound.
+        /// </summary>
+        /// <param name="info">Sub-sound to replace.</param>
+        /// <param name="reason">Explanation when the codec cannot be encoded.</param>
+        /// <returns><c>true</c> when <see cref="TryEncodeLegacyPayload"/> can produce a payload.</returns>
+        public static bool CanEncodeLegacyPayload(AudioInfo info, out string reason)
+        {
+            reason = null;
+
+            if (((uint)info.Mode & (uint)FsbModeFlags.Mpeg) != 0 || info.Type == FMOD.SOUND_TYPE.MPEG)
+            {
+                if (!IsTwoLameAvailable())
+                {
+                    reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다. mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll 을 확인하세요.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            {
+                if (info.DspCoefficients == null || info.DspCoefficients.Length < info.Channels * 16)
+                {
+                    reason = "GC-ADPCM 계수 테이블이 없어 인코딩할 수 없습니다.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+            {
+                return true;
+            }
+
+            if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            {
+                return true;
+            }
+
+            if ((((uint)info.Mode & LegacyFlagCelt) != 0))
+            {
+                if (info.CeltLibVersion == CELT_LIB_VERSION_0_6_1)
+                {
+                    reason = "CELT 0.6.1 인코딩은 아직 확인되지 않아 지원하지 않습니다(0.11.0 은 지원).";
+                    return false;
+                }
+
+                if (!IsCeltEncoderAvailable(info.CeltLibVersion))
+                {
+                    reason = "libcelt 인코더를 찾지 못했습니다. celt\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (info.Format == FMOD.SOUND_FORMAT.PCM16 || info.Format == FMOD.SOUND_FORMAT.PCM8
+                || info.Format == FMOD.SOUND_FORMAT.PCM24 || info.Format == FMOD.SOUND_FORMAT.PCM32)
+            {
+                if (info.Format != FMOD.SOUND_FORMAT.PCM16)
+                {
+                    reason = "레거시 컨테이너 리빌드는 PCM16만 지원합니다.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            reason = "이 코덱(" + info.Format + ")의 레거시 인코더가 없습니다.";
+            return false;
+        }
+
+        #endregion
+        #region Payload Encoding Dispatch
+        /// <summary>
+        /// Encodes interleaved PCM16 audio into the payload layout of the sub-sound's own codec.
+        /// </summary>
+        /// <param name="info">Sub-sound being replaced; supplies the codec, rate, channel count and tables.</param>
+        /// <param name="pcm">Interleaved PCM16 samples of the replacement audio.</param>
+        /// <param name="channels">Channel count of <paramref name="pcm"/>.</param>
+        /// <param name="sampleRate">Sample rate of <paramref name="pcm"/>.</param>
+        /// <param name="maxBytes">Largest payload the container can take.</param>
+        /// <param name="encoded">Receives the payload and its decoded sample count.</param>
+        /// <param name="reason">Failure description when the method returns <c>false</c>.</param>
+        /// <returns><c>true</c> when a payload that fits was produced.</returns>
+        public static bool TryEncodeLegacyPayload(AudioInfo info, short[] pcm, int channels, int sampleRate,
+            int maxBytes, out LegacyEncodedPayload encoded, out string reason)
+        {
+            encoded = new LegacyEncodedPayload();
+            reason = null;
+
+            if (pcm == null || pcm.Length == 0 || channels < 1 || channels > 2)
+            {
+                reason = "대체 오디오가 비어 있거나 채널 수가 지원 범위를 벗어났습니다.";
+                return false;
+            }
+
+            if (info.Channels != channels)
+            {
+                reason = string.Format("원본과 채널 수가 다릅니다 (원본 {0}, 대체 {1}).", info.Channels, channels);
+                return false;
+            }
+
+            byte[] payload;
+            uint sampleCount;
+
+            if (info.Format == FMOD.SOUND_FORMAT.PCM16)
+            {
+                payload = new byte[pcm.Length * 2];
+                Buffer.BlockCopy(pcm, 0, payload, 0, payload.Length);
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            {
+                payload = EncodeImaAdpcm(pcm, channels);
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+            {
+                payload = EncodeVag(pcm, channels);
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            {
+                payload = EncodeGcAdpcm(info, pcm, channels);
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if ((((uint)info.Mode & LegacyFlagCelt) != 0))
+            {
+                if (!TryEncodeCelt(info, pcm, channels, sampleRate, out payload, out sampleCount, out reason))
+                {
+                    return false;
+                }
+            }
+            else if (info.Type == FMOD.SOUND_TYPE.MPEG)
+            {
+                if (!TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                reason = "이 코덱(" + info.Format + ")의 레거시 인코더가 없습니다.";
+                return false;
+            }
+
+            if (payload.Length > maxBytes)
+            {
+                reason = string.Format("인코딩 결과가 원본보다 큽니다 ({0} > {1} bytes).", payload.Length, maxBytes);
+                return false;
+            }
+
+            encoded.Payload = payload;
+            encoded.SampleCount = sampleCount;
+            return true;
+        }
+
+        #endregion
+        #region IMA ADPCM Encoder
+        /// <summary>
+        /// Encodes interleaved PCM16 audio as IMA ADPCM, 36-byte blocks of 64 samples per channel.
+        /// </summary>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <returns>The encoded payload.</returns>
+        private static byte[] EncodeImaAdpcm(short[] pcm, int channels)
+        {
+            int frames = pcm.Length / channels;
+            int blocks = (frames + 63) / 64;
+            byte[] output = new byte[blocks * 36 * channels];
+
+            for (int channel = 0; channel < channels; channel++)
+            {
+                int predictor = 0;
+                int stepIndex = 0;
+                int outPos = channel * 36;
+
+                for (int block = 0; block < blocks; block++)
+                {
+                    int start = block * 64;
+                    output[outPos] = (byte)(predictor & 0xFF);
+                    output[outPos + 1] = (byte)((predictor >> 8) & 0xFF);
+                    output[outPos + 2] = (byte)stepIndex;
+                    output[outPos + 3] = 0;
+
+                    for (int i = 0; i < 64; i++)
+                    {
+                        int frame = start + i;
+                        int target = frame < frames ? pcm[frame * channels + channel] : 0;
+                        int step = ImaStepTable[stepIndex];
+
+                        int bestNibble = 0;
+                        int bestSample = predictor;
+                        int bestError = int.MaxValue;
+                        for (int nibble = 0; nibble < 16; nibble++)
+                        {
+                            int delta = step >> 3;
+                            if ((nibble & 4) != 0) delta += step;
+                            if ((nibble & 2) != 0) delta += step >> 1;
+                            if ((nibble & 1) != 0) delta += step >> 2;
+                            int reconstructed = (nibble & 8) != 0 ? predictor - delta : predictor + delta;
+                            if (reconstructed > short.MaxValue) reconstructed = short.MaxValue;
+                            if (reconstructed < short.MinValue) reconstructed = short.MinValue;
+
+                            int error = Math.Abs(target - reconstructed);
+                            if (error < bestError)
+                            {
+                                bestError = error;
+                                bestNibble = nibble;
+                                bestSample = reconstructed;
+                            }
+                        }
+
+                        predictor = bestSample;
+                        stepIndex += ImaIndexTable[bestNibble];
+                        if (stepIndex < 0) stepIndex = 0;
+                        if (stepIndex > 88) stepIndex = 88;
+
+                        int byteIndex = outPos + 4 + i / 2;
+                        if ((i & 1) == 0)
+                        {
+                            output[byteIndex] = (byte)(bestNibble << 4);
+                        }
+                        else
+                        {
+                            output[byteIndex] |= (byte)bestNibble;
+                        }
+                    }
+
+                    outPos += 36 * channels;
+                }
+            }
+
+            return output;
+        }
+
+        #endregion
+        #region VAG ADPCM Encoder
+        /// <summary>
+        /// Encodes interleaved PCM16 audio as PlayStation ADPCM, 16-byte blocks of 28 samples per channel.
+        /// </summary>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <returns>The encoded payload.</returns>
+        private static byte[] EncodeVag(short[] pcm, int channels)
+        {
+            int frames = pcm.Length / channels;
+            int blocks = (frames + 27) / 28;
+            byte[] output = new byte[blocks * 16 * channels];
+
+            for (int channel = 0; channel < channels; channel++)
+            {
+                double history1 = 0;
+                double history2 = 0;
+                int outPos = channel * 16;
+
+                for (int block = 0; block < blocks; block++)
+                {
+                    int start = block * 28;
+                    int bestPredictor = 0;
+                    int bestShift = 0;
+                    long bestError = long.MaxValue;
+                    int[] bestNibbles = new int[28];
+
+                    for (int predictor = 0; predictor <= 1; predictor++)
+                    {
+                        double c1 = VagCoefficients[predictor, 0];
+                        double c2 = VagCoefficients[predictor, 1];
+
+                        for (int shift = 0; shift <= 12; shift++)
+                        {
+                            // The decoder builds the sample in a 20-bit domain: (nibble << (20 - shift) + pred * 256)
+                            // then shifts back down by 8. The step seen by the quantiser is 2^(12 - shift).
+                            int stepShift = 12 - shift;
+                            int sampleShift = 20 - shift;
+                            double h1 = history1;
+                            double h2 = history2;
+                            long error = 0;
+                            int[] nibbles = new int[28];
+
+                            for (int i = 0; i < 28; i++)
+                            {
+                                int frame = start + i;
+                                int target = frame < frames ? pcm[frame * channels + channel] : 0;
+                                double predicted = c1 * h1 + c2 * h2;
+                                int nibble = (int)Math.Round((target - predicted) / (1 << stepShift));
+                                if (nibble > 7) nibble = 7;
+                                if (nibble < -8) nibble = -8;
+
+                                int reconstructed = ((nibble << sampleShift) + (int)(predicted * 256.0)) >> 8;
+
+                                int audible = reconstructed;
+                                if (audible > short.MaxValue) audible = short.MaxValue;
+                                if (audible < short.MinValue) audible = short.MinValue;
+
+                                long vagDiff = (long)target - audible;
+                                error += vagDiff * vagDiff;
+                                nibbles[i] = nibble & 0x0F;
+                                h2 = h1;
+                                h1 = reconstructed;
+                            }
+
+                            if (error < bestError)
+                            {
+                                bestError = error;
+                                bestPredictor = predictor;
+                                bestShift = shift;
+                                bestNibbles = nibbles;
+                            }
+                        }
+                    }
+
+                    double outH1 = history1;
+                    double outH2 = history2;
+                    double oc1 = VagCoefficients[bestPredictor, 0];
+                    double oc2 = VagCoefficients[bestPredictor, 1];
+                    int outSampleShift = 20 - bestShift;
+
+                    output[outPos] = (byte)((bestPredictor << 4) | bestShift);
+                    output[outPos + 1] = (byte)(block == blocks - 1 ? 0x07 : 0x00);
+
+                    for (int i = 0; i < 28; i++)
+                    {
+                        int nibble = bestNibbles[i];
+                        if ((i & 1) == 0)
+                        {
+                            output[outPos + 2 + i / 2] = (byte)nibble;
+                        }
+                        else
+                        {
+                            output[outPos + 2 + i / 2] |= (byte)(nibble << 4);
+                        }
+
+                        int signed = nibble >= 8 ? nibble - 16 : nibble;
+                        int reconstructed = ((signed << outSampleShift) + (int)((oc1 * outH1 + oc2 * outH2) * 256.0)) >> 8;
+                        outH2 = outH1;
+                        outH1 = reconstructed;
+                    }
+
+                    history1 = outH1;
+                    history2 = outH2;
+                    outPos += 16 * channels;
+                }
+            }
+
+            return output;
+        }
+
+        #endregion
+        #region GC-ADPCM Encoder
+        /// <summary>
+        /// Encodes interleaved PCM16 audio as GameCube DSP-ADPCM using the coefficient table of the original sample.
+        /// </summary>
+        /// <param name="info">Sub-sound being replaced; supplies the coefficient table.</param>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <returns>The encoded payload.</returns>
+        private static byte[] EncodeGcAdpcm(AudioInfo info, short[] pcm, int channels)
+        {
+            int frames = pcm.Length / channels;
+            int frameCount = (frames + 13) / 14;
+            byte[] output = new byte[frameCount * 8 * channels];
+
+            for (int channel = 0; channel < channels; channel++)
+            {
+                int history1 = 0;
+                int history2 = 0;
+                int coefBase = channel * 16;
+
+                for (int frame = 0; frame < frameCount; frame++)
+                {
+                    int start = frame * 14;
+                    long bestError = long.MaxValue;
+                    int bestCoef = 0;
+                    int bestScale = 0;
+                    int[] bestNibbles = new int[14];
+                    int bestH1 = history1;
+                    int bestH2 = history2;
+
+                    for (int coefIndex = 0; coefIndex < 8; coefIndex++)
+                    {
+                        int c1 = info.DspCoefficients[coefBase + coefIndex * 2];
+                        int c2 = info.DspCoefficients[coefBase + coefIndex * 2 + 1];
+
+                        for (int scaleExp = 0; scaleExp <= 12; scaleExp++)
+                        {
+                            int scale = 1 << scaleExp;
+                            int h1 = history1;
+                            int h2 = history2;
+                            long error = 0;
+                            int[] nibbles = new int[14];
+
+                            for (int i = 0; i < 14; i++)
+                            {
+                                int absolute = start + i;
+                                int target = absolute < frames ? pcm[absolute * channels + channel] : 0;
+                                int predicted = c1 * h1 + c2 * h2;
+                                int nibble = (int)Math.Round((target - (predicted + 1024) / 2048.0) / scale);
+                                if (nibble > 7) nibble = 7;
+                                if (nibble < -8) nibble = -8;
+
+                                int reconstructed = ((nibble * scale) << 11) + 1024 + predicted;
+                                reconstructed >>= 11;
+                                if (reconstructed > short.MaxValue) reconstructed = short.MaxValue;
+                                if (reconstructed < short.MinValue) reconstructed = short.MinValue;
+
+                                long dspDiff = (long)target - reconstructed;
+                                error += dspDiff * dspDiff;
+                                nibbles[i] = nibble & 0x0F;
+                                h2 = h1;
+                                h1 = reconstructed;
+                            }
+
+                            if (error < bestError)
+                            {
+                                bestError = error;
+                                bestCoef = coefIndex;
+                                bestScale = scaleExp;
+                                bestNibbles = nibbles;
+                                bestH1 = h1;
+                                bestH2 = h2;
+                            }
+                        }
+                    }
+
+                    int outPos = (frame * 8 * channels) + channel * 8;
+                    output[outPos] = (byte)((bestCoef << 4) | bestScale);
+                    for (int i = 0; i < 14; i++)
+                    {
+                        int byteIndex = outPos + 1 + i / 2;
+                        if ((i & 1) == 0)
+                        {
+                            output[byteIndex] = (byte)(bestNibbles[i] << 4);
+                        }
+                        else
+                        {
+                            output[byteIndex] |= (byte)bestNibbles[i];
+                        }
+                    }
+
+                    history1 = bestH1;
+                    history2 = bestH2;
+                }
+            }
+
+            return output;
+        }
+
+        #endregion
+        #endregion
+
+        #region CELT Encoder & Replacement Audio Input
+
+        #region CELT Encoder Interop Bindings
+        private delegate IntPtr CeltModeCreateNew(int frequency, int frameSize, out int error);
+        private delegate IntPtr CeltEncoderCreateCustom(IntPtr mode, int channels, out int error);
+        private delegate int CeltEncode(IntPtr state, short[] pcm, int frameSize, byte[] compressed, int maxBytes);
+
+        #endregion
+        #region CELT Encoder Availability
+        /// <summary>
+        /// Reports whether the bundled libcelt build can encode the container's CELT revision.
+        /// </summary>
+        /// <param name="celtLibVersion">Bitstream version recorded by the container.</param>
+        /// <returns><c>true</c> when an encoder module is available.</returns>
+        private static bool IsCeltEncoderAvailable(uint celtLibVersion)
+        {
+            if (celtLibVersion != CELT_LIB_VERSION_0_11_0)
+            {
+                return false;
+            }
+
+            return GetCeltModule(celtLibVersion) != IntPtr.Zero;
+        }
+
+        #endregion
+        #region CELT Frame Encoding
+        /// <summary>
+        /// Encodes interleaved PCM16 audio into FSB CELT frames.
+        /// </summary>
+        /// <param name="info">Sub-sound being replaced; supplies the library revision and rate.</param>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <param name="sampleRate">Sample rate of the replacement audio.</param>
+        /// <param name="payload">Receives the framed payload.</param>
+        /// <param name="sampleCount">Receives the decoded sample count.</param>
+        /// <param name="reason">Failure description when the method returns <c>false</c>.</param>
+        /// <returns><c>true</c> when the payload was produced.</returns>
+        private static bool TryEncodeCelt(AudioInfo info, short[] pcm, int channels, int sampleRate, out byte[] payload,
+            out uint sampleCount, out string reason)
+        {
+            payload = null;
+            sampleCount = 0;
+            reason = null;
+
+            if (info.CeltLibVersion != CELT_LIB_VERSION_0_11_0)
+            {
+                reason = "CELT 0.6.1 인코딩은 아직 지원하지 않습니다.";
+                return false;
+            }
+
+            const int frameSamples = CELT_FRAME_SAMPLES;
+            const string suffix = "_0110";
+            int frames = pcm.Length / channels;
+            int frameCount = (frames + frameSamples - 1) / frameSamples;
+
+            IntPtr module = GetCeltModule(info.CeltLibVersion);
+            if (module == IntPtr.Zero)
+            {
+                reason = "libcelt 인코더 모듈을 찾지 못했습니다.";
+                return false;
+            }
+
+            var modeCreate = ResolveCeltExport<CeltModeCreateNew>(module, "celt_mode_create", suffix);
+            var encoderCreate = ResolveCeltExport<CeltEncoderCreateCustom>(module, "celt_encoder_create_custom", suffix);
+            var encode = ResolveCeltExport<CeltEncode>(module, "celt_encode", suffix);
+            if (modeCreate == null || encoderCreate == null || encode == null)
+            {
+                reason = "libcelt 인코더 심볼을 찾지 못했습니다 (0.11.0).";
+                return false;
+            }
+
+            int modeError;
+            IntPtr mode = modeCreate(sampleRate, frameSamples, out modeError);
+            if (mode == IntPtr.Zero)
+            {
+                reason = "libcelt 모드를 만들지 못했습니다 (0.11.0).";
+                return false;
+            }
+
+            IntPtr encoder = encoderCreate(mode, channels, out modeError);
+            if (encoder == IntPtr.Zero)
+            {
+                reason = "libcelt 인코더를 만들지 못했습니다.";
+                return false;
+            }
+            short[] framePcm = new short[frameSamples * 2];
+            byte[] frameBytes = new byte[frameSamples * 4];
+            var output = new MemoryStream();
+
+            try
+            {
+                for (int frame = 0; frame < frameCount; frame++)
+                {
+                    Array.Clear(framePcm, 0, framePcm.Length);
+                    int start = frame * frameSamples;
+                    int available = Math.Min(frameSamples, Math.Max(0, frames - start));
+                    if (available > 0)
+                    {
+                        Buffer.BlockCopy(pcm, start * channels * 2, framePcm, 0, available * channels * 2);
+                    }
+
+                    int written = encode(encoder, framePcm, frameSamples, frameBytes, frameBytes.Length);
+                    if (written <= 0)
+                    {
+                        reason = "libcelt 인코딩이 실패했습니다 (frame " + frame + ").";
+                        return false;
+                    }
+
+                    // FSB stores CELT as a big-endian frame marker, a little-endian size and the frame itself.
+                    output.WriteByte(0x17);
+                    output.WriteByte(0xC3);
+                    output.WriteByte(0x0D);
+                    output.WriteByte(0xF3);
+                    output.Write(BitConverter.GetBytes(written), 0, 4);
+                    output.Write(frameBytes, 0, written);
+                }
+            }
+            finally
+            {
+                var destroy = ResolveCeltExport<CeltEncoderDestroy>(module, "celt_encoder_destroy", suffix);
+                if (destroy != null)
+                {
+                    destroy(encoder);
+                }
+
+                var destroyMode = ResolveCeltExport<CeltModeDestroy>(module, "celt_mode_destroy", suffix);
+                if (destroyMode != null)
+                {
+                    destroyMode(mode);
+                }
+            }
+
+            payload = output.ToArray();
+            sampleCount = (uint)(frameCount * frameSamples);
+            return true;
+        }
+
+        #endregion
+        #region CELT Cleanup Bindings
+        private delegate void CeltEncoderDestroy(IntPtr encoder);
+        private delegate void CeltModeDestroy(IntPtr mode);
+
+        #endregion
+        #endregion
+
+        #region MP2 Encoder (TwoLAME)
+
+        #region TwoLAME Interop Bindings & Module State
+        private delegate IntPtr TwoLameInit();
+        private delegate int TwoLameSetInt(IntPtr options, int value);
+        private delegate int TwoLameInitParams(IntPtr options);
+        private delegate int TwoLameEncodeInterleaved(IntPtr options, short[] pcm, int numSamples, byte[] buffer, int bufferSize);
+        private delegate int TwoLameFlush(IntPtr options, byte[] buffer, int bufferSize);
+        private delegate void TwoLameClose(ref IntPtr options);
+
+        private static IntPtr _twoLameModule;
+        private static bool _twoLameProbed;
+
+        #endregion
+        #region TwoLAME Module Loading & Availability
+        /// <summary>
+        /// Loads the bundled TwoLAME encoder for the running architecture.
+        /// </summary>
+        /// <returns>The module handle, or <see cref="IntPtr.Zero"/> when unavailable.</returns>
+        private static IntPtr GetTwoLameModule()
+        {
+            if (_twoLameProbed)
+            {
+                return _twoLameModule;
+            }
+
+            _twoLameProbed = true;
+            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates =
+            {
+                Path.Combine(baseDirectory, "mp2", NativeFmod.ArchFolderName, "twolame.dll"),
+                Path.Combine(baseDirectory, "mp2", "twolame.dll"),
+                Path.Combine(baseDirectory, "twolame.dll")
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                _twoLameModule = LoadLibraryW(candidate);
+                if (_twoLameModule != IntPtr.Zero)
+                {
+                    break;
+                }
+            }
+
+            return _twoLameModule;
+        }
+
+        /// <summary>
+        /// Reports whether the TwoLAME encoder is available for this build.
+        /// </summary>
+        /// <returns><c>true</c> when MP2 payloads can be produced.</returns>
+        private static bool IsTwoLameAvailable()
+        {
+            return GetTwoLameModule() != IntPtr.Zero;
+        }
+
+        #endregion
+        #region MP2 Encoding
+        /// <summary>
+        /// Encodes interleaved PCM16 audio as MP2 frames with TwoLAME, lowering the bitrate until it fits.
+        /// </summary>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <param name="sampleRate">Sample rate of the replacement audio.</param>
+        /// <param name="originalSampleCount">Sample count of the original sample, used to estimate the bitrate.</param>
+        /// <param name="maxBytes">Largest payload the container can take.</param>
+        /// <param name="payload">Receives the MP2 frames.</param>
+        /// <param name="sampleCount">Receives the decoded sample count.</param>
+        /// <param name="reason">Failure description when the method returns <c>false</c>.</param>
+        /// <returns><c>true</c> when a payload that fits was produced.</returns>
+        private static bool TryEncodeMp2(short[] pcm, int channels, int sampleRate, uint originalSampleCount,
+            int maxBytes, out byte[] payload, out uint sampleCount, out string reason)
+        {
+            payload = null;
+            sampleCount = 0;
+            reason = null;
+
+            IntPtr module = GetTwoLameModule();
+            if (module == IntPtr.Zero)
+            {
+                reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다.";
+                return false;
+            }
+
+            IntPtr initPtr = GetProcAddress(module, "twolame_init");
+            IntPtr setChannelsPtr = GetProcAddress(module, "twolame_set_num_channels");
+            IntPtr setInRatePtr = GetProcAddress(module, "twolame_set_in_samplerate");
+            IntPtr setOutRatePtr = GetProcAddress(module, "twolame_set_out_samplerate");
+            IntPtr setBitratePtr = GetProcAddress(module, "twolame_set_bitrate");
+            IntPtr setModePtr = GetProcAddress(module, "twolame_set_mode");
+            IntPtr initParamsPtr = GetProcAddress(module, "twolame_init_params");
+            IntPtr encodePtr = GetProcAddress(module, "twolame_encode_buffer_interleaved");
+            IntPtr flushPtr = GetProcAddress(module, "twolame_encode_flush");
+            IntPtr closePtr = GetProcAddress(module, "twolame_close");
+            if (initPtr == IntPtr.Zero || initParamsPtr == IntPtr.Zero || encodePtr == IntPtr.Zero || closePtr == IntPtr.Zero)
+            {
+                reason = "TwoLAME 심볼을 찾지 못했습니다.";
+                return false;
+            }
+
+            var init = (TwoLameInit)Marshal.GetDelegateForFunctionPointer(initPtr, typeof(TwoLameInit));
+            var setInt = (TwoLameSetInt)Marshal.GetDelegateForFunctionPointer(setInRatePtr, typeof(TwoLameSetInt));
+            var setChannels = (TwoLameSetInt)Marshal.GetDelegateForFunctionPointer(setChannelsPtr, typeof(TwoLameSetInt));
+            var setOutRate = (TwoLameSetInt)Marshal.GetDelegateForFunctionPointer(setOutRatePtr, typeof(TwoLameSetInt));
+            var setBitrate = (TwoLameSetInt)Marshal.GetDelegateForFunctionPointer(setBitratePtr, typeof(TwoLameSetInt));
+            var setMode = (TwoLameSetInt)Marshal.GetDelegateForFunctionPointer(setModePtr, typeof(TwoLameSetInt));
+            var initParams = (TwoLameInitParams)Marshal.GetDelegateForFunctionPointer(initParamsPtr, typeof(TwoLameInitParams));
+            var encode = (TwoLameEncodeInterleaved)Marshal.GetDelegateForFunctionPointer(encodePtr, typeof(TwoLameEncodeInterleaved));
+            var flush = (TwoLameFlush)Marshal.GetDelegateForFunctionPointer(flushPtr, typeof(TwoLameFlush));
+            var close = (TwoLameClose)Marshal.GetDelegateForFunctionPointer(closePtr, typeof(TwoLameClose));
+
+            int frames = pcm.Length / channels;
+            double seconds = sampleRate > 0 ? (double)frames / sampleRate : 0;
+            int estimated = seconds > 0 ? (int)(maxBytes * 8 / seconds / 1000) : 192;
+
+            int[] bitrates = { 384, 320, 256, 192, 160, 128, 112, 96, 80, 64, 56, 48, 32, 24, 16 };
+            foreach (int bitrate in bitrates)
+            {
+                if (bitrate > estimated && bitrate != 384)
+                {
+                    continue;
+                }
+
+                IntPtr options = init();
+                if (options == IntPtr.Zero)
+                {
+                    reason = "TwoLAME 초기화에 실패했습니다.";
+                    return false;
+                }
+
+                byte[] result = null;
+                try
+                {
+                    setChannels(options, channels);
+                    setInt(options, sampleRate);
+                    setOutRate(options, sampleRate);
+                    setBitrate(options, bitrate);
+                    setMode(options, channels == 1 ? 3 : 0);
+
+                    if (initParams(options) != 0)
+                    {
+                        continue;
+                    }
+
+                    var output = new MemoryStream();
+                    byte[] buffer = new byte[4096];
+                    int offset = 0;
+                    while (offset < frames)
+                    {
+                        // TwoLAME takes a pointer to the block start, so the block is copied out instead of offsetting
+                        // the array (a P/Invoke array argument always points at element zero).
+                        int block = Math.Min(1152, frames - offset);
+                        short[] chunk = new short[block * channels];
+                        Buffer.BlockCopy(pcm, offset * channels * 2, chunk, 0, chunk.Length * 2);
+
+                        int written = encode(options, chunk, block, buffer, buffer.Length);
+                        if (written < 0)
+                        {
+                            output = null;
+                            break;
+                        }
+
+                        if (written > 0)
+                        {
+                            output.Write(buffer, 0, written);
+                        }
+
+                        offset += block;
+                    }
+
+                    if (output == null)
+                    {
+                        continue;
+                    }
+
+                    if (flush != null)
+                    {
+                        int written = flush(options, buffer, buffer.Length);
+                        if (written > 0)
+                        {
+                            output.Write(buffer, 0, written);
+                        }
+                    }
+
+                    result = output.ToArray();
+                }
+                finally
+                {
+                    close(ref options);
+                }
+
+                if (result != null && result.Length <= maxBytes)
+                {
+                    payload = result;
+                    sampleCount = (uint)Math.Max((int)originalSampleCount, frames);
+                    return true;
+                }
+            }
+
+            reason = "MP2 인코딩 결과가 원본 크기(" + maxBytes + " bytes) 안에 들어가지 않습니다.";
+            return false;
+        }
+
+        #endregion
+        #endregion
+    }
+}

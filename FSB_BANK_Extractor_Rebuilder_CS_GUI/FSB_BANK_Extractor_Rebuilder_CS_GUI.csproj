@@ -197,6 +197,7 @@
     <Compile Include="src\Utilities.Fsb5.cs" />
     <Compile Include="src\Utilities.FsbLoops.cs" />
     <Compile Include="src\Utilities.Dsp.cs" />
+    <Compile Include="src\Utilities.LegacyEncoders.cs" />
     <Compile Include="src\Utilities.LegacySplice.cs" />
     <Compile Include="src\Utilities.Fsb5Table.cs" />
     <Compile Include="src\Utilities.FsbCrypt.cs" />
@@ -264,6 +265,12 @@
     </Content>
     <!-- libcelt builds for the in-house CELT decoder; the process loads the folder that matches its bitness. -->
     <Content Include="celt\x86\libcelt-0061.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="mp2\x86\twolame.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="mp2\x64\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="celt\x86\libcelt-0110.dll">
