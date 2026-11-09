@@ -616,6 +616,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 reason = "libcelt 인코더를 만들지 못했습니다.";
                 return false;
             }
+
+            // libcelt 0.11 requires a target rate before celt_encode produces data (request 6 = CELT_SET_BITRATE).
+            var setEncoderCtl = ResolveCeltExport<CeltEncoderCtl>(module, "celt_encoder_ctl", suffix);
+            if (setEncoderCtl != null)
+            {
+                setEncoderCtl(encoder, 6, 64000 * channels);
+                setEncoderCtl(encoder, 2, 10);
+            }
             short[] framePcm = new short[frameSamples * 2];
             byte[] frameBytes = new byte[frameSamples * 4];
             var output = new MemoryStream();
@@ -672,6 +680,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region CELT Cleanup Bindings
         private delegate void CeltEncoderDestroy(IntPtr encoder);
         private delegate void CeltModeDestroy(IntPtr mode);
+        #endregion
+        #region CELT Encoder Control Binding
+        private delegate int CeltEncoderCtl(IntPtr encoder, int request, int value);
 
         #endregion
         #endregion
