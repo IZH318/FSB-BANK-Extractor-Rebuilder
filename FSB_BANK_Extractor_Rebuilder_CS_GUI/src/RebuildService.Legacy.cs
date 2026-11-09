@@ -51,15 +51,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
-            if (targetNode.FsbChunkOffset != 0)
+            if (targetNode.FsbChunkOffset < 0 || targetNode.FsbChunkOffset > uint.MaxValue)
             {
-                return LegacyFailure("파일 안에 포함된 FSB(오프셋 != 0)는 아직 지원하지 않습니다.");
+                return LegacyFailure("FSB 청크 오프셋이 지원 범위를 벗어났습니다.");
             }
 
             var root = new TreeNode(Path.GetFileName(container.SourcePath));
         #endregion
             #region Legacy FSB Structure Parsing & Sample Collection
-            if (!AssetLoader.ParseLegacyFsb(container.SourcePath, 0, root, version, (message, percent) => { }))
+            if (!AssetLoader.ParseLegacyFsb(container.SourcePath, (uint)targetNode.FsbChunkOffset, root, version, (message, percent) => { }))
             {
                 return LegacyFailure("레거시 FSB 구조를 해석하지 못했습니다.");
             }
@@ -121,7 +121,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return LegacyFailure("대체 오디오를 디코딩하지 못했습니다: " + decodeReason);
                 }
 
-                if (!Utilities.TryEncodeLegacyPayload(target, pcm, channels, frequency, (int)target.DataLength,
+                if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared, out int preparedChannels,
+                        out string prepareReason))
+                {
+                    return LegacyFailure("대체 오디오를 컨테이너 규격에 맞추지 못했습니다: " + prepareReason);
+                }
+
+                if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
                         out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
                 {
                     return LegacyFailure(string.Format("'{0}' 인코딩에 실패했습니다: {1}", target.Name, encodeReason));

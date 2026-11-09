@@ -631,3 +631,31 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 <BR>
 
 ---
+
+## 📚 [작성 중] 출처 · 라이선스 · 다운로드 대장 (v3.4.0)
+
+> ⚠️ 위 본문은 수정하지 않았고 이 블록만 추가했습니다. 추후 `👏 Special Thanks To & References` + `⚖️ 라이선스`로 **그대로 옮겨** 정리하면 됩니다.
+
+| 구분 | 출처 | 링크 | 사용한 내용 / 목적 | 반영 방식 | 받은 파일 | 라이선스 | 표기 상태 |
+| :---: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **코드** | fsbext 0.3.8a (Luigi Auriemma) | [원본 zip](http://aluigi.altervista.org/papers/fsbext.zip) · [GitHub 미러](https://github.com/HanabishiRecca/fsbext) · [다른 미러](https://github.com/gdawg/fsbext) | FSB1~4 샘플 헤더 배치, FSB5 테이블·chunk 타입(DSP `0xe`, XMA `0xc`), 암호화 `fsbdec0`/`fsbdec1`, CELT 버전 위치 | **C# 포팅** | `fsbext.zip` → `fsbext.c`, `fsb.h` (재다운로드) | GPL-2.0-or-later | ✅ 6개 파일에 표기 |
+| **코드** | vgmstream | [저장소](https://github.com/vgmstream/vgmstream) · [DSP 디코더](https://github.com/vgmstream/vgmstream/blob/master/src/coding/ngc_dsp_decoder.c) · [src/coding](https://github.com/vgmstream/vgmstream/tree/master/src/coding) · [릴리스](https://github.com/vgmstream/vgmstream/releases) | DSP 디코드 수식, DSP 계수 16개/채널·`0x2E` 간격, CELT 프레임(`0x17C30DF3`, 512샘플), VAG 바이트1=플래그·니블 순서 | **C# 재구현** | `vgmstream` clone · Windows 릴리스(동봉 `libcelt-0061/0110.dll` 출처) | ISC | ⚠️ `Utilities.Dsp.cs`·`Utilities.Vag.cs` 표기 없음 → **수정 필요** |
+| **코드** | libcelt 0.6.1 / 0.11.0 (Xiph) | [Xiph GitLab](https://gitlab.xiph.org/xiph/celt) · [0.11.0 소스](https://github.com/mumble-voip/celt-0.11.0) · [0.11.0 celt.h](https://github.com/mumble-voip/celt-0.11.0/blob/master/libcelt/celt.h) · [0.6.1 tarball](https://downloads.xiph.org/releases/celt/celt-0.6.1.tar.gz) | 인코더·디코더 API 시그니처, `CELT_SET_BITRATE(6)`/`SET_COMPLEXITY(2)`, `MAX_PACKET` 제약, 0.6.1 `optional_synthesis` 인자 | **P/Invoke 호출** | `celt-0.6.1.tar.gz` (422,769 B) · `celt-0.11.0` clone | BSD 계열 | ⚠️ 라이선스 명칭 미기재 → **갱신 필요** |
+| **코드** | TwoLAME (njh/twolame) | [저장소](https://github.com/njh/twolame) · [DLL 프로젝트](https://github.com/njh/twolame/blob/main/win32/libtwolame_dll.vcproj) · [COPYING](https://github.com/njh/twolame/blob/main/COPYING) | MP2 인코더 소스 / `win32/` MSVC DLL 프로젝트 | **소스 clone → x86/x64 DLL 직접 빌드** | `twolame` clone(`6fced852d4d5cfad58cf9dbe3ea619b08e87d398`) → `twolame_x64.dll`(290,304 B) · `twolame_x86.dll`(251,392 B) | LGPL-2.1 | ⚠️ 코드 주석에 LGPL 표기 없음 → **갱신 필요** |
+| **코드** | FMOD SDK 2.03.11 | [다운로드](https://www.fmod.com/download#fmodengine) · [FSBank API](https://fmod.com/docs/2.04/api/fsbank-api.html) · [FSBank_Init](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBank_Init.html) · [FSBANK_BUILDFLAGS](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBANK_BUILDFLAGS.html) · [라이선스](https://www.fmod.com/licensing) | `fmod.cs` 래퍼 원본, `fsbankcl` 포맷 목록, FSB4/FSB5 지원 범위 확인 | **API·문서 참고** (정품 SDK) | `fmodstudioapi20311win-installer` | FMOD EULA (`FMOD_LICENSE.TXT`) | ✅ |
+| **참고** | FMOD Ex 4.44.64 레거시 툴 | [공개 안내](https://qa.fmod.com/t/fmod-designer-fsbankex-has-been-made-public-fmod-ex-api-access-requests-here-only/23724) · [다운로드](https://www.fmod.com/download#fmodengine) | `fsbankexcl` 포맷 목록, `fsbank.h`(FSB4 API), 인코더 DLL 구성 확인 | 검증·참고 (인코더는 직접 구현/직접 빌드) | `(FSBankEx)_fmodtools44464win.zip` (8,263,382 B) 사용 · `(FMOD Designer)_fmoddesigner44464win-installer.zip` (34,873,418 B) 미사용 | FMOD EULA | — |
+| **검증** | FFmpeg | [ffmpeg.org](https://ffmpeg.org/) | VAG·Ogg 기준 WAV 생성, MP2 인코더 보유 확인 | 결과 비교(코드 미반영) | 리포 동봉 `ffmpeg.exe` | GPL/LGPL | — |
+| **검증** | vgmstream-cli | [릴리스](https://github.com/vgmstream/vgmstream/releases) | 초기 CELT/기타 출력 교차 검증 | 결과 비교(현재 미사용) | vgmstream Windows 패키지 | ISC | — |
+| **참고** | FMOD 포럼 · rewiki · Imagisphere | [FSB4→FSB5](https://qa.fmod.com/t/existing-fsb4-fsb5/22972) · [rewiki](https://rewiki.miraheze.org/wiki/FMOD_Audio_FSB) · [Imagisphere](https://wiki.imagisphere.me/Filetype:FMOD_Soundbank) | FSB4/FSB5 세대 차이, 컨테이너 유지 필요성 | 문서 참고 | — | — | — |
+| **참고** | 모딩 가이드 · QuickBMS · FMODSoundBankEditor | [가이드](https://unofficial-modding-guide.com/posts/soundmodding/) · [QuickBMS](https://github.com/LittleBigBug/QuickBMS) · [문서](https://mirror.aluigi.org/quickbms.htm) · [Editor](https://github.com/TheAdmiester/FMODSoundBankEditor) | "같은 포맷·같거나 작은 크기·인덱스 유지" 방법론 | 문서 참고 | (선택) `QuickBMS`, `FMODSoundBankEditor` clone | 각 프로젝트 | — |
+| **참고** | TwoLAME SourceForge 배포 | [파일 목록](https://sourceforge.net/projects/twolame/files/) · [0.4.0 tarball](https://sourceforge.net/projects/twolame/files/twolame/0.4.0/twolame-0.4.0.tar.gz/download) | Windows 바이너리 미배포 확인, 0.4.0 `win32/` 구성 확인 | 문서·압축 확인 (빌드 미사용) | `twolame-0.4.0.tar.gz` (890,908 B, 보관 선택) | LGPL-2.1 | — |
+| **문서** | README `👏 Special Thanks` | — | fsbext 버전이 **v0.3.5**로 적혀 있으나 실제 기준은 **0.3.8a** | — | — | — | **수정 필요** |
+| **문서** | README `💾 다운로드` / `⚖️ 라이선스` | [FMOD 라이선스](https://www.fmod.com/licensing) | "AnyCPU 단일 exe · FMOD 바이너리 미포함" 문구가 현재 구성과 불일치 | — | — | — | **갱신 필요** |
+| **저장소** | git 추적 상태 | — | `obj\x64|obj\x86\Release\*` 등 빌드 산출물이 추적 중 | — | — | — | **정리 필요(별도 작업)** |
+
+**배포 시 유의**
+
+- **TwoLAME(LGPL-2.1)**: DLL을 동봉하므로 **라이선스 전문(`COPYING`)과 출처**를 함께 배포해야 합니다(우리 코드의 GPL-3.0과 호환).
+- **libcelt(BSD 계열)**: 런타임에 직접 호출(별도 프로세스 실행 아님). 라이선스 고지에 **원본 배포처·버전(0.6.1 / 0.11.0)** 을 명시합니다.
+- **fsbext(GPL-2.0-or-later)**: 포팅한 파일에 출처와 라이선스를 표기했고, 우리 GPL-3.0과 호환됩니다.
+- **vgmstream(ISC)**: 디코드 수식·프레임 규격만 재구현했으며, 위 표의 두 파일에 출처 표기를 추가해야 합니다.

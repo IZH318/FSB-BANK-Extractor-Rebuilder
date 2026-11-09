@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file Utilities.LegacySplice.cs
  * @brief Partial of the Utilities helper class: in-place payload replacement inside legacy FSB1/2/3/4 containers.
  *
@@ -66,17 +66,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            if (info.FileOffset != 0)
-            {
-                reason = "컨테이너가 파일 안에 포함된 형태(오프셋 != 0)는 아직 지원하지 않습니다.";
-                return false;
-            }
-
             if (newPayload.Length > info.DataLength)
             {
                 reason = string.Format("대체 페이로드가 원본보다 큽니다 ({0} > {1} bytes).", newPayload.Length, info.DataLength);
                 return false;
             }
+
+            // A legacy FSB can also live inside a .bank file, so every position below is relative to the chunk start.
+            long baseOffset = info.FileOffset;
 
             try
             {
@@ -87,21 +84,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     char version;
                     int numSamples;
                     int sampleHeadersSize;
-                    if (!ReadLegacyTableHeader(fs, reader, out version, out numSamples, out sampleHeadersSize))
+                    if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize))
                     {
                         reason = "레거시 FSB 헤더를 읽지 못했습니다.";
                         return false;
                     }
 
-                    long tableStart = GetLegacyHeaderSize(version);
+                    long tableStart = baseOffset + GetLegacyHeaderSize(version);
                     long tableEnd = tableStart + sampleHeadersSize;
-                    if (tableStart <= 0 || tableEnd > fs.Length)
+                    if (tableStart <= baseOffset || tableEnd > fs.Length)
                     {
                         reason = "컨테이너 경계를 벗어났습니다.";
                         return false;
                     }
 
-                    LegacySampleFields? located = LocateSample(fs, reader, version, tableStart, tableEnd, numSamples, info.DataOffset);
+                    LegacySampleFields? located = LocateSample(fs, reader, version, tableStart, tableEnd, numSamples, baseOffset + info.DataOffset);
                     if (located == null)
                     {
                         reason = "해당 서브사운드의 샘플 헤더를 찾지 못했습니다.";
@@ -111,7 +108,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     LegacySampleFields target = located.Value;
 
                     // Payload first, then the untouched remainder of the original window is cleared.
-                    fs.Seek(info.DataOffset, SeekOrigin.Begin);
+                    fs.Seek(baseOffset + info.DataOffset, SeekOrigin.Begin);
                     writer.Write(newPayload);
                     long remaining = (long)info.DataLength - newPayload.Length;
                     if (remaining > 0)
@@ -167,14 +164,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="numSamples">Receives the declared sample count.</param>
         /// <param name="sampleHeadersSize">Receives the sample header table size.</param>
         /// <returns><c>true</c> when the header could be read.</returns>
-        private static bool ReadLegacyTableHeader(FileStream fs, BinaryReader reader, out char version,
+        private static bool ReadLegacyTableHeader(FileStream fs, BinaryReader reader, long baseOffset, out char version,
             out int numSamples, out int sampleHeadersSize)
         {
             version = '0';
             numSamples = 0;
             sampleHeadersSize = 0;
 
-            fs.Seek(0, SeekOrigin.Begin);
+            fs.Seek(baseOffset, SeekOrigin.Begin);
             byte[] signature = reader.ReadBytes(4);
             if (signature.Length < 4 || signature[0] != 'F' || signature[1] != 'S' || signature[2] != 'B')
             {
@@ -187,7 +184,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            fs.Seek(0x04, SeekOrigin.Begin);
+            fs.Seek(baseOffset + 0x04, SeekOrigin.Begin);
             int samples = reader.ReadInt32();
             if (samples <= 0 || samples > (1 << 20))
             {
@@ -245,7 +242,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="wantedDataOffset">Payload offset relative to the container start.</param>
         /// <returns>The matching entry's field layout, or <c>null</c>.</returns>
         private static LegacySampleFields? LocateSample(FileStream fs, BinaryReader reader, char version,
-            long tableStart, long tableEnd, int numSamples, uint wantedDataOffset)
+            long tableStart, long tableEnd, int numSamples, long wantedDataOffset)
         {
             long entryOffset = tableStart;
             long dataCursor = tableEnd;

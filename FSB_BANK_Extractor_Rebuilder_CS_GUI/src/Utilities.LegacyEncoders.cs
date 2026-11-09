@@ -165,7 +165,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             encoded = new LegacyEncodedPayload();
             reason = null;
 
-            if (pcm == null || pcm.Length == 0 || channels < 1 || channels > 2)
+            if (pcm == null || pcm.Length == 0 || channels < 1 || channels > 8)
             {
                 reason = "대체 오디오가 비어 있거나 채널 수가 지원 범위를 벗어났습니다.";
                 return false;
@@ -177,32 +177,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
+            bool planar = info.NonInterleaved;
             byte[] payload;
             uint sampleCount;
 
             if (info.Format == FMOD.SOUND_FORMAT.PCM16)
             {
+                int frames = pcm.Length / channels;
                 payload = new byte[pcm.Length * 2];
-                Buffer.BlockCopy(pcm, 0, payload, 0, payload.Length);
-                sampleCount = (uint)(pcm.Length / channels);
+                if (planar && channels > 1)
+                {
+                    for (int channel = 0; channel < channels; channel++)
+                    {
+                        for (int frame = 0; frame < frames; frame++)
+                        {
+                            int destination = (channel * frames + frame) * 2;
+                            payload[destination] = (byte)(pcm[frame * channels + channel] & 0xFF);
+                            payload[destination + 1] = (byte)((pcm[frame * channels + channel] >> 8) & 0xFF);
+                        }
+                    }
+                }
+                else
+                {
+                    Buffer.BlockCopy(pcm, 0, payload, 0, payload.Length);
+                }
+
+                sampleCount = (uint)frames;
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
-                payload = EncodeImaAdpcm(pcm, channels);
+                payload = EncodeImaAdpcm(pcm, channels, planar);
                 sampleCount = (uint)(pcm.Length / channels);
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
             {
-                payload = EncodeVag(pcm, channels);
+                payload = EncodeVag(pcm, channels, planar);
                 sampleCount = (uint)(pcm.Length / channels);
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
-                payload = EncodeGcAdpcm(info, pcm, channels);
+                payload = EncodeGcAdpcm(info, pcm, channels, planar);
                 sampleCount = (uint)(pcm.Length / channels);
             }
             else if ((((uint)info.Mode & LegacyFlagCelt) != 0))
             {
+                if (channels > 2)
+                {
+                    reason = "CELT은 1~2채널만 지원합니다.";
+                    return false;
+                }
+
                 if (!TryEncodeCelt(info, pcm, channels, sampleRate, out payload, out sampleCount, out reason))
                 {
                     return false;
@@ -210,6 +234,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else if (info.Type == FMOD.SOUND_TYPE.MPEG)
             {
+                if (channels > 2)
+                {
+                    reason = "MP2는 1~2채널만 지원합니다.";
+                    return false;
+                }
+
                 if (!TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason))
                 {
                     return false;
@@ -240,7 +270,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
         /// <returns>The encoded payload.</returns>
-        private static byte[] EncodeImaAdpcm(short[] pcm, int channels)
+        private static byte[] EncodeImaAdpcm(short[] pcm, int channels, bool planar)
         {
             int frames = pcm.Length / channels;
             int blocks = (frames + 63) / 64;
@@ -250,7 +280,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 int predictor = 0;
                 int stepIndex = 0;
-                int outPos = channel * 36;
+                int outPos = planar ? channel * (blocks * 36) : channel * 36;
 
                 for (int block = 0; block < blocks; block++)
                 {
@@ -304,7 +334,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    outPos += 36 * channels;
+                    outPos += planar ? 36 : 36 * channels;
                 }
             }
 
@@ -319,7 +349,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
         /// <returns>The encoded payload.</returns>
-        private static byte[] EncodeVag(short[] pcm, int channels)
+        private static byte[] EncodeVag(short[] pcm, int channels, bool planar)
         {
             int frames = pcm.Length / channels;
             int blocks = (frames + 27) / 28;
@@ -329,7 +359,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 double history1 = 0;
                 double history2 = 0;
-                int outPos = channel * 16;
+                int outPos = planar ? channel * (blocks * 16) : channel * 16;
 
                 for (int block = 0; block < blocks; block++)
                 {
@@ -416,7 +446,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     history1 = outH1;
                     history2 = outH2;
-                    outPos += 16 * channels;
+                    outPos += planar ? 16 : 16 * channels;
                 }
             }
 
@@ -432,7 +462,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
         /// <returns>The encoded payload.</returns>
-        private static byte[] EncodeGcAdpcm(AudioInfo info, short[] pcm, int channels)
+        private static byte[] EncodeGcAdpcm(AudioInfo info, short[] pcm, int channels, bool planar)
         {
             int frames = pcm.Length / channels;
             int frameCount = (frames + 13) / 14;
@@ -500,7 +530,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    int outPos = (frame * 8 * channels) + channel * 8;
+                    int outPos = planar ? channel * (frameCount * 8) + frame * 8 : (frame * 8 * channels) + channel * 8;
                     output[outPos] = (byte)((bestCoef << 4) | bestScale);
                     for (int i = 0; i < 14; i++)
                     {
@@ -771,7 +801,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     SOUND_FORMAT format;
                     int bits;
                     result = sound.getFormat(out type, out format, out channels, out bits);
-                    if (result != RESULT.OK || channels < 1 || channels > 2)
+                    if (result != RESULT.OK || channels < 1 || channels > 8)
                     {
                         reason = "대체 오디오의 채널 정보를 읽지 못했습니다.";
                         return false;
@@ -878,6 +908,144 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     sound.release();
                 }
             }
+        }
+
+        #endregion
+        #region Legacy PCM Preparation & Resampling
+        /// <summary>
+        /// Converts replacement audio to the container's channel count and sample rate before encoding.
+        /// </summary>
+        /// <param name="target">Sub-sound being replaced; supplies the channel count and rate.</param>
+        /// <param name="source">Decoded replacement audio.</param>
+        /// <param name="sourceChannels">Channel count of <paramref name="source"/>.</param>
+        /// <param name="sourceRate">Sample rate of <paramref name="source"/>.</param>
+        /// <param name="pcm">Receives audio that matches the container.</param>
+        /// <param name="channels">Receives the container's channel count.</param>
+        /// <param name="reason">Failure description when the method returns <c>false</c>.</param>
+        /// <returns><c>true</c> when the audio was converted.</returns>
+        public static bool TryPrepareLegacyPcm(AudioInfo target, short[] source, int sourceChannels, int sourceRate,
+            out short[] pcm, out int channels, out string reason)
+        {
+            pcm = null;
+            channels = target.Channels;
+            reason = null;
+
+            if (source == null || source.Length == 0)
+            {
+                reason = "대체 오디오가 비어 있습니다.";
+                return false;
+            }
+
+            if (channels < 1 || sourceChannels < 1 || sourceChannels > 8)
+            {
+                reason = "채널 정보를 해석할 수 없습니다.";
+                return false;
+            }
+
+            short[] converted;
+            if (sourceChannels == channels)
+            {
+                converted = source;
+            }
+            else if (sourceChannels == 2 && channels == 1)
+            {
+                // Downmix stereo to mono by averaging, which keeps the original level instead of dropping a channel.
+                int frames = source.Length / 2;
+                converted = new short[frames];
+                for (int i = 0; i < frames; i++)
+                {
+                    converted[i] = (short)((source[i * 2] + source[i * 2 + 1]) / 2);
+                }
+            }
+            else if (sourceChannels == 1 && channels == 2)
+            {
+                int frames = source.Length;
+                converted = new short[frames * 2];
+                for (int i = 0; i < frames; i++)
+                {
+                    converted[i * 2] = source[i];
+                    converted[i * 2 + 1] = source[i];
+                }
+            }
+            else
+            {
+                reason = string.Format("채널 수를 변환할 수 없습니다 (원본 {0}, 대체 {1}).", channels, sourceChannels);
+                return false;
+            }
+
+            int targetRate = target.Frequency > 0 ? target.Frequency : sourceRate;
+            if (sourceRate > 0 && targetRate > 0 && targetRate != sourceRate)
+            {
+                converted = ResampleCubic(converted, channels, sourceRate, targetRate);
+            }
+
+            pcm = converted;
+            return true;
+        }
+
+        /// <summary>
+        /// Resamples interleaved PCM16 audio with a Catmull-Rom cubic filter.
+        /// </summary>
+        /// <param name="input">Interleaved source samples.</param>
+        /// <param name="channels">Channel count.</param>
+        /// <param name="fromRate">Source rate.</param>
+        /// <param name="toRate">Destination rate.</param>
+        /// <returns>Interleaved resampled samples.</returns>
+        private static short[] ResampleCubic(short[] input, int channels, int fromRate, int toRate)
+        {
+            int inFrames = input.Length / channels;
+            if (inFrames <= 1 || channels < 1)
+            {
+                return input;
+            }
+
+            int outFrames = (int)Math.Round((double)inFrames * toRate / fromRate);
+            if (outFrames < 1)
+            {
+                outFrames = 1;
+            }
+
+            var output = new short[outFrames * channels];
+            double step = (double)fromRate / toRate;
+
+            for (int i = 0; i < outFrames; i++)
+            {
+                double position = i * step;
+                int index = (int)position;
+                double t = position - index;
+
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    double p0 = SampleAt(input, inFrames, channels, index - 1, channel);
+                    double p1 = SampleAt(input, inFrames, channels, index, channel);
+                    double p2 = SampleAt(input, inFrames, channels, index + 1, channel);
+                    double p3 = SampleAt(input, inFrames, channels, index + 2, channel);
+
+                    double value = p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3
+                        + t * (3.0 * (p1 - p2) + p3 - p0)));
+                    if (value > short.MaxValue) value = short.MaxValue;
+                    if (value < short.MinValue) value = short.MinValue;
+                    output[i * channels + channel] = (short)Math.Round(value);
+                }
+            }
+
+            return output;
+        }
+
+        /// <summary>
+        /// Reads one channel sample, clamping the frame index at the buffer edges.
+        /// </summary>
+        /// <param name="input">Interleaved samples.</param>
+        /// <param name="frames">Frame count.</param>
+        /// <param name="channels">Channel count.</param>
+        /// <param name="frame">Requested frame.</param>
+        /// <param name="channel">Channel to read.</param>
+        /// <returns>The sample value.</returns>
+        private static double SampleAt(short[] input, int frames, int channels, int frame, int channel)
+        {
+            if (frame < 0) frame = 0;
+            if (frame >= frames) frame = frames - 1;
+            return input[frame * channels + channel];
         }
 
         #endregion
