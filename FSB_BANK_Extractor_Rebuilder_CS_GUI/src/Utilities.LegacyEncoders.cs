@@ -14,7 +14,7 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME
+ *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libvorbis, libogg
  *  - Last Update: 2026-11-09
  */
 
@@ -121,6 +121,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((((uint)info.Mode & LegacyFlagCelt) != 0))
             {
+                // FSB3/4 use the same mode bit for Ogg Vorbis and CELT; only CELT records a libcelt revision.
+                if (info.CeltLibVersion == 0)
+                {
+                    if (!IsVorbisEncoderAvailable())
+                    {
+                        reason = "Ogg Vorbis 인코더(libvorbis/libogg)를 찾지 못했습니다. vorbis\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
+                        return false;
+                    }
+
+                    return true;
+                }
+
                 if (!IsCeltEncoderAvailable(info.CeltLibVersion))
                 {
                     reason = "libcelt 인코더를 찾지 못했습니다. celt\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
@@ -260,11 +272,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (channels > 2)
                 {
-                    reason = "CELT은 1~2채널만 지원합니다.";
+                    reason = "CELT/Ogg Vorbis는 1~2채널만 지원합니다.";
                     return false;
                 }
 
-                if (!TryEncodeCelt(info, pcm, channels, sampleRate, out payload, out sampleCount, out reason))
+                bool encodedOk = info.CeltLibVersion == 0
+                    ? TryEncodeOggVorbis(pcm, channels, sampleRate, maxBytes, out payload, out sampleCount, out reason)
+                    : TryEncodeCelt(info, pcm, channels, sampleRate, out payload, out sampleCount, out reason);
+                if (!encodedOk)
                 {
                     return false;
                 }
