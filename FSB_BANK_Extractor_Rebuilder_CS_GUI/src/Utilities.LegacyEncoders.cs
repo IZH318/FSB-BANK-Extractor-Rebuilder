@@ -345,6 +345,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 4 + 2;
                     int dataBase = blockBase + (planar ? 4 : 4 * channels);
 
+                    // Slots the encoder does not write (the unused trailing nibble of each channel) keep the source
+                    // value, which is what makes re-encoding byte-identical to the original payload.
+                    if (originalPayload != null)
+                    {
+                        int blockBytes = planar ? 36 : 36 * channels;
+                        for (int k = 0; k < blockBytes; k++)
+                        {
+                            int sourceIndex = blockBase + k;
+                            if (sourceIndex < originalPayload.Length && blockBase + k < output.Length)
+                            {
+                                output[blockBase + k] = originalPayload[sourceIndex];
+                            }
+                        }
+                    }
+
                     // The header holds each channel's first sample and the data area holds the following 63 deltas
                     // per channel in four-nibble groups, which is the layout the decoder (and FMOD) expects.
                     if (start < frames)
