@@ -331,34 +331,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int blocks = (frames + 63) / 64;
             byte[] output = new byte[blocks * 36 * channels];
 
-            for (int channel = 0; channel < channels; channel++)
-            {
-                int predictor = 0;
-                int stepIndex = 0;
-                int outPos = planar ? channel * (blocks * 36) : channel * 36;
+            int[] predictors = new int[channels];
+            int[] stepIndexes = new int[channels];
 
-                for (int block = 0; block < blocks; block++)
+            for (int block = 0; block < blocks; block++)
+            {
+                int start = block * 64;
+
+                for (int channel = 0; channel < channels; channel++)
                 {
-                    int start = block * 64;
-                    int blockBase = outPos;
-                    int headerIndexOffset = blockBase + 2 * channels + channel * 2;
-                    int dataBase = blockBase + 4 * channels;
+                    int blockBase = planar ? channel * (blocks * 36) + block * 36 : block * 36 * channels;
+                    int predictorOffset = planar ? blockBase : blockBase + channel * 2;
+                    int headerIndexOffset = planar ? blockBase + 2 : blockBase + 2 * channels + channel * 2;
+                    int dataBase = blockBase + (planar ? 4 : 4 * channels);
 
                     // The header holds each channel's first sample and the data area holds the following 63 deltas
                     // per channel in four-nibble groups, which is the layout the decoder (and FMOD) expects.
                     if (start < frames)
                     {
-                        predictor = pcm[start * channels + channel];
+                        predictors[channel] = pcm[start * channels + channel];
                     }
 
                     if (originalPayload != null && headerIndexOffset < originalPayload.Length)
                     {
                         int originalSeed = originalPayload[headerIndexOffset];
-                        stepIndex = originalSeed > 88 ? 88 : originalSeed;
+                        stepIndexes[channel] = originalSeed > 88 ? 88 : originalSeed;
                     }
 
-                    output[blockBase + channel * 2] = (byte)(predictor & 0xFF);
-                    output[blockBase + channel * 2 + 1] = (byte)((predictor >> 8) & 0xFF);
+                    int predictor = predictors[channel];
+                    int stepIndex = stepIndexes[channel];
+
+                    output[predictorOffset] = (byte)(predictor & 0xFF);
+                    output[predictorOffset + 1] = (byte)((predictor >> 8) & 0xFF);
                     output[headerIndexOffset] = (byte)stepIndex;
 
                     for (int i = 0; i < 63; i++)
@@ -367,8 +371,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int target = frame < frames ? pcm[frame * channels + channel] : 0;
                         int step = ImaStepTable[stepIndex];
 
+                        int packedOffset = planar
+                            ? dataBase + (i >> 1)
+                            : dataBase + ((i >> 2) * 2 * channels) + channel * 2 + ((i & 3) >> 1);
+
                         int originalNibble = -1;
-                        int originalPackedOffset = dataBase + ((i >> 2) * 2 * channels) + channel * 2 + ((i & 3) >> 1);
+                        int originalPackedOffset = packedOffset;
                         if (originalPayload != null && originalPackedOffset < originalPayload.Length)
                         {
                             byte originalPacked = originalPayload[originalPackedOffset];
@@ -422,18 +430,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (stepIndex < 0) stepIndex = 0;
                         if (stepIndex > 88) stepIndex = 88;
 
-                        int byteIndex = dataBase + ((i >> 2) * 2 * channels) + channel * 2 + ((i & 3) >> 1);
                         if ((i & 1) == 0)
                         {
-                            output[byteIndex] = (byte)(bestNibble & 0x0F);
+                            output[packedOffset] = (byte)(bestNibble & 0x0F);
                         }
                         else
                         {
-                            output[byteIndex] |= (byte)(bestNibble << 4);
+                            output[packedOffset] |= (byte)(bestNibble << 4);
                         }
                     }
 
-                    outPos += planar ? 36 : 36 * channels;
+                    predictors[channel] = predictor;
+                    stepIndexes[channel] = stepIndex;
                 }
             }
 
