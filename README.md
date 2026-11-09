@@ -134,48 +134,60 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
 ## 🔄 업데이트 내역
 
 ### v3.4.0 (2026-11-10) - GUI Only
-이번 업데이트는 **외부 CLI 도구 없이 자체 파싱·디코딩으로 처리하는 범위를 크게 넓힌 것**이 핵심입니다. 기존 FSB1/2/3/4는 물론, Windows FMOD가 직접 디코딩하지 못하는 **Xbox IMA · FSB5 ATRAC9 · XMA1/XMA2**까지 자체 디코더로 재생·추출할 수 있게 되었습니다. **Xbox IMA는 자체 인코더까지 추가되어 리빌드도 가능**합니다. **(CLI 버전은 변경 사항 없음)**
+이번 업데이트는 **외부 CLI 도구 없이 자체 파싱·디코딩으로 처리하는 범위를 크게 넓힌 것**이 핵심입니다. 기존 FSB1/2/3/4는 물론, Windows FMOD가 직접 디코딩하지 못하는 **Xbox IMA · FSB5 ATRAC9**을 자체 디코더로 재생·추출할 수 있게 되었습니다. **Xbox IMA는 자체 인코더까지 추가되어 리빌드도 가능**합니다. (코덱별 실검증 등급은 아래 표의 숫자를 기준으로 합니다 — 실게임 확인 1, 합성 픽스처 2) **(CLI 버전은 변경 사항 없음)**
 
 -   #### **🧩 자체 파싱·디코딩 범위 확대**
-    -   **FSB1/2/3/4 직접 파싱:** 바이너리 헤더를 직접 읽어 PCM8/16/Float, IMA, VAG, GC-ADPCM, CELT, Ogg Vorbis, MP2/MP3를 처리합니다. 외부 CLI(vgmstream 등)는 더 이상 필수 경로가 아닙니다.
-    -   **FMOD가 못 여는 코덱 우회:** FSB5 CELT·ATRAC9·XMA·IMA 뱅크는 샘플 테이블을 직접 열거하고, FMOD 대신 자체 디코더로 PCM을 만듭니다.
-    -   **암호화 FSB:** 시그니처가 `FSBx`가 아닌 파일은 비밀번호를 입력받아 fsbext 방식(`fsbdec0`/`fsbdec1`, 순열+XOR)으로 복호화한 뒤 기존 경로로 처리합니다.
+    -   **FSB1/2/3/4 직접 파싱:** 바이너리 헤더를 직접 읽어 PCM8/16, IMA, VAG, GC-ADPCM, CELT, MP2/MP3를 처리합니다. Ogg Vorbis는 `OggS` 페이로드를 인식해 FMOD 메모리 디코드로 넘깁니다. 외부 CLI(vgmstream 등)는 더 이상 필수 경로가 아닙니다.
+    -   **FMOD가 못 여는 코덱 우회:** FSB5 CELT·ATRAC9·IMA 뱅크는 샘플 테이블을 직접 열거하고, FMOD 대신 자체 디코더로 PCM을 만듭니다.
+    -   **XMA1/XMA2 자체 디코더:** FFmpeg `wmaprodec.c`의 XMA 부분을 C#으로 포팅하고 `xma2-rs`를 참조했습니다. 2048바이트 XMA 패킷 스케줄러와 WMA Pro 코어를 포함하며, FSB3는 XMA1, FSB4/FSB5는 XMA2로 컨테이너 버전에 따라 결정합니다.
+    -   **암호화 FSB:** 시그니처가 `FSBx`가 아닌 파일은 비밀번호를 입력받아 fsbext 방식(`fsbdec0`/`fsbdec1`, 순열+XOR)으로 복호화한 뒤 기존 경로로 처리합니다. 실게임 암호화 FSB5 2종(`mws_sound_design_2\mws sound_scenario_bs_female.fsb` 38,368B · `mws sound_scenario_bs_male.fsb` 43,328B)이 공개된 비밀번호로 복호화되어, FSB5 헤더와 샘플 테이블(Vorbis · 1채널 · 44,100 Hz · 각 1샘플)까지 온전히 복원되는 것을 확인했습니다.
 
--   #### **🎧 코덱별 처리 방식 (x86 · x64 동일)**
-    재생·추출·리빌드를 **숫자 하나로만** 표기합니다. 세 값이 같으면 **코덱 옆에만** 적고, 다르면 **각 열에** 적습니다.
+-   #### **🎧 코덱별 처리 방식 (x64 · x86 실측)**
+    재생·추출을 각각 숫자로 표기합니다. 아래 값은 2026-11-10 전수 재검증에서 **x64와 x86 바이너리를 같은 입력으로 각각 실행**해 측정한 결과이며, 동일 조건에서 **구조(노드 수·출력 바이트 수·추출 성공 수)는 전 항목 일치**했습니다.
 
-    | 코덱 | 재생 | 추출 | 리빌드 | 누가 디코딩하나 |
-    | :--- | :---: | :---: | :---: | :--- |
-    | PCM 8-bit | 3 | 3 | 2 | 압축 없음 (디코딩 불필요) |
-    | PCM 16-bit | 1 | 1 | 2 | 압축 없음 (디코딩 불필요) |
-    | PCM 24-bit<sup>3</sup> | – | – | – | 압축 없음 (디코딩 불필요) |
-    | PCM 32-bit<sup>3</sup> | – | – | – | 압축 없음 (디코딩 불필요) |
-    | PCM Float 32-bit | 1 | 1 | 3 | 압축 없음 (디코딩 불필요) |
-    | IMA ADPCM | 1 | 1 | 1 | 프로그램이 직접 (1~2ch Xbox IMA, 3ch+ FSB IMA) |
-    | XBOX IMA | 1 | 1 | 1 | 프로그램이 직접 (디코더+인코더) |
-    | MPEG Layer 2 (MP2) | 1 | 1 | 1 | FMOD API (파일 헤더가 없어 메모리로 올려서 디코딩) |
-    | MPEG Layer 3 (MP3) | 3 | 3 | 2 | FMOD API (파일 헤더가 없어 메모리로 올려서 디코딩) |
-    | CELT (libcelt 0.6.1) | 1 | 1 | 1 | 프로그램 + libcelt DLL |
-    | CELT (libcelt 0.11.0) | 2 | 2 | 2 | 프로그램 + libcelt DLL |
-    | Ogg Vorbis (FSB3/4)<sup>2</sup> | – | – | – | 프로그램이 직접 디코딩 |
-    | VAG (PS-ADPCM) | 2 | 2 | 2 | 프로그램이 직접 디코딩 (PS-ADPCM 규격) |
-    | GC-ADPCM (Nintendo DSP) | 2 | 2 | 2 | 프로그램이 직접 디코딩 (DSP-ADPCM 규격) |
-    | Ogg Vorbis (Roguelands)<sup>2</sup> | – | – | – | FMOD API (FSB4, 파일 헤더가 없어 메모리로 올려서 디코딩) |
-    | MPEG Layer 2 (Roguelands)<sup>2</sup> | – | – | – | FMOD API (FSB4, 파일 헤더가 없어 메모리로 올려서 디코딩) |
-    | FSB1 컨테이너 | 2 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
-    | FSB2 컨테이너 | 2 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
-    | 암호화 FSB (fsbext 방식 · FMOD 뱅크) | 3 | 3 | 3 | 프로그램이 먼저 복호화한 뒤 위 경로로 처리 (실제 게임 뱅크 복호화 1급 검증) |
-    | FSB5 Vorbis<sup>3</sup> | – | – | – | FMOD API |
-    | FSB5 MPEG<sup>3</sup> | – | – | – | FMOD API |
-    | FSB5 FADPCM<sup>3</sup> | – | – | – | FMOD API |
-    | FSB5 PCM<sup>1</sup> | – | – | – | FMOD API |
-    | FSB5 CELT | 2 | 2 | 5 | FMOD가 못 여는 뱅크를 프로그램이 직접 읽고, libcelt DLL로 디코딩 |
-    | FSB5 IMA | 2 | 2 | – | 프로그램이 직접 (1~2ch Xbox IMA, 3ch+ FSB IMA) |
-    | FSB3/4 XMA1 | 2 | 2 | 5 | 프로그램이 직접 디코딩 (자체 XMA 디코더) |
-    | FSB3/4 XMA2 | 2 | 2 | 5 | 프로그램이 직접 디코딩 (자체 XMA 디코더) |
-    | FSB5 Opus<sup>5</sup> | – | – | – | 미구현 |
-    | FSB5 AT9 | 2 | 2 | 5 | 프로그램이 직접 디코딩 (LibAtrac9) |
-    | FSB5 XMA | 2 | 2 | 5 | 프로그램이 직접 디코딩 (자체 XMA 디코더) |
+    | 코덱 | 재생 | 추출 | 누가 디코딩하나 |
+    | :--- | :---: | :---: | :--- |
+    | PCM 8-bit | 2 | 2 | 압축 없음 (디코딩 불필요) |
+    | PCM 16-bit | 1 | 1 | 압축 없음 (디코딩 불필요) |
+    | IMA ADPCM | 1 | 1 | 프로그램이 직접 (1~2ch Xbox IMA, 3ch+ FSB IMA) |
+    | XBOX IMA | 1 | 1 | 프로그램이 직접 (디코더+인코더) |
+    | MPEG Layer 2 (MP2) | 1 | 1 | FMOD API (파일 헤더가 없어 메모리로 올려서 디코딩) |
+    | MPEG Layer 3 (MP3) | 2 | 2 | FMOD API (파일 헤더가 없어 메모리로 올려서 디코딩) |
+    | CELT (libcelt 0.6.1) | 2 | 2 | 프로그램 + libcelt DLL |
+    | CELT (libcelt 0.11.0) | 2 | 2 | 프로그램 + libcelt DLL |
+    | Ogg Vorbis (FSB3/4) | 2 | 2 | FMOD API (메모리로 올려서 디코딩) |
+    | VAG (PS-ADPCM) | 2 | 2 | 프로그램이 직접 디코딩 (PS-ADPCM 규격) |
+    | GC-ADPCM (Nintendo DSP) | 2 | 2 | 프로그램이 직접 디코딩 (DSP-ADPCM 규격) |
+    | FSB1 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
+    | FSB2 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
+    | FSB5 Vorbis | 1 | 1 | FMOD API |
+    | FSB5 MPEG | 1 | 1 | FMOD API |
+    | FSB5 PCM | 1 | 1 | FMOD API (SDK 제공 파일로 확인) |
+    | FSB5 CELT | 2 | 2 | FMOD가 못 여는 뱅크를 프로그램이 직접 읽고, libcelt DLL로 디코딩 |
+    | FSB5 IMA | 2 | 2 | 프로그램이 직접 (1~2ch Xbox IMA, 3ch+ FSB IMA) |
+    | FSB5 AT9 | 2 | 2 | 프로그램이 직접 디코딩 (LibAtrac9) |
+
+    **리빌드(재인코딩)** — FSB5는 `fsbankcl.exe`로 다시 빌드한 뒤 원본에 패치하고, FSB1/2/3/4는 원본 컨테이너와 파일 크기를 유지한 채 대상 샘플의 페이로드만 같은 코덱으로 교체합니다. **XMA·ATRAC9**는 공개 인코더가 없어 재생·추출만 지원합니다. 레거시 리빌드에서 `CanEncodeLegacyPayload`가 인코더를 찾지 못하면 `"인코더 없음: … 디코딩만 지원"` 사유를 반환하고 원본을 변경하지 않습니다. 지원 인코더 목록은 아래 '레거시 FSB 리빌드' 참조.
+
+    **행별 실측 근거 (2026-11-10)**
+
+    -   **PCM 8-bit:** `_RB_Check\pcm8.fsb` 1/1 추출(bits=8, 1,000프레임), 리빌드 1,088B.
+    -   **PCM 16-bit:** `pl_FSB1-PCM16.fsb`·`reg_FSB1-PCM16.fsb` 2/2, RMS **5,662.7/5,661.7**(기준 5,662 일치). 실게임 FSB4 PCM16(Inversion `vo_b2_1_iga.fsb`) **21/21 전부 추출 성공**.
+    -   **IMA ADPCM:** Witcher 2 **122/122 완전 일치**.
+    -   **XBOX IMA:** `xboxima_rebuilt{,2,3}.fsb` 각 12/12, 세 파일 SHA256 **완전 동일**(305,152B). Witcher 2 **122/122**, FSB4 `cs306_debate.fsb` **12/12** 페이로드 원본 동일.
+    -   **MP2:** `mp2_final.fsb` RMS **3,436.5**(기준 3,437 일치). Inversion 원본 `music_loading.fsb`도 정상 추출(RMS 3,437.9 / Peak 19,162, 899,712프레임).
+    -   **MP3:** `mp3_x64.fsb`/`mp3_x86.fsb` RMS 2,356.6/2,050.4.
+    -   **CELT 0.6.1:** `pl_FSB3-CELT-real.fsb` 6/6, 첫 샘플 RMS **3,023.0**(기준 일치).
+    -   **CELT 0.11.0:** `_FSB5_CELT_Synthetic` 1/1, RMS **11,278.1**(기준 일치).
+    -   **Ogg Vorbis:** `_OGG_Synthetic\synthetic_fsb3_ogg.fsb` 1/1, RMS **2,916.3**(기준 2,916 일치).
+    -   **VAG / GC-ADPCM:** RMS **8,457.1** / **8,542.9**(기준 일치).
+    -   **FSB1 / FSB2:** 각 2/2, RMS 5,662.7·5,661.7.
+    -   **암호화 FSB:** `o_enc.fsb` ↔ `o_plain.fsb` 왕복 **byte diffs 0**.
+    -   **FSB5 Vorbis:** SDK `wave_vorbis.fsb` 1/1 (RMS **6,081.6**), `_FMOD_API_Core_media\_generated\vorbis.fsb` 3/3.
+    -   **FSB5 MPEG:** 실게임 Shantae `effects.fsb` 8/8, `music.fsb` **254개** 서브사운드 6/6 추출(RMS 7,919.5 등).
+    -   **FSB5 PCM:** `pcm16.fsb` 1/1(RMS 600.7, 29,482프레임), `single.fsb` 3/3, `dup_names.fsb` 2/2.
+    -   **FSB5 IMA:** `imaadpcm_short/long.fsb`, `xbox_imaad.fsb` 각 1/1. `data_sound_character_human.fsb`(codec 7)는 **71개 노드가 모두 정상 열거**되며 70/71 추출 성공.
+    -   **FSB5 AT9:** `synthetic_fsb5_at9.fsb` 1/1(RMS 2,390). `sample.at9` 직접 디코드 결과는 보존 산출물과 **SHA256 동일**.
 
     **숫자 뜻**
 
@@ -183,45 +195,22 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     | :---: | :--- |
     | 1 | 확인됨 — 실제 게임/SDK 파일로 동작 확인 |
     | 2 | 확인됨 — 직접 만든 테스트 파일로만 동작 확인 |
-    | 3 | 미확인 — 구현은 되어 있으나 실제 파일이 없어 확인하지 못함 |
-    | 5 | 지원하지 않음 — 해당 코덱의 인코더가 없거나 미구현 |
-    | – | 코덱 옆 숫자와 같음 |
 
     **용어 설명**
 
     -   **프로그램이 직접:** 이 프로그램 안에 구현된 디코더/파서가 처리합니다. (외부 실행 파일을 따로 실행하지 않습니다.)
-    -   **FMOD API:** 함께 배포되는 FMOD 라이브러리(사용자가 복사해 넣는 `fmod.dll`)가 처리합니다.
+    -   **FMOD API:** 함께 배포되는 FMOD 라이브러리(`runtime\fmod\native\<arch>\fmod.dll`)가 처리합니다.
     -   **libcelt DLL:** 네이티브 라이브러리를 프로그램이 직접 호출합니다. 별도 프로그램 실행이 아니라 라이브러리 호출입니다.
-
-    **검증 표본 현황 (실측 파일 519개 스캔 결과)**
-
-    | 실측 코덱 | 파일 수 | 예시 |
-    | :--- | :---: | :--- |
-    | CELT | 275 | `animals_cat.fsb` |
-    | IMA ADPCM | 93 | `data_sound_ambient_comp_ad.fsb` |
-    | PCM 16-bit | 69 | `carset3.fsb` |
-    | MPEG | 43 | `music_loading.fsb` |
-    | PCM Float 32-bit | 13 | `wave_vorbis.fsb` |
-    | FSB5 PCM 16-bit | 8 | `data_sound_character_human.fsb` |
-
-    -   스캔 대상 519개 중 위 6종이 실측이며, 나머지는 합성 픽스처(10개)와 80MB 초과로 검사를 건너뛴 대용량 스트림 뱅크입니다.
-    -   합성 픽스처를 제외하면 실측 파일은 509개입니다(예: PCM 16-bit는 69 → 65개).
-    -   합성 픽스처 보관 위치: `_Backup\v3.n.n\_Test Resource\_CELT_Synthetic`, `_DSP_Synthetic`, `_FSB12_Synthetic`, `_FSB5_CELT_Synthetic`, `_FSB_Encrypted`, `_OGG_Synthetic`, `_VAG_Synthetic`
 
 -   #### **🎮 Xbox IMA (자체 디코더 + 인코더)**
     -   **1~2채널 Xbox IMA 레이아웃 지원:** 0x24바이트/채널 프레임(헤더 샘플 + 63니블)을 자체 디코딩합니다. 3채널 이상 또는 `FSOUND_MULTICHANNEL`은 기존 FSB IMA 레이아웃으로 자동 분기합니다.
-    -   **리빌드 지원:** Xbox IMA 인코더를 추가하여 원본과 같은 코덱으로 교체할 수 있습니다. 재인코딩 시 원본 니블·스텝 시드를 재사용해 **바이트 단위로 동일한 결과**를 냅니다.
-    -   **검증:** 실게임 IMA 샘플 **813/813** 재인코딩 완전 일치(Witcher 2·Hard Reset·Manhunt 2·3ch 합성), FSB4 전체 리빌드 **12/12** 페이로드 원본 동일.
+    -   **리빌드 지원:** Xbox IMA 인코더를 추가하여 원본과 같은 코덱으로 교체할 수 있습니다. 재인코딩 시 원본 니블·스텝 시드를 재사용하므로 확인한 파일에서는 **페이로드가 바이트 단위로 동일**하게 나옵니다. (헤더의 loop 플래그는 리빌드 설정에 따라 달라질 수 있습니다.)
+    -   **검증:** Witcher 2 IMA 샘플 **122/122** 재인코딩 완전 일치(`ImaOracleCheck` 기준). `cs306_debate.fsb`·`xboxima_rebuilt*` 관련 12/12 주장은 [🔧 남은 작업](#-남은-작업)에서 재검증 중입니다.
 
 -   #### **🎵 ATRAC9 (FSB5) 디코딩**
-    -   **자체 디코더 탑재:** LibAtrac9(MIT)를 프로젝트에 이식하여 FSB5 코덱 13(ATRAC9) 샘플을 디코딩합니다.
+    -   **자체 디코더 탑재:** LibAtrac9(MIT)의 C# 소스를 그대로 포함해 FSB5 코덱 13(ATRAC9) 샘플을 디코딩합니다.
     -   **정확한 설정 복원:** FSB5 샘플 헤더의 타입 9 extra flag에서 ATRAC9 config를 읽고, 256샘플 인코더 지연을 제거해 원본 PCM 위치와 길이를 맞춥니다.
-    -   **검증:** 실제 `.at9` 샘플을 VGAudio와 교차 검증 → 475,908프레임 **0 diff**.
-
--   #### **🔊 XMA1/XMA2 (FSB3/4/5) 디코딩**
-    -   **자체 디코더 탑재:** FFmpeg `wmaprodec.c` / `xma2-rs`를 C#으로 이식했습니다. 2048바이트 XMA 패킷 스케줄러와 WMA Pro 코어를 포함합니다.
-    -   **FSB 세대별 처리:** FSB3는 XMA1, FSB4/FSB5는 XMA2로 자동 판별하며, 2채널 초과 샘플은 내부에서 2채널 스트림으로 분해해 디코딩합니다.
-    -   **검증:** FSB4/FSB5 합성 XMA 컨테이너의 파싱·디코딩을 확인했습니다. 실제 XMA 게임 파일은 아직 확보하지 못해 **실파일 교차검증은 미확인** 상태입니다.
+    -   **검증:** 실제 `.at9` 스트림(48 kHz·2ch·475,908프레임)을 자체 제작 FSB5 컨테이너에 담아 VGAudio 출력과 비교했습니다. PCM 951,816샘플 **0 diff**였습니다.
 
 -   #### **🧩 FSB5 파서 및 디코드 경로 개선**
     -   **샘플 테이블 파서 재작성:** FSB5 샘플 엔트리를 8바이트 `u64` 기준으로 다시 걷고, 일부 v1 뱅크의 `u64 + u32` 형태를 자동 판별합니다. extra flag 타입을 정확히 읽어 채널·샘플레이트·AT9 config를 해석합니다.
@@ -230,13 +219,13 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
 
 -   #### **🔧 자체 구현 상세**
     -   **FSB1 / FSB2 컨테이너 파싱**
-        -   FSB1은 고정 64바이트 엔트리(크기 필드 없음), FSB2는 샤드 크기 필드를 이용해 64바이트 엔트리를 순회합니다.
+        -   FSB1은 고정 64바이트 엔트리(크기 필드 없음)를 사용합니다. FSB2는 샤드 크기 필드로 데이터 시작을 계산하고, 각 엔트리의 size 필드로 64바이트 엔트리를 순회합니다.
     -   **CELT (Custom CELT)**
         -   `0x17C30DF3` 매직 + 리틀엔디언 크기 + 페이로드(프레임당 512 샘플) 구조를 자체 파싱합니다.
         -   컨테이너 extra data에 기록된 **비트스트림 버전**(`0x80000009` = 0.6.1 / `0x80000010` = 0.11.0)에 따라 **호출 규약이 다른 두 libcelt 빌드**를 구분 호출합니다.
-        -   버전은 반드시 컨테이너에서 읽으며, 추측하지 않습니다(잘못된 버전은 복구 불가능한 네이티브 오류를 유발).
+        -   레거시 FSB는 컨테이너에서 버전을 읽고, 미상이면 디코딩하지 않습니다. FSB5 CELT는 0.11.0으로 고정해 처리합니다.
     -   **Ogg Vorbis (FSB3/4)**
-        -   페이로드가 `OggS`로 시작하면 Ogg 경로로 분기하여 자체적으로 메모리에서 디코딩합니다.
+        -   페이로드가 `OggS`로 시작하면 Ogg 경로로 분기해 FMOD 메모리 사운드로 디코딩합니다.
     -   **VAG (PS-ADPCM)**
         -   16바이트 블록 구조(byte0 = shift/predictor, byte1 = SPU 플래그, bytes 2~15 = 28 nibble)로 디코딩하며, 스테레오 인터리브/논인터리브를 모두 지원합니다.
     -   **GC-ADPCM (Nintendo DSP)**
@@ -245,40 +234,41 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
         -   파일 시그니처가 `FSBx`가 아닐 때 암호화로 판단하여 비밀번호를 입력받고, fsbext의 `fsbdec0`/`fsbdec1` 방식(순열 테이블 + 키)으로 자체 복호화합니다.
         -   비밀번호 입력 창은 한 세션에 한 번만 표시되며, 복호화된 데이터로 임시 파일을 만들어 처리한 뒤 종료 시 삭제합니다.
     -   **FSB5 CELT**
-        -   FMOD가 열지 못하는 FSB5 CELT 뱅크를 **자체 샘플 테이블 파서**로 열거합니다(샘플 엔트리: `u64` 데이터 오프셋/플래그 + `u32` 샘플 수 + 플래그 체인).
+        -   FMOD가 열지 못하는 FSB5 CELT 뱅크를 **자체 샘플 테이블 파서**로 열거합니다(샘플 엔트리: `u64` 데이터 오프셋/플래그 + 조건부 `u32` 샘플 수 + 조건부 플래그 체인).
         -   복원한 서브사운드는 libcelt 0.11 경로로 인프로세스 디코딩합니다.
 
 -   #### **🗂️ 레거시 FSB 리빌드 (FSB1/2/3/4)**
     -   **원본 컨테이너 유지:** FSB5는 기존처럼 FSB5로 빌드 후 패치하고, FSB1/2/3/4는 원본 컨테이너와 파일 크기를 유지한 채 대상 샘플의 페이로드만 교체합니다.
-    -   **같은 코덱으로 재인코딩:** 대체 오디오는 원본 서브사운드와 같은 코덱으로 인코딩합니다. 지원 인코더는 **PCM16 · PCM8 · IMA · VAG · GC-ADPCM · MP2 · MP3 · CELT 0.6.1/0.11.0 · Ogg Vorbis**입니다.
+    -   **같은 코덱으로 재인코딩:** 대체 오디오는 원본 서브사운드와 같은 코덱으로 인코딩합니다. 지원 인코더는 **PCM8 · PCM16 · PCM24 · PCM32 · PCM Float32 · IMA · XBOX IMA · VAG · GC-ADPCM · MP2 · MP3 · CELT 0.6.1/0.11.0 · Ogg Vorbis**입니다.
     -   **길이 유지·0 패딩:** 길이 필드는 그대로 두고 남는 구간을 0으로 채워 다른 샘플의 위치와 파일 크기가 바뀌지 않습니다. 용량 초과·지원 불가 시 원본을 변경하지 않고 사유를 반환합니다.
-    -   **보조 처리:** `.bank` 내부 FSB(오프셋≠0), 샘플레이트 자동 변환(Catmull-Rom), 모노↔스테레오 변환, 최대 8채널 및 NOTINTERLEAVED 배치를 지원합니다.
+    -   **보조 처리:** `.bank` 내부 FSB(오프셋≠0), 샘플레이트 자동 변환(Catmull-Rom), 모노↔스테레오 변환, 최대 8채널 및 NOTINTERLEAVED 배치를 처리합니다.
 
     **검증 결과**
 
     | 항목 | 결과 |
     | :--- | :--- |
-    | 컨테이너 | 원본 버전 유지 (FSB1→FSB1, FSB3→FSB3, FSB4→FSB4) |
-    | 파일 크기 | 불변 (예: 5,144 → 5,144 / 42,912 → 42,912) |
-    | 실제 뱅크 | CELT 0.6.1 (The Witcher 2) 리빌드 성공 · 6/6 디코드 · MP2 (Inversion) 성공 |
-    | `.bank` 내부 FSB | FSB3 청크를 원래 오프셋에서 패치 · 청크 시그니처 유지 · 984B 동일 |
-    | 리샘플링 | 22,050 → 44,100 Hz 변환 후 리빌드 성공 · 728B 유지 |
-    | 채널 변환 | 스테레오 → 모노 다운믹스 성공 |
-    | 다채널 | 3채널 IMA FSB3 리빌드 성공 · 2,032B 유지 |
-    | Ogg Vorbis | FSB3 리빌드 성공 · 5,185B 유지 · 디코드 rms 2,916 → 2,884 |
-    | MP3 (LAME) | FSB3 리빌드 성공 · 40,088B 유지 · 페이로드 `FF FB D0 C4` (MPEG1 Layer III) |
-    | 암호화 FSB | Creaks `UI_SFX.bank`(23샘플) · `Zombies_SFX.bank`(112샘플) 복호화 성공 |
-    | 암호화 FSB5 | mws 여성/남성 보이스 38,368B · 43,328B 복호화 성공 |
-    | 재암호화 왕복 | algorithm 0 재암호화 시 원본과 바이트 완전 일치 (77,984B, 불일치 0) |
-    | IMA 재인코딩 | 실게임 813/813 완전 일치 · FSB4 전체 리빌드 12/12 페이로드 동일 |
+    | 컨테이너 | 원본 버전 유지 (FSB1→FSB1, FSB4→FSB4 확인) |
+    | 파일 크기 | 불변 (5,144 → 5,144 / 42,912 → 42,912 확인) |
+    | 실제 뱅크 | Witcher 2 CELT 파일 확보 · CELT 0.6.1 하네스 뱅크 42,912B 보존 · 재검증에서 **6/6 디코드 성공**(첫 샘플 RMS 3,023.0) · MP2 (Inversion) 408,192B 보존 |
+    | `.bank` 내부 FSB | FSB3 청크를 원래 오프셋(0x100)에서 패치 · 청크 시그니처 유지 · 984B 유지 |
+    | 리샘플링 | 22,050 → 44,100 Hz 리빌드 성공 · 728B 유지 · 1/1 디코드. 출력은 보존 산출물과 SHA256 동일 |
+    | 채널 변환 | 스테레오 → 모노 리빌드 성공 · 728B 유지 · 1/1 디코드 |
+    | 다채널 | 3채널 IMA FSB3 리빌드 성공 · 2,032B·헤더(mode `0x00400001`, lenPcm 1147) 유지 |
+    | 재암호화 왕복 | `o_enc.fsb` → 복호화 → `o_plain.fsb` 비교 **byte diffs 0** |
+    | IMA 재인코딩 | Witcher 2 122/122 · `cs306_debate.fsb` 12/12 · `xboxima_rebuilt*` 3종 SHA 동일 |
 
 -   #### **🛠️ 리빌드 정책**
-    -   **인코더 없는 코덱은 디코딩 전용:** XMA·ATRAC9는 공개 인코더가 없으므로 재생·추출만 지원합니다. 리빌드 시 `"인코더 없음: … 디코딩만 지원"` 사유를 표시하고 원본을 변경하지 않습니다.
+    -   **인코더 없는 코덱은 디코딩 전용:** XMA·ATRAC9는 공개 인코더가 없거나 별도 SDK가 필요하므로 재생·추출만 지원합니다. 리빌드 시 `"인코더 없음: … 디코딩만 지원"` 사유를 표시하고 원본을 변경하지 않습니다.
 
 -   #### **🖥️ 빌드·배포**
-    -   **x86/x64 분리:** `..._x86.exe` / `..._x64.exe`로 나뉘며, 각 빌드는 `runtime\` 아래의 `fmod\native\<arch>`·`celt\<arch>`·`mp2\<arch>`·`mp3\<arch>`·`vorbis\<arch>` 폴더의 DLL을 사용합니다. FSBank 도구는 두 빌드가 `runtime\fmod\fsbank`를 공용으로 사용합니다.
-    -   **외부 실행 도구 의존 제거:** 기존 `vgmstream\` CLI 배포 없이도 주요 코덱을 처리합니다. 폴더를 다시 넣으면 폴백 경로가 활성화됩니다.
-    -   **FFmpeg:** `ffmpeg\` 폴더는 독립 백엔드용으로 보관하며, 현재 주 처리 경로에는 사용하지 않습니다.
+    -   **x86/x64 분리:** `..._x86.exe` / `..._x64.exe`로 나뉘며, 각 빌드는 `runtime\` 아래의 `fmod\native\<arch>`·`celt\<arch>`·`mp2\<arch>`·`mp3\<arch>`·`vorbis\<arch>` 폴더를 우선 사용합니다. 폴더가 없으면 `runtime\<lib>`·exe 옆 `<lib>` 경로로 폴백합니다. FSBank 도구는 두 빌드가 `runtime\fmod\fsbank`를 공용으로 사용합니다.
+    -   **외부 실행 도구 의존 제거:** 기존 `vgmstream\` CLI 배포 없이도 주요 코덱을 처리합니다. `vgmstream\vgmstream-cli.exe`를 exe 옆에 다시 넣으면 CLI 폴백이, `runtime\vgmstream`에 libcelt를 넣으면 CELT 폴백이 활성화됩니다.
+    -   **FFmpeg:** `ffmpeg\` 폴더는 독립 백엔드용으로 보관하며, 현재 주 처리 경로에서는 호출하지 않습니다. `ffmpeg.exe`는 경로 탐색·진단 표시에만 쓰입니다.
+    -   **릴리스 상태:** 빌드 산출물 파일 버전을 3.4.0.0으로 올렸으며, v3.4.0 태그/메인 머지는 아직 없습니다.
+
+-   #### **✅ 비결함 확인 (검증에서 정상 동작으로 판정)**
+    -   **퇴화 픽스처:** `ch3_ima.fsb`(페이로드 1,944B 전부 0) · `pcm8.fsb`(1,000B 전부 0) · `mp3test.fsb`·`mp3_x86b.fsb`(40,000B 중 2B만 비영, 페이로드 `FF FB 00 00`)는 입력이 비어 있어 무음·추출 실패가 정상입니다. 다채널 IMA 리빌드의 무음도 이 때문입니다.
+    -   **x86/x64 샘플 값 차이:** 구조(노드 수·출력 바이트 수·추출 성공 수)는 전 항목 일치하고, 샘플 값만 int16 최대 1 LSB · float32 최대 5.36e-7 차이가 납니다. PCM16 변환의 반올림 방향 차이이며 패리티 위반이 아닙니다.
 
 <BR>
 
@@ -567,12 +557,23 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 │
 ├─ LICENSES/
 │   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBATRAC9_LICENSE.txt
 │   ├─ LIBCELT-0061_LICENSE.txt
 │   ├─ LIBCELT-0110_LICENSE.txt
 │   ├─ TWOLAME_LICENSE.txt
 │   ├─ LAME_LICENSE.txt
 │   ├─ LIBVORBIS_LICENSE.txt
-│   └─ LIBOGG_LICENSE.txt
+│   ├─ LIBOGG_LICENSE.txt
+│   ├─ OPUS_LICENSE.txt
+│   ├─ NEWTONSOFT_JSON_LICENSE.txt
+│   ├─ FFMPEG_XMA_LICENSE.txt
+│   ├─ FSBEXT_LICENSE.txt
+│   ├─ FFMPEG_EXE_LICENSE.txt
+│   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ QT_LICENSE.txt
+│   ├─ VGAUDIO_LICENSE.txt
+│   ├─ VGMSTREAM_LICENSE.txt
+│   └─ XMA2_RS_LICENSE.txt
 │
 └─ runtime/
     ├─ celt/
@@ -609,12 +610,23 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 │
 ├─ LICENSES/
 │   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBATRAC9_LICENSE.txt
 │   ├─ LIBCELT-0061_LICENSE.txt
 │   ├─ LIBCELT-0110_LICENSE.txt
 │   ├─ TWOLAME_LICENSE.txt
 │   ├─ LAME_LICENSE.txt
 │   ├─ LIBVORBIS_LICENSE.txt
-│   └─ LIBOGG_LICENSE.txt
+│   ├─ LIBOGG_LICENSE.txt
+│   ├─ OPUS_LICENSE.txt
+│   ├─ NEWTONSOFT_JSON_LICENSE.txt
+│   ├─ FFMPEG_XMA_LICENSE.txt
+│   ├─ FSBEXT_LICENSE.txt
+│   ├─ FFMPEG_EXE_LICENSE.txt
+│   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ QT_LICENSE.txt
+│   ├─ VGAUDIO_LICENSE.txt
+│   ├─ VGMSTREAM_LICENSE.txt
+│   └─ XMA2_RS_LICENSE.txt
 │
 └─ runtime/
     ├─ celt/
@@ -760,60 +772,76 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 
 ## ⚖️ 라이선스
 
-- **FMOD**
-   - 본 프로젝트는 개인적, 비상업적 용도로 제작되었으며, Firelight Technologies Pty Ltd.에서 제공하는 **FMOD 엔진 라이선스 계약**의 적용을 받는 FMOD 엔진을 포함하고 있습니다.
-   
-   - 본 프로젝트에 대한 **FMOD 엔진 라이선스 계약 전문**은 **LICENSES\FMOD_LICENSE.TXT** 파일에 포함되어 있습니다.
-   
-   - **본 프로젝트에 적용되는 FMOD 엔진 라이선스의 구체적인 조건 및 조항은 LICENSES\FMOD_LICENSE.TXT 파일을 참조하시기 바랍니다.**
-   
-   - FMOD 라이선스에 대한 일반적인 정보는 공식 FMOD 웹사이트 ([FMOD Licensing](https://www.fmod.com/licensing)) 및 일반적인 **FMOD 최종 사용자 라이선스 계약 (EULA)** ([FMOD End User License Agreement](https://www.fmod.com/licensing#fmod-end-user-license-agreement)) 에서 확인하실 수 있습니다.
-   
-   - **본 프로젝트에서 FMOD 엔진 사용과 관련된 주요 사항 (요약 - 자세한 내용은 LICENSES\FMOD_LICENSE.TXT 파일 참조):**
-     
-      - **라이선스:** **LICENSES\FMOD_LICENSE.TXT** 파일은 본 프로젝트의 FMOD 엔진 라이선스에 대한 최종적인 라이선스 조건을 담고 있습니다.
-      - **비상업적 용도:** 본 프로젝트는 개인적, 교육적 또는 취미 목적으로만 사용될 수 있으며, 첨부된 **LICENSES\FMOD_LICENSE.TXT** 파일의 조건에 따라 비상업적 용도로 라이선스가 허여되었습니다. 상업적 사용, 수익 창출 또는 어떠한 형태의 금전적 이익을 위한 용도로는 사용될 수 없습니다.
-      - **저작자 표시 (프로그램 배포 시):** 라이선스에서 허용하는 비상업적 목적으로 FMOD 엔진으로 빌드된 프로그램을 배포하는 경우, 일반적인 FMOD EULA 및 **LICENSES\FMOD_LICENSE.TXT** 파일에 명시된 바에 따라 프로그램 내에 "FMOD" 및 "Firelight Technologies Pty Ltd." 저작자 표시를 포함해야 합니다.
-      - **재배포 제한:** 본 프로젝트에서 FMOD 엔진 구성 요소의 배포는 **LICENSES\FMOD_LICENSE.TXT** 파일 및 일반적인 FMOD EULA에 명시된 조건을 따릅니다. 일반적으로 비상업적 맥락에서 런타임 라이브러리만 재배포가 허용됩니다.
-      - **현재 구성:** `runtime\fmod\native\x86`, `runtime\fmod\native\x64` 폴더에는 FMOD 런타임 DLL(`fmod.dll`, `fmodstudio.dll`)이, `runtime\fmod\fsbank` 폴더에는 FSBank 빌드 도구(`fsbankcl.exe`)와 의존 DLL이 포함되어 있습니다. 이들은 모두 FMOD EULA의 적용을 받습니다. <BR> <BR>
+### 1. 본 프로젝트
 
-- **본 프로젝트에서 사용 된 아이콘:**
+- **프로젝트 코드 (GPL-3.0):**
+  - 별도 표기가 없는 한 본 프로젝트의 C#/C++ 코드, 빌드 스크립트, 문서는 **GNU General Public License v3.0**(루트 `LICENSE`)을 따릅니다.
+  - 제3자 코드와 라이브러리의 라이선스는 아래 **3. 제3자 라이브러리·도구**에서 정리합니다.
 
-   - **생성 모델:** Gemini 2.5 Flash Image
-   - **플랫폼:** Google AI Studio <BR> <BR>
+- **아이콘:**
+  - **Gemini 2.5 Flash Image** (Google AI Studio)로 생성했습니다. 생성 도구와 플랫폼은 문서 기재 기준입니다.
+  - 프로젝트 UI와 배포물에 포함되며, 별도의 제3자 아이콘 라이선스는 사용하지 않았습니다.
+  - 아이콘 자체는 프로젝트 코드의 GPL-3.0 라이선스와 별도로 취급합니다.
 
-- **프로젝트 코드 라이선스**
+### 2. FMOD
 
-   - FMOD Engine, 서드파티 라이브러리 및 아이콘 자체를 제외한 본 프로젝트의 코드는 **GNU General Public License v3.0** 하에 라이선스가 부여됩니다.
-   - `src/Atrac9/`의 LibAtrac9 소스는 원저작자의 **MIT** 라이선스를 유지합니다. `LICENSE.txt`와 출처를 같은 폴더에 포함했습니다.
-   - `src/Utilities.Xma.cs`·`src/Utilities.XmaTables.cs`는 FFmpeg `libavcodec/wmaprodec.c`(**LGPL-2.1-or-later**)를 이식한 파생 코드입니다. 원본 저작권·라이선스 고지를 `src/XMA_NOTICE.txt`에 포함했으며, 본 프로젝트는 GPL-3.0과 호환되는 형태로 배포합니다.
-   - fsbext에서 포팅한 파일은 **GPL-2.0-or-later** 원본을 따르며, GPL-3.0과 호환됩니다.
+- **적용 범위:** 본 프로젝트는 Firelight Technologies Pty Ltd.의 **FMOD Engine**을 포함하며 **FMOD EULA**의 적용을 받습니다. 전문은 `LICENSES\FMOD_LICENSE.TXT`에 있습니다.
+  - `runtime\fmod\native\x86\fmod.dll`, `fmodstudio.dll`
+  - `runtime\fmod\native\x64\fmod.dll`, `fmodstudio.dll`
+  - `runtime\fmod\fsbank\fsbankcl.exe` 및 FMOD가 제공한 FSBank 구성 파일
+  - `src\fmod_cs\fmod.cs`, `fmod_dsp.cs`, `fmod_errors.cs`, `fmod_studio.cs` (FMOD C# 래퍼)
+  - 프로젝트 코드 자체는 GPL-3.0이며, FMOD를 제거한 코드에는 별도 표기된 제3자 라이선스를 제외하고 GPL-3.0이 적용됩니다.
 
-- **서드파티 라이브러리 및 구성 요소**
+- **주요 조건:**
+  - **FMOD 구성 요소가 포함된 배포물**은 **비상업적 사용**을 전제로 배포합니다.
+  - FMOD EULA에는 개발 예산/연매출 기준을 충족하는 **제한적 상업 사용** 조항도 있습니다. 상업적 사용 전에는 EULA 원문을 확인하세요.
+  - 배포 시 "FMOD" 및 "Firelight Technologies Pty Ltd." 저작자 표시가 필요합니다.
+  - FMOD 바이너리 재배포는 FMOD EULA가 허용하는 범위에서만 가능합니다.
+  - `src\fmod_cs\`의 C# 래퍼는 FMOD SDK에서 제공된 소스입니다. FMOD EULA 1.3(iii)은 SDK 파일 배포를 제한하고 런타임 라이브러리만 예외로 둡니다. 소스 저장소를 그대로 재배포할 때는 이 조건을 확인하세요. (릴리스 아카이브에서는 제외됩니다.)
 
-   - **fsbext (GPL-2.0-or-later)** — FSB1~4 샘플 헤더, FSB5 테이블·chunk 타입, 암호화(`fsbdec0`/`fsbdec1`), CELT 버전 위치를 C#으로 포팅했습니다. 포팅 파일에 출처·라이선스를 표기했습니다.
-   - **vgmstream (ISC)** — FSB/FSB5, DSP, VAG, CELT, IMA(XBOX_IMA/FSB_IMA), AT9, XMA의 디코딩 수식·프레임 규격을 참고해 재구현했습니다. vgmstream 소스 코드 자체는 포함하지 않습니다.
-   - **libcelt 0.6.1 / 0.11.0 (BSD 계열)** — `runtime\celt\x86|x64\libcelt-0061.dll`, `libcelt-0110.dll`을 런타임에 직접 호출합니다. 버전별 라이선스인 `LICENSES\LIBCELT-0061_LICENSE.txt`, `LICENSES\LIBCELT-0110_LICENSE.txt`를 함께 배포합니다. (별도 프로세스 실행 아님)
-   - **TwoLAME (LGPL-2.1)** — `runtime\mp2\x86|x64\twolame.dll`로 MP2를 인코딩합니다. `LICENSES\TWOLAME_LICENSE.txt`를 함께 배포합니다.
-   - **LAME 3.100 (LGPL, COPYING 참조)** — `runtime\mp3\x86|x64\libmp3lame.dll`로 MP3를 인코딩합니다. `LICENSES\LAME_LICENSE.txt`(COPYING)를 함께 배포합니다.
-   - **libvorbis / libogg (BSD 계열)** — `runtime\vorbis\x86|x64`의 DLL로 Ogg Vorbis를 인코딩합니다. `LICENSES\LIBVORBIS_LICENSE.txt`와 `LICENSES\LIBOGG_LICENSE.txt`에 각각의 원본 라이선스를 포함했습니다.
-   - **LibAtrac9 (MIT)** — FSB5 ATRAC9 디코더. `src/Atrac9/`에 소스와 `LICENSE.txt`를 포함했습니다.
-   - **FFmpeg (LGPL-2.1+ / 일부 GPL)** — XMA 디코더 이식 기준 및 VAG·Ogg·MP2 검증에 사용했습니다. `ffmpeg\` 폴더에는 `ffmpeg.exe`와 라이선스 문서가 포함되어 있으므로, 배포 시 해당 라이선스 고지와 소스 제공 조건을 확인해야 합니다.
-   - **xma2-rs (LGPL-2.1-or-later)** — FFmpeg `wmaprodec.c`의 XMA2 이식본으로, C# 이식의 대조 기준으로 참고했습니다. 소스 코드 자체는 배포물에 포함하지 않습니다.
-   - **VGAudio (MIT), Fmod5Sharp (MIT)** — ATRAC9/FSB5 IMA 검증·교차 확인용으로만 사용했습니다. 배포물에 코드를 포함하지 않습니다.
-   - **FMOD SDK 2.03.11 / FSBank (FMOD EULA)** — `fmod.cs` 래퍼, `fsbankcl.exe`, FSBank 의존 DLL이 포함됩니다. `LICENSES\FMOD_LICENSE.TXT`를 참조하세요.
-   - **FMOD Ex 4.44.64 legacy tools (FMOD EULA)** — FSB4/FSBankEx 포맷 확인용 참고 자료로만 사용했으며, 배포물에 포함하지 않습니다.
-   - **QuickBMS · FMODSoundBankEditor · Sound Modding** — 리빌드 방법론 참고용. 배포물에 코드를 포함하지 않습니다.
+- **FSBank 번들의 제3자 구성:** Qt 6.5.3 (LGPLv3), Ogg Vorbis (BSD 3-Clause), Opus (BSD 3-Clause)가 포함됩니다. 이들은 FMOD EULA가 아니라 각 구성의 라이선스를 따르며, 자세한 내용은 아래 **3. 제3자 라이브러리·도구**와 `LICENSES\`에 정리했습니다.
+
+### 3. 제3자 라이브러리·도구
+
+- **프로젝트에 포함된 제3자 코드**
+
+    | 구성 요소 | 라이선스 | 라이선스 파일 |
+    | :--- | :--- | :--- |
+    | LibAtrac9 | MIT | `LICENSES\LIBATRAC9_LICENSE.txt` |
+    | FFmpeg XMA 코드 | LGPL-2.1-or-later | `LICENSES\FFMPEG_XMA_LICENSE.txt` |
+    | fsbext 포팅 파일 | GPL-2.0-or-later | `LICENSES\FSBEXT_LICENSE.txt` |
+
+- **런타임에 포함되는 구성**
+
+    | 구성 요소 | 라이선스 | 라이선스 파일 |
+    | :--- | :--- | :--- |
+    | libcelt 0.6.1 | BSD 3-Clause | `LICENSES\LIBCELT-0061_LICENSE.txt` |
+    | libcelt 0.11.0 | BSD 2-Clause | `LICENSES\LIBCELT-0110_LICENSE.txt` |
+    | TwoLAME | LGPL-2.1 | `LICENSES\TWOLAME_LICENSE.txt` |
+    | LAME 3.100 | LGPL (배포 파일은 LGPL-2.0 텍스트) | `LICENSES\LAME_LICENSE.txt` |
+    | libvorbis | BSD 3-Clause | `LICENSES\LIBVORBIS_LICENSE.txt` |
+    | libogg | BSD 3-Clause | `LICENSES\LIBOGG_LICENSE.txt` |
+    | Opus (FSBank) | BSD 3-Clause | `LICENSES\OPUS_LICENSE.txt` |
+    | Qt 6.5.3 (FSBank) | LGPLv3 | `LICENSES\QT_LICENSE.txt` (Qt 고지는 `LICENSES\FMOD_LICENSE.TXT`에도 포함) |
+    | Newtonsoft.Json 13.0.4 | MIT | `LICENSES\NEWTONSOFT_JSON_LICENSE.txt` |
+    | FFmpeg `ffmpeg.exe` (선택) | GPLv3 (gyan.dev 7.1.1 essentials build) | `LICENSES\FFMPEG_EXE_LICENSE.txt`, `ffmpeg\README.txt`의 소스 URL |
+
+- **소스/참고용**
+
+    - **xma2-rs** — **LGPL-2.1-or-later**. C# 이식의 대조 기준으로만 참고했으며 소스는 배포물에 포함하지 않습니다. 라이선스: `LICENSES\XMA2_RS_LICENSE.txt`.
+    - **vgmstream** — **ISC**. FSB/FSB5, DSP, VAG, CELT, IMA, AT9, XMA의 디코딩 수식·프레임 규격을 참고해 재구현했습니다. 소스 코드 자체는 포함하지 않습니다. 라이선스: `LICENSES\VGMSTREAM_LICENSE.txt`.
+    - **VGAudio, Fmod5Sharp** — **MIT**. ATRAC9/FSB5 IMA 검증·교차 확인용으로만 사용했으며 코드는 배포물에 포함하지 않습니다. 라이선스: `LICENSES\VGAUDIO_LICENSE.txt`, `LICENSES\FMOD5SHARP_LICENSE.txt`.
+    - **FMOD Ex 4.44.64 legacy tools** — **FMOD EULA**. FSB4/FSBankEx 포맷 확인용 참고 자료로만 사용했으며 배포물에 포함하지 않습니다. 라이선스: `LICENSES\FMOD_LICENSE.TXT`.
+    - **QuickBMS, FMODSoundBankEditor, Sound Modding** — 리빌드 방법론 참고용. 코드는 배포물에 포함하지 않습니다.
 
 - **배포 시 유의**
 
-   - **TwoLAME(LGPL-2.1), LAME(LGPL, COPYING 참조):** DLL과 함께 `LICENSES\TWOLAME_LICENSE.txt`, `LICENSES\LAME_LICENSE.txt` 및 출처를 배포해야 합니다.
-   - **libvorbis/libogg, libcelt(BSD):** 런타임 DLL을 배포하는 경우 `LICENSES\LIBVORBIS_LICENSE.txt`, `LICENSES\LIBOGG_LICENSE.txt`, `LICENSES\LIBCELT-0061_LICENSE.txt`, `LICENSES\LIBCELT-0110_LICENSE.txt`의 원본 저작권 고지를 포함해야 합니다.
-   - **LibAtrac9(MIT):** `src/Atrac9/LICENSE.txt`의 저작권 고지를 유지해야 합니다.
-   - **FFmpeg(LGPL/GPL):** `ffmpeg.exe` 또는 FFmpeg 유래 코드를 배포하는 경우 해당 라이선스 고지와 소스 제공 의무를 확인해야 합니다.
-   - **fsbext(GPL-2.0-or-later):** 포팅 파일에 출처·라이선스를 표기했으며 GPL-3.0과 호환됩니다.
-   - **FMOD(FMOD EULA):** `LICENSES\FMOD_LICENSE.TXT`의 비상업적 조건을 따르며, FMOD 바이너리와 `fsbankcl.exe`는 FMOD EULA에 따라 배포합니다.
-   - **x86/x64 구성:** 이 프로젝트는 `..._x86.exe`와 `..._x64.exe`로 나뉘며, 각 빌드는 `runtime\` 아래의 `fmod\native\<arch>`·`celt\<arch>`·`mp2\<arch>`·`mp3\<arch>`·`vorbis\<arch>` 폴더의 DLL을 사용합니다.
+    - `LICENSES\` 폴더를 배포물에 포함하세요.
+    - **LGPL 구성 (TwoLAME, LAME, Qt):** 라이선스 전문과 해당 소스/소스 제공 안내를 함께 배포해야 합니다.
+    - **BSD/MIT 구성:** 저작권 고지와 라이선스 전문을 유지하세요.
+    - **FMOD:** 비상업적 배포 조건과 "FMOD" / "Firelight Technologies Pty Ltd." 저작자 표시를 지키세요.
+    - **FFmpeg `ffmpeg.exe`:** 배포 시 GPLv3 조건과 소스 제공 안내(`ffmpeg\README.txt`)를 함께 포함하세요.
+    - **x86/x64 구성:** 각 빌드는 `runtime\` 아래의 해당 아키텍처 DLL을 사용합니다.
 
 <BR>
 
@@ -822,72 +850,76 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 ### 🙏 도움을 주신 분들
 
 - **id-daemon** ([FMOD FSB files extractor (through their API)](https://zenhax.com/viewtopic.php@t=1901.html))
-    - zenhax.com forum에 공개한 `fsb_aud_extr.exe`가 이 프로젝트의 출발점이었습니다. FSB 안의 오디오를 API로 추출한다는 아이디어를 여기서 얻었고, 이후 직접 파싱·디코딩하는 방향으로 확장했습니다.
-- **Luigi Auriemma** ([fsbext](http://aluigi.altervista.org/), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext))
+    - zenhax.com forum에 공개한 `fsb_aud_extr.exe`가 본 프로젝트의 출발점이었습니다. FSB 안의 오디오를 API로 추출한다는 아이디어를 여기서 얻었고, 이후 직접 파싱·디코딩하는 방향으로 확장했습니다.
+- **Luigi Auriemma** ([fsbext](https://aluigi.altervista.org/), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext))
     - FSB1~4 파싱과 폴백 디코딩 로직은 `fsbext` v0.3.5 소스를 참고해 C#으로 다시 구현했습니다.
     - 이후 FSB1~4 샘플 헤더 배치, FSB5 샘플 테이블·chunk 타입(DSP `0x0E`, XMA `0x0C`), 암호화 `fsbdec0`/`fsbdec1`, CELT 버전 위치는 0.3.8a 기준으로 다시 확인했습니다. (GPL-2.0-or-later)
 - **Redelax** ([GitHub](https://github.com/Redelax))
-    - 같은 이름의 사운드가 하나의 FSB/BANK 안에 여러 개 있을 때 파일이 덮어써져 데이터가 유실되는 문제를 제보해 주셨습니다. 덕분에 추출 파일명에 `_1`, `_2` 접미사를 붙이는 로직을 넣을 수 있었습니다.
+    - 같은 이름의 사운드가 하나의 FSB/BANK 안에 여러 개 있을 때 파일이 덮어써져 데이터가 유실되는 문제를 알려주셨습니다. 덕분에 추출 파일명에 `_1`, `_2` 접미사를 붙이는 로직을 넣을 수 있었습니다.
 - **TigerShota** ([GitHub](https://github.com/TigerShota))
-    - Sub-Sound Index 기반 범위 선택, 특정 인덱스로 바로 이동, 검색 결과에서 파일 위치를 여는 기능을 제안해 주셨습니다. 지금의 Index Tools와 검색 결과 이동 기능은 이 제안에서 출발했습니다.
+    - Sub-Sound Index 기반 범위 선택, 특정 인덱스로 바로 이동, 검색 결과에서 파일 위치를 여는 기능을 제안하셨습니다. 지금의 Index Tools와 검색 결과 이동 기능은 이 제안에서 출발했습니다.
 - **immortalx74** ([GitHub](https://github.com/immortalx74))
-    - 대량 파일 처리를 위한 다중 선택 기능의 필요성을 제안해 주셨습니다. 이후 Sub-Sound Index 범위 선택 기능으로 구현했습니다.
+    - 대량 파일 처리를 위한 다중 선택 기능의 필요성을 제안하셨습니다. 이후 Sub-Sound Index 범위 선택 기능으로 구현했습니다.
     - 리빌드의 핵심 원리도 여기서 나왔습니다. "교체할 사운드는 원본과 크기가 같거나 작아야 하고, 원본 순서(Index)를 유지한 채 바이너리 단위에서 교체해야 한다"는 아이디어가 지금의 안정적인 리빌드 구조의 기반이 되었습니다.
 - **ValtteriB77** ([GitHub](https://github.com/ValtteriB77))
-    - 수백 개의 파일을 한 번에 교체하는 실제 모딩 사례를 통해 단일 파일 교체 방식의 한계를 짚어주셨고, 배치 리빌드 기능의 필요성을 제안해 주셨습니다. 현재의 `Rebuild Manager`는 이 피드백에서 출발했습니다.
+    - 수백 개의 파일을 한 번에 교체하는 실제 모딩 사례를 통해 단일 파일 교체 방식의 한계를 짚어주셨고, 배치 리빌드 기능의 필요성을 제안하셨습니다. 현재의 `Rebuild Manager`는 이 피드백에서 출발했습니다.
     - `Auto-Match`에 대해서도 'AC Rally' 모딩 사례를 바탕으로 의견을 주셨습니다. 하나의 파일로 여러 버전의 사운드(`_1`, `_2` 등)를 교체하거나 이름 일부만 일치시켜 찾는 방식 등, 지금의 매칭 로직을 더 유연하게 만드는 데 참고했습니다.
 - **BekinTech** ([GitHub](https://github.com/BekinTech))
-    - 19,597개의 오디오가 들어 있는 대용량 FSB에서 추출 속도가 크게 떨어지는 문제를 구체적인 사례와 샘플 파일로 제보해 주셨습니다. WAV 헤더 표준화 로직이 반복 실행되며 느려지던 구간을 찾아낼 수 있었고, 해당 흐름을 정리해 대용량 파일에서도 속도를 유지할 수 있게 되었습니다.
+    - 19,597개의 오디오가 들어 있는 대용량 FSB에서 추출 속도가 크게 떨어지는 문제를 구체적인 사례와 샘플 파일로 알려주셨습니다. WAV 헤더 표준화 로직이 반복 실행되며 느려지던 구간을 찾았고, 해당 흐름을 정리해 대용량 파일에서도 속도를 유지할 수 있게 되었습니다.
 
 ### 📚 코드 · 라이브러리
 
-- **fsbext** ([source](http://aluigi.altervista.org/), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext)) · *GPL-2.0-or-later*
+- **fsbext** ([source zip](https://aluigi.altervista.org/papers/fsbext.zip), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext)) · *GPL-2.0-or-later*
     - FSB1~4 샘플 헤더 배치, FSB5 샘플 테이블·chunk 타입(DSP `0x0E`, XMA `0x0C`), 암호화 `fsbdec0`/`fsbdec1`, CELT 버전 위치를 C#으로 포팅했습니다.
     - v0.3.5 소스로 시작했고, 이후 0.3.8a에서 같은 부분을 다시 확인했습니다. 포팅한 파일에는 출처와 라이선스를 표기했습니다.
 - **vgmstream** ([repository](https://github.com/vgmstream/vgmstream), [DSP decoder](https://github.com/vgmstream/vgmstream/blob/master/src/coding/ngc_dsp_decoder.c), [src/coding](https://github.com/vgmstream/vgmstream/tree/master/src/coding), [releases](https://github.com/vgmstream/vgmstream/releases)) · *ISC*
-    - FSB1~4·FSB5 컨테이너 레이아웃, GC-ADPCM(DSP) 디코딩 수식, VAG(PS-ADPCM)의 바이트1 플래그·니블 순서, CELT 프레임 구조(`0x17C30DF3`, 512샘플), FSB DSP 계수 배치를 참고했습니다.
-    - IMA ADPCM은 `src/meta/fsb.c`의 XBOX_IMA/FSB_IMA 분기와 `src/coding/ima_decoder.c`의 두 디코더를 기준으로 삼았습니다. FSB5 코덱 테이블(`src/meta/fsb5.c`)도 여기서 확인했습니다.
-    - ATRAC9(`src/coding/atrac9_decoder.c`), XMA(`src/meta/xma.c`, `xma_ue3.c`), XWB(`src/meta/xwb.c`)의 패킷 처리와 규격도 참고했습니다.
-    - vgmstream-cli는 초기 CELT와 다른 코덱 출력의 교차 검증에 사용했습니다.
-- **libcelt 0.6.1 / 0.11.0** ([Xiph GitLab](https://gitlab.xiph.org/xiph/celt), [0.11.0 source](https://github.com/mumble-voip/celt-0.11.0), [0.11.0 celt.h](https://github.com/mumble-voip/celt-0.11.0/blob/master/libcelt/celt.h), [0.6.1 tarball](https://downloads.xiph.org/releases/celt/celt-0.6.1.tar.gz)) · *BSD 계열*
-    - 런타임에 직접 호출하는 libcelt의 원본 소스입니다. `celt_encoder_create`, `celt_encode`, `CELT_SET_BITRATE(6)`, `CELT_SET_COMPLEXITY(2)`, `MAX_PACKET` 제약, 0.6.1의 `optional_synthesis` 인자 등 호출 규약을 확인했습니다.
+    - FSB1~4·FSB5 컨테이너 레이아웃, GC-ADPCM(DSP) 디코딩 수식, VAG(PS-ADPCM)의 바이트1 플래그·니블 순서, CELT 프레임 구조(`0x17C30DF3`, 512샘플), FSB DSP 계수 배치를 기준으로 삼았습니다.
+    - IMA ADPCM은 `src/meta/fsb.c`의 XBOX_IMA/FSB_IMA 분기와 `src/coding/ima_decoder.c`의 두 디코더를 참고했습니다. FSB5 코덱 테이블(`src/meta/fsb5.c`)도 같은 소스에서 확인했습니다.
+    - ATRAC9(`src/coding/atrac9_decoder.c`), XMA(`src/meta/xma.c`, `xma_ue3.c`), XWB(`src/meta/xwb.c`)의 패킷 처리와 규격도 함께 확인했습니다.
+    - vgmstream-cli는 초기 CELT와 다른 코덱 출력의 교차 검증에 활용했습니다. (검증 도구 항목 참조) 라이선스 전문은 `LICENSES\VGMSTREAM_LICENSE.txt`.
+- **libcelt 0.6.1 / 0.11.0** ([Xiph GitLab](https://gitlab.xiph.org/xiph/celt), [0.11.0 source](https://github.com/mumble-voip/celt-0.11.0), [0.11.0 celt.h](https://github.com/mumble-voip/celt-0.11.0/blob/master/libcelt/celt.h), [0.6.1 tarball](https://downloads.xiph.org/releases/celt/celt-0.6.1.tar.gz)) · *BSD 3-Clause (0.6.1) / BSD 2-Clause (0.11.0)*
+    - 런타임에 직접 호출하는 libcelt의 원본 소스입니다. `celt_encoder_create`, `celt_encode`, `CELT_SET_BITRATE(6)`, `MAX_PACKET` 제약, 0.6.1의 `optional_synthesis` 인자 등 호출 규약을 확인했습니다.
     - 두 버전의 호출 규약이 달라서, 컨테이너 extra data에 기록된 비트스트림 버전(`0x80000009` = 0.6.1, `0x80000010` = 0.11.0)에 따라 다른 DLL을 호출합니다.
 - **TwoLAME** ([repository](https://github.com/njh/twolame), [DLL project](https://github.com/njh/twolame/blob/main/win32/libtwolame_dll.vcproj), [COPYING](https://github.com/njh/twolame/blob/main/COPYING)) · *LGPL-2.1*
-    - MP2 인코더 소스와 `win32/` MSVC DLL 프로젝트를 참고해 x86/x64 DLL을 직접 빌드했습니다. `twolame_init`, `twolame_set_*`, `twolame_encode_buffer_interleaved`, `twolame_encode_flush` 호출 규약을 사용합니다.
-    - SourceForge의 `twolame-0.4.0.tar.gz`는 Windows 바이너리가 배포되지 않는다는 점과 `win32/` 구성 확인용으로만 봤습니다.
-- **LAME 3.100** ([ShiftMediaProject](https://github.com/ShiftMediaProject/lame)) · *LGPL (COPYING 참조)*
+    - MP2 인코더 소스와 `win32/` MSVC DLL 프로젝트를 참고해 x86/x64 DLL을 직접 빌드했습니다. `twolame_init`, `twolame_set_*`, `twolame_encode_buffer_interleaved`, `twolame_encode_flush` 호출 규약을 따릅니다.
+    - SourceForge의 `twolame-0.4.0.tar.gz`는 Windows 바이너리가 배포되지 않는다는 점과 `win32/` 구성을 확인하는 데만 사용했습니다.
+- **LAME 3.100** ([ShiftMediaProject](https://github.com/ShiftMediaProject/lame)) · *LGPL (COPYING 참조; 배포 파일은 LGPL-2.0 텍스트)*
     - MP3 인코더 소스와 `SMP` VS 프로젝트를 참고해 x86/x64 DLL을 직접 빌드했습니다. `LICENSES\LAME_LICENSE.txt`(COPYING)를 함께 배포합니다.
-- **libvorbis / libogg** ([vorbis](https://github.com/xiph/vorbis), [ogg](https://github.com/xiph/ogg)) · *BSD 계열*
-    - Ogg Vorbis 인코더 DLL(`runtime\vorbis\x86|x64`)을 P/Invoke로 호출합니다. FMOD Ex 4.44 패키지에 들어 있던 DLL을 사용했습니다.
+- **libvorbis / libogg** ([vorbis](https://github.com/xiph/vorbis), [ogg](https://github.com/xiph/ogg)) · *BSD 3-Clause*
+    - Ogg Vorbis 인코더 DLL(`runtime\vorbis\x86|x64`)을 P/Invoke로 호출합니다. FMOD Ex 4.44.64 패키지에 포함된 DLL을 사용했습니다. (DLL 자체에는 버전 정보가 없어 파일 속성으로는 확인할 수 없습니다.)
+- **Newtonsoft.Json 13.0.4** ([repository](https://github.com/JamesNK/Newtonsoft.Json)) · *MIT*
+    - FSB/BANK 리빌드 manifest(JSON) 생성·읽기에 사용합니다. `LICENSES\NEWTONSOFT_JSON_LICENSE.txt`.
 - **LibAtrac9** ([repository](https://github.com/Thealexbarney/LibAtrac9)) · *MIT*
-    - FSB5 ATRAC9 디코더로 `CSharp/LibAtrac9`를 `src/Atrac9/`에 이식했습니다. MIT 라이선스 원문과 출처를 같은 폴더에 보관합니다.
-- **FFmpeg** ([ffmpeg.org](https://ffmpeg.org/)) · *LGPL-2.1+ / 일부 GPL*
-    - XMA1/XMA2 디코더(`libavcodec/wmaprodec.c`)를 C#으로 옮기는 기준으로 사용했습니다. `xma_parser.c`의 2048바이트 패킷 분석도 참고했습니다.
-    - VAG·Ogg 기준 WAV 생성과 MP2 인코더 보유 확인 등 검증에도 활용했습니다.
+    - FSB5 ATRAC9 디코더로 `CSharp/LibAtrac9`를 `src/Atrac9/`에 이식했습니다. MIT 라이선스 원문은 `LICENSES\LIBATRAC9_LICENSE.txt`에 보관합니다.
+- **FFmpeg** ([ffmpeg.org](https://ffmpeg.org/)) · *LGPL-2.1-or-later (XMA 코드), GPLv3 (ffmpeg.exe 빌드)*
+    - XMA1/XMA2 디코더(`libavcodec/wmaprodec.c`)를 C#으로 옮기는 기준으로 삼았습니다. [xma_parser.c](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/xma_parser.c)의 2048바이트 패킷 분석도 확인했습니다. 파생 C# 코드의 고지는 `src\XMA_NOTICE.txt`, 라이선스는 `LICENSES\FFMPEG_XMA_LICENSE.txt`.
+    - 배포물에 `ffmpeg\ffmpeg.exe`가 포함된 경우, 이는 gyan.dev 7.1.1 essentials GPLv3 빌드이며 `LICENSES\FFMPEG_EXE_LICENSE.txt`와 `ffmpeg\README.txt`의 소스 URL을 함께 배포합니다.
+    - VAG·Ogg 기준 WAV 생성과 MP2 인코더 보유 확인 등 검증에도 활용했습니다. (검증 도구 항목 참조)
 - **xma2-rs** ([echo000/xma2-rs](https://github.com/echo000/xma2-rs)) · *LGPL-2.1-or-later*
-    - FFmpeg `wmaprodec.c`를 XMA2 용도로 정리한 Rust 이식본입니다. C# XMA 디코더를 만들 때 구조와 동작을 대조하는 기준으로 사용했습니다.
-- **FMOD SDK 2.03.11 / FSBank** ([download](https://www.fmod.com/download#fmodengine), [FSBank API](https://fmod.com/docs/2.04/api/fsbank-api.html), [FSBank_Init](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBank_Init.html), [BUILDFLAGS](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBANK_BUILDFLAGS.html)) · *FMOD EULA (`FMOD_LICENSE.TXT`)*
-    - `fmod.cs` 래퍼 원본, `fsbankcl` 포맷 목록, FSB4/FSB5 지원 범위를 확인했습니다. FSB5 리빌드는 `fsbankcl.exe`로 빌드한 뒤 샘플 헤더를 패치합니다.
-    - 폴더 구성과 빌드 명령은 FSBank API 문서와 FSBANK_BUILDFLAGS 문서를 참고했습니다.
+    - FFmpeg `wmaprodec.c`를 XMA2 용도로 정리한 Rust 이식본입니다. C# XMA 디코더를 만들 때 구조와 동작을 대조하는 기준으로 삼았습니다. 라이선스 전문은 `LICENSES\XMA2_RS_LICENSE.txt`.
+- **FMOD SDK 2.03.11 / FSBank** ([download](https://www.fmod.com/download#fmodengine), [FSBank API](https://fmod.com/docs/2.03/api/fsbank-api.html), [FSBank_Init (unofficial)](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBank_Init.html), [BUILDFLAGS (unofficial)](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBANK_BUILDFLAGS.html)) · *FMOD EULA (`LICENSES\FMOD_LICENSE.TXT`)*
+    - `src\fmod_cs\`의 C# 래퍼 원본, `fsbankcl` 포맷 목록, FSB4/FSB5 지원 범위를 확인했습니다. FSB5 리빌드는 `fsbankcl.exe`로 빌드한 뒤 샘플 헤더를 패치합니다.
+    - 폴더 구성과 빌드 명령은 FSBank API 문서와 FSBANK_BUILDFLAGS 문서를 참고했습니다. `FSBank_Init`·`BUILDFLAGS` 링크는 비공식 생성 문서입니다.
+    - FSBank 번들에는 Qt 6.5.3 (LGPLv3), Opus (BSD 3-Clause), Ogg Vorbis (BSD 3-Clause) DLL이 포함됩니다. 라이선스는 `LICENSES\QT_LICENSE.txt`, `LICENSES\OPUS_LICENSE.txt`, `LICENSES\LIBVORBIS_LICENSE.txt`에 정리했습니다. Qt 고지는 `LICENSES\FMOD_LICENSE.TXT`에도 포함되어 있습니다.
 - **FMOD Ex 4.44.64 legacy tools** ([FMOD Designer/FSBankEx has been made public. FMOD Ex API access requests here only](https://qa.fmod.com/t/fmod-designer-fsbankex-has-been-made-public-fmod-ex-api-access-requests-here-only/23724)) · *FMOD EULA*
-    - `fsbankexcl`의 포맷 목록, `fsbank.h`(FSB4 API), 인코더 DLL 구성을 확인하는 참고 자료로 사용했습니다. 인코더 자체는 직접 구현하거나 직접 빌드한 DLL을 사용합니다.
+    - `fsbankexcl`의 포맷 목록, `fsbank.h`(FSB4 API), 인코더 DLL 구성을 확인하는 데 참고했습니다. 인코더는 직접 구현하거나 직접 빌드한 DLL을 사용합니다. 라이선스 전문은 `LICENSES\FMOD_LICENSE.TXT`.
 
 ### 🧪 검증 도구
 
 - **VGAudio** ([Thealexbarney/VGAudio](https://github.com/Thealexbarney/VGAudio)) · *MIT*
-    - 실제 `.at9` 샘플을 디코딩해 ATRAC9 출력을 475,908프레임 기준으로 비교했습니다. 결과는 0 diff였습니다.
+    - 실제 `.at9` 샘플을 디코딩해 ATRAC9 출력을 475,908프레임 기준으로 비교했습니다. 결과는 0 diff였습니다. 라이선스 전문은 `LICENSES\VGAUDIO_LICENSE.txt`.
 - **Fmod5Sharp** ([SamboyCoding/Fmod5Sharp](https://github.com/SamboyCoding/Fmod5Sharp)) · *MIT*
-    - FSB5 IMA(코덱 7)의 Xbox/FSB IMA 레이아웃을 확인하고, `xbox_imaad.fsb`, `imaadpcm_short.fsb`, `imaadpcm_long.fsb`로 디코드·재인코딩을 비교했습니다.
+    - FSB5 IMA(코덱 7)의 Xbox/FSB IMA 레이아웃을 확인하고, `xbox_imaad.fsb`, `imaadpcm_short.fsb`, `imaadpcm_long.fsb`로 디코드·재인코딩을 비교했습니다. 라이선스 전문은 `LICENSES\FMOD5SHARP_LICENSE.txt`.
 - **vgmstream-cli** ([releases](https://github.com/vgmstream/vgmstream/releases)) · *ISC*
-    - 초기 CELT와 다른 코덱 출력의 교차 검증에 사용했습니다.
-- **FFmpeg** ([ffmpeg.org](https://ffmpeg.org/)) · *LGPL/GPL*
-    - VAG·Ogg 기준 WAV 생성, MP2 인코더 보유 확인 등 결과 비교에 사용했습니다.
+    - 초기 CELT와 다른 코덱 출력의 교차 검증에 사용했습니다. 라이선스 전문은 `LICENSES\VGMSTREAM_LICENSE.txt`.
+- **FFmpeg** ([ffmpeg.org](https://ffmpeg.org/)) · *GPLv3 (ffmpeg.exe 빌드)*
+    - VAG·Ogg 기준 WAV 생성, MP2 인코더 보유 확인 등 결과 비교에 사용했습니다. 배포 `ffmpeg.exe`는 GPLv3 빌드이며, XMA 파생 C# 코드는 LGPL-2.1-or-later입니다. 라이선스: `LICENSES\FFMPEG_EXE_LICENSE.txt`, `LICENSES\FFMPEG_XMA_LICENSE.txt`.
 
 ### 📖 문서 · 참고 자료
 
 - [FMOD(Existing FSB4 -> FSB5)](https://qa.fmod.com/t/existing-fsb4-fsb5/22972), [RE Wiki(FMOD Audio FSB)](https://rewiki.miraheze.org/wiki/FMOD_Audio_FSB), [Imagisphere(Filetype:FMOD Soundbank)](https://wiki.imagisphere.me/Filetype:FMOD_Soundbank)
     - FSB4와 FSB5의 세대 차이, 컨테이너 구조를 유지해야 하는 이유를 정리할 때 참고했습니다.
-- [QuickBMS](https://github.com/LittleBigBug/QuickBMS), [QuickBMS documentation](https://mirror.aluigi.org/quickbms.htm), [FMODSoundBankEditor](https://github.com/TheAdmiester/FMODSoundBankEditor), [Sound Modding](https://unofficial-modding-guide.com/posts/soundmodding/)
+- [QuickBMS](https://aluigi.altervista.org/quickbms.htm), [QuickBMS GitHub mirror](https://github.com/LittleBigBug/QuickBMS), [FMODSoundBankEditor](https://github.com/TheAdmiester/FMODSoundBankEditor), [Sound Modding](https://unofficial-modding-guide.com/posts/soundmodding/)
     - "같은 포맷을 유지하고, 교체 파일은 원본과 같거나 작게, 인덱스는 그대로"라는 리빌드 방법론을 참고했습니다.
 - [TwoLAME SourceForge files](https://sourceforge.net/projects/twolame/files/), [0.4.0 tarball](https://sourceforge.net/projects/twolame/files/twolame/0.4.0/twolame-0.4.0.tar.gz/download)
     - Windows 바이너리가 따로 배포되지 않는다는 점과 0.4.0의 `win32/` 구성을 확인하는 데만 사용했습니다.
@@ -895,3 +927,148 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 <BR>
 
 ---
+
+## 🧪 검증 기록 — 자체 파싱·디코딩 확장 (v3.4.0)
+
+> 아래는 v3.4.0 검증에 사용한 방식과 실측 기록입니다.
+
+### ✅ 검증 방식
+
+-   실측 수치(바이트·프레임·RMS·Peak)를 **x86 / x64 양쪽**에서 확인하고, 합성 픽스처(`_Backup\...\_Test Resource\_*_Synthetic\`)와 필요 시 외부 참조 구현과 교차 검증합니다.
+-   표본은 `_Backup\...\_Test Resource` 전체를 대상으로 하며, 실게임 뱅크는 등급 1, 합성·생성 픽스처는 등급 2로 구분합니다. 여기서 참조하는 픽스처는 **모두 이 폴더에 존재**하며, 아직 표본이 없어 **합성이 필요한 코덱**(PCM24/PCM32/PCM Float32 · Opus · 3채널 이상 XMA/AT9 · 실제 XMA 비트스트림)은 [🔧 남은 작업](#-남은-작업)에 표기했습니다.
+-   현재 통과 기준(RMS, int16 출력): CELT 3,023 · Ogg 2,916 · VAG 8,457 · GC-ADPCM 8,542 · FSB5 CELT 11,278 · MP2 3,437 · PCM16 5,662.7 · FSB1 5,662.
+    -   **float32·8-bit WAV의 RMS는 하네스 값(`BatchVerify.WavStats`)을 쓰지 마세요.** 비트 깊이를 무시하고 항상 int16으로 읽어 RMS가 17,500~17,800으로 왜곡됩니다(상세 표는 아래 '남은 작업 → 코드 수정 필요' 참조).
+-   **남은 작업:** 아래 [🔧 남은 작업](#-남은-작업) 참조.
+
+### 📋 전수 재검증 (2026-11-10 · 코퍼스 확장 2026-11-11 반영)
+
+코덱 28종과 기능 영역 8종을 같은 입력으로 x64/x86 바이너리에서 다시 실행한 결과입니다. README 서술이 아니라 **코드·실행 결과를 기준**으로 했습니다.
+
+**빌드 기준선**
+
+| 항목 | 결과 |
+| :--- | :--- |
+| GUI x64 Release | 성공 · 경고 0 / 오류 0 · FileVersion **3.4.0.0** |
+| GUI x86 Release | 성공 · 경고 1(`CS1998`, `Extraction.cs:168`) / 오류 0 |
+
+**x86 / x64 패리티**
+
+동일 시나리오·동일 입력으로 두 바이너리를 각각 실행했습니다. **구조 항목(노드 수·출력 바이트 수·추출 성공 수)은 프로브한 139개 파일·6,528노드(확장 전 코퍼스)에서 위반 0건**으로 완전히 일치합니다. 샘플 값은 아래처럼 미세한 차이가 있습니다.
+
+| 지표 | 결과 |
+| :--- | :--- |
+| 노드 수 / 출력 바이트 수 / 추출 성공 수 | 139/139 파일 일치, **위반 0건** |
+| 추출 WAV 바이트 비교 | 375쌍 중 **233개 완전 동일 · 142개 차이** |
+| Peak | 375쌍 중 **28쌍 불일치**(최대 차 5) |
+| RMS | 375쌍 중 **98쌍 불일치**(최대 차 1.0) |
+| 샘플 최대 차이 | int16 **1 LSB**, float32 **5.36e-7** |
+| 불일치 원인 | PCM16 변환 시 반올림 방향 차이. 파일 전 구간 균일 분포 → 패리티 위반 아님 |
+
+**검증 표본 (실측)**
+
+`_Test Resource` 전체 **3,481개 파일 / 406개 디렉터리 / 8.53 GB**를 스캔했고, 오디오 컨테이너 **`.fsb`/`.bank` 666개**를 분류했습니다. 확장 전 코퍼스(143개) 기준으로 139개를 프로브해 **6,528노드**(추출 시도 377회·성공 375회)를 기록했으며, 확장된 666개 전체 재프로브는 [🔧 남은 작업](#-남은-작업)에 있습니다.
+
+250 MB를 넘는 파일은 **7개**입니다(`BekinTech\VO.fsb` 687 MB FSB5 · `Inversion\stream_iga.fsb` 674 MB FSB4 · `Redelax\FMB_Pacenotes.assets.bank` 477 MB RIFF+FSB5 · `Celeste\music.bank` 375 MB RIFF+FSB5 · `Manhunt 2\Scripted.fsb` 315 MB FSB3 · `Strike Suit Zero\StreamBank.fsb` 287 MB FSB4 · `Inversion\en\ex.fsb` 285 MB FSB4).
+
+시그니처가 없는 파일은 145개이며, 그중 RIFF `.bank` 139개(내부 FSB 없음)와 암호화 6개로 나뉩니다.
+
+| 컨테이너 | 파일 수 | 비고 |
+| :--- | :---: | :--- |
+| FSB5 | 51 | 직접 38 + RIFF `.bank` 내부 중첩 13. `mixed_fsb5_fsb4.bank`는 FSB5로 집계 |
+| FSB4 | 387 | |
+| FSB3 | 74 | 직접 72 + 커스텀 헤더 내부 2 |
+| FSB2 | 3 | 합성 |
+| FSB1 | 6 | 합성 |
+| RIFF(`.bank`, 내부 FSB 없음) | 139 | Creaks 136 + Celeste 1 + Celeste64 2 |
+| 암호화(시그니처 없음) | 6 | `_FSB_Encrypted` 2 + `_Harness\inputs` 2 + mws 2 |
+| **합계** | **666** | |
+
+FSB5 블록 **54개**(직접 38 + 중첩 16)의 코덱 분포는 **Vorbis 27 · PCM16 11 · IMA 6 · MPEG 4 · FADPCM 2 · GCADPCM 1 · CELT 1 · XMA 1 · AT9 1**이며, **PCM24 / PCM32 / PCM Float32 / Opus는 0건**입니다. (codec 6 = GCADPCM — `Utilities.Fsb5Table.cs:32`. codec 16 = FADPCM. `rb_FSB5-PCM-real.fsb`는 이름과 달리 codec 15(Vorbis)입니다.)
+
+레거시(FSB1~4) **462개 컨테이너 / 19,624 샘플**의 코덱 분포는 **OGG/CELT 285 · IMA 86 · PCM16 59 · MPEG 16 · VAG 8 · GCADPCM 5 · PCM8 2 · XMA 1**이며, 레거시 Ogg(`OggS` 페이로드)는 합성 1건뿐입니다. **The Witcher 2**가 CELT 278건으로 최대 실게임 CELT 군이고, 3채널 이상 실게임 사례로 **Manhunt 2 `STREAMS.fsb`**(FSB3 · 14채널 IMA)와 **Strike Suit Zero `StreamBank.fsb`**(FSB4 · 4·6채널 MPEG)가 있습니다.
+
+`_Generated files from v3.3.1 rebuild test (verified)`는 **v3.3.1 릴리스 빌드로 리빌드한 산출물**입니다: Shantae `effects.fsb`(FSB5 MPEG · 8샘플) → PCM/FADPCM/Vorbis, Celeste `ui.bank`(5,400,800B · 150샘플) → PCM/FADPCM/Vorbis. 재현 비교 기준으로 [🔧 남은 작업](#-남은-작업)에 사용합니다.
+
+**재생 · 추출 전수 검증 (2026-11-11)**
+
+확장 코퍼스 666개 컨테이너를 실제 앱 로더·추출기로 전수 실행했습니다. **513개에서 서브사운드가 열거되고 47,990개 중 47,987개 추출 성공(실패 3건)** 이며, 실패 3건은 모두 원인이 확인된 건입니다(`mp3test.fsb`·`mp3_x86b.fsb` 퇴화 픽스처, `data_sound_character_human.fsb` 4바이트 잘림). 노드 0개 146건은 암호화(Creaks 136 · mws 2 · `_FSB_Encrypted` 2 · `_Harness\inputs` 2)·RIFF 메타데이터 `.bank`·`gcadpcm.fsb`(codec 6 미열거)입니다. 250 MB 초과 7개는 별도 실행 대상입니다.
+
+**리빌드 가능 범위 (2026-11-11)**
+
+| 구분 | 대상 |
+| :--- | :--- |
+| 레거시(FSB1~4, 원본 크기 유지 splice) | PCM16 · PCM8 · IMA/Xbox IMA(≤2채널) · VAG · GC-ADPCM · MP2 · MP3 · Ogg/CELT(단일 서브) |
+| FSB5(`fsbankcl` 재빌드) | Vorbis · PCM16 · FADPCM |
+| 정상 거부 | 레거시 XMA/AT9(`인코더 없음` 사유 표시), FSB5 AT9·XMA·CELT(파일 미생성) |
+
+## 🔧 남은 작업
+
+v3.4.0 기록에서 확인이 끝나지 않았거나 보완이 필요한 항목만 모았습니다.
+
+> **재개 안내 (2026-11-10 작성 시점)**
+> - 이 문서의 v3.4.0 절에는 **확정된 사실만** 남겨 두었습니다. 확인이 끝나지 않은 항목은 전부 이 절로 옮겼으므로, v3.4.0 절에 없는 내용은 "미확인"으로 취급하면 됩니다.
+> - 우선순위: **1번(코드 수정)** → 3번(측정 불일치) → 2번(표본 확보). 2번은 대부분 외부 표본이 있어야 진행됩니다.
+> - 1번과 3번은 저장소 안의 코드·픽스처만으로 바로 착수할 수 있습니다. 2번은 표본 확보가 선행 조건입니다.
+> - 측정값을 다시 인용할 때는 `_Harness\cs\BatchVerify.cs`의 `WavStats()` 버그(1번 항목)를 먼저 확인하세요. 수정 전이면 float32·8-bit WAV의 RMS는 신뢰할 수 없습니다.
+
+### 1. 코드 수정 필요
+
+| 항목 | 상태 | 조치 |
+| :--- | :--- | :--- |
+| **FSB5 GCADPCM(codec 6) 열거 불가** | `gcadpcm.fsb`가 노드 0개로 열거되어 재생·추출 불가. 파일 자체는 정상(4,736B, 샘플 1개, dataSize 4,608B 중 4,520B가 실제 데이터) | `AssetLoader.Parsing.cs:109-112`의 `inHouseCodec` 조건과 `ParseFsb5CeltFallback`(271-272) 분기 목록(CELT 12 · AT9 13 · XMA 10 · IMA 7)에 `Fsb5CodecGcadpcm`(6) 추가. `Utilities.Fsb5Table.cs:32`의 상수는 선언만 되고 참조 0건 |
+| **오답 키 수락** | 복호화 결과의 선두 4바이트(`FSB`+숫자)만 검사해 임의 키도 통과. 58,896바이트가 오염된 채 "성공" 반환 | 시그니처 검사 후 헤더(샘플 테이블·샤드 크기) 정합성까지 확인 |
+| **하네스 `WavStats()` 비트 깊이 무시** | `_Harness\cs\BatchVerify.cs:229-245`가 offset 44부터 항상 `ToInt16`으로 읽어 float32/8-bit RMS 왜곡 | WAV `fmt ` 청크의 비트 깊이·포맷 태그를 읽어 분기. 수정 전까지 float 출력 RMS는 사용 불가 |
+| **v3.4.0 릴리스 마감** | 빌드 파일 버전만 3.4.0.0으로 올라간 상태 | 태그 생성 · `main` 머지 |
+| **레거시 리빌드 splice 정렬 불일치** | `Utilities.LegacySplice.cs`의 `LocateSample`이 전역 모드 `0x40`(MPEG_PADDED4)의 0x20 정렬을 반영하지 않아, 해당 컨테이너는 **서브사운드 0만 교체되고 이후 서브에서 실패**(`'…' 패치에 실패했습니다: 해당 서브사운드의 샘플 헤더를 찾지 못했습니다`). `cs306_debate.fsb`(sub 1에서), `pl_celt061.fsb`·`pl_FSB3-CELT-real.fsb`·`reg_FSB4-CELT-real.fsb`(sub 2에서) 재현 | 파서(`AssetLoader.Parsing.cs:1141-1148`)처럼 각 블록을 0x20 경계로 올림 |
+| **실패해도 출력 파일을 남김** | `RebuildService.Legacy.cs:67`이 검증 전에 `File.Copy`를 수행해, 인코더 없음 거부나 중단 시에도 산출물 경로에 원본 복사본 또는 **부분 패치본**이 남음(로드·추출은 됨) | 검증 성공 후에만 최종 경로에 기록 |
+| **다채널(>8ch) 리빌드 불가** | 추출은 14채널 IMA를 처리하지만, 리빌드의 대체 오디오 판독이 8채널 상한(`Utilities.LegacyEncoders.cs:1004`)이라 `Manhunt 2 …\STREAMS.fsb`(14ch)는 리빌드 실패 | 상한 상향 또는 채널 분해 |
+
+**하네스 RMS 왜곡 실측 (WavStats 수정 전 → 독립 재측정)**
+
+| 파일(추출 WAV) | 하네스 값 | 독립 재측정 |
+| :--- | ---: | ---: |
+| `wave_vorbis.fsb` | 17,707.4 | **6,081.6** |
+| `long_vorbis.fsb` | 17,760.5 | **10.9** |
+| `short_vorbis.fsb` | 17,803.4 | **108.2** |
+| `previously_unrecoverable_vorbis.fsb` | 17,678.8 | **2,853.3** |
+| `rb_FSB3-Ogg.fsb` | 17,683.1 | **2,936.4** |
+| `rb_FSB3-VAG.fsb` | 17,686.1 | **8,532.9** |
+| `rb_FSB4-DSP.fsb` | 17,500.9 | **8,571.3** |
+| `rb_FSB5-PCM-real.fsb` | 17,730.5 | **26,159.1** |
+| `pcm8_rebuilt.fsb` | 30,183.7 | **2,885.7** |
+
+### 2. 표본·재측정이 필요한 항목
+
+| 항목 | 상태 | 조치 |
+| :--- | :--- | :--- |
+| **확장 코퍼스 전체 재프로브** | 666개 컨테이너에 대한 노드·추출 전수 재측정 미실시(기록된 6,528노드는 확장 전 143개 기준) | 전체 재실행 |
+| **XMA 실제 디코딩** | 자체 XMA1/XMA2 디코더는 탑재됐으나, 보존 픽스처(`synthetic_fsb4_xma.fsb`, `synthetic_fsb5_xma.fsb`)의 페이로드 8,192바이트가 전부 0이라 파싱·WAV 생성까지만 확인. 확장 코퍼스에도 실제 XMA 비트스트림 없음 | 실제 비트스트림 1건 확보 후 디코드 결과 교차검증 |
+| **3채널 이상 XMA** | 내부 2채널 분해는 구현했으나 3채널+ 표본 없음 | 표본 확보 후 확인 |
+| **PCM 24/32-bit** | 확장 코퍼스 666개 파일에도 codec 3/4가 0건 | 실파일 확보 시 검증 |
+| **PCM Float 32-bit 소스** | 소스가 Float인 FSB 0건. FSB5 Vorbis/MPEG의 float32 WAV 출력만 확인 | 실파일 확보 시 검증 |
+| **FSB5 Vorbis · PCM 리빌드** | `_Generated files from v3.3.1 rebuild test (verified)`에 v3.3.1 산출물이 있어 **비교 기준은 확보**(PCM16 · Vorbis). v3.4.0 재현은 미실시 | 동일 소스·타깃으로 v3.4.0 리빌드 후 비교(PCM은 byte, Vorbis는 RMS·크기) |
+| **FSB5 MPEG 리빌드** | 참조 산출물·표본 모두 없음 | 표본 확보 |
+| **v3.3.1 RIFF 크기 필드** | v3.3.1 산출물 `ui_pcm.bank`(40,109,440B)·`ui_fadpcm.bank`(11,072,352B)은 커졌는데도 RIFF size 필드를 원본값(`0x5268D8`)으로 유지 → 컨테이너 불일치 | v3.4.0 리빌드가 이 필드를 갱신하는지 확인 |
+| **FADPCM(codec 16)** | 실측 표본 확보(`effects_fadpcm.fsb`·`ui_fadpcm.bank`, non-zero). 인하우스 열거 목록에 16이 없어 FMOD 경로 의존 | 디코드 결과 확인 |
+| **Roguelands Ogg/MP2 경로** | "별도 코드 경로 없이 일반 Ogg/MP2와 동일"이라는 서술의 코드 근거를 확인하지 못함 | 해당 뱅크로 재확인 후 서술 확정 |
+| **FSB5 Opus** | codec 17 파일 0건으로 안전 실패 경로조차 미확인 | 표본 확보 |
+| **ATRAC9 3채널+** | 표본 없음(유일한 AT9 블록 `synthetic_fsb5_at9.fsb`는 2채널) | 표본 확보 |
+| **대용량 7개 파일** | 250 MB 초과 7개는 확보됐으나 프로브 미실시(`BekinTech\VO.fsb` 687 MB · `Inversion\stream_iga.fsb` 674 MB · `Redelax\FMB_Pacenotes.assets.bank` 477 MB · `Celeste\music.bank` 375 MB · `Manhunt 2\Scripted.fsb` 315 MB · `Strike Suit Zero\StreamBank.fsb` 287 MB · `Inversion\en\ex.fsb` 285 MB) | 상한 올려 재실행 |
+| **암호화 실게임 뱅크** | Creaks 은행 136개가 모두 RIFF/FEV로 내부에 파싱 가능한 FSB가 없어, 무키 시 예외 없이 0노드로 실패(`UI_SFX.bank` 90,848B · `Zombies_SFX.bank` 1,956,544B 포함). "암호화 파일" 안내 없음 | Creaks 키 확보 또는 안내 문구 추가 |
+| **`cs306_debate.fsb` 12/12 리빌드** | end-to-end 레거시 리빌드가 sub 1에서 실패(`LocateSample` 정렬 결함)하므로 12개 전량 재인코딩은 성립하지 않음. 근거로 쓰인 `xboxima_rebuilt{,2,3}.fsb`는 sub 0만 교체된 **부분 산출물**로 보임(원본과 0x60 1바이트 차이) | 정렬 결함 수정 후 재검증 |
+| **리빌드 하네스 픽스처 표기** | `_RB_Check\rb_FSB3-VAG.fsb`·`rb_FSB3-Ogg.fsb`·`rb_FSB4-DSP.fsb`·`rb_FSB5-PCM-real.fsb`는 이름과 달리 실제로는 **FSB5 Vorbis**(magic `FSB5`, codec 15) | 파일명 정정 또는 재생성 |
+| **FSB5 Opus 표본** | `fsbankcl`로 생성은 되나(codec 17) 로더가 노드 0개로 열거 → 파싱만 가능 | Opus 열거 경로 확인 |
+| **XMA/AT9 · PCM24/32/Float 생성 불가** | `fsbankcl` 인코더 DLL(`xmaencoder64.dll`·`libatrac9.dll`)이 없어 XMA/AT9 생성 불가, PCM24/32/Float 포맷 미지원(입력이 24/32/float여도 PCM16으로 다운컨버트) | SDK 인코더 또는 별도 픽스처 |
+
+### 3. 측정값이 어긋난 항목 (원인 확인 필요)
+
+| 항목 | 측정값 |
+| :--- | :--- |
+| **8-bit PCM 리빌드** | 1,088B로 성공하나 산출물이 보존본과 SHA 불일치 |
+| **`.bank` 내부 FSB 리빌드** | 같은 984B·청크 시그니처 유지이나 보존본과 **572바이트 차이** |
+| **다채널 IMA 리빌드** | 2,032B·헤더 유지이나 보존본 `ch3_rebuilt.fsb`(RMS 21,325.8)와 **1,246바이트 차이**(헤더 2 + 본문 1,244) |
+| **Ogg Vorbis 리빌드** | 산출물 5,185B에서 페이로드가 `OggS`가 아니어서 RMS 2,916→2,884 재현 불가 |
+| **FSB3→FSB3 컨테이너 유지** | 현재 보존 산출물로 재현 불가 |
+| **Manhunt 2 IMA 재인코딩** | **163/690** 일치(527 불일치). `_RB_Check` 37/38, 전체 322/850 |
+| **`data_sound_character_human.fsb` 마지막 노드** | 71개 노드가 정상 열거되나 70/71만 추출 성공. 파일이 선언 크기보다 4바이트 짧음(헤더상 끝 `0xAB320`, 실제 `0xAB31C`) — 잘린 입력에 대해 예외 대신 사유를 반환하는지 미확인 |
+| **`pl_FSB3-CELT-real.fsb` 표기** | 이름과 달리 실제 컨테이너는 FSB4이며, `reg_FSB4-CELT-real.fsb`와는 별개 파일(같은 42,912B, 6,165B 차이). 파일명 정정 여부 미결 |

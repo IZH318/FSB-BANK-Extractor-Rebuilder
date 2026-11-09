@@ -130,6 +130,26 @@ We will provide an update via this README if development on the CLI versions res
 
 ## 🔄 Update History
 
+### v3.4.0 (2026-11-10) - GUI Only
+This update expands **native parsing/decoding without external CLI tools**. FSB1/2/3/4 are parsed directly, and codecs Windows FMOD cannot decode (**Xbox IMA, FSB5 ATRAC9**) are decoded by in-app decoders for playback and extraction. **Xbox IMA additionally has a built-in encoder, so rebuild is supported.** An XMA1/XMA2 decoder is also included; its decode output is not yet verified (tracked in README.md's "남은 작업" section). **(No changes to CLI versions)**
+
+-   #### **🎧 Codec support**
+    | Codec | Playback | Extract | Decoder |
+    | :--- | :---: | :---: | :--- |
+    | XBOX IMA | 1 | 1 | in-app (decoder + encoder) |
+    | FSB5 AT9 | 2 | 2 | in-app decoder (LibAtrac9 port) |
+    | FSB5 CELT / FSB5 IMA | 2 | 2 | in-app decoder |
+
+    Numbers: 1 = verified with real game/SDK files, 2 = verified with self-made fixtures only.
+
+-   #### **🛠️ Rebuild policy**
+    -   **Decode-only for codecs without an encoder:** XMA and ATRAC9 have no public encoder or require a separate SDK, so only playback and extraction are supported. On rebuild, the app reports "no encoder: … decode-only" and leaves the original unchanged.
+
+-   #### **📦 Build**
+    -   **x86/x64 split:** `..._x86.exe` / `..._x64.exe` are provided separately. Each build prefers `runtime\fmod\native\<arch>`, `celt\<arch>`, `mp2\<arch>`, `mp3\<arch>`, `vorbis\<arch>` and falls back to `runtime\<lib>` or `<lib>` next to the exe. FSBank tools are shared from `runtime\fmod\fsbank`.
+    -   **External CLI dependency removed:** Major codecs work without the `vgmstream\` CLI distribution. Placing `vgmstream\vgmstream-cli.exe` next to the exe re-enables the CLI fallback, and `runtime\vgmstream` with libcelt enables the CELT fallback.
+    -   **FFmpeg:** The `ffmpeg\` folder is kept for a standalone backend and is not called in the main path. `ffmpeg.exe` is used only for path detection and diagnostics.
+
 ### v3.3.1 (2025-12-30) - GUI Only
 This update focuses on improving **perceived performance** and **responsiveness**. A **caching system** has been introduced to the internal engine to eliminate delays when handling large files. **(No changes to CLI versions)**
 
@@ -405,12 +425,23 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 │
 ├─ LICENSES/
 │   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBATRAC9_LICENSE.txt
 │   ├─ LIBCELT-0061_LICENSE.txt
 │   ├─ LIBCELT-0110_LICENSE.txt
 │   ├─ TWOLAME_LICENSE.txt
 │   ├─ LAME_LICENSE.txt
 │   ├─ LIBVORBIS_LICENSE.txt
-│   └─ LIBOGG_LICENSE.txt
+│   ├─ LIBOGG_LICENSE.txt
+│   ├─ OPUS_LICENSE.txt
+│   ├─ NEWTONSOFT_JSON_LICENSE.txt
+│   ├─ FFMPEG_XMA_LICENSE.txt
+│   ├─ FSBEXT_LICENSE.txt
+│   ├─ FFMPEG_EXE_LICENSE.txt
+│   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ QT_LICENSE.txt
+│   ├─ VGAUDIO_LICENSE.txt
+│   ├─ VGMSTREAM_LICENSE.txt
+│   └─ XMA2_RS_LICENSE.txt
 │
 └─ runtime/
     ├─ celt/
@@ -447,12 +478,23 @@ Users must manually obtain and place the `dll` and `exe` files listed below.
 │
 ├─ LICENSES/
 │   ├─ FMOD_LICENSE.TXT
+│   ├─ LIBATRAC9_LICENSE.txt
 │   ├─ LIBCELT-0061_LICENSE.txt
 │   ├─ LIBCELT-0110_LICENSE.txt
 │   ├─ TWOLAME_LICENSE.txt
 │   ├─ LAME_LICENSE.txt
 │   ├─ LIBVORBIS_LICENSE.txt
-│   └─ LIBOGG_LICENSE.txt
+│   ├─ LIBOGG_LICENSE.txt
+│   ├─ OPUS_LICENSE.txt
+│   ├─ NEWTONSOFT_JSON_LICENSE.txt
+│   ├─ FFMPEG_XMA_LICENSE.txt
+│   ├─ FSBEXT_LICENSE.txt
+│   ├─ FFMPEG_EXE_LICENSE.txt
+│   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ QT_LICENSE.txt
+│   ├─ VGAUDIO_LICENSE.txt
+│   ├─ VGMSTREAM_LICENSE.txt
+│   └─ XMA2_RS_LICENSE.txt
 │
 └─ runtime/
     ├─ celt/
@@ -598,30 +640,74 @@ Users must manually obtain and place the `dll` and `exe` files listed below.
 
 ## ⚖️ License
 
-- **FMOD**
-   - This project was created for personal, non-commercial use and includes the FMOD Engine, which is subject to the **FMOD Engine License Agreement** provided by Firelight Technologies Pty Ltd.
-   
-   - The full text of the **FMOD Engine License Agreement** for this project is included in the **LICENSES/FMOD_LICENSE.TXT** file.
-   
-   - **Please refer to the LICENSES/FMOD_LICENSE.TXT file for the specific terms and conditions of the FMOD Engine license applicable to this project.**
-   
-   - General information about FMOD licensing can be found on the official FMOD website ([FMOD Licensing](https://www.fmod.com/licensing)) and in the general **FMOD End User License Agreement (EULA)** ([FMOD End User License Agreement](https://www.fmod.com/licensing#fmod-end-user-license-agreement)).
-   
-   - **Key points regarding the use of the FMOD Engine in this project (Summary - see LICENSES/FMOD_LICENSE.TXT for details):**
-     
-      - **License:** The **LICENSES/FMOD_LICENSE.TXT** file contains the definitive license terms for the FMOD Engine in this project.
-      - **Non-Commercial Use:** This project may be used only for personal, educational, or hobby purposes, and is licensed for non-commercial use under the terms of the attached **LICENSES/FMOD_LICENSE.TXT**. It cannot be used for commercial purposes, revenue generation, or any form of monetary gain.
-      - **Attribution (When Distributing the Program):** If you distribute a program built with the FMOD Engine for non-commercial purposes permitted by the license, you must include the "FMOD" and "Firelight Technologies Pty Ltd." attribution within the program as specified in the general FMOD EULA and **LICENSES/FMOD_LICENSE.TXT** file.
-      - **Redistribution Restrictions:** Redistribution of FMOD Engine components in this project follows the terms specified in the **LICENSES/FMOD_LICENSE.TXT** file and the general FMOD EULA. Generally, only runtime libraries are allowed for redistribution in a non-commercial context. <BR> <BR>
+### 1. This Project
 
-- **Icons Used in This Project:**
+- **Project code (GPL-3.0):**
+  - Unless otherwise noted, the C#/C++ code, build scripts, and documentation are licensed under the **GNU General Public License v3.0** (root `LICENSE`).
+  - Third-party code and libraries are listed in **3. Third-Party Libraries and Tools** below.
 
-   - **Generation Model:** Gemini 2.5 Flash Image
-   - **Platform:** Google AI Studio <BR> <BR>
+- **Icon:**
+  - Generated with **Gemini 2.5 Flash Image** (Google AI Studio); this provenance is documented and cannot be re-verified from the repository files alone.
+  - Included in the project UI and distribution; no third-party icon assets are used.
+  - The icon is treated separately from the GPL-3.0 project code license.
 
-- **Project Code License**
+### 2. FMOD
 
-   - The code for this project, excluding the FMOD Engine and the icons themselves, is licensed under the **GNU General Public License v3.0**.
+- **Scope:** This project includes **FMOD Engine** from Firelight Technologies Pty Ltd. and is subject to the **FMOD EULA**. Full text: `LICENSES/FMOD_LICENSE.TXT`.
+  - `runtime/fmod/native/x86/fmod.dll`, `fmodstudio.dll`
+  - `runtime/fmod/native/x64/fmod.dll`, `fmodstudio.dll`
+  - `runtime/fmod/fsbank/fsbankcl.exe` and FMOD-provided FSBank files
+  - `src/fmod_cs/fmod.cs`, `fmod_dsp.cs`, `fmod_errors.cs`, `fmod_studio.cs` (FMOD C# wrappers)
+
+- **Key terms:**
+  - **Distributions that include FMOD components** are distributed for **non-commercial use**. The project code itself is GPL-3.0; with FMOD removed, the GPL-3.0 terms apply except where third-party licenses are noted. The FMOD EULA also contains a **limited commercial use** option subject to development budget/revenue thresholds; review the EULA before any commercial use.
+  - Attribution to "FMOD" and "Firelight Technologies Pty Ltd." is required.
+  - Redistribution of FMOD binaries is limited to the scope permitted by the FMOD EULA.
+  - The C# wrappers in `src/fmod_cs/` are FMOD SDK source. FMOD EULA 1.3(iii) restricts distribution of SDK files except runtime libraries. Review this before redistributing the source tree. Release archives exclude them via `.gitattributes` `export-ignore`.
+
+- **FSBank third-party components:** The FSBank bundle includes Qt 6.5.3 (LGPLv3), Ogg Vorbis (BSD 3-Clause), and Opus (BSD 3-Clause). These are governed by their own licenses, not the FMOD EULA. See **3. Third-Party Libraries and Tools** and the files under `LICENSES/` for details.
+
+### 3. Third-Party Libraries and Tools
+
+- **Third-party code included in the project**
+
+    | Component | License | License file |
+    | :--- | :--- | :--- |
+    | LibAtrac9 | MIT | `LICENSES/LIBATRAC9_LICENSE.txt` |
+    | FFmpeg XMA code | LGPL-2.1-or-later | `LICENSES/FFMPEG_XMA_LICENSE.txt` |
+    | fsbext ported files | GPL-2.0-or-later | `LICENSES/FSBEXT_LICENSE.txt` |
+
+- **Included at runtime**
+
+    | Component | License | License file |
+    | :--- | :--- | :--- |
+    | libcelt 0.6.1 | BSD 3-Clause | `LICENSES/LIBCELT-0061_LICENSE.txt` |
+    | libcelt 0.11.0 | BSD 2-Clause | `LICENSES/LIBCELT-0110_LICENSE.txt` |
+    | TwoLAME | LGPL-2.1 | `LICENSES/TWOLAME_LICENSE.txt` |
+    | LAME 3.100 | LGPL (distributed file is the LGPL-2.0 text) | `LICENSES/LAME_LICENSE.txt` |
+    | libvorbis | BSD 3-Clause | `LICENSES/LIBVORBIS_LICENSE.txt` |
+    | libogg | BSD 3-Clause | `LICENSES/LIBOGG_LICENSE.txt` |
+    | Opus (FSBank) | BSD 3-Clause | `LICENSES/OPUS_LICENSE.txt` |
+    | Qt 6.5.3 (FSBank) | LGPLv3 | `LICENSES/QT_LICENSE.txt` (Qt notice also in `LICENSES/FMOD_LICENSE.TXT`) |
+    | Newtonsoft.Json 13.0.4 | MIT | `LICENSES/NEWTONSOFT_JSON_LICENSE.txt` |
+    | FFmpeg `ffmpeg.exe` (optional) | GPLv3 (gyan.dev 7.1.1 essentials build) | `LICENSES/FFMPEG_EXE_LICENSE.txt`, source URL in `ffmpeg/README.txt` |
+
+- **Source/reference only**
+
+    - **xma2-rs** — **LGPL-2.1-or-later**. Used only as a translation reference; source is not included. `LICENSES/XMA2_RS_LICENSE.txt`.
+    - **vgmstream** — **ISC**. Used as a reference for FSB/FSB5, DSP, VAG, CELT, IMA, AT9, and XMA decoding; source is not included. `LICENSES/VGMSTREAM_LICENSE.txt`.
+    - **VGAudio, Fmod5Sharp** — **MIT**. Used only for validation/cross-checking; code is not included. `LICENSES/VGAUDIO_LICENSE.txt`, `LICENSES/FMOD5SHARP_LICENSE.txt`.
+    - **FMOD Ex 4.44.64 legacy tools** — **FMOD EULA**. Used only as format references; not included in the distribution. `LICENSES/FMOD_LICENSE.TXT`.
+    - **QuickBMS, FMODSoundBankEditor, Sound Modding** — rebuild methodology references only; code is not included.
+
+- **Distribution notes**
+
+    - Include the `LICENSES/` folder with the distribution.
+    - **LGPL components (TwoLAME, LAME, Qt):** include the license text and the corresponding source/source-offer information.
+    - **BSD/MIT components:** retain the copyright notice and license text.
+    - **FMOD:** comply with the non-commercial distribution terms and the "FMOD" / "Firelight Technologies Pty Ltd." attribution.
+    - **FFmpeg `ffmpeg.exe`:** if distributed, include the GPLv3 terms and the source information in `ffmpeg/README.txt`.
+    - **x86/x64 layout:** each build uses the matching architecture DLLs under `runtime/`.
 
 <BR>
 
@@ -629,7 +715,7 @@ Users must manually obtain and place the `dll` and `exe` files listed below.
 
 -   **[FMOD FSB files extractor (through their API)](https://zenhax.com/viewtopic.php@t=1901.html)**
     -   The `fsb_aud_extr.exe` created by **id-daemon** on the zenhax.com forum was a crucial reference that provided the core idea for this tool.
--   **[fsbext by Luigi Auriemma](http://aluigi.altervista.org/)** ([GitHub Mirror](https://github.com/gdawg/fsbext))
+-   **[fsbext by Luigi Auriemma](https://aluigi.altervista.org/)** ([GitHub Mirror](https://github.com/gdawg/fsbext))
     -   The Legacy FSB format (FSB3/4) parsing and fallback decoding logic used in this project was re-implemented in C# by referencing the source code of `fsbext` v0.3.5 by **Luigi Auriemma**.
 -   **[Redelax](https://github.com/Redelax)**
     -   Reported the issue where data was overwritten and lost when filenames were duplicated. Thanks to this, we were able to improve the program to be more stable.
