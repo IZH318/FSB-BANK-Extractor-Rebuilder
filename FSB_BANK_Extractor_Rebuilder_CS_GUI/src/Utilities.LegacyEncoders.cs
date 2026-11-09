@@ -121,12 +121,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((((uint)info.Mode & LegacyFlagCelt) != 0))
             {
-                if (info.CeltLibVersion == CELT_LIB_VERSION_0_6_1)
-                {
-                    reason = "CELT 0.6.1 인코딩은 아직 확인되지 않아 지원하지 않습니다(0.11.0 은 지원).";
-                    return false;
-                }
-
                 if (!IsCeltEncoderAvailable(info.CeltLibVersion))
                 {
                     reason = "libcelt 인코더를 찾지 못했습니다. celt\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
@@ -536,8 +530,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region CELT Encoder Interop Bindings
         private delegate IntPtr CeltModeCreateNew(int frequency, int frameSize, out int error);
+        private delegate IntPtr CeltModeCreateOld(int frequency, int channels, int frameSize, out int error);
         private delegate IntPtr CeltEncoderCreateCustom(IntPtr mode, int channels, out int error);
+        private delegate IntPtr CeltEncoderCreateSimple(IntPtr mode);
         private delegate int CeltEncode(IntPtr state, short[] pcm, int frameSize, byte[] compressed, int maxBytes);
+        private delegate int CeltEncodeOld(IntPtr state, short[] pcm, IntPtr synthesis, byte[] compressed, int maxBytes);
 
         #endregion
         #region CELT Encoder Availability
@@ -548,7 +545,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when an encoder module is available.</returns>
         private static bool IsCeltEncoderAvailable(uint celtLibVersion)
         {
-            if (celtLibVersion != CELT_LIB_VERSION_0_11_0)
+            if (celtLibVersion != CELT_LIB_VERSION_0_11_0 && celtLibVersion != CELT_LIB_VERSION_0_6_1)
             {
                 return false;
             }
@@ -576,14 +573,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             sampleCount = 0;
             reason = null;
 
-            if (info.CeltLibVersion != CELT_LIB_VERSION_0_11_0)
+            bool useOldApi = info.CeltLibVersion == CELT_LIB_VERSION_0_6_1;
+            if (!useOldApi && info.CeltLibVersion != CELT_LIB_VERSION_0_11_0)
             {
-                reason = "CELT 0.6.1 인코딩은 아직 지원하지 않습니다.";
+                reason = "알 수 없는 CELT 라이브러리 버전입니다.";
                 return false;
             }
 
             const int frameSamples = CELT_FRAME_SAMPLES;
-            const string suffix = "_0110";
+            string suffix = useOldApi ? "_0061" : "_0110";
             int frames = pcm.Length / channels;
             int frameCount = (frames + frameSamples - 1) / frameSamples;
 
@@ -594,24 +592,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            var modeCreate = ResolveCeltExport<CeltModeCreateNew>(module, "celt_mode_create", suffix);
-            var encoderCreate = ResolveCeltExport<CeltEncoderCreateCustom>(module, "celt_encoder_create_custom", suffix);
-            var encode = ResolveCeltExport<CeltEncode>(module, "celt_encode", suffix);
-            if (modeCreate == null || encoderCreate == null || encode == null)
-            {
-                reason = "libcelt 인코더 심볼을 찾지 못했습니다 (0.11.0).";
-                return false;
-            }
-
             int modeError;
-            IntPtr mode = modeCreate(sampleRate, frameSamples, out modeError);
-            if (mode == IntPtr.Zero)
+            IntPtr mode;
+            IntPtr encoder;
+            CeltEncode encode;
+            CeltEncodeOld encodeOld = null;
+
+            if (useOldApi)
             {
-                reason = "libcelt 모드를 만들지 못했습니다 (0.11.0).";
-                return false;
+                // 0.6.1: mode takes the channel count, the encoder takes only the mode and encode takes an optional
+                // synthesis buffer before the output.
+                var modeCreateOld = ResolveCeltExport<CeltModeCreateOld>(module, "celt_mode_create", suffix);
+                var encoderCreateOld = ResolveCeltExport<CeltEncoderCreateSimple>(module, "celt_encoder_create", suffix);
+                encodeOld = ResolveCeltExport<CeltEncodeOld>(module, "celt_encode", suffix);
+                if (modeCreateOld == null || encoderCreateOld == null || encodeOld == null)
+                {
+                    reason = "libcelt 0.6.1 인코더 심볼을 찾지 못했습니다.";
+                    return false;
+                }
+
+                mode = modeCreateOld(sampleRate, channels, frameSamples, out modeError);
+                if (mode == IntPtr.Zero)
+                {
+                    reason = "libcelt 0.6.1 모드를 만들지 못했습니다.";
+                    return false;
+                }
+
+                encoder = encoderCreateOld(mode);
+                encode = null;
+            }
+            else
+            {
+                var modeCreate = ResolveCeltExport<CeltModeCreateNew>(module, "celt_mode_create", suffix);
+                var encoderCreate = ResolveCeltExport<CeltEncoderCreateCustom>(module, "celt_encoder_create_custom", suffix);
+                encode = ResolveCeltExport<CeltEncode>(module, "celt_encode", suffix);
+                if (modeCreate == null || encoderCreate == null || encode == null)
+                {
+                    reason = "libcelt 인코더 심볼을 찾지 못했습니다 (0.11.0).";
+                    return false;
+                }
+
+                mode = modeCreate(sampleRate, frameSamples, out modeError);
+                if (mode == IntPtr.Zero)
+                {
+                    reason = "libcelt 모드를 만들지 못했습니다 (0.11.0).";
+                    return false;
+                }
+
+                encoder = encoderCreate(mode, channels, out modeError);
             }
 
-            IntPtr encoder = encoderCreate(mode, channels, out modeError);
             if (encoder == IntPtr.Zero)
             {
                 reason = "libcelt 인코더를 만들지 못했습니다.";
@@ -655,7 +685,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         Buffer.BlockCopy(pcm, start * channels * 2, framePcm, 0, available * channels * 2);
                     }
 
-                    int written = encode(encoder, framePcm, frameSamples, frameBytes, frameBytes.Length);
+                    int written = useOldApi
+                        ? encodeOld(encoder, framePcm, IntPtr.Zero, frameBytes, frameBytes.Length)
+                        : encode(encoder, framePcm, frameSamples, frameBytes, frameBytes.Length);
                     if (written <= 0)
                     {
                         reason = "libcelt 인코딩이 실패했습니다 (frame " + frame + ").";
