@@ -288,7 +288,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (channels > 2)
                 {
-                    reason = "MP2는 1~2채널만 지원합니다.";
+                    reason = "MPEG는 1~2채널만 지원합니다.";
                     return false;
                 }
 

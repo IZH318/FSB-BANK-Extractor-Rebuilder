@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file Utilities.VorbisEncoder.cs
  * @brief Partial of the Utilities helper class: in-process Ogg Vorbis encoding for legacy FSB rebuilds.
  *
@@ -81,26 +81,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int BodyLength;
         }
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+
         private delegate void VorbisInfoInit(IntPtr info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisEncodeInitVbr(IntPtr info, int channels, int rate, float quality);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VorbisInfoClear(IntPtr info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VorbisCommentInit(IntPtr comment);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VorbisCommentClear(IntPtr comment);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisAnalysisInit(IntPtr state, IntPtr info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisBlockInit(IntPtr state, IntPtr block);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisAnalysisHeaderOut(IntPtr state, IntPtr comment, IntPtr packet1, IntPtr packet2, IntPtr packet3);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr VorbisAnalysisBuffer(IntPtr state, int samples);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisAnalysisWrote(IntPtr state, int samples);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisAnalysisBlockOut(IntPtr state, IntPtr block);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisAnalysis(IntPtr block, IntPtr packet);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisBitrateAddBlock(IntPtr block);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int VorbisBitrateFlushPacket(IntPtr state, IntPtr packet);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VorbisDspClear(IntPtr state);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VorbisBlockClear(IntPtr block);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OggStreamInit(IntPtr state, int serial);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OggStreamPacketIn(IntPtr state, IntPtr packet);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OggStreamPageOut(IntPtr state, IntPtr page);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OggStreamFlush(IntPtr state, IntPtr page);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OggStreamClear(IntPtr state);
 
         private static IntPtr _vorbisModule;
