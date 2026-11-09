@@ -20,6 +20,7 @@
 
 using System;
 using System.IO;
+using FMOD;
 using System.Runtime.InteropServices;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -697,6 +698,155 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region CELT Encoder Control Binding
         private delegate int CeltEncoderCtl(IntPtr encoder, int request, int value);
+
+        #endregion
+        #region Replacement Audio Decoding
+        /// <summary>
+        /// Decodes a replacement audio file (WAV/MP3/OGG) to interleaved PCM16: a plain PCM WAV is read directly by
+        /// <see cref="TryReadPcm16Wav"/>, everything else through FMOD, so legacy rebuilds can encode it into the
+        /// container's own codec.
+        /// </summary>
+        /// <param name="system">Open FMOD system.</param>
+        /// <param name="syncLock">Lock that serialises FMOD calls.</param>
+        /// <param name="path">Replacement file to decode.</param>
+        /// <param name="pcm">Receives interleaved PCM16 samples.</param>
+        /// <param name="channels">Receives the channel count.</param>
+        /// <param name="frequency">Receives the sample rate.</param>
+        /// <param name="reason">Failure description when the method returns <c>false</c>.</param>
+        /// <returns><c>true</c> when the file was decoded.</returns>
+        public static bool TryDecodeReplacementToPcm16(FMOD.System system, object syncLock, string path,
+            out short[] pcm, out int channels, out int frequency, out string reason)
+        {
+            pcm = null;
+            channels = 0;
+            frequency = 0;
+            reason = null;
+
+            Sound sound = new Sound();
+            try
+            {
+                lock (syncLock)
+                {
+                    var createInfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)) };
+                    RESULT result = system.createSound(path, MODE.CREATESAMPLE | MODE.IGNORETAGS, ref createInfo, out sound);
+                    if (result != RESULT.OK)
+                    {
+                        reason = "대체 오디오를 열지 못했습니다: " + result;
+                        return false;
+                    }
+
+                    SOUND_TYPE type;
+                    SOUND_FORMAT format;
+                    int bits;
+                    result = sound.getFormat(out type, out format, out channels, out bits);
+                    if (result != RESULT.OK || channels < 1 || channels > 2)
+                    {
+                        reason = "대체 오디오의 채널 정보를 읽지 못했습니다.";
+                        return false;
+                    }
+
+                    int priority;
+                    float defaultFrequency;
+                    sound.getDefaults(out defaultFrequency, out priority);
+                    frequency = (int)Math.Round(defaultFrequency);
+
+                    uint length;
+                    result = sound.getLength(out length, TIMEUNIT.PCMBYTES);
+                    if (result != RESULT.OK || length == 0)
+                    {
+                        reason = "대체 오디오의 길이를 읽지 못했습니다.";
+                        return false;
+                    }
+
+                    IntPtr part1, part2;
+                    uint part1Length, part2Length;
+                    result = sound.@lock(0, length, out part1, out part2, out part1Length, out part2Length);
+                    if (result != RESULT.OK)
+                    {
+                        reason = "대체 오디오를 잠그지 못했습니다: " + result;
+                        return false;
+                    }
+
+                    try
+                    {
+                        int bytesPerSample = format == SOUND_FORMAT.PCMFLOAT ? 4 : (format == SOUND_FORMAT.PCM8 ? 1 : 2);
+                        int sampleCount = (int)(part1Length + part2Length) / bytesPerSample;
+                        pcm = new short[sampleCount];
+
+                        if (format == SOUND_FORMAT.PCMFLOAT)
+                        {
+                            float[] floats = new float[sampleCount];
+                            Marshal.Copy(part1, floats, 0, (int)part1Length / 4);
+                            if (part2Length > 0)
+                            {
+                                float[] tail = new float[part2Length / 4];
+                                Marshal.Copy(part2, tail, 0, tail.Length);
+                                Buffer.BlockCopy(tail, 0, floats, (int)part1Length / 4 * 4, (int)part2Length);
+                            }
+
+                            for (int i = 0; i < sampleCount; i++)
+                            {
+                                float value = floats[i] * 32767f;
+                                if (value > short.MaxValue) value = short.MaxValue;
+                                if (value < short.MinValue) value = short.MinValue;
+                                pcm[i] = (short)value;
+                            }
+                        }
+                        else if (format == SOUND_FORMAT.PCM8)
+                        {
+                            byte[] bytes = new byte[sampleCount];
+                            Marshal.Copy(part1, bytes, 0, (int)part1Length);
+                            if (part2Length > 0)
+                            {
+                                byte[] tail = new byte[part2Length];
+                                Marshal.Copy(part2, tail, 0, tail.Length);
+                                Buffer.BlockCopy(tail, 0, bytes, (int)part1Length, (int)part2Length);
+                            }
+
+                            for (int i = 0; i < sampleCount; i++)
+                            {
+                                pcm[i] = (short)((bytes[i] - 128) << 8);
+                            }
+                        }
+                        else if (format == SOUND_FORMAT.PCM16)
+                        {
+                            Marshal.Copy(part1, pcm, 0, (int)part1Length / 2);
+                            if (part2Length > 0)
+                            {
+                                short[] tail = new short[part2Length / 2];
+                                Marshal.Copy(part2, tail, 0, tail.Length);
+                                Buffer.BlockCopy(tail, 0, pcm, (int)part1Length, (int)part2Length);
+                            }
+                        }
+                        else
+                        {
+                            reason = "지원하지 않는 대체 오디오 형식입니다: " + format;
+                            pcm = null;
+                            return false;
+                        }
+                    }
+                    finally
+                    {
+                        sound.unlock(part1, part2, part1Length, part2Length);
+                    }
+                }
+
+                return pcm != null && pcm.Length > 0;
+            }
+            catch (Exception ex)
+            {
+                reason = ex.Message;
+                pcm = null;
+                return false;
+            }
+            finally
+            {
+                if (sound.hasHandle())
+                {
+                    sound.release();
+                }
+            }
+        }
 
         #endregion
         #endregion

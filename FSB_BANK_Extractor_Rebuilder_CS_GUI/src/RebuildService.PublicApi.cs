@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -165,6 +165,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (string.Equals(Path.GetFullPath(targetNode.CachedAudio.SourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
                 {
                     return new RebuildResult { Status = RebuildStatus.Failed, Message = "The rebuilt file cannot overwrite the source container. Choose a different output path.", WorkspacePath = workspacePath };
+                }
+
+                // Legacy FSB1/2/3/4 containers must keep their own format to stay loadable by the game's FMOD build, so
+                // they are patched in place instead of going through the FSB5 pipeline below.
+                RebuildResult legacyResult = TryRebuildLegacyContainer(targetNode, batchReplacements, finalSavePath, progress);
+                if (legacyResult != null)
+                {
+                    return legacyResult;
                 }
 
                 // Step 1: Calculate the exact size of the original FSB chunk.
