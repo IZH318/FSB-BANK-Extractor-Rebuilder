@@ -195,8 +195,96 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return true;
                 }
 
+                // FMOD bank containers keep the FSB payload encrypted in place, so decrypting the whole file above
+                // never produces a signature. Only the "SND " chunk data is transformed in that layout.
+                byte[] bankPayload;
+                if (TryDecryptBankPayload(original, password, out bankPayload))
+                {
+                    string bankPath = Path.Combine(Path.GetTempPath(),
+                        "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+                    try
+                    {
+                        File.WriteAllBytes(bankPath, bankPayload);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{bankPath}': {ex.Message}");
+                        return false;
+                    }
+
+                    DecryptedFiles[cacheKey] = bankPath;
+                    RegisterDecryptedCleanup();
+                    decryptedPath = bankPath;
+                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: decrypted the bank payload of '{sourcePath}'.");
+                    return true;
+                }
+
                 return false;
             }
+        }
+
+        #endregion
+        #region Bank Payload Decryption
+        /// <summary>
+        /// Decrypts the encrypted FSB payload of an FMOD bank container in place.
+        /// </summary>
+        /// <param name="original">Container contents.</param>
+        /// <param name="password">Password to try.</param>
+        /// <param name="decrypted">Receives the container with its payload decrypted.</param>
+        /// <returns><c>true</c> when the payload decrypted into a valid FSB container.</returns>
+        /// <remarks>
+        /// The container header stays readable ("RIFF" / "FEV FMT "), and only the "SND " chunk data is encrypted,
+        /// which is why the whole-file pass cannot succeed for this layout. Leading zero padding before the payload
+        /// is skipped, and the region is re-encrypted from its own key position.
+        /// </remarks>
+        private static bool TryDecryptBankPayload(byte[] original, string password, out byte[] decrypted)
+        {
+            decrypted = null;
+            if (original == null || original.Length < 20
+                || original[0] != (byte)'R' || original[1] != (byte)'I'
+                || original[2] != (byte)'F' || original[3] != (byte)'F')
+            {
+                return false;
+            }
+
+            int offset = 12;
+            while (offset + 8 <= original.Length)
+            {
+                int size = BitConverter.ToInt32(original, offset + 4);
+                if (size <= 0 || offset + 8 + size > original.Length)
+                {
+                    break;
+                }
+
+                if (original[offset] == (byte)'S' && original[offset + 1] == (byte)'N'
+                    && original[offset + 2] == (byte)'D' && original[offset + 3] == (byte)' ')
+                {
+                    int dataStart = offset + 8;
+                    int dataEnd = offset + 8 + size;
+                    while (dataStart < dataEnd && original[dataStart] == 0)
+                    {
+                        dataStart++;
+                    }
+
+                    for (int algorithm = 0; algorithm < 2; algorithm++)
+                    {
+                        byte[] candidate = (byte[])original.Clone();
+                        int keyPosition = 0;
+                        CryptFsbBuffer(candidate, dataStart, dataEnd - dataStart, password, algorithm, ref keyPosition);
+                        if (HasFsbSignature(candidate, dataStart))
+                        {
+                            decrypted = candidate;
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+
+                offset += 8 + size + (size & 1);
+            }
+
+            return false;
         }
 
         #endregion
