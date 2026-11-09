@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-09
  */
 
 using System;
@@ -605,6 +605,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!success && result.Status != RebuildStatus.CancelledByUser)
                 {
                     _logger?.WriteRaw($"[ERROR] Rebuild failed. Reason: {result.Message}");
+                    lblStatus.Text = "[FAILED] " + result.Message;
                 }
             }
             catch (Exception ex)
