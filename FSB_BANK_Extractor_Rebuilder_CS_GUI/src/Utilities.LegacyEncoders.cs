@@ -617,15 +617,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            // libcelt 0.11 requires a target rate before celt_encode produces data (request 6 = CELT_SET_BITRATE).
+            // libcelt rejects a requested frame larger than MAX_PACKET (1275 bytes), and the target rate has to be set
+            // before celt_encode produces data (request 6 = CELT_SET_BITRATE).
+            int frameBudget = 0;
+            if (info.DataLength > 0 && frameCount > 0)
+            {
+                frameBudget = (int)(info.DataLength / (uint)frameCount) - 8;
+            }
+
+            if (frameBudget <= 0 || frameBudget > CELT_MAX_FRAME_BYTES)
+            {
+                frameBudget = CELT_MAX_FRAME_BYTES;
+            }
+
             var setEncoderCtl = ResolveCeltExport<CeltEncoderCtl>(module, "celt_encoder_ctl", suffix);
             if (setEncoderCtl != null)
             {
-                setEncoderCtl(encoder, 6, 64000 * channels);
+                int bitrate = frameBudget * 8 * sampleRate / frameSamples;
+                setEncoderCtl(encoder, 6, bitrate > 0 ? bitrate : 64000 * channels);
                 setEncoderCtl(encoder, 2, 10);
             }
+
             short[] framePcm = new short[frameSamples * 2];
-            byte[] frameBytes = new byte[frameSamples * 4];
+            byte[] frameBytes = new byte[frameBudget];
             var output = new MemoryStream();
 
             try
