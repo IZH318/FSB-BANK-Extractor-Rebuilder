@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file Utilities.Fsb5Table.cs
  * @brief Partial of the Utilities helper class: FSB5 sample-table reader.
  *
@@ -172,19 +172,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     var entries = new List<Fsb5SampleEntry>(numSamples);
+                    int entryUnit = numSamples > 0 ? (int)(sampleHeadersSize / (uint)numSamples) : 0;
                     long cursor = tableStart;
 
                     for (int i = 0; i < numSamples; i++)
                     {
-                        if (cursor + 12 > tableEnd)
+                        // FSBank can write two sample-entry widths: 8-byte entries pack the flags/offset in the low
+                        // dword and the sample count in the high dword, while wider banks use a 64-bit mode field
+                        // followed by a separate sample count.
+                        bool compactEntry = entryUnit > 0 && entryUnit < 12;
+                        int entryBytes = compactEntry ? 8 : 12;
+                        if (cursor + entryBytes > tableEnd)
                         {
                             return null;
                         }
 
                         stream.Seek(cursor, SeekOrigin.Begin);
-                        ulong mode = reader.ReadUInt64();
-                        uint sampleCountField = reader.ReadUInt32();
-                        cursor += 12;
+                        ulong mode;
+                        uint sampleCountField;
+                        uint dataOffsetUnits;
+                        if (compactEntry)
+                        {
+                            uint low = reader.ReadUInt32();
+                            uint high = reader.ReadUInt32();
+                            cursor += 8;
+                            mode = low;
+                            sampleCountField = high;
+                            dataOffsetUnits = (low >> 7) & 0x01FFFFFF;
+                        }
+                        else
+                        {
+                            mode = reader.ReadUInt64();
+                            sampleCountField = reader.ReadUInt32();
+                            cursor += 12;
+                            dataOffsetUnits = (uint)((mode >> 7) & 0x1FFFFFFF);
+                        }
 
                         uint flags = (uint)(mode & 0x7F);
                         int channels = (int)((flags >> 5) & 0x03) + 1;
@@ -231,8 +253,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             while ((word & 0x01) != 0);
                         }
 
-                        // Bits 7.. hold the data offset in 32-byte units.
-                        uint dataOffsetUnits = (uint)((mode >> 7) & 0x1FFFFFFF);
+                        // Bits 7.. hold the data offset in 32-byte units (computed with the entry width above).
                         string name = string.Empty;
                         long nameOffset = nameStart + (long)i * 0x20;
                         if (nameOffset + 0x20 <= stream.Length)

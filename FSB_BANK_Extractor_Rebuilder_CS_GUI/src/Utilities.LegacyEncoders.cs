@@ -131,14 +131,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             if (info.Format == FMOD.SOUND_FORMAT.PCM16 || info.Format == FMOD.SOUND_FORMAT.PCM8
-                || info.Format == FMOD.SOUND_FORMAT.PCM24 || info.Format == FMOD.SOUND_FORMAT.PCM32)
+                || info.Format == FMOD.SOUND_FORMAT.PCM24 || info.Format == FMOD.SOUND_FORMAT.PCM32
+                || info.Format == FMOD.SOUND_FORMAT.PCMFLOAT)
             {
-                if (info.Format != FMOD.SOUND_FORMAT.PCM16)
-                {
-                    reason = "레거시 컨테이너 리빌드는 PCM16만 지원합니다.";
-                    return false;
-                }
-
                 return true;
             }
 
@@ -203,6 +198,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 sampleCount = (uint)frames;
+            }
+            else if (info.Format == FMOD.SOUND_FORMAT.PCM8)
+            {
+                payload = EncodeRawPcm(pcm, channels, planar, 1, (sample, output, offset) =>
+                {
+                    output[offset] = (byte)((sample >> 8) + 128);
+                });
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (info.Format == FMOD.SOUND_FORMAT.PCM24)
+            {
+                payload = EncodeRawPcm(pcm, channels, planar, 3, (sample, output, offset) =>
+                {
+                    output[offset] = 0;
+                    output[offset + 1] = (byte)(sample & 0xFF);
+                    output[offset + 2] = (byte)((sample >> 8) & 0xFF);
+                });
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (info.Format == FMOD.SOUND_FORMAT.PCM32)
+            {
+                payload = EncodeRawPcm(pcm, channels, planar, 4, (sample, output, offset) =>
+                {
+                    output[offset] = 0;
+                    output[offset + 1] = 0;
+                    output[offset + 2] = (byte)(sample & 0xFF);
+                    output[offset + 3] = (byte)((sample >> 8) & 0xFF);
+                });
+                sampleCount = (uint)(pcm.Length / channels);
+            }
+            else if (info.Format == FMOD.SOUND_FORMAT.PCMFLOAT)
+            {
+                payload = EncodeRawPcm(pcm, channels, planar, 4, (sample, output, offset) =>
+                {
+                    float value = sample / 32768f;
+                    byte[] bytes = BitConverter.GetBytes(value);
+                    output[offset] = bytes[0];
+                    output[offset + 1] = bytes[1];
+                    output[offset + 2] = bytes[2];
+                    output[offset + 3] = bytes[3];
+                });
+                sampleCount = (uint)(pcm.Length / channels);
             }
             else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
@@ -556,6 +593,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #endregion
 
+        #region Raw PCM Encoding
+        /// <summary>
+        /// Writes one sample into a raw PCM payload.
+        /// </summary>
+        /// <param name="sample">PCM16 sample.</param>
+        /// <param name="output">Destination payload.</param>
+        /// <param name="offset">Byte offset of the sample.</param>
+        private delegate void RawPcmWriter(short sample, byte[] output, int offset);
+
+        /// <summary>
+        /// Encodes interleaved PCM16 audio into a raw PCM payload of 1, 3 or 4 bytes per sample.
+        /// </summary>
+        /// <param name="pcm">Interleaved PCM16 samples.</param>
+        /// <param name="channels">Channel count.</param>
+        /// <param name="planar">Whether to lay the channels out one after another.</param>
+        /// <param name="bytesPerSample">Bytes written per sample.</param>
+        /// <param name="write">Sample writer for the target bit depth.</param>
+        /// <returns>The encoded payload.</returns>
+        private static byte[] EncodeRawPcm(short[] pcm, int channels, bool planar, int bytesPerSample, RawPcmWriter write)
+        {
+            int frames = pcm.Length / channels;
+            byte[] output = new byte[pcm.Length * bytesPerSample];
+
+            if (planar && channels > 1)
+            {
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    for (int frame = 0; frame < frames; frame++)
+                    {
+                        write(pcm[frame * channels + channel], output, (channel * frames + frame) * bytesPerSample);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < pcm.Length; i++)
+                {
+                    write(pcm[i], output, i * bytesPerSample);
+                }
+            }
+
+            return output;
+        }
+
+        #endregion
         #region CELT Encoder & Replacement Audio Input
 
         #region CELT Encoder Interop Bindings
