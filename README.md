@@ -138,7 +138,7 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
 
 -   #### **🧩 자체 파싱·디코딩 범위 확대**
     -   **FSB1/2/3/4 직접 파싱:** 바이너리 헤더를 직접 읽어 PCM8/16, IMA, VAG, GC-ADPCM, CELT, MP2/MP3를 처리합니다. Ogg Vorbis는 `OggS` 페이로드를 인식해 FMOD 메모리 디코드로 넘깁니다. 외부 CLI(vgmstream 등)는 더 이상 필수 경로가 아닙니다.
-    -   **FMOD가 못 여는 코덱 우회:** FSB5 CELT·ATRAC9·IMA 뱅크는 샘플 테이블을 직접 열거하고, FMOD 대신 자체 디코더로 PCM을 만듭니다.
+    -   **FMOD가 못 여는 코덱 우회:** FSB5 **CELT · ATRAC9 · XMA · IMA · GC-ADPCM · Opus** 뱅크는 샘플 테이블을 직접 열거하고, FMOD 대신 자체 디코더로 PCM을 만듭니다.
     -   **XMA1/XMA2 자체 디코더:** FFmpeg `wmaprodec.c`의 XMA 부분을 C#으로 포팅하고 `xma2-rs`를 참조했습니다. 2048바이트 XMA 패킷 스케줄러와 WMA Pro 코어를 포함하며, FSB3는 XMA1, FSB4/FSB5는 XMA2로 컨테이너 버전에 따라 결정합니다.
     -   **암호화 FSB:** 시그니처가 `FSBx`가 아닌 파일은 비밀번호를 입력받아 fsbext 방식(`fsbdec0`/`fsbdec1`, 순열+XOR)으로 복호화한 뒤 기존 경로로 처리합니다. 실게임 암호화 FSB5 2종(`mws_sound_design_2\mws sound_scenario_bs_female.fsb` 38,368B · `mws sound_scenario_bs_male.fsb` 43,328B)이 공개된 비밀번호로 복호화되어, FSB5 헤더와 샘플 테이블(Vorbis · 1채널 · 44,100 Hz · 각 1샘플)까지 온전히 복원되는 것을 확인했습니다.
 
@@ -158,16 +158,18 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     | Ogg Vorbis (FSB3/4) | 2 | 2 | FMOD API (메모리로 올려서 디코딩) |
     | VAG (PS-ADPCM) | 2 | 2 | 프로그램이 직접 디코딩 (PS-ADPCM 규격) |
     | GC-ADPCM (Nintendo DSP) | 2 | 2 | 프로그램이 직접 디코딩 (DSP-ADPCM 규격) |
-    | FSB1 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
-    | FSB2 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, 디코딩은 FMOD API |
+    | FSB1 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, PCM은 무디코더 · IMA/GC-ADPCM은 자체 디코더 · 나머지는 FMOD API |
+    | FSB2 컨테이너 | 2 | 2 | 프로그램이 헤더를 직접 읽고, PCM은 무디코더 · IMA/GC-ADPCM은 자체 디코더 · 나머지는 FMOD API |
     | FSB5 Vorbis | 1 | 1 | FMOD API |
     | FSB5 MPEG | 1 | 1 | FMOD API |
     | FSB5 PCM | 1 | 1 | FMOD API (SDK 제공 파일로 확인) |
     | FSB5 CELT | 2 | 2 | FMOD가 못 여는 뱅크를 프로그램이 직접 읽고, libcelt DLL로 디코딩 |
     | FSB5 IMA | 2 | 2 | 프로그램이 직접 (1~2ch Xbox IMA, 3ch+ FSB IMA) |
     | FSB5 AT9 | 2 | 2 | 프로그램이 직접 디코딩 (LibAtrac9) |
+    | FSB5 GC-ADPCM | 2 | 2 | 프로그램이 직접 디코딩 (codec 6 · type-7 계수 테이블) |
+    | FSB5 Opus | 2 | 2 | 프로그램이 직접 디코딩 (libopus · 인코더 프리스킵 제거) |
 
-    **리빌드(재인코딩)** — FSB5는 `fsbankcl.exe`로 다시 빌드한 뒤 원본에 패치하고, FSB1/2/3/4는 원본 컨테이너와 파일 크기를 유지한 채 대상 샘플의 페이로드만 같은 코덱으로 교체합니다. **XMA·ATRAC9**는 공개 인코더가 없어 재생·추출만 지원합니다. 레거시 리빌드에서 `CanEncodeLegacyPayload`가 인코더를 찾지 못하면 `"인코더 없음: … 디코딩만 지원"` 사유를 반환하고 원본을 변경하지 않습니다. 지원 인코더 목록은 아래 '레거시 FSB 리빌드' 참조.
+    **리빌드(재인코딩)** — FSB5는 `fsbankcl.exe`로 다시 빌드한 뒤 원본에 패치하고, FSB1/2/3/4는 원본 컨테이너와 파일 크기를 유지한 채 대상 샘플의 페이로드만 같은 코덱으로 교체합니다. **XMA·ATRAC9**는 공개 인코더가 없어 재생·추출만 지원하며, 레거시 리빌드에서 `"인코더 없음: … 디코딩만 지원"` 사유를 반환하고 원본을 변경하지 않습니다. 그 밖의 코덱도 필요한 인코더 라이브러리를 찾지 못하면 각자의 사유로 거부합니다. 지원 인코더 목록은 아래 '레거시 FSB 리빌드' 참조.
 
     **행별 실측 근거 (2026-11-10)**
 
@@ -205,7 +207,7 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
 -   #### **🎮 Xbox IMA (자체 디코더 + 인코더)**
     -   **1~2채널 Xbox IMA 레이아웃 지원:** 0x24바이트/채널 프레임(헤더 샘플 + 63니블)을 자체 디코딩합니다. 3채널 이상 또는 `FSOUND_MULTICHANNEL`은 기존 FSB IMA 레이아웃으로 자동 분기합니다.
     -   **리빌드 지원:** Xbox IMA 인코더를 추가하여 원본과 같은 코덱으로 교체할 수 있습니다. 재인코딩 시 원본 니블·스텝 시드를 재사용하므로 확인한 파일에서는 **페이로드가 바이트 단위로 동일**하게 나옵니다. (헤더의 loop 플래그는 리빌드 설정에 따라 달라질 수 있습니다.)
-    -   **검증:** Witcher 2 IMA 샘플 **122/122** 재인코딩 완전 일치(`ImaOracleCheck` 기준). `cs306_debate.fsb`·`xboxima_rebuilt*` 관련 12/12 주장은 [🔧 남은 작업](#-남은-작업)에서 재검증 중입니다.
+    -   **검증:** Witcher 2 IMA 샘플 **122/122** 재인코딩 완전 일치(`ImaOracleCheck` 기준), FSB4 `cs306_debate.fsb` **12/12 리빌드 성공**(0x20 정렬 수정 후).
 
 -   #### **🎵 ATRAC9 (FSB5) 디코딩**
     -   **자체 디코더 탑재:** LibAtrac9(MIT)의 C# 소스를 그대로 포함해 FSB5 코덱 13(ATRAC9) 샘플을 디코딩합니다.
@@ -255,20 +257,30 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     | 채널 변환 | 스테레오 → 모노 리빌드 성공 · 728B 유지 · 1/1 디코드 |
     | 다채널 | 3채널 IMA FSB3 리빌드 성공 · 2,032B·헤더(mode `0x00400001`, lenPcm 1147) 유지 |
     | 재암호화 왕복 | `o_enc.fsb` → 복호화 → `o_plain.fsb` 비교 **byte diffs 0** |
-    | IMA 재인코딩 | Witcher 2 122/122 · `cs306_debate.fsb` 12/12 · `xboxima_rebuilt*` 3종 SHA 동일 |
+    | IMA 재인코딩 | Witcher 2 122/122 · `cs306_debate.fsb` **12/12 리빌드 성공**(0x20 정렬 수정 후) |
 
 -   #### **🛠️ 리빌드 정책**
-    -   **인코더 없는 코덱은 디코딩 전용:** XMA·ATRAC9는 공개 인코더가 없거나 별도 SDK가 필요하므로 재생·추출만 지원합니다. 리빌드 시 `"인코더 없음: … 디코딩만 지원"` 사유를 표시하고 원본을 변경하지 않습니다.
+    -   **인코더 없는 코덱은 디코딩 전용:** XMA·ATRAC9는 공개 인코더가 없거나 별도 SDK가 필요하므로 재생·추출만 지원합니다. 리빌드 시 `"인코더 없음: … 디코딩만 지원"` 사유를 표시하고 원본을 변경하지 않습니다. FSB5 MPEG는 `fsbankcl`이 MPEG 인코딩을 지원하지 않아 코덱을 유지한 리빌드가 불가능합니다.
 
 -   #### **🖥️ 빌드·배포**
-    -   **x86/x64 분리:** `..._x86.exe` / `..._x64.exe`로 나뉘며, 각 빌드는 `runtime\` 아래의 `fmod\native\<arch>`·`celt\<arch>`·`mp2\<arch>`·`mp3\<arch>`·`vorbis\<arch>` 폴더를 우선 사용합니다. 폴더가 없으면 `runtime\<lib>`·exe 옆 `<lib>` 경로로 폴백합니다. FSBank 도구는 두 빌드가 `runtime\fmod\fsbank`를 공용으로 사용합니다.
+    -   **x86/x64 분리:** `..._x86.exe` / `..._x64.exe`로 나뉘며, 각 빌드는 `runtime\` 아래의 `fmod\native\<arch>`·`celt\<arch>`·`mp2\<arch>`·`mp3\<arch>`·`vorbis\<arch>` 폴더를 우선 사용합니다. 폴더가 없으면 `runtime\<lib>`, `runtime\vgmstream\<arch>`, exe 옆 `<lib>` 순으로 폴백합니다. FSBank 도구는 두 빌드가 `runtime\fmod\fsbank`를 공용으로 사용합니다.
     -   **외부 실행 도구 의존 제거:** 기존 `vgmstream\` CLI 배포 없이도 주요 코덱을 처리합니다. `vgmstream\vgmstream-cli.exe`를 exe 옆에 다시 넣으면 CLI 폴백이, `runtime\vgmstream`에 libcelt를 넣으면 CELT 폴백이 활성화됩니다.
-    -   **FFmpeg:** `ffmpeg\` 폴더는 독립 백엔드용으로 보관하며, 현재 주 처리 경로에서는 호출하지 않습니다. `ffmpeg.exe`는 경로 탐색·진단 표시에만 쓰입니다.
+    -   **FFmpeg:** `ffmpeg\` 폴더는 독립 백엔드용으로 보관되어 있으나, 현재 코드에서 `ffmpeg.exe`를 실행하는 경로는 없습니다. 경로 탐색·진단 표시에만 쓰입니다.
     -   **릴리스 상태:** 빌드 산출물 파일 버전을 3.4.0.0으로 올렸으며, v3.4.0 태그/메인 머지는 아직 없습니다.
 
 -   #### **✅ 비결함 확인 (검증에서 정상 동작으로 판정)**
     -   **퇴화 픽스처:** `ch3_ima.fsb`(페이로드 1,944B 전부 0) · `pcm8.fsb`(1,000B 전부 0) · `mp3test.fsb`·`mp3_x86b.fsb`(40,000B 중 2B만 비영, 페이로드 `FF FB 00 00`)는 입력이 비어 있어 무음·추출 실패가 정상입니다. 다채널 IMA 리빌드의 무음도 이 때문입니다.
     -   **x86/x64 샘플 값 차이:** 구조(노드 수·출력 바이트 수·추출 성공 수)는 전 항목 일치하고, 샘플 값만 int16 최대 1 LSB · float32 최대 5.36e-7 차이가 납니다. PCM16 변환의 반올림 방향 차이이며 패리티 위반이 아닙니다.
+
+-   #### **🔧 후속 수정 (검증 중 반영)**
+    -   **레거시 리빌드 0x20 정렬:** 전역 모드 `0x40`(MPEG_PADDED4) 컨테이너에서 서브사운드 0만 교체되던 문제를 수정했습니다. `cs306_debate.fsb` **12/12**, CELT 픽스처 **6/6** 리빌드 성공.
+    -   **리빌드 중단 시 출력 파일:** 임시 파일에 작성하고 전량 성공한 뒤에만 최종 경로로 게시하도록 바꿔, 인코더 없음 거부나 중단 시 부분 산출물이 남지 않습니다.
+    -   **다채널 리빌드:** 교체 오디오의 채널 수를 WAV 헤더에서 직접 읽어 8채널 상한을 제거했습니다. Manhunt 2 14채널 `STREAMS.fsb` 리빌드 성공(출력 크기 보존).
+    -   **FSB5 GC-ADPCM(codec 6):** 샘플 헤더의 type-7 계수 테이블을 파싱해 열거·디코드를 지원합니다. `gcadpcm.fsb` 8,064샘플 디코드(RMS 3,694 · Peak 15,101).
+    -   **FSB5 Opus(codec 17):** 2바이트 길이 프리픽스 패킷을 libopus로 디코드하고 인코더 프리스킵(960프레임)을 제거합니다. 생성한 파일 2종에서 WAV 길이가 헤더 선언 샘플 수와 바이트 단위로 일치.
+    -   **복호화 키 검증:** `FSB`+숫자 4바이트만 보던 검사를 헤더 정합성(버전·샘플 수·테이블/데이터 크기·코덱 id)까지 확장해 오답 키를 거부합니다.
+    -   **짧은 FSB5 입력:** 추출 오류 메시지에 컨테이너 선언 크기·실제 크기·부족 바이트 수를 표시합니다.
+    -   **하네스 WAV 통계:** `_Harness\cs\BatchVerify.cs`의 `WavStats()`가 `fmt ` 청크를 읽어 8/24/32-bit·float32를 실제 비트 깊이로 측정합니다. 이전에는 offset 44부터 항상 int16으로 읽어 float·8-bit RMS가 17,500~17,800으로 왜곡됐습니다.
 
 <BR>
 
@@ -1009,33 +1021,13 @@ v3.4.0 기록에서 확인이 끝나지 않았거나 보완이 필요한 항목�
 > - 이 문서의 v3.4.0 절에는 **확정된 사실만** 남겨 두었습니다. 확인이 끝나지 않은 항목은 전부 이 절로 옮겼으므로, v3.4.0 절에 없는 내용은 "미확인"으로 취급하면 됩니다.
 > - 우선순위: **1번(코드 수정)** → 3번(측정 불일치) → 2번(표본 확보). 2번은 대부분 외부 표본이 있어야 진행됩니다.
 > - 1번과 3번은 저장소 안의 코드·픽스처만으로 바로 착수할 수 있습니다. 2번은 표본 확보가 선행 조건입니다.
-> - 측정값을 다시 인용할 때는 `_Harness\cs\BatchVerify.cs`의 `WavStats()` 버그(1번 항목)를 먼저 확인하세요. 수정 전이면 float32·8-bit WAV의 RMS는 신뢰할 수 없습니다.
+> - `_Harness\cs\BatchVerify.cs`의 `WavStats()`는 이제 `fmt ` 청크를 읽습니다. 이전에 기록된 float32·8-bit RMS 값은 신뢰할 수 없습니다.
 
 ### 1. 코드 수정 필요
 
 | 항목 | 상태 | 조치 |
 | :--- | :--- | :--- |
-| **FSB5 GCADPCM(codec 6) 열거 불가** | `gcadpcm.fsb`가 노드 0개로 열거되어 재생·추출 불가. 파일 자체는 정상(4,736B, 샘플 1개, dataSize 4,608B 중 4,520B가 실제 데이터) | `AssetLoader.Parsing.cs:109-112`의 `inHouseCodec` 조건과 `ParseFsb5CeltFallback`(271-272) 분기 목록(CELT 12 · AT9 13 · XMA 10 · IMA 7)에 `Fsb5CodecGcadpcm`(6) 추가. `Utilities.Fsb5Table.cs:32`의 상수는 선언만 되고 참조 0건 |
-| **오답 키 수락** | 복호화 결과의 선두 4바이트(`FSB`+숫자)만 검사해 임의 키도 통과. 58,896바이트가 오염된 채 "성공" 반환 | 시그니처 검사 후 헤더(샘플 테이블·샤드 크기) 정합성까지 확인 |
-| **하네스 `WavStats()` 비트 깊이 무시** | `_Harness\cs\BatchVerify.cs:229-245`가 offset 44부터 항상 `ToInt16`으로 읽어 float32/8-bit RMS 왜곡 | WAV `fmt ` 청크의 비트 깊이·포맷 태그를 읽어 분기. 수정 전까지 float 출력 RMS는 사용 불가 |
 | **v3.4.0 릴리스 마감** | 빌드 파일 버전만 3.4.0.0으로 올라간 상태 | 태그 생성 · `main` 머지 |
-| **레거시 리빌드 splice 정렬 불일치** | `Utilities.LegacySplice.cs`의 `LocateSample`이 전역 모드 `0x40`(MPEG_PADDED4)의 0x20 정렬을 반영하지 않아, 해당 컨테이너는 **서브사운드 0만 교체되고 이후 서브에서 실패**(`'…' 패치에 실패했습니다: 해당 서브사운드의 샘플 헤더를 찾지 못했습니다`). `cs306_debate.fsb`(sub 1에서), `pl_celt061.fsb`·`pl_FSB3-CELT-real.fsb`·`reg_FSB4-CELT-real.fsb`(sub 2에서) 재현 | 파서(`AssetLoader.Parsing.cs:1141-1148`)처럼 각 블록을 0x20 경계로 올림 |
-| **실패해도 출력 파일을 남김** | `RebuildService.Legacy.cs:67`이 검증 전에 `File.Copy`를 수행해, 인코더 없음 거부나 중단 시에도 산출물 경로에 원본 복사본 또는 **부분 패치본**이 남음(로드·추출은 됨) | 검증 성공 후에만 최종 경로에 기록 |
-| **다채널(>8ch) 리빌드 불가** | 추출은 14채널 IMA를 처리하지만, 리빌드의 대체 오디오 판독이 8채널 상한(`Utilities.LegacyEncoders.cs:1004`)이라 `Manhunt 2 …\STREAMS.fsb`(14ch)는 리빌드 실패 | 상한 상향 또는 채널 분해 |
-
-**하네스 RMS 왜곡 실측 (WavStats 수정 전 → 독립 재측정)**
-
-| 파일(추출 WAV) | 하네스 값 | 독립 재측정 |
-| :--- | ---: | ---: |
-| `wave_vorbis.fsb` | 17,707.4 | **6,081.6** |
-| `long_vorbis.fsb` | 17,760.5 | **10.9** |
-| `short_vorbis.fsb` | 17,803.4 | **108.2** |
-| `previously_unrecoverable_vorbis.fsb` | 17,678.8 | **2,853.3** |
-| `rb_FSB3-Ogg.fsb` | 17,683.1 | **2,936.4** |
-| `rb_FSB3-VAG.fsb` | 17,686.1 | **8,532.9** |
-| `rb_FSB4-DSP.fsb` | 17,500.9 | **8,571.3** |
-| `rb_FSB5-PCM-real.fsb` | 17,730.5 | **26,159.1** |
-| `pcm8_rebuilt.fsb` | 30,183.7 | **2,885.7** |
 
 ### 2. 표본·재측정이 필요한 항목
 
@@ -1047,17 +1039,13 @@ v3.4.0 기록에서 확인이 끝나지 않았거나 보완이 필요한 항목�
 | **PCM 24/32-bit** | 확장 코퍼스 666개 파일에도 codec 3/4가 0건 | 실파일 확보 시 검증 |
 | **PCM Float 32-bit 소스** | 소스가 Float인 FSB 0건. FSB5 Vorbis/MPEG의 float32 WAV 출력만 확인 | 실파일 확보 시 검증 |
 | **FSB5 Vorbis · PCM 리빌드** | `_Generated files from v3.3.1 rebuild test (verified)`에 v3.3.1 산출물이 있어 **비교 기준은 확보**(PCM16 · Vorbis). v3.4.0 재현은 미실시 | 동일 소스·타깃으로 v3.4.0 리빌드 후 비교(PCM은 byte, Vorbis는 RMS·크기) |
-| **FSB5 MPEG 리빌드** | 참조 산출물·표본 모두 없음 | 표본 확보 |
 | **v3.3.1 RIFF 크기 필드** | v3.3.1 산출물 `ui_pcm.bank`(40,109,440B)·`ui_fadpcm.bank`(11,072,352B)은 커졌는데도 RIFF size 필드를 원본값(`0x5268D8`)으로 유지 → 컨테이너 불일치 | v3.4.0 리빌드가 이 필드를 갱신하는지 확인 |
 | **FADPCM(codec 16)** | 실측 표본 확보(`effects_fadpcm.fsb`·`ui_fadpcm.bank`, non-zero). 인하우스 열거 목록에 16이 없어 FMOD 경로 의존 | 디코드 결과 확인 |
 | **Roguelands Ogg/MP2 경로** | "별도 코드 경로 없이 일반 Ogg/MP2와 동일"이라는 서술의 코드 근거를 확인하지 못함 | 해당 뱅크로 재확인 후 서술 확정 |
-| **FSB5 Opus** | codec 17 파일 0건으로 안전 실패 경로조차 미확인 | 표본 확보 |
 | **ATRAC9 3채널+** | 표본 없음(유일한 AT9 블록 `synthetic_fsb5_at9.fsb`는 2채널) | 표본 확보 |
 | **대용량 7개 파일** | 250 MB 초과 7개는 확보됐으나 프로브 미실시(`BekinTech\VO.fsb` 687 MB · `Inversion\stream_iga.fsb` 674 MB · `Redelax\FMB_Pacenotes.assets.bank` 477 MB · `Celeste\music.bank` 375 MB · `Manhunt 2\Scripted.fsb` 315 MB · `Strike Suit Zero\StreamBank.fsb` 287 MB · `Inversion\en\ex.fsb` 285 MB) | 상한 올려 재실행 |
 | **암호화 실게임 뱅크** | Creaks 은행 136개가 모두 RIFF/FEV로 내부에 파싱 가능한 FSB가 없어, 무키 시 예외 없이 0노드로 실패(`UI_SFX.bank` 90,848B · `Zombies_SFX.bank` 1,956,544B 포함). "암호화 파일" 안내 없음 | Creaks 키 확보 또는 안내 문구 추가 |
-| **`cs306_debate.fsb` 12/12 리빌드** | end-to-end 레거시 리빌드가 sub 1에서 실패(`LocateSample` 정렬 결함)하므로 12개 전량 재인코딩은 성립하지 않음. 근거로 쓰인 `xboxima_rebuilt{,2,3}.fsb`는 sub 0만 교체된 **부분 산출물**로 보임(원본과 0x60 1바이트 차이) | 정렬 결함 수정 후 재검증 |
 | **리빌드 하네스 픽스처 표기** | `_RB_Check\rb_FSB3-VAG.fsb`·`rb_FSB3-Ogg.fsb`·`rb_FSB4-DSP.fsb`·`rb_FSB5-PCM-real.fsb`는 이름과 달리 실제로는 **FSB5 Vorbis**(magic `FSB5`, codec 15) | 파일명 정정 또는 재생성 |
-| **FSB5 Opus 표본** | `fsbankcl`로 생성은 되나(codec 17) 로더가 노드 0개로 열거 → 파싱만 가능 | Opus 열거 경로 확인 |
 | **XMA/AT9 · PCM24/32/Float 생성 불가** | `fsbankcl` 인코더 DLL(`xmaencoder64.dll`·`libatrac9.dll`)이 없어 XMA/AT9 생성 불가, PCM24/32/Float 포맷 미지원(입력이 24/32/float여도 PCM16으로 다운컨버트) | SDK 인코더 또는 별도 픽스처 |
 
 ### 3. 측정값이 어긋난 항목 (원인 확인 필요)

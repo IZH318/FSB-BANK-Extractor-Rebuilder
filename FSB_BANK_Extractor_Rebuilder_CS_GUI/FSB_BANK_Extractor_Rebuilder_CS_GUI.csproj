@@ -198,6 +198,7 @@
     <Compile Include="src\Utilities.Fsb5.cs" />
     <Compile Include="src\Utilities.FsbLoops.cs" />
     <Compile Include="src\Utilities.Dsp.cs" />
+    <Compile Include="src\Utilities.Opus.cs" />
     <Compile Include="src\Utilities.Mp3Encoder.cs" />
     <Compile Include="src\Utilities.VorbisEncoder.cs" />
     <Compile Include="src\Utilities.LegacyEncoders.cs" />

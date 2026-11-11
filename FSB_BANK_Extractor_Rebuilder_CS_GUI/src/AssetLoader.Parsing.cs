@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -112,7 +112,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     bool inHouseCodec = fsb5Codec == Utilities.Fsb5CodecCelt
                         || fsb5Codec == Utilities.Fsb5CodecAt9
                         || fsb5Codec == Utilities.Fsb5CodecXma
-                        || fsb5Codec == Utilities.Fsb5CodecImaAdpcm;
+                        || fsb5Codec == Utilities.Fsb5CodecImaAdpcm
+                        || fsb5Codec == Utilities.Fsb5CodecGcadpcm
+                        || fsb5Codec == Utilities.Fsb5CodecOpus;
                     if (inHouseCodec && ParseFsb5CeltFallback(path, offset, parentNode, progressReporter))
                     {
                         break;
@@ -277,7 +279,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             int codec = Utilities.ReadFsb5Codec(path, offset);
             if (codec != Utilities.Fsb5CodecCelt && codec != Utilities.Fsb5CodecAt9
-                && codec != Utilities.Fsb5CodecXma && codec != Utilities.Fsb5CodecImaAdpcm)
+                && codec != Utilities.Fsb5CodecXma && codec != Utilities.Fsb5CodecImaAdpcm
+                && codec != Utilities.Fsb5CodecGcadpcm && codec != Utilities.Fsb5CodecOpus)
             {
                 return false;
             }
@@ -290,7 +293,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string codecLabel = codec == Utilities.Fsb5CodecCelt ? "CELT"
                 : codec == Utilities.Fsb5CodecAt9 ? "ATRAC9"
-                : codec == Utilities.Fsb5CodecImaAdpcm ? "IMA" : "XMA";
+                : codec == Utilities.Fsb5CodecImaAdpcm ? "IMA"
+                : codec == Utilities.Fsb5CodecGcadpcm ? "GC-ADPCM"
+                : codec == Utilities.Fsb5CodecOpus ? "OPUS" : "XMA";
 
             var nodes = new List<TreeNode>(entries.Count);
             foreach (Utilities.Fsb5SampleEntry entry in entries)
@@ -339,6 +344,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // FSB5 codec 7 uses the same Xbox/FSB IMA layouts as the legacy containers.
                         info.Mode = (FMOD.MODE)(uint)FsbModeFlags.ImaAdpcm;
                         info.Type = SOUND_TYPE.RAW;
+                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                        break;
+
+                    case Utilities.Fsb5CodecGcadpcm:
+                        // GC-ADPCM needs the coefficient table stored in the sample's type-7 extra flag.
+                        info.Mode = (FMOD.MODE)(uint)FsbModeFlags.GcAdpcm;
+                        info.Type = SOUND_TYPE.RAW;
+                        info.Format = SOUND_FORMAT.BITSTREAM;
+                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                        info.DspCoefficients = entry.DspCoefficients;
+                        break;
+
+                    case Utilities.Fsb5CodecOpus:
+                        // Opus is decoded in-process from the length-prefixed packet stream.
+                        info.Type = SOUND_TYPE.OPUS;
+                        info.Format = SOUND_FORMAT.BITSTREAM;
                         info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                         break;
 

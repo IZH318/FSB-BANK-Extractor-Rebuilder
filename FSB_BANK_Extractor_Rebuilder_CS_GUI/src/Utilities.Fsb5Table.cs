@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -55,8 +55,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Codec identifier FSB5 uses for Vorbis samples.</summary>
         public const int Fsb5CodecVorbis = 15;
 
+        /// <summary>Codec identifier FSB5 uses for Opus samples.</summary>
+        public const int Fsb5CodecOpus = 17;
+
         #endregion
         #region Header & Codec Format Constants
+        /// <summary>
+        /// Bytes FSB5 stores per channel for a GC-ADPCM coefficient block: 16 coefficients plus 14 state bytes.
+        /// </summary>
+        private const int DspCoefficientBlockSize = 0x2E;
+
         /// <summary>
         /// Sample rates indexed by the rate field of an FSB5 sample header.
         /// </summary>
@@ -103,7 +111,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int Channels;
 
             /// <summary>
-            /// Codec identifier of the container (6 GC-ADPCM, 7 IMA, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis).
+            /// Codec identifier of the container (6 GC-ADPCM, 7 IMA, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis, 17 Opus).
             /// </summary>
             public int Codec;
 
@@ -116,6 +124,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// Size in bytes of the AT9 extra-data block, or 0.
             /// </summary>
             public int At9ConfigSize;
+
+            /// <summary>
+            /// GC-ADPCM DSP coefficient table (16 per channel, channel-major), or <c>null</c>.
+            /// </summary>
+            public short[] DspCoefficients;
 
             /// <summary>
             /// Name stored in the container's name table, or an empty string.
@@ -259,6 +272,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         uint at9Config = 0;
                         int at9Size = 0;
+                        short[] dspCoefficients = null;
 
                         if ((flags & 0x01) != 0)
                         {
@@ -294,6 +308,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             frequency = BitConverter.ToInt32(table, cursor);
                                         }
                                         break;
+                                    case 0x07: // GC-ADPCM DSP coefficients: 0x2E bytes per channel
+                                        {
+                                            // Each channel block holds 16 big-endian signed coefficients followed by 14
+                                            // state bytes the decoder does not need.
+                                            int coefficientChannels = Math.Max(1, payloadSize / DspCoefficientBlockSize);
+                                            var coefficients = new short[coefficientChannels * 16];
+                                            for (int channel = 0; channel < coefficientChannels; channel++)
+                                            {
+                                                int blockStart = cursor + channel * DspCoefficientBlockSize;
+                                                if (blockStart + 32 > table.Length)
+                                                {
+                                                    break;
+                                                }
+
+                                                for (int k = 0; k < 16; k++)
+                                                {
+                                                    coefficients[channel * 16 + k] =
+                                                        (short)((table[blockStart + k * 2] << 8) | table[blockStart + k * 2 + 1]);
+                                                }
+                                            }
+
+                                            dspCoefficients = coefficients;
+                                        }
+                                        break;
                                     case 0x09: // ATRAC9 configuration
                                         if (payloadSize >= 4)
                                         {
@@ -322,6 +360,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Codec = codec,
                             At9ConfigData = at9Config,
                             At9ConfigSize = at9Size,
+                            DspCoefficients = dspCoefficients,
                             Name = ResolveFsb5Name(nameTable, i)
                         });
                     }

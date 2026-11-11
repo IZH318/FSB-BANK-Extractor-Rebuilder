@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -50,7 +50,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // ATRAC9, XMA and Opus are decoded by the managed decoders, so they must always take the
             // in-memory WAV path rather than be handed to FMOD.
-            if (info.Type == SOUND_TYPE.AT9 || info.Type == SOUND_TYPE.XMA)
+            if (info.Type == SOUND_TYPE.AT9 || info.Type == SOUND_TYPE.XMA || info.Type == SOUND_TYPE.OPUS)
             {
                 return true;
             }
@@ -108,6 +108,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return xmaWav;
                 }
             }
+            else if (info.Type == SOUND_TYPE.OPUS)
+            {
+                byte[] opusWav = TryDecodeOpusToWav(info);
+                if (opusWav != null)
+                {
+                    return opusWav;
+                }
+            }
 
             byte[] wavBytes = GetDecodedWavBytesCore(coreSystem, coreSystemLock, info);
             if (wavBytes != null)
@@ -129,6 +137,70 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return wavBytes;
+        }
+
+        #endregion
+        #region Truncation Diagnostics
+        /// <summary>
+        /// Describes a truncated FSB5 container, where the main header declares more bytes than the file holds.
+        /// </summary>
+        /// <param name="info">Sub-sound whose container is being extracted.</param>
+        /// <returns>A description, or <c>null</c> when the container is not FSB5 or is complete.</returns>
+        /// <remarks>
+        /// A short file makes the sample-table walk produce a data window that points at the wrong place, so the
+        /// per-sample window cannot explain the failure. The container's declared end can, which is what this checks.
+        /// </remarks>
+        public static string DescribeTruncatedFsb5(AudioInfo info)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(info.SourcePath))
+                {
+                    return null;
+                }
+
+                using (FileStream fs = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new System.IO.BinaryReader(fs))
+                {
+                    long offset = info.FileOffset;
+                    if (offset < 0 || offset + 0x3C > fs.Length)
+                    {
+                        return null;
+                    }
+
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    byte[] signature = reader.ReadBytes(4);
+                    if (signature.Length < 4 || signature[0] != (byte)'F' || signature[1] != (byte)'S'
+                        || signature[2] != (byte)'B' || signature[3] != (byte)'5')
+                    {
+                        return null;
+                    }
+
+                    fs.Seek(offset + 0x0C, SeekOrigin.Begin);
+                    int sampleHeadersSize = reader.ReadInt32();
+                    int nameTableSize = reader.ReadInt32();
+                    int dataSize = reader.ReadInt32();
+                    if (sampleHeadersSize < 0 || nameTableSize < 0 || dataSize < 0)
+                    {
+                        return null;
+                    }
+
+                    long declaredEnd = offset + 0x3C + sampleHeadersSize + nameTableSize + dataSize;
+                    long actualLength = fs.Length;
+                    if (actualLength >= declaredEnd)
+                    {
+                        return null;
+                    }
+
+                    return string.Format(
+                        "the FSB5 container declares {0} bytes but the file ends at {1} ({2} bytes missing); the input is truncated",
+                        declaredEnd, actualLength, declaredEnd - actualLength);
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         #endregion

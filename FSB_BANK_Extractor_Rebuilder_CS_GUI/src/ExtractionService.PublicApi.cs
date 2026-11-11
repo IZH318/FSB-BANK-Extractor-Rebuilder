@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -490,7 +490,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("Complete", 100));
             if (bytesWritten <= 0)
             {
-                throw new Exception($"Failed to extract audio: {info.Name}");
+                string truncation = Utilities.DescribeTruncatedFsb5(info);
+                throw new Exception(truncation == null
+                    ? $"Failed to extract audio: {info.Name}"
+                    : $"Failed to extract audio: {info.Name} ({truncation})");
             }
             return bytesWritten;
         }
