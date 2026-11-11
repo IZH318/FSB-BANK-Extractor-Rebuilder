@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -179,7 +179,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             encoded = new LegacyEncodedPayload();
             reason = null;
 
-            if (pcm == null || pcm.Length == 0 || channels < 1 || channels > 8)
+            if (pcm == null || pcm.Length == 0 || channels < 1)
             {
                 reason = "대체 오디오가 비어 있거나 채널 수가 지원 범위를 벗어났습니다.";
                 return false;
@@ -995,6 +995,148 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private delegate int CeltEncoderCtl(IntPtr encoder, int request, int value);
 
         #endregion
+        #region WAV Reader & Chunk Tags
+        /// <summary>Little-endian "RIFF" chunk tag.</summary>
+        private const uint WavTagRiff = 0x46464952;
+        /// <summary>Little-endian "WAVE" form tag.</summary>
+        private const uint WavTagWave = 0x45564157;
+        /// <summary>Little-endian "fmt " chunk tag.</summary>
+        private const uint WavTagFmt = 0x20746D66;
+        /// <summary>Little-endian "data" chunk tag.</summary>
+        private const uint WavTagData = 0x61746164;
+
+        /// <summary>
+        /// Reads a plain PCM RIFF/WAVE file into interleaved PCM16 without going through FMOD.
+        /// </summary>
+        /// <remarks>
+        /// A replacement is usually this tool's own extraction, i.e. a standard PCM WAV, so its channel count comes
+        /// from the fmt chunk. FMOD reports at most 8 channels, which would reject the multichannel samples legacy
+        /// banks can contain, so WAV input is read here and everything else falls back to the FMOD decoder.
+        /// </remarks>
+        /// <param name="path">WAV file to read.</param>
+        /// <param name="pcm">Receives interleaved PCM16 samples.</param>
+        /// <param name="channels">Receives the channel count.</param>
+        /// <param name="frequency">Receives the sample rate.</param>
+        /// <returns><c>true</c> when the file is a PCM WAV this method can read.</returns>
+        private static bool TryReadPcm16Wav(string path, out short[] pcm, out int channels, out int frequency)
+        {
+            pcm = null;
+            channels = 0;
+            frequency = 0;
+
+            byte[] data;
+            try
+            {
+                data = File.ReadAllBytes(path);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            if (data.Length < 44
+                || BitConverter.ToUInt32(data, 0) != WavTagRiff
+                || BitConverter.ToUInt32(data, 8) != WavTagWave)
+            {
+                return false;
+            }
+
+            int formatTag = 0;
+            int channelCount = 0;
+            int sampleRate = 0;
+            int bitsPerSample = 0;
+            int dataStart = -1;
+            int dataLength = 0;
+
+            int cursor = 12;
+            while (cursor + 8 <= data.Length)
+            {
+                uint chunkTag = BitConverter.ToUInt32(data, cursor);
+                int chunkSize = BitConverter.ToInt32(data, cursor + 4);
+                int chunkStart = cursor + 8;
+                if (chunkSize < 0 || chunkSize > data.Length - chunkStart)
+                {
+                    break;
+                }
+
+                if (chunkTag == WavTagFmt && chunkSize >= 16)
+                {
+                    formatTag = BitConverter.ToUInt16(data, chunkStart);
+                    channelCount = BitConverter.ToUInt16(data, chunkStart + 2);
+                    sampleRate = BitConverter.ToInt32(data, chunkStart + 4);
+                    bitsPerSample = BitConverter.ToUInt16(data, chunkStart + 14);
+                }
+                else if (chunkTag == WavTagData)
+                {
+                    dataStart = chunkStart;
+                    dataLength = chunkSize;
+                }
+
+                // Chunks are word aligned.
+                cursor = chunkStart + chunkSize + (chunkSize & 1);
+            }
+
+            if (channelCount < 1 || sampleRate <= 0 || dataStart < 0 || dataLength <= 0)
+            {
+                return false;
+            }
+
+            int bytesPerSample;
+            if (formatTag == 1 && bitsPerSample == 8) bytesPerSample = 1;
+            else if (formatTag == 1 && bitsPerSample == 16) bytesPerSample = 2;
+            else if (formatTag == 1 && bitsPerSample == 24) bytesPerSample = 3;
+            else if (formatTag == 1 && bitsPerSample == 32) bytesPerSample = 4;
+            else if (formatTag == 3 && bitsPerSample == 32) bytesPerSample = 4;
+            else return false;
+
+            int sampleCount = dataLength / bytesPerSample;
+            if (sampleCount == 0)
+            {
+                return false;
+            }
+
+            var samples = new short[sampleCount];
+            for (int i = 0; i < sampleCount; i++)
+            {
+                int at = dataStart + i * bytesPerSample;
+                if (bytesPerSample == 1)
+                {
+                    samples[i] = (short)((data[at] - 128) << 8);
+                }
+                else if (bytesPerSample == 2)
+                {
+                    samples[i] = BitConverter.ToInt16(data, at);
+                }
+                else if (bytesPerSample == 3)
+                {
+                    int value = data[at] | (data[at + 1] << 8) | (data[at + 2] << 16);
+                    if ((value & 0x800000) != 0)
+                    {
+                        value |= unchecked((int)0xFF000000);
+                    }
+
+                    samples[i] = (short)(value >> 8);
+                }
+                else if (formatTag == 3)
+                {
+                    float value = BitConverter.ToSingle(data, at) * 32767f;
+                    if (value > short.MaxValue) value = short.MaxValue;
+                    if (value < short.MinValue) value = short.MinValue;
+                    samples[i] = (short)value;
+                }
+                else
+                {
+                    samples[i] = (short)(BitConverter.ToInt32(data, at) >> 16);
+                }
+            }
+
+            pcm = samples;
+            channels = channelCount;
+            frequency = sampleRate;
+            return true;
+        }
+
+        #endregion
         #region Replacement Audio Decoding
         /// <summary>
         /// Decodes a replacement audio file (WAV/MP3/OGG) to interleaved PCM16: a plain PCM WAV is read directly by
@@ -1016,6 +1158,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             channels = 0;
             frequency = 0;
             reason = null;
+
+            // Prefer a direct WAV read: it keeps the container's real channel count, which FMOD caps at 8.
+            if (TryReadPcm16Wav(path, out pcm, out channels, out frequency))
+            {
+                return true;
+            }
 
             Sound sound = new Sound();
             try
@@ -1169,7 +1317,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            if (channels < 1 || sourceChannels < 1 || sourceChannels > 8)
+            if (channels < 1 || sourceChannels < 1)
             {
                 reason = "채널 정보를 해석할 수 없습니다.";
                 return false;

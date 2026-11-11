@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -71,18 +71,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return LegacyFailure("서브사운드를 찾지 못했습니다.");
             }
 
+            #endregion
+            #region Work Copy Preparation
+            // Work on a temporary copy so a refused codec or a failed splice never leaves a partial
+            // container at the destination; the finished file is published only after every replacement.
+            string workPath = finalSavePath + ".rebuild-" + Guid.NewGuid().ToString("N");
             try
             {
-            #endregion
-                #region Output Copy to Destination
-                File.Copy(container.SourcePath, finalSavePath, true);
+                File.Copy(container.SourcePath, workPath, true);
             }
             catch (Exception ex)
             {
+                DeleteQuietly(workPath);
                 return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
             }
 
-                #endregion
+            #endregion
             #region Per-Sample Encode & Splice Loop
             int replaced = 0;
             foreach (BatchItem item in batchReplacements)
@@ -109,6 +113,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!Utilities.CanEncodeLegacyPayload(target, out string supportReason))
                 {
+                    DeleteQuietly(workPath);
                     return LegacyFailure(string.Format("'{0}' 코덱은 이 빌드에서 리빌드할 수 없습니다: {1}", target.Name, supportReason));
                 }
 
@@ -118,18 +123,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!Utilities.TryDecodeReplacementToPcm16(_coreSystem, _coreSystemLock, item.NewFilePath, out pcm, out channels,
                         out frequency, out string decodeReason))
                 {
+                    DeleteQuietly(workPath);
                     return LegacyFailure("대체 오디오를 디코딩하지 못했습니다: " + decodeReason);
                 }
 
                 if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared, out int preparedChannels,
                         out string prepareReason))
                 {
+                    DeleteQuietly(workPath);
                     return LegacyFailure("대체 오디오를 컨테이너 규격에 맞추지 못했습니다: " + prepareReason);
                 }
 
                 if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
                         out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
                 {
+                    DeleteQuietly(workPath);
                     return LegacyFailure(string.Format("'{0}' 인코딩에 실패했습니다: {1}", target.Name, encodeReason));
                 }
 
@@ -146,9 +154,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     loopEnd = 0;
                 }
 
-                if (!Utilities.TrySpliceLegacySample(finalSavePath, target, encoded.Payload, encoded.SampleCount,
+                if (!Utilities.TrySpliceLegacySample(workPath, target, encoded.Payload, encoded.SampleCount,
                         loopStart, loopEnd, out string spliceReason))
                 {
+                    DeleteQuietly(workPath);
                     return LegacyFailure(string.Format("'{0}' 패치에 실패했습니다: {1}", target.Name, spliceReason));
                 }
 
@@ -159,8 +168,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             #region Completion Check & Result
             if (replaced == 0)
             {
+                DeleteQuietly(workPath);
                 return LegacyFailure("교체할 서브사운드를 찾지 못했습니다.");
             }
+
+            try
+            {
+            #endregion
+                #region Result Publishing & Temp Cleanup
+                File.Copy(workPath, finalSavePath, true);
+            }
+            catch (Exception ex)
+            {
+                DeleteQuietly(workPath);
+                return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
+            }
+
+            DeleteQuietly(workPath);
 
             progress?.Report(new ProgressReport("완료", 100));
             OnLogReceived?.Invoke(string.Format("[legacy] {0}: {1}개 서브사운드를 원본 컨테이너(FSB{2})에 반영했습니다.",
@@ -173,7 +197,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             };
         }
 
-            #endregion
+                #endregion
         #region Legacy Failure Result
         /// <summary>
         /// Builds a failed legacy result and logs the reason.
@@ -184,6 +208,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             OnLogReceived?.Invoke("[legacy] " + message);
             return new RebuildResult { Status = RebuildStatus.Failed, Message = message };
+        }
+
+        #endregion
+        #region Temporary File Cleanup
+        /// <summary>
+        /// Deletes a temporary file, ignoring any failure so cleanup never masks the real result.
+        /// </summary>
+        /// <param name="path">File to remove; a missing or empty path is ignored.</param>
+        private static void DeleteQuietly(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
 
         #endregion

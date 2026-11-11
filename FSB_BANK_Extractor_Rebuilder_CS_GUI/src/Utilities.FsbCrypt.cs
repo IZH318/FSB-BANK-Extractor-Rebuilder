@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -123,6 +123,88 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 && data[offset + 3] <= (byte)'9';
         }
 
+        /// <summary>Largest sample-header or name table size this validation accepts.</summary>
+        private const int MaxFsbHeaderTableSize = 64 * 1024 * 1024;
+
+        /// <summary>Highest FSB5 codec id this validation accepts.</summary>
+        private const int MaxFsb5CodecId = 20;
+
+        /// <summary>
+        /// Reports whether the buffer at the offset holds a plausible FSB container rather than just the four
+        /// signature bytes.
+        /// </summary>
+        /// <remarks>
+        /// The signature alone is far too weak a test: because the keystream repeats with the key length, any key
+        /// sharing its first four bytes decrypts into "FSB" + a digit, and the rest of the pipeline then treats the
+        /// garbage as a real container. The header fields are therefore checked for self-consistency.
+        /// </remarks>
+        /// <param name="data">Buffer to inspect.</param>
+        /// <param name="offset">Offset of the candidate signature.</param>
+        /// <returns><c>true</c> when the header fields are self-consistent.</returns>
+        private static bool LooksLikeFsbContainer(byte[] data, int offset)
+        {
+            if (!HasFsbSignature(data, offset))
+            {
+                return false;
+            }
+
+            int version = data[offset + 3] - '0';
+            if (version < 1 || version > 5)
+            {
+                return false;
+            }
+
+            if (version == 5)
+            {
+                // FSB5 main header: header version, sample count, sample header size, name table size, data size, codec.
+                const int Fsb5HeaderSize = 0x3C;
+                if (data.Length < offset + Fsb5HeaderSize)
+                {
+                    return false;
+                }
+
+                int headerVersion = BitConverter.ToInt32(data, offset + 0x04);
+                int numSamples = BitConverter.ToInt32(data, offset + 0x08);
+                int sampleHeadersSize = BitConverter.ToInt32(data, offset + 0x0C);
+                int nameTableSize = BitConverter.ToInt32(data, offset + 0x10);
+                int dataSize = BitConverter.ToInt32(data, offset + 0x14);
+                int codec = BitConverter.ToInt32(data, offset + 0x18);
+                if (headerVersion < 0 || headerVersion > 5
+                    || numSamples < 1 || numSamples > 0x100000
+                    || sampleHeadersSize < 0 || sampleHeadersSize > MaxFsbHeaderTableSize
+                    || nameTableSize < 0 || nameTableSize > MaxFsbHeaderTableSize
+                    || dataSize <= 0
+                    || codec < 0 || codec > MaxFsb5CodecId)
+                {
+                    return false;
+                }
+
+                long dataStart = (long)offset + Fsb5HeaderSize + sampleHeadersSize + nameTableSize;
+                return dataStart <= data.Length;
+            }
+
+            // Legacy FSB1..FSB4: sample count at 0x04 and, from FSB2, the sample header table size at 0x08.
+            int legacySamples = BitConverter.ToInt32(data, offset + 0x04);
+            if (legacySamples < 1 || legacySamples > 0x100000)
+            {
+                return false;
+            }
+
+            if (version == 1)
+            {
+                // FSB1 has no sample header size field: the table is always 64 bytes per sample.
+                return data.Length >= offset + 16 + (long)legacySamples * 64;
+            }
+
+            if (data.Length < offset + 0x18)
+            {
+                return false;
+            }
+
+            int legacyHeaders = BitConverter.ToInt32(data, offset + 0x08);
+            return legacyHeaders >= 0x40 && legacyHeaders <= MaxFsbHeaderTableSize;
+        }
+
         #endregion
         #region FSB File Decrypt Entry Points (TryDecryptFsbFile)
         /// <summary>
@@ -171,7 +253,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int keyPosition = 0;
                     CryptFsbBuffer(candidate, 0, candidate.Length, password, algorithm, ref keyPosition);
 
-                    if (!HasFsbSignature(candidate, 0))
+                    if (!LooksLikeFsbContainer(candidate, 0))
                     {
                         continue;
                     }
@@ -271,7 +353,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         byte[] candidate = (byte[])original.Clone();
                         int keyPosition = 0;
                         CryptFsbBuffer(candidate, dataStart, dataEnd - dataStart, password, algorithm, ref keyPosition);
-                        if (HasFsbSignature(candidate, dataStart))
+                        if (LooksLikeFsbContainer(candidate, dataStart))
                         {
                             decrypted = candidate;
                             return true;

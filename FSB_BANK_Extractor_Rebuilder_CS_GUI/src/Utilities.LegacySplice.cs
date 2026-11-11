@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -26,6 +26,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public static partial class Utilities
     {
         #region Legacy In-Place Payload Replacement
+
+        /// <summary>
+        /// Container-wide mode bit (FSOUND_FSB_SOURCE_MPEG_PADDED4) that pads every sample's data block end up to
+        /// a 0x20 boundary, so the running data-offset walk must align after each sample.
+        /// </summary>
+        private const uint LegacyGlobalFlagMpegPadded4 = 0x00000040;
 
         /// <summary>
         /// Field offsets of a legacy sample header, which differ between FSB1 and the FSB2/3/4 family.
@@ -84,7 +90,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     char version;
                     int numSamples;
                     int sampleHeadersSize;
-                    if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize))
+                    bool alignSampleDataTo32;
+                    if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize, out alignSampleDataTo32))
                     {
                         reason = "레거시 FSB 헤더를 읽지 못했습니다.";
                         return false;
@@ -98,7 +105,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    LegacySampleFields? located = LocateSample(fs, reader, version, tableStart, tableEnd, numSamples, baseOffset + info.DataOffset);
+                    LegacySampleFields? located = LocateSample(fs, reader, version, baseOffset, tableStart, tableEnd, numSamples, alignSampleDataTo32, baseOffset + info.DataOffset);
                     if (located == null)
                     {
                         reason = "해당 서브사운드의 샘플 헤더를 찾지 못했습니다.";
@@ -163,13 +170,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="version">Receives the version character.</param>
         /// <param name="numSamples">Receives the declared sample count.</param>
         /// <param name="sampleHeadersSize">Receives the sample header table size.</param>
+        /// <param name="alignSampleDataTo32">Receives whether sample blocks are padded up to a 0x20 boundary.</param>
         /// <returns><c>true</c> when the header could be read.</returns>
         private static bool ReadLegacyTableHeader(FileStream fs, BinaryReader reader, long baseOffset, out char version,
-            out int numSamples, out int sampleHeadersSize)
+            out int numSamples, out int sampleHeadersSize, out bool alignSampleDataTo32)
         {
             version = '0';
             numSamples = 0;
             sampleHeadersSize = 0;
+            alignSampleDataTo32 = false;
 
             fs.Seek(baseOffset, SeekOrigin.Begin);
             byte[] signature = reader.ReadBytes(4);
@@ -200,6 +209,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (headers <= 0)
             {
                 return false;
+            }
+
+            // FSB3/4 store the container-wide mode word at 0x14; the MPEG_PADDED4 bit pads every sample's
+            // data block up to a 0x20 boundary, which the data-offset walk below must reproduce.
+            if (parsed == '3' || parsed == '4')
+            {
+                fs.Seek(baseOffset + 0x14, SeekOrigin.Begin);
+                alignSampleDataTo32 = (reader.ReadUInt32() & LegacyGlobalFlagMpegPadded4) != 0;
             }
 
             version = parsed;
@@ -239,10 +256,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="tableStart">Offset of the first sample header.</param>
         /// <param name="tableEnd">Offset just past the sample header table.</param>
         /// <param name="numSamples">Declared sample count.</param>
+        /// <param name="alignSampleDataTo32">Whether each sample's data block is padded up to a 0x20 boundary.</param>
         /// <param name="wantedDataOffset">Payload offset relative to the container start.</param>
         /// <returns>The matching entry's field layout, or <c>null</c>.</returns>
-        private static LegacySampleFields? LocateSample(FileStream fs, BinaryReader reader, char version,
-            long tableStart, long tableEnd, int numSamples, long wantedDataOffset)
+        private static LegacySampleFields? LocateSample(FileStream fs, BinaryReader reader, char version, long baseOffset,
+            long tableStart, long tableEnd, int numSamples, bool alignSampleDataTo32, long wantedDataOffset)
         {
             long entryOffset = tableStart;
             long dataCursor = tableEnd;
@@ -286,6 +304,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 dataCursor += compressed;
+                if (alignSampleDataTo32)
+                {
+                    long alignedRemainder = (dataCursor - baseOffset) % 0x20;
+                    if (alignedRemainder != 0)
+                    {
+                        dataCursor += 0x20 - alignedRemainder;
+                    }
+                }
+
                 entryOffset += entrySize;
             }
 
