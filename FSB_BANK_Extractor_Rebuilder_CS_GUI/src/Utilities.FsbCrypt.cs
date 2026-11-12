@@ -747,7 +747,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "The keyword for this container could not be found automatically, and the keyword entered did not open it.\n\n" +
                 "Add the whole game folder instead of the audio file alone:\n" +
                 "  - Drag the game folder (the folder that contains the game executable and the *_Data folder) into the window, or\n" +
-                "  - Use the \"Add Folder\" button and select it.\n\n" +
+                "  - Use File > Open Folder... (Ctrl+Shift+O) and select it.\n\n" +
                 "If the automatic search still fails, this container uses a variant the program does not implement.\n" +
                 "Please report it here:\n" +
                 "https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues";

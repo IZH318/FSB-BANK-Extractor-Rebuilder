@@ -44,14 +44,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Gap above the first row.</summary>
         private const int TopMargin = 8;
 
-        /// <summary>Width of the leading number column.</summary>
-        private const int NumberWidth = 40;
+        /// <summary>Left offset of the number column.</summary>
+        private const int NumberLeft = 4;
+
+        /// <summary>Gap between the number column and the column that describes the container.</summary>
+        private const int NumberGap = 6;
 
         /// <summary>Width reserved for the search outcome on the first line.</summary>
-        private const int StatusWidth = 96;
+        private const int StatusWidth = 110;
 
-        /// <summary>Width of the per-row search button.</summary>
-        private const int SearchButtonWidth = 88;
+        /// <summary>Width of a button at its default designer size.</summary>
+        private const int DefaultButtonWidth = 75;
+
+        /// <summary>Height of a button at its default designer size.</summary>
+        private const int DefaultButtonHeight = 23;
+
+        /// <summary>Gap between the two buttons of a row.</summary>
+        private const int ButtonGap = 6;
 
         /// <summary>Gap between the panel edge and the row content.</summary>
         private const int RowPadding = 8;
@@ -71,6 +80,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public Label Path;
             public TextBox Box;
             public Button Search;
+            public Button Check;
             public Label Status;
 
             /// <summary>Index of the container currently shown, or -1 while the row is unused.</summary>
@@ -85,8 +95,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Path.Visible = visible;
                 Box.Visible = visible;
                 Search.Visible = visible;
+                Check.Visible = visible;
                 Status.Visible = visible;
             }
+        }
+
+        /// <summary>
+        /// One unit of background work: either a search for the game's key or a check of a keyword the user typed.
+        /// </summary>
+        private struct Job
+        {
+            public int Index;
+            public bool Verify;
+            public string Keyword;
         }
 
         #endregion
@@ -106,8 +127,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Row controls available for reuse; only the on-screen ones are bound.</summary>
         private readonly List<RowControls> _pool = new List<RowControls>();
 
-        /// <summary>Rows waiting to be searched, guarded by <see cref="_queueLock"/>.</summary>
-        private readonly Queue<int> _queue = new Queue<int>();
+        /// <summary>Work waiting for the worker threads, guarded by <see cref="_queueLock"/>.</summary>
+        private readonly Queue<Job> _queue = new Queue<Job>();
 
         /// <summary>Rows already queued, so a second click does not duplicate work.</summary>
         private readonly HashSet<int> _queued = new HashSet<int>();
@@ -138,6 +159,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Font used for the row number and the file name.</summary>
         private readonly Font _boldFont;
+
+        /// <summary>Width of the number column, sized for the longest index in the list.</summary>
+        private readonly int _numberColumnWidth;
+
+        /// <summary>Height of a single text line, measured so the number and the file name are never clipped.</summary>
+        private readonly int _lineHeight;
 
         /// <summary>Index of the first container currently bound, or -1 when nothing is bound.</summary>
         private int _firstVisible = -1;
@@ -180,6 +207,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool retry = rejected != null && rejected.Count > 0;
             _boldFont = new Font(Font, FontStyle.Bold);
 
+            // The number column and the first text line are sized from the actual font and the highest index, so a
+            // list of a hundred or more rows does not clip "100." and the number lines up with the file name.
+            string widestNumber = Math.Max(1, _paths.Count).ToString(CultureInfo.InvariantCulture) + ".";
+            _numberColumnWidth = Math.Max(20, TextRenderer.MeasureText(widestNumber, _boldFont).Width + 6);
+            _lineHeight = Math.Max(16, TextRenderer.MeasureText("Ag", _boldFont).Height);
+
             Text = retry ? "These files could not be opened" : "Encrypted files";
             StartPosition = FormStartPosition.CenterParent;
             MinimumSize = new Size(620, 420);
@@ -189,10 +222,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _header = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 64,
-                Padding = new Padding(12, 8, 12, 0),
+                Padding = new Padding(12, 8, 12, 8),
+                Font = Font,
                 Text = BuildHeaderText(retry)
             };
+
+            // The text wraps over several paragraphs, so the height is measured for the narrowest window the form
+            // allows rather than guessed, which would clip it on a small screen.
+            int headerTextWidth = Math.Max(320, MinimumSize.Width - 48);
+            _header.Height = TextRenderer.MeasureText(
+                _header.Text, _header.Font, new Size(headerTextWidth, 0), TextFormatFlags.WordBreak).Height
+                + _header.Padding.Vertical;
 
             _rowPanel = new Panel
             {
@@ -204,21 +244,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _canvas = new Panel { Location = new Point(0, 0) };
             _rowPanel.Controls.Add(_canvas);
 
-            _buttonPanel = new Panel { Dock = DockStyle.Bottom, Height = 52 };
-
-            _searchAll = new Button { Text = "Search All Automatically", Size = new Size(196, 30), FlatStyle = FlatStyle.System };
+            _searchAll = new Button
+            {
+                Text = "Search All Automatically",
+                FlatStyle = FlatStyle.System
+            };
             _searchAll.Click += (sender, args) => SearchAll();
+            ApplyDefaultButtonSize(_searchAll);
 
-            _ok = new Button { Text = "OK", Size = new Size(84, 30), FlatStyle = FlatStyle.System };
+            _ok = new Button
+            {
+                Text = "OK",
+                FlatStyle = FlatStyle.System
+            };
             _ok.Click += (sender, args) => Accept();
+            ApplyDefaultButtonSize(_ok);
 
             _cancel = new Button
             {
                 Text = "Cancel",
-                Size = new Size(84, 30),
                 FlatStyle = FlatStyle.System,
                 DialogResult = DialogResult.Cancel
             };
+            ApplyDefaultButtonSize(_cancel);
+
+            _buttonPanel = new Panel { Dock = DockStyle.Bottom, Height = DefaultButtonHeight + 18 };
 
             _buttonPanel.Controls.Add(_searchAll);
             _buttonPanel.Controls.Add(_ok);
@@ -259,13 +309,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (retry)
             {
                 return count + " file(s) did not open with the keyword supplied." + Environment.NewLine
-                    + "Correct the keyword, or press Search to look for the game's own key." + Environment.NewLine
-                    + "Files left empty are skipped.";
+                    + Environment.NewLine
+                    + "Type the keyword and press Check to test it on that file, or press Search to look for the "
+                    + "game's own key." + Environment.NewLine
+                    + Environment.NewLine
+                    + "Rows left empty are skipped.";
             }
 
             return count + " encrypted file(s) were found." + Environment.NewLine
-                + "Each numbered row is one container: type its keyword, or press Search." + Environment.NewLine
-                + "A keyword that opens one file is reused for the rest of the session.";
+                + Environment.NewLine
+                + "Each row is one container. Type its keyword and press Check to test it, or press Search to look "
+                + "for the game's own key." + Environment.NewLine
+                + Environment.NewLine
+                + "Add the whole game folder (drag it into the window, or use \"Open Folder...\" from the File menu) "
+                + "so the search can find the key file." + Environment.NewLine
+                + Environment.NewLine
+                + "A keyword that opens one file is reused for the rest of the session; rows left empty are skipped.";
         }
 
         #endregion
@@ -286,10 +345,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int width = Math.Max(MinimumContentWidth, _rowPanel.ClientSize.Width);
                 var size = new Size(width, (_paths.Count * RowHeight) + (TopMargin * 2));
 
-                int needed = Math.Max(1, (_rowPanel.ClientSize.Height / RowHeight) + 3);
+                bool needsRebind = _firstVisible < 0;
+
+                // The extra rows cover the partially scrolled rows at the top and bottom; keeping the pool
+                // small keeps the number of controls - and so the cost of every resize step - low.
+                int needed = Math.Max(1, (_rowPanel.ClientSize.Height / RowHeight) + 2);
                 while (_pool.Count < needed)
                 {
                     AddPoolRow();
+                    needsRebind = true;
                 }
 
                 if (_canvas.Size != size)
@@ -297,11 +361,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _canvas.Size = size;
                 }
 
-                _firstVisible = -1;
-                RebindRows(FirstVisibleRow());
+                if (needsRebind)
+                {
+                    _firstVisible = -1;
+                    RebindRows(FirstVisibleRow());
+                }
+                else
+                {
+                    // Only the width moved, so the rows just take their new bounds and keep their text: refilling
+                    // every row on each resize message is what makes a window drag stutter.
+                    RelayoutBoundRows(width);
+                }
 
-                // The panel recomputes its scrollbars while it is being resized and would briefly show a horizontal
-                // one against the previous canvas width; asking it to lay out again settles that in the same step.
+                // The panel computed its scrollbars from the previous canvas width while it was resizing, which
+                // shows a horizontal one for a frame; asking it to lay out again settles that immediately.
                 _rowPanel.PerformLayout();
             }
             finally
@@ -311,16 +384,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Gives the rows that are on screen their new bounds without touching their content.
+        /// </summary>
+        /// <param name="width">Canvas width.</param>
+        private void RelayoutBoundRows(int width)
+        {
+            _canvas.SuspendLayout();
+
+            foreach (RowControls row in _pool)
+            {
+                if (row.BoundIndex >= 0)
+                {
+                    SetRowBounds(row, (row.BoundIndex * RowHeight) + TopMargin, width);
+                }
+            }
+
+            _canvas.ResumeLayout(false);
+        }
+
+        /// <summary>
+        /// Gives a button its default designer size, widening it only when the caption would be clipped.
+        /// </summary>
+        /// <param name="button">Button to size.</param>
+        private static void ApplyDefaultButtonSize(Button button)
+        {
+            int captionWidth = TextRenderer.MeasureText(button.Text, button.Font).Width + 20;
+
+            button.Size = new Size(Math.Max(DefaultButtonWidth, captionWidth), DefaultButtonHeight);
+        }
+
+        /// <summary>
         /// Keeps the buttons aligned with the current window width.
         /// </summary>
         private void LayoutButtons()
         {
             int width = _buttonPanel.ClientSize.Width;
-            int top = Math.Max(0, (_buttonPanel.ClientSize.Height - _ok.Height) / 2);
+            int middle = _buttonPanel.ClientSize.Height / 2;
 
-            _searchAll.Location = new Point(12, top);
-            _cancel.Location = new Point(Math.Max(12, width - _cancel.Width - 12), top);
-            _ok.Location = new Point(Math.Max(12, _cancel.Left - _ok.Width - 8), top);
+            _searchAll.Location = new Point(12, Math.Max(0, middle - (_searchAll.Height / 2)));
+            _cancel.Location = new Point(
+                Math.Max(12, width - _cancel.Width - 12), Math.Max(0, middle - (_cancel.Height / 2)));
+            _ok.Location = new Point(
+                Math.Max(12, _cancel.Left - _ok.Width - 8), Math.Max(0, middle - (_ok.Height / 2)));
         }
 
         /// <summary>
@@ -366,10 +471,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Path = new Label { AutoSize = false, AutoEllipsis = true, ForeColor = SystemColors.GrayText },
                 Box = new TextBox { AutoSize = false },
                 Search = new Button { Text = "Search", FlatStyle = FlatStyle.System },
+                Check = new Button { Text = "Check", FlatStyle = FlatStyle.System },
                 Status = new Label
                 {
                     AutoSize = false,
                     TextAlign = ContentAlignment.MiddleRight,
+                    Font = _boldFont,
                     ForeColor = SystemColors.GrayText
                 }
             };
@@ -392,6 +499,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             };
 
+            // Check verifies what the user typed instead of looking for the key, so a keyword can be tried on the
+            // spot without closing the dialog and re-running the analysis.
+            row.Check.Click += (sender, args) =>
+            {
+                if (row.BoundIndex >= 0)
+                {
+                    CheckRow(row.BoundIndex, row.Box.Text.Trim());
+                }
+            };
+
+            ApplyDefaultButtonSize(row.Search);
+            ApplyDefaultButtonSize(row.Check);
             _pool.Add(row);
             _canvas.Controls.Add(row.Number);
             _canvas.Controls.Add(row.Name);
@@ -399,6 +518,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _canvas.Controls.Add(row.Path);
             _canvas.Controls.Add(row.Box);
             _canvas.Controls.Add(row.Search);
+            _canvas.Controls.Add(row.Check);
         }
 
         /// <summary>
@@ -464,22 +584,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="row">Row to place.</param>
         /// <param name="top">Top edge inside the canvas.</param>
         /// <param name="width">Canvas width.</param>
-        private static void SetRowBounds(RowControls row, int top, int width)
+        private void SetRowBounds(RowControls row, int top, int width)
         {
             // Three columns: the number, everything describing the container, then the search button.
-            int numberLeft = RowPadding;
-            int middleLeft = numberLeft + NumberWidth;
+            int middleLeft = NumberLeft + _numberColumnWidth + NumberGap;
             int middleWidth = Math.Max(160, width - middleLeft - RowPadding);
 
             int nameWidth = Math.Max(120, middleWidth - StatusWidth - RowPadding);
-            int boxWidth = Math.Max(120, middleWidth - SearchButtonWidth - RowPadding);
+            int buttonsWidth = row.Search.Width + ButtonGap + row.Check.Width;
+            int boxWidth = Math.Max(120, middleWidth - buttonsWidth - RowPadding);
 
-            row.Number.SetBounds(numberLeft, top, NumberWidth, 18);
-            row.Name.SetBounds(middleLeft, top, nameWidth, 18);
-            row.Status.SetBounds(middleLeft + middleWidth - StatusWidth, top, StatusWidth, 18);
-            row.Path.SetBounds(middleLeft, top + 19, middleWidth, 16);
-            row.Box.SetBounds(middleLeft, top + 40, boxWidth, 24);
-            row.Search.SetBounds(middleLeft + middleWidth - SearchButtonWidth, top + 39, SearchButtonWidth, 26);
+            int pathTop = top + _lineHeight + 1;
+            int actionTop = pathTop + 16 + 5;
+
+            row.Number.SetBounds(NumberLeft, top, _numberColumnWidth, _lineHeight);
+            row.Name.SetBounds(middleLeft, top, nameWidth, _lineHeight);
+            row.Status.SetBounds(middleLeft + middleWidth - StatusWidth, top, StatusWidth, _lineHeight);
+            row.Path.SetBounds(middleLeft, pathTop, middleWidth, 16);
+            row.Box.SetBounds(middleLeft, actionTop, boxWidth, DefaultButtonHeight);
+            row.Check.SetBounds(
+                middleLeft + middleWidth - row.Check.Width, actionTop, row.Check.Width, DefaultButtonHeight);
+            row.Search.SetBounds(
+                row.Check.Left - ButtonGap - row.Search.Width, actionTop, row.Search.Width, DefaultButtonHeight);
         }
 
         /// <summary>
@@ -508,14 +634,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="index">Row to search.</param>
         private void SearchRow(int index)
         {
+            Enqueue(new Job { Index = index });
+        }
+
+        /// <summary>
+        /// Queues a check of the keyword the user typed for one row.
+        /// </summary>
+        /// <param name="index">Row to check.</param>
+        /// <param name="keyword">Keyword to try.</param>
+        private void CheckRow(int index, string keyword)
+        {
+            if (string.IsNullOrEmpty(keyword))
+            {
+                SetRowStatus(index, "enter a keyword", SystemColors.GrayText);
+                return;
+            }
+
+            Enqueue(new Job { Index = index, Verify = true, Keyword = keyword });
+        }
+
+        /// <summary>
+        /// Adds one unit of work to the queue and makes sure the worker is running.
+        /// </summary>
+        /// <param name="job">Work to queue.</param>
+        private void Enqueue(Job job)
+        {
             lock (_queueLock)
             {
-                if (_stopped || !_queued.Add(index))
+                if (_stopped || !_queued.Add(job.Index))
                 {
                     return;
                 }
 
-                _queue.Enqueue(index);
+                _queue.Enqueue(job);
             }
 
             StartWorker();
@@ -562,7 +713,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             while (true)
             {
-                int index;
+                Job job;
                 lock (_queueLock)
                 {
                     if (_stopped || _queue.Count == 0)
@@ -571,38 +722,74 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return;
                     }
 
-                    index = _queue.Dequeue();
+                    job = _queue.Dequeue();
                 }
 
-                SetRowStatus(index, "searching...", SystemColors.ControlText);
-
-                string keyword;
-                bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
-
-                lock (_queueLock)
+                try
                 {
-                    _queued.Remove(index);
-                }
-
-                if (found)
-                {
-                    SetRowStatus(index, "found", Color.ForestGreen);
-                    Post(() =>
+                    if (job.Verify)
                     {
-                        _values[index] = keyword;
-
-                        RowControls row = FindBoundRow(index);
-                        if (row != null)
-                        {
-                            row.Box.Text = keyword;
-                        }
-                    });
+                        RunVerification(job);
+                    }
+                    else
+                    {
+                        RunSearch(job.Index);
+                    }
                 }
-                else
+                finally
                 {
-                    SetRowStatus(index, "not found", Color.Firebrick);
+                    lock (_queueLock)
+                    {
+                        _queued.Remove(job.Index);
+                    }
                 }
             }
+        }
+
+        #endregion
+        #region Search & Verification Runs
+        /// <summary>
+        /// Looks for the key the game itself carries for one container.
+        /// </summary>
+        /// <param name="index">Container to search for.</param>
+        private void RunSearch(int index)
+        {
+            SetRowStatus(index, "searching...", SystemColors.ControlText);
+
+            string keyword;
+            bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
+
+            if (!found)
+            {
+                SetRowStatus(index, "not found", Color.Firebrick);
+                return;
+            }
+
+            SetRowStatus(index, "found", Color.ForestGreen);
+            Post(() =>
+            {
+                _values[index] = keyword;
+
+                RowControls row = FindBoundRow(index);
+                if (row != null)
+                {
+                    row.Box.Text = keyword;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Tries the keyword the user typed against one container.
+        /// </summary>
+        /// <param name="job">Verification to run.</param>
+        private void RunVerification(Job job)
+        {
+            SetRowStatus(job.Index, "checking...", SystemColors.ControlText);
+
+            string decrypted;
+            bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, out decrypted);
+
+            SetRowStatus(job.Index, valid ? "valid" : "invalid", valid ? Color.ForestGreen : Color.Firebrick);
         }
 
         #endregion
