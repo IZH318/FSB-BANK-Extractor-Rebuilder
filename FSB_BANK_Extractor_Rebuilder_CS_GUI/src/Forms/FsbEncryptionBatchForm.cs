@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -121,6 +121,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Search outcome text of each container.</summary>
         private readonly string[] _statusText;
 
+        /// <summary>Whether each container already has a working keyword.</summary>
+        private readonly bool[] _solved;
+
+        /// <summary>Strip that shows how many containers are solved.</summary>
+        private readonly Label _summary;
+
+        /// <summary>Panel holding one label per header line, so the line gap can be set explicitly.</summary>
+        private readonly Panel _headerPanel;
+
         /// <summary>Search outcome colour of each container.</summary>
         private readonly Color[] _statusColors;
 
@@ -154,9 +163,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Button that abandons the keywords.</summary>
         private readonly Button _cancel;
 
-        /// <summary>Sentence shown above the list.</summary>
-        private readonly Label _header;
-
         /// <summary>Font used for the row number and the file name.</summary>
         private readonly Font _boldFont;
 
@@ -174,6 +180,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Whether the worker pool is draining the queue.</summary>
         private bool _workerRunning;
+
+        /// <summary>How many worker threads are still draining the queue.</summary>
+        private int _activeWorkers;
 
         /// <summary>Set when the dialog closes, so the worker stops touching the controls.</summary>
         private volatile bool _stopped;
@@ -196,6 +205,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _values = new string[_paths.Count];
             _statusText = new string[_paths.Count];
             _statusColors = new Color[_paths.Count];
+            _solved = new bool[_paths.Count];
 
             for (int i = 0; i < _paths.Count; i++)
             {
@@ -219,21 +229,86 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             ClientSize = new Size(780, 500);
             ShowInTaskbar = false;
 
-            _header = new Label
+            _headerPanel = new Panel { Dock = DockStyle.Top };
+
+            const int LineSpacing = 2;
+            const int IndentStep = 14;
+            int lineTop = 10;
+            bool isTitle = true;
+
+            foreach (string rawLine in BuildHeaderText(retry).Replace("\r\n", "\n").Split('\n'))
+            {
+                string line = rawLine.TrimEnd();
+                int indent = 0;
+                while (indent < line.Length && line[indent] == ' ')
+                {
+                    indent++;
+                }
+
+                string text = line.TrimStart();
+
+                // Three levels only: the headline, the bullets, and the detail line that belongs to a bullet. The
+                // number of leading spaces in the source picks the level, so the detail line sits exactly two steps
+                // in from the headline instead of wherever its space count happened to land.
+                int level = indent >= 12 ? 2 : (indent >= 4 ? 1 : 0);
+                int left = 12 + (level * IndentStep);
+
+                // The headline keeps its count bold while the rest of that sentence stays regular.
+                int split = isTitle ? text.IndexOf(" — ", StringComparison.Ordinal) : -1;
+                if (split > 0)
+                {
+                    var strong = new Label
+                    {
+                        AutoSize = true,
+                        Font = _boldFont,
+                        Text = text.Substring(0, split),
+                        Left = left,
+                        Top = lineTop
+                    };
+
+                    var rest = new Label
+                    {
+                        AutoSize = true,
+                        Font = Font,
+                        Text = text.Substring(split),
+                        Left = left + strong.PreferredWidth,
+                        Top = lineTop
+                    };
+
+                    _headerPanel.Controls.Add(strong);
+                    _headerPanel.Controls.Add(rest);
+                }
+                else
+                {
+                    var lineLabel = new Label
+                    {
+                        AutoSize = true,
+                        Font = Font,
+                        Text = text,
+                        Left = left,
+                        Top = lineTop
+                    };
+
+                    _headerPanel.Controls.Add(lineLabel);
+                }
+
+                isTitle = false;
+                lineTop += Font.Height + LineSpacing;
+            }
+
+            _headerPanel.Height = lineTop + 4;
+
+            _summary = new Label
             {
                 Dock = DockStyle.Top,
-                Padding = new Padding(12, 8, 12, 8),
-                Font = Font,
-                Text = BuildHeaderText(retry)
+                Height = 34,
+                Padding = new Padding(12, 10, 12, 4),
+                Font = _boldFont,
+                Text = "Solved 0 / " + _paths.Count + "   ·   Remaining " + _paths.Count
             };
 
-            // The text wraps over several paragraphs, so the height is measured for the narrowest window the form
-            // allows rather than guessed, which would clip it on a small screen.
-            int headerTextWidth = Math.Max(320, MinimumSize.Width - 48);
-            _header.Height = TextRenderer.MeasureText(
-                _header.Text, _header.Font, new Size(headerTextWidth, 0), TextFormatFlags.WordBreak).Height
-                + _header.Padding.Vertical;
-
+            // The container list is a vertically scrolling panel: the canvas inside it supplies the scroll range,
+            // and every row is laid out from the current panel width so no horizontal scrollbar is needed.
             _rowPanel = new Panel
             {
                 Dock = DockStyle.Fill,
@@ -279,7 +354,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             Controls.Add(_rowPanel);
             Controls.Add(_buttonPanel);
-            Controls.Add(_header);
+            Controls.Add(_summary);
+            Controls.Add(_headerPanel);
 
             RebuildLayout();
             LayoutButtons();
@@ -309,22 +385,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (retry)
             {
                 return count + " file(s) did not open with the keyword supplied." + Environment.NewLine
-                    + Environment.NewLine
-                    + "Type the keyword and press Check to test it on that file, or press Search to look for the "
-                    + "game's own key." + Environment.NewLine
-                    + Environment.NewLine
-                    + "Rows left empty are skipped.";
+                    + "    •  Check — tests the keyword you type." + Environment.NewLine
+                    + "    •  Search — looks for the game's own key." + Environment.NewLine
+                    + "    •  Rows left empty are skipped.";
             }
 
-            return count + " encrypted file(s) were found." + Environment.NewLine
-                + Environment.NewLine
-                + "Each row is one container. Type its keyword and press Check to test it, or press Search to look "
-                + "for the game's own key." + Environment.NewLine
-                + Environment.NewLine
-                + "Add the whole game folder (drag it into the window, or use \"Open Folder...\" from the File menu) "
-                + "so the search can find the key file." + Environment.NewLine
-                + Environment.NewLine
-                + "A keyword that opens one file is reused for the rest of the session; rows left empty are skipped.";
+            // Each line becomes its own label so the gap between lines can be set explicitly; a single wrapped label
+            // always draws with the font's tight line pitch.
+            return count + " encrypted file(s) were found — one keyword per file." + Environment.NewLine
+                + "    •  Check  — tests the keyword you type." + Environment.NewLine
+                + "    •  Search — looks for the game's own key." + Environment.NewLine
+                + "    •  Empty rows are skipped; the first working keyword is reused for the rest." + Environment.NewLine
+                + "    •  Automatic search needs the whole game folder:" + Environment.NewLine
+                + "            File > Open Folder... (Ctrl+Shift+O), or drag the folder into the window.";
+        }
+
+        /// <summary>
+        /// Refreshes the solved counter strip.
+        /// </summary>
+        private void UpdateSummary()
+        {
+            int solved = 0;
+            for (int i = 0; i < _solved.Length; i++)
+            {
+                if (_solved[i])
+                {
+                    solved++;
+                }
+            }
+
+            _summary.Text = "Solved " + solved + " / " + _paths.Count
+                + "   ·   Remaining " + (_paths.Count - solved);
         }
 
         #endregion
@@ -691,6 +782,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void StartWorker()
         {
+            // Every search is dominated by decrypting and by walking the game files, which are independent per row,
+            // so the queue is drained by one worker per core (capped, since more than that only adds contention).
+            int workers = Math.Max(1, Math.Min(Environment.ProcessorCount, 8));
+
             lock (_queueLock)
             {
                 if (_workerRunning || _stopped)
@@ -699,11 +794,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 _workerRunning = true;
+                _activeWorkers = workers;
             }
 
-            // A search reads whole asset files and decrypts containers, so it must stay off the UI thread. Results
-            // are posted back one row at a time, which keeps the list scrollable while the work continues.
-            Task.Run((Action)WorkerLoop);
+            for (int i = 0; i < workers; i++)
+            {
+                Task.Run((Action)WorkerLoop);
+            }
         }
 
         /// <summary>
@@ -718,7 +815,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (_stopped || _queue.Count == 0)
                     {
-                        _workerRunning = false;
+                        _activeWorkers--;
+                        if (_activeWorkers <= 0)
+                        {
+                            _workerRunning = false;
+                        }
+
                         return;
                     }
 
@@ -827,6 +929,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 _statusText[index] = text;
                 _statusColors[index] = color;
+                _solved[index] = text == "found" || text == "valid";
 
                 RowControls row = FindBoundRow(index);
                 if (row != null)
@@ -834,6 +937,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     row.Status.Text = text;
                     row.Status.ForeColor = color;
                 }
+
+                UpdateSummary();
             });
         }
 

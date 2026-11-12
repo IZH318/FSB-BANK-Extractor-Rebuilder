@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-13
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -66,9 +66,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.copyGuidContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.treeViewInfo = new System.Windows.Forms.TreeView();
             this.imageList1 = new System.Windows.Forms.ImageList(this.components);
-            this.panelSearch = new System.Windows.Forms.Panel();
+            this.panelSearch = new System.Windows.Forms.GroupBox();
             this.txtSearch = new System.Windows.Forms.TextBox();
-            this.labelSearch = new System.Windows.Forms.Label();
             this.groupBoxDetails = new System.Windows.Forms.GroupBox();
             this.listViewDetails = new System.Windows.Forms.ListView();
             this.colCategory = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
@@ -412,30 +411,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // panelSearch
             // 
             this.panelSearch.Controls.Add(this.txtSearch);
-            this.panelSearch.Controls.Add(this.labelSearch);
             this.panelSearch.Dock = System.Windows.Forms.DockStyle.Top;
             this.panelSearch.Location = new System.Drawing.Point(5, 5);
             this.panelSearch.Name = "panelSearch";
-            this.panelSearch.Size = new System.Drawing.Size(229, 35);
+            this.panelSearch.Size = new System.Drawing.Size(229, 42);
             this.panelSearch.TabIndex = 0;
+            this.panelSearch.TabStop = false;
+            this.panelSearch.Text = "Search";
             // 
             // txtSearch
             // 
-            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
-            | System.Windows.Forms.AnchorStyles.Right)));
-            this.txtSearch.Location = new System.Drawing.Point(60, 7);
+            this.txtSearch.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.txtSearch.Location = new System.Drawing.Point(3, 17);
             this.txtSearch.Name = "txtSearch";
-            this.txtSearch.Size = new System.Drawing.Size(164, 21);
-            this.txtSearch.TabIndex = 1;
-            // 
-            // labelSearch
-            // 
-            this.labelSearch.AutoSize = true;
-            this.labelSearch.Location = new System.Drawing.Point(8, 11);
-            this.labelSearch.Name = "labelSearch";
-            this.labelSearch.Size = new System.Drawing.Size(49, 12);
-            this.labelSearch.TabIndex = 0;
-            this.labelSearch.Text = "Search:";
+            this.txtSearch.Size = new System.Drawing.Size(223, 21);
+            this.txtSearch.TabIndex = 0;
             // 
             // groupBoxDetails
             // 
@@ -710,9 +700,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.TrackBar trackVol;
         private System.Windows.Forms.Label lblVol;
         private System.Windows.Forms.Label lblTime;
-        private System.Windows.Forms.Panel panelSearch;
+        private System.Windows.Forms.GroupBox panelSearch;
         private System.Windows.Forms.TextBox txtSearch;
-        private System.Windows.Forms.Label labelSearch;
         private System.Windows.Forms.TrackBar trackSeek;
         private System.Windows.Forms.CheckBox chkLoop;
         private System.Windows.Forms.CheckBox chkVerboseLog;

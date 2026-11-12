@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -197,9 +197,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     lblStatus.Text = report.Status;
                     if (report.Percentage >= 0)
                     {
-                        // Update progress bar safely by clamping the value to the current maximum.
+                        // The bar counts finished files, so it must never move backwards when parallel workers report
+                        // out of order.
                         int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                        progressBar.Value = safeValue;
+                        if (safeValue > progressBar.Value)
+                        {
+                            progressBar.Value = safeValue;
+                        }
                     }
                 });
 

@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -68,6 +68,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void btnStop_Click(object sender, EventArgs e)
         {
             _fmodManager.Stop();
+
+            // Stop tears down the active session, so GetPlaybackStatus already reports a neutral
+            // (false, 0, 0) status; the seek bar and time label are reset here to clear the previous display.
+            var (isPlaying, currentPos, totalLength) = _fmodManager.GetPlaybackStatus();
+            btnPlay.Text = UiConstants.BtnTextPlay;
+            trackSeek.Value = trackSeek.Minimum;
+            lblTime.Text = totalLength > 0
+                ? string.Format(
+                    UiConstants.LblFormatTime,
+                    TimeSpan.FromMilliseconds(0),
+                    TimeSpan.FromMilliseconds(totalLength))
+                : UiConstants.LblFormatTimeZero;
         }
 
         /// <summary>

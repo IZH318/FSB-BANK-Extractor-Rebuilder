@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -132,6 +132,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var resultNodes = new ConcurrentBag<TreeNode>();
             var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
             int processedFilesCount = 0;
+            int analyzedFiles = 0;
 
             // Step 4: Run the main analysis loop on a background thread using parallel processing.
             // Parallel.ForEach is used to maximize CPU usage during parsing, though disk I/O may still be a bottleneck.
@@ -147,16 +148,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int currentFileIndex = Interlocked.Increment(ref processedFilesCount);
                         string fileName = Path.GetFileName(filePath);
 
-                        // Define a local progress reporter for this specific file context.
+                        // With several files in flight, a per-file line only flickers between them and its index is
+                        // the order the file was started, not finished. The list is therefore summarised by the
+                        // finished count below, and the detail is shown only while a single file is being analysed.
                         Action<string, int> singleFileProgress = (subStatus, subProgress) =>
                         {
-                            double fileProgressStart = AppConstants.ProgressWeightInit + ((double)(currentFileIndex - 1) / totalFilesToScan * AppConstants.ProgressWeightAnalysis);
-                            double fileProgressRange = AppConstants.ProgressWeightAnalysis / totalFilesToScan;
-                            int overallProgress = subProgress >= 0 ? (int)(fileProgressStart + (subProgress / 100.0 * fileProgressRange)) : -1;
-                            string statusText = $"[ANALYZING] [{currentFileIndex}/{totalFilesToScan}] {fileName} | {subStatus}";
-                            progress?.Report(new ProgressReport(statusText, overallProgress));
+                            if (totalFilesToScan > 1)
+                            {
+                                return;
+                            }
+
+                            progress?.Report(new ProgressReport($"[ANALYZING] {fileName} | {subStatus}", -1));
                         };
 
+                        int loadedNodeCount = -1;
                         try
                         {
                             singleFileProgress("Initializing analysis...", 0);
@@ -175,10 +180,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                             singleFileProgress("Analysis complete.", 100);
                             resultNodes.Add(rootNode);
+                            loadedNodeCount = CountAudioNodes(rootNode);
                         }
                         catch (Exception ex)
                         {
                             failedFiles.Add((filePath, ex));
+                        }
+                        finally
+                        {
+                            // One step of the bar per file, taken when that file is completely finished, which keeps
+                            // the bar rising steadily no matter how the parallel workers interleave. The line names
+                            // the file that just finished and whether it succeeded.
+                            int finished = Interlocked.Increment(ref analyzedFiles);
+                            string outcome = loadedNodeCount >= 0
+                                ? $"{fileName} done ({loadedNodeCount} sounds)"
+                                : $"{fileName} failed";
+                            progress?.Report(new ProgressReport(
+                                $"[ANALYZING] [{finished}/{totalFilesToScan}] {outcome}",
+                                (int)(AppConstants.ProgressWeightInit
+                                    + ((double)finished / totalFilesToScan * AppConstants.ProgressWeightAnalysis))));
                         }
                     });
                 }
@@ -212,6 +232,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return (nodesList, failedFiles);
+        }
+
+        /// <summary>
+        /// Counts the audio entries a file node produced.
+        /// </summary>
+        /// <param name="node">Node to walk.</param>
+        /// <returns>The number of audio entries, not counting the container nodes around them.</returns>
+        private static int CountAudioNodes(TreeNode node)
+        {
+            int count = 0;
+            foreach (TreeNode child in node.Nodes)
+            {
+                if (child.Tag is AudioDataNode)
+                {
+                    count++;
+                }
+
+                count += CountAudioNodes(child);
+            }
+
+            return count;
         }
 
         #endregion

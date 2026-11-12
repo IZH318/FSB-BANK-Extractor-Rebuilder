@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -47,14 +47,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             ".h", ".c", ".cpp", ".cs", ".py", ".sh", ".bat", ".cmd"
         };
 
+        /// <summary>Extensions that never carry a written key, so they are not read during the scan.</summary>
+        private static readonly string[] SkipScanExtensions =
+        {
+            ".fsb", ".bank", ".wav", ".ogg", ".mp3", ".flac", ".wem", ".bnk",
+            ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".gif", ".psd",
+            ".mp4", ".bik", ".bk2", ".usm", ".ttf", ".otf", ".woff", ".woff2",
+            ".zip", ".7z", ".rar", ".gz", ".cab"
+        };
+
         /// <summary>Largest prefix of the container itself that is scanned for strings.</summary>
         private const int MaxContainerScanBytes = 8 * 1024 * 1024;
 
         /// <summary>Largest prefix of one neighbouring file that is scanned for strings.</summary>
-        private const long MaxScannedFileBytes = 8L * 1024 * 1024;
+        private const long MaxScannedFileBytes = 2L * 1024 * 1024;
 
         /// <summary>Total bytes that may be read while collecting strings.</summary>
-        private const long MaxTotalScanBytes = 256L * 1024 * 1024;
+        private const long MaxTotalScanBytes = 64L * 1024 * 1024;
 
         /// <summary>Shortest and longest string kept as a token.</summary>
         private const int MinTokenLength = 6;
@@ -162,6 +171,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>Per thread buffer used to test a candidate without allocating.</summary>
+        [ThreadStatic]
+        private static byte[] _probeScratch;
+
         /// <summary>
         /// Reports whether a candidate keyword turns the payload's leading bytes into a plausible header.
         /// </summary>
@@ -169,21 +182,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="key">Candidate keyword.</param>
         /// <returns><c>true</c> when a full decryption attempt is worth making.</returns>
         /// <remarks>
-        /// This is a filter, not proof: a full attempt still has to walk the sample table, which is what decides.
+        /// Only the main header is copied and decrypted - 64 bytes instead of the 4 KB probe - because that is all
+        /// the header fields occupy. A candidate list of tens of thousands therefore costs a few milliseconds.
         /// </remarks>
         public static bool MatchesKeyProbe(byte[] probe, string key)
         {
+            const int HeaderBytes = 0x40;
+
             if (probe == null || probe.Length < 0x1C || string.IsNullOrEmpty(key))
             {
                 return false;
             }
 
+            byte[] scratch = _probeScratch;
+            if (scratch == null)
+            {
+                scratch = new byte[HeaderBytes];
+                _probeScratch = scratch;
+            }
+
+            int count = Math.Min(probe.Length, HeaderBytes);
+
             for (int algorithm = 0; algorithm < 2; algorithm++)
             {
-                byte[] candidate = (byte[])probe.Clone();
+                Array.Copy(probe, 0, scratch, 0, count);
                 int position = 0;
-                CryptFsbBuffer(candidate, 0, candidate.Length, key, algorithm, ref position);
-                if (LooksLikeFsbContainer(candidate, 0, false))
+                CryptFsbBuffer(scratch, 0, count, key, algorithm, ref position);
+                if (LooksLikeFsbContainer(scratch, 0, false))
                 {
                     return true;
                 }
@@ -215,6 +240,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             const int MinLength = 6;
             const int MaxLength = 64;
             int window = Math.Min(cipher.Length, 4096);
+            var counts = new int[256];
 
             for (int length = MinLength; length <= MaxLength; length++)
             {
@@ -223,7 +249,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int slot = 0; slot < length && printable; slot++)
                 {
-                    var counts = new int[256];
+                    // The histogram is reused; clearing 256 counters costs far less than allocating a new array for
+                    // every password slot of every length.
+                    Array.Clear(counts, 0, counts.Length);
+
                     int best = 0;
                     int bestCount = -1;
 
@@ -480,6 +509,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // Audio and image containers are encrypted or incompressible, so reading them for strings only burns the
+            // byte budget - they are the reason a folder of banks used to take seconds.
+            string extension = Path.GetExtension(file).ToLowerInvariant();
+            if (Array.IndexOf(SkipScanExtensions, extension) >= 0)
+            {
+                return;
+            }
+
             AddStringsFromFile(file, candidates, MaxScannedFileBytes, ref budget);
         }
 
@@ -568,27 +605,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="candidates">Receives the tokens.</param>
         private static void AddStrings(byte[] data, CandidateSet candidates)
         {
-            var token = new StringBuilder();
+            var run = new byte[MaxTokenLength];
+            int length = 0;
+
             for (int i = 0; i <= data.Length; i++)
             {
                 byte value = i < data.Length ? data[i] : (byte)0;
                 if (value >= 0x21 && value <= 0x7E)
                 {
-                    token.Append((char)value);
-                    if (token.Length > MaxTokenLength)
+                    if (length < MaxTokenLength)
                     {
-                        token.Length = 0;
+                        run[length++] = value;
+                    }
+                    else
+                    {
+                        length = 0;
                     }
 
                     continue;
                 }
 
-                if (token.Length >= MinTokenLength)
+                if (length >= MinTokenLength)
                 {
-                    AddStringOccurrence(token.ToString(), candidates);
+                    AddStringOccurrence(Encoding.ASCII.GetString(run, 0, length), candidates);
                 }
 
-                token.Length = 0;
+                length = 0;
             }
         }
 

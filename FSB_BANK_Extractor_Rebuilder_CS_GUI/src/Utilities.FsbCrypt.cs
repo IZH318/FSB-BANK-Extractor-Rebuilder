@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -60,6 +60,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return (byte)((high | low) & 0xFF);
         }
 
+        /// <summary>Lookup table for the byte permutation, built once instead of per byte.</summary>
+        private static readonly byte[] FsbBytePermutation = BuildPermutationTable();
+
+        /// <summary>Key used when no password is supplied.</summary>
+        private static readonly byte[] EmptyPasswordKey = new byte[1];
+
+        /// <summary>
+        /// Builds the 256 entry permutation table.
+        /// </summary>
+        /// <returns>The table.</returns>
+        private static byte[] BuildPermutationTable()
+        {
+            var table = new byte[256];
+            for (int i = 0; i < 256; i++)
+            {
+                table[i] = PermuteFsbByte((byte)i);
+            }
+
+            return table;
+        }
+
         /// <summary>
         /// Applies the FSB transform, in place, to the payload of a container that has to be decrypted.
         /// </summary>
@@ -71,34 +92,75 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="keyPosition">Running position inside the password, carried across buffers.</param>
         public static void CryptFsbBuffer(byte[] data, int offset, int count, string password, int algorithm, ref int keyPosition)
         {
-            if (data == null)
+            if (data == null || count <= 0)
             {
                 return;
             }
 
-            byte[] key = string.IsNullOrEmpty(password) ? new byte[1] : Encoding.ASCII.GetBytes(password);
-            int position = keyPosition % key.Length;
+            byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : Encoding.ASCII.GetBytes(password);
+            byte[] table = FsbBytePermutation;
+            int keyLength = key.Length;
+            int position = keyPosition % keyLength;
 
-            for (int i = 0; i < count; i++)
+            // The permutation is a fixed byte map, so it is looked up instead of recomputed: this loop runs once per
+            // byte of every container, which makes it the hot path of the whole program.
+            if (algorithm == 0)
             {
-                int index = offset + i;
-                if (algorithm == 0)
+                for (int i = 0; i < count; i++)
                 {
-                    data[index] = PermuteFsbByte((byte)(data[index] ^ key[position]));
+                    int index = offset + i;
+                    data[index] = table[data[index] ^ key[position]];
+                    if (++position == keyLength)
+                    {
+                        position = 0;
+                    }
                 }
-                else
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
                 {
-                    data[index] = (byte)(PermuteFsbByte(data[index]) ^ key[position]);
-                }
-
-                position++;
-                if (position >= key.Length)
-                {
-                    position = 0;
+                    int index = offset + i;
+                    data[index] = (byte)(table[data[index]] ^ key[position]);
+                    if (++position == keyLength)
+                    {
+                        position = 0;
+                    }
                 }
             }
 
             keyPosition = position;
+        }
+
+        #endregion
+        #region Algorithm Auto-Detection
+        /// <summary>
+        /// Reports which encryption algorithm a container uses, by testing its leading header bytes.
+        /// </summary>
+        /// <param name="data">Container contents.</param>
+        /// <param name="password">Password to test.</param>
+        /// <returns>0 or 1, or -1 when neither algorithm produces a plausible header.</returns>
+        private static int ChooseAlgorithm(byte[] data, string password)
+        {
+            int length = Math.Min(data.Length, 0x40);
+            if (length < 0x1C)
+            {
+                return -1;
+            }
+
+            var head = new byte[length];
+            for (int algorithm = 0; algorithm < 2; algorithm++)
+            {
+                Array.Copy(data, head, length);
+                int position = 0;
+                CryptFsbBuffer(head, 0, length, password, algorithm, ref position);
+                if (LooksLikeFsbContainer(head, 0, false))
+                {
+                    return algorithm;
+                }
+            }
+
+            return -1;
         }
 
         #endregion
@@ -326,7 +388,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="decryptedPath">Receives the decrypted copy path when the call succeeds.</param>
         /// <returns><c>true</c> when the file decrypted into a valid FSB container.</returns>
         /// <remarks>
-        /// Both algorithms are tried because the container does not state which one produced it. The temporary copy is
+        /// The leading bytes select the algorithm for a whole-file FSB; if it fails the other one is not tried. The temporary copy is
         /// removed when the process exits, and each (source file, password) pair is decrypted only once per session while its copy is cached.
         /// </remarks>
         public static bool TryDecryptFsbFile(string sourcePath, string password, out string decryptedPath)
@@ -358,15 +420,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
 
-                for (int algorithm = 0; algorithm < 2; algorithm++)
+                // The leading bytes say which algorithm applies, so the container is decrypted once instead of once
+                // per algorithm - the second pass used to decrypt the whole file only to throw it away.
+                int chosen = ChooseAlgorithm(original, password);
+                if (chosen >= 0)
                 {
+                    int algorithm = chosen;
                     byte[] candidate = (byte[])original.Clone();
                     int keyPosition = 0;
                     CryptFsbBuffer(candidate, 0, candidate.Length, password, algorithm, ref keyPosition);
 
                     if (!LooksLikeFsbContainer(candidate, 0))
                     {
-                        continue;
+                        return false;
                     }
 
                     string tempPath = Path.Combine(Path.GetTempPath(),
@@ -387,7 +453,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!IsConsistentContainer(tempPath, 0))
                     {
                         DeleteTemp(tempPath);
-                        continue;
+                        return false;
                     }
 
                     DecryptedFiles[cacheKey] = tempPath;
@@ -779,6 +845,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     using (var form = new FsbEncryptionBatchForm(pending, rejected))
                     {
+                        // Keep the window icon identical to the main window instead of the generic default.
+                        if (owner.Icon != null)
+                        {
+                            form.Icon = owner.Icon;
+                        }
+
                         if (form.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
                         {
                             result = form.Keys;
@@ -990,12 +1062,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Folder Candidate Caching
+        /// <summary>Serialises folder wide candidate collection so parallel searches do not repeat the same scan.</summary>
+        private static readonly object FolderComputeLock = new object();
+
         /// <summary>
         /// Returns the folder wide candidates, computing them once per folder.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
         /// <returns>The candidates, possibly empty.</returns>
         private static List<string> GetFolderCandidates(string sourcePath)
+        {
+            lock (FolderComputeLock)
+            {
+                return ComputeFolderCandidates(sourcePath);
+            }
+        }
+
+        /// <summary>
+        /// Computes the folder wide candidates; the caller holds <see cref="FolderComputeLock"/>.
+        /// </summary>
+        /// <param name="sourcePath">Container being opened.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        private static List<string> ComputeFolderCandidates(string sourcePath)
         {
             string directory = null;
             try
