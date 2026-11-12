@@ -205,6 +205,7 @@
     <Compile Include="src\Utilities.LegacySplice.cs" />
     <Compile Include="src\Utilities.Fsb5Table.cs" />
     <Compile Include="src\Utilities.FsbCrypt.cs" />
+    <Compile Include="src\Utilities.FsbKeys.cs" />
     <Compile Include="src\Utilities.Ima.cs" />
     <Compile Include="src\Utilities.XboxIma.cs" />
     <Compile Include="src\Utilities.At9.cs" />

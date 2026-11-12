@@ -282,7 +282,7 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     -   **짧은 FSB5 입력:** 추출 오류 메시지에 컨테이너 선언 크기·실제 크기·부족 바이트 수를 표시합니다.
     -   **레거시 리빌드 BASICHEADERS:** 샘플 0 이후가 8바이트 컴팩트 헤더인 컨테이너(Manhunt 2 FSB3 16개)를 리빌드하지 못하던 문제를 수정했습니다. 헤더 탐색을 오프셋이 아닌 **샘플 인덱스** 기준으로 바꾸고, 컴팩트 엔트리는 페이로드·샘플 수만 갱신합니다(loop/mode는 컨테이너 공용 헤더 소유). `A01_Escape_Asylum.fsb` 2,352/2,352 · `A03_Neighbourhood.fsb` 1,207/1,207 재추출 정상.
     -   **암호화 뱅크 내부 FSB 열거:** 뱅크에서 평문 FSB 시그니처를 찾지 못하면 세션 키로 뱅크를 한 번 복호화하고, 복호화본 안에서 FSB 청크를 다시 스캔해 열거합니다. Creaks `UI_SFX.bank` **23/23**, `Zombies_SFX.bank` **112/112** 추출 성공.
-    -   **암호화 파일 일괄 처리:** 파일 로드가 끝나 목록이 확정되면 **분석을 시작하기 전에** 암호화된 컨테이너만 모아 **한 창에 목록으로** 띄웁니다. 각 행은 **파일 이름(앞에 번호)** · **폴더 경로** · **키 입력 상자** · `Search` · `Check` 버튼으로 구성되고, 행 배치는 창 폭에 맞춰 동적으로 계산되어 목록이 **세로로만 스크롤**되며, 항목이 수백 개여도 스크롤·창 크기 조절이 끊기지 않도록 **화면에 보이는 행만 컨트롤을 재사용(가상화)**합니다. `Search All Automatically`로 전체를 한 번에 자동 탐색할 수도 있습니다. 자동 탐색은 컨테이너 옆 게임 폴더의 Unity `*.assets`에서 `FMODStudioSettings` 마커 주변 후보를 모아 **각 후보로 실제 복호화를 시도해 열리는 것을 채택**하고, 폴더 단위로 결과를 캐시합니다. 탐색과 키 검증은 **별도 스레드에서 실행**되고 결과가 행 단위로 반영되어, 진행 중에도 목록을 스크롤할 수 있습니다. 입력한 키는 `Check`로 그 자리에서 검증하며, 검증은 **헤더에 더해 샘플 테이블까지** 확인하므로 글자가 덧붙은 키처럼 앞부분만 맞는 키는 거부됩니다. **열리지 않은 파일은 다시 창에 나타나고**, 끝까지 열리지 않으면 **게임 폴더 전체를 추가하는 방법**(`File > Open Folder...`, Ctrl+Shift+O 또는 창에 드래그)과 제보 링크를 안내하는 메시지 박스를 띄웁니다. 처음 열린 키는 세션 기본값이 되어 나머지 파일에 재사용되고, 오디오가 없는 메타데이터 뱅크는 목록에 넣지 않습니다.
+    -   **암호화 파일 일괄 처리:** 파일 로드가 끝나 목록이 확정되면 **분석을 시작하기 전에** 암호화된 컨테이너만 모아 **한 창에 목록으로** 띄웁니다. 각 행은 **파일 이름(앞에 번호)** · **폴더 경로** · **키 입력 상자** · `Search` · `Check` 버튼으로 구성되고, 행 배치는 창 폭에 맞춰 동적으로 계산되어 목록이 **세로로만 스크롤**되며, 항목이 수백 개여도 스크롤·창 크기 조절이 끊기지 않도록 **화면에 보이는 행만 컨트롤을 재사용(가상화)**합니다. `Search All Automatically`로 전체를 한 번에 자동 탐색할 수도 있습니다. 자동 탐색은 컨테이너 옆 게임 폴더의 Unity `*.assets`에서 `FMODStudioSettings` 마커 주변 후보를 모아 **각 후보로 실제 복호화를 시도해 열리는 것을 채택**하고, 폴더 단위로 결과를 캐시합니다. 탐색과 키 검증은 **별도 스레드에서 실행**되고 결과가 행 단위로 반영되어, 진행 중에도 목록을 스크롤할 수 있습니다. 입력한 키는 `Check`로 그 자리에서 검증하며, 검증은 **헤더에 더해 샘플 테이블까지** 확인하므로 글자가 덧붙은 키처럼 앞부분만 맞는 키는 거부됩니다. 키 탐색 순서는 **① 컨테이너 자체 분석 → ② 그 파일이 있는 폴더 전체(하위 폴더 포함)** 입니다. ①은 암호문의 **반복 패턴에서 키를 직접 읽어냅니다** — 암호는 `평문 = perm(암호문) ^ 키` 형태이고 `perm`은 자기 역함수라서, **평문이 0인 자리에는 키 바이트가 그대로 드러납니다**(FSB5 샘플 테이블은 0이 많음). 키 길이 6~64를 가정해 슬롯별 최빈 바이트로 후보를 만들고 컨테이너로 검증합니다. ②는 폴더 안 파일들의 문자열에서 토큰과 조합(단어+접미사, 단어+단어)을 만들어 후보로 씁니다. 후보는 컨테이너 앞부분만 복호화해 먼저 걸러내고 통과한 것만 전체 복호화로 검증합니다. **상위·다른 폴더는 읽지 않으며, 키를 하드코딩하지 않습니다.** **열리지 않은 파일은 다시 창에 나타나고**, 끝까지 열리지 않으면 **게임 폴더 전체를 추가하는 방법**(`File > Open Folder...`, Ctrl+Shift+O 또는 창에 드래그)과 제보 링크를 안내하는 메시지 박스를 띄웁니다. 처음 열린 키는 세션 기본값이 되어 나머지 파일에 재사용되고, 오디오가 없는 메타데이터 뱅크는 목록에 넣지 않습니다.
     -   **암호화 파일 안내:** 시그니처가 없는 파일을 만나면 `"암호화되었을 수 있습니다(비밀번호 필요)"` 경고를 표시합니다. 이전에는 조용히 0노드로 실패했습니다.
     -   **Ogg Vorbis 리빌드:** Ogg와 CELT가 공유하는 모드 비트 때문에 Ogg 샘플이 CELT로 재인코딩되던 문제를 수정했습니다. 페이로드 매직(`OggS` ↔ CELT)으로 판별하고, x64 `libvorbis`가 요구하는 `libogg64.dll`을 함께 배포하며 모듈 의존성 탐색 경로를 지정합니다. 출력 페이로드가 `OggS`로 시작합니다.
     -   **IMA 재인코딩 바이트 일치:** 짝수 니블을 쓸 때 상위 니블을 지우던 인코더 결함을 수정했습니다. 오라클 기준(제품 인코더 디스패치 + 스플라이스 패딩)을 반영한 재측정에서 Manhunt 2 **30,287/30,287** 완전 일치.
@@ -873,6 +873,9 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 - **Luigi Auriemma** ([fsbext](https://aluigi.altervista.org/), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext))
     - FSB1~4 파싱과 폴백 디코딩 로직은 `fsbext` v0.3.5 소스를 참고해 C#으로 다시 구현했습니다.
     - 이후 FSB1~4 샘플 헤더 배치, FSB5 샘플 테이블·chunk 타입(DSP `0x0E`, XMA `0x0C`), 암호화 `fsbdec0`/`fsbdec1`, CELT 버전 위치는 0.3.8a 기준으로 다시 확인했습니다. (GPL-2.0-or-later)
+    - **암호화된 FSB는 "원래 비밀번호의 일부가 파일에 보이기 때문에" 풀 수 있다**는 fsbext의 설명이 이번 자동 키 복원(①)의 출발점이었습니다. 그 성질을 실제 파일로 실측해 `perm`·키 노출 위치를 확정했습니다.
+- **hcs64** ([guessfsb](https://github.com/hcs64/vgm_ripping/tree/master/decryption/guessfsb))
+    - FSB **구조를 이용해 후보 키를 검증**하는 발상(`guessfsb`)을 참고했습니다. 본 프로젝트의 자동 탐색도 같은 원리로, 후보를 컨테이너의 헤더와 샘플 테이블로 검증해 채택합니다.
 - **Redelax** ([GitHub](https://github.com/Redelax))
     - 같은 이름의 사운드가 하나의 FSB/BANK 안에 여러 개 있을 때 파일이 덮어써져 데이터가 유실되는 문제를 알려주셨습니다. 덕분에 추출 파일명에 `_1`, `_2` 접미사를 붙이는 로직을 넣을 수 있었습니다.
 - **TigerShota** ([GitHub](https://github.com/TigerShota))
@@ -891,6 +894,9 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 - **fsbext** ([source zip](https://aluigi.altervista.org/papers/fsbext.zip), [mirror 1](https://github.com/gdawg/fsbext), [mirror 2](https://github.com/HanabishiRecca/fsbext)) · *GPL-2.0-or-later*
     - FSB1~4 샘플 헤더 배치, FSB5 샘플 테이블·chunk 타입(DSP `0x0E`, XMA `0x0C`), 암호화 `fsbdec0`/`fsbdec1`, CELT 버전 위치를 C#으로 포팅했습니다.
     - v0.3.5 소스로 시작했고, 이후 0.3.8a에서 같은 부분을 다시 확인했습니다. 포팅한 파일에는 출처와 라이선스를 표기했습니다.
+    - 암호화 FSB에서 **비밀번호 일부가 파일에 보인다**는 설명을 근거로, 반복 패턴에서 키를 복원하는 자동 탐색(①)을 구현했습니다.
+- **guessfsb** ([source](https://github.com/hcs64/vgm_ripping/tree/master/decryption/guessfsb))
+    - 후보 키를 **FSB 구조로 검증**하는 방식만 참고했으며, 코드는 배포물에 포함하지 않습니다.
 - **vgmstream** ([repository](https://github.com/vgmstream/vgmstream), [DSP decoder](https://github.com/vgmstream/vgmstream/blob/master/src/coding/ngc_dsp_decoder.c), [src/coding](https://github.com/vgmstream/vgmstream/tree/master/src/coding), [releases](https://github.com/vgmstream/vgmstream/releases)) · *ISC*
     - FSB1~4·FSB5 컨테이너 레이아웃, GC-ADPCM(DSP) 디코딩 수식, VAG(PS-ADPCM)의 바이트1 플래그·니블 순서, CELT 프레임 구조(`0x17C30DF3`, 512샘플), FSB DSP 계수 배치를 기준으로 삼았습니다.
     - IMA ADPCM은 `src/meta/fsb.c`의 XBOX_IMA/FSB_IMA 분기와 `src/coding/ima_decoder.c`의 두 디코더를 참고했습니다. FSB5 코덱 테이블(`src/meta/fsb5.c`)도 같은 소스에서 확인했습니다.

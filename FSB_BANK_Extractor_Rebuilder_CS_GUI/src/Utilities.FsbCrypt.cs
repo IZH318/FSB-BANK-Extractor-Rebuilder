@@ -143,6 +143,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when the header fields are self-consistent.</returns>
         private static bool LooksLikeFsbContainer(byte[] data, int offset)
         {
+            return LooksLikeFsbContainer(data, offset, true);
+        }
+
+        /// <summary>
+        /// Reports whether the buffer at the offset holds a plausible FSB container rather than just the four
+        /// signature bytes.
+        /// </summary>
+        /// <param name="data">Buffer to inspect.</param>
+        /// <param name="offset">Offset of the candidate signature.</param>
+        /// <param name="requireWholeContainer">Whether the buffer must also hold everything the header declares.</param>
+        /// <returns><c>true</c> when the header fields are consistent.</returns>
+        private static bool LooksLikeFsbContainer(byte[] data, int offset, bool requireWholeContainer)
+        {
             if (!HasFsbSignature(data, offset))
             {
                 return false;
@@ -158,7 +171,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // FSB5 main header: header version, sample count, sample header size, name table size, data size, codec.
                 const int Fsb5HeaderSize = 0x3C;
-                if (data.Length < offset + Fsb5HeaderSize)
+                int required = requireWholeContainer ? Fsb5HeaderSize : 0x1C;
+                if (data.Length < offset + required)
                 {
                     return false;
                 }
@@ -180,10 +194,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 long dataStart = (long)offset + Fsb5HeaderSize + sampleHeadersSize + nameTableSize;
-                return dataStart <= data.Length;
+                return !requireWholeContainer || dataStart <= data.Length;
             }
 
             // Legacy FSB1..FSB4: sample count at 0x04 and, from FSB2, the sample header table size at 0x08.
+            if (data.Length < offset + 0x08)
+            {
+                return false;
+            }
+
             int legacySamples = BitConverter.ToInt32(data, offset + 0x04);
             if (legacySamples < 1 || legacySamples > 0x100000)
             {
@@ -193,10 +212,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (version == 1)
             {
                 // FSB1 has no sample header size field: the table is always 64 bytes per sample.
-                return data.Length >= offset + 16 + (long)legacySamples * 64;
+                return !requireWholeContainer || data.Length >= offset + 16 + (long)legacySamples * 64;
             }
 
-            if (data.Length < offset + 0x18)
+            if (data.Length < offset + (requireWholeContainer ? 0x18 : 0x0C))
             {
                 return false;
             }
@@ -588,8 +607,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when a candidate decrypted the container.</returns>
         public static bool TryFindKeyword(string path, out string keyword)
         {
-            foreach (string candidate in DiscoverEncryptionKeys(path))
+            keyword = null;
+
+            byte[] probe;
+            if (!TryReadKeyProbe(path, out probe))
             {
+                return false;
+            }
+
+            foreach (string candidate in DiscoverEncryptionKeys(path, probe))
+            {
+                // A full attempt decrypts the whole container and walks its sample table, which is far too much work
+                // for a candidate list this size; the payload's leading bytes decide first.
+                if (!MatchesKeyProbe(probe, candidate))
+                {
+                    continue;
+                }
+
                 if (TryDecryptFsbFile(path, candidate, out _))
                 {
                     keyword = candidate;
@@ -597,7 +631,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            keyword = null;
             return false;
         }
 
@@ -908,43 +941,94 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private static string TryDiscoverEncryptionKey(string sourcePath)
         {
-            List<string> keys = DiscoverEncryptionKeys(sourcePath);
+            byte[] probe;
+            TryReadKeyProbe(sourcePath, out probe);
+            List<string> keys = DiscoverEncryptionKeys(sourcePath, probe);
             return keys.Count > 0 ? keys[0] : null;
         }
 
         /// <summary>
-        /// Collects the key candidates the game's Unity data offers, longest first.
+        /// Collects the keyword candidates the container and its neighbourhood suggest.
+        /// </summary>
+        /// <param name="sourcePath">Container being opened.</param>
+        /// <param name="probe">Leading bytes of the encrypted payload, used for the header reconstruction.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        private static List<string> DiscoverEncryptionKeys(string sourcePath, byte[] probe)
+        {
+            var keys = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            // Step one: read the keyword off the container's own ciphertext. The password repeats, and the zero
+            // bytes of the sample table leave it visible, so this needs no other file at all.
+            AddCandidates(keys, seen, RecoverKeysFromRepeats(probe));
+
+            // The FMOD Unity settings marker names the key directly, so it comes before the broader guesses.
+            AddCandidates(keys, seen, GetFolderCandidates(sourcePath));
+
+            // Then whatever this container says about itself: its name and the strings it holds.
+            AddCandidates(keys, seen, CollectContainerCandidates(sourcePath));
+
+            return keys;
+        }
+
+        /// <summary>
+        /// Appends candidates that have not been collected yet.
+        /// </summary>
+        /// <param name="keys">Candidate list being built.</param>
+        /// <param name="seen">Set used to skip duplicates without scanning the list.</param>
+        /// <param name="candidates">Candidates to append.</param>
+        private static void AddCandidates(List<string> keys, HashSet<string> seen, List<string> candidates)
+        {
+            foreach (string candidate in candidates)
+            {
+                if (seen.Add(candidate))
+                {
+                    keys.Add(candidate);
+                }
+            }
+        }
+
+        #endregion
+        #region Folder Candidate Caching
+        /// <summary>
+        /// Returns the folder wide candidates, computing them once per folder.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
         /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> DiscoverEncryptionKeys(string sourcePath)
+        private static List<string> GetFolderCandidates(string sourcePath)
         {
-            var keys = new List<string>();
+            string directory = null;
             try
             {
-                if (string.IsNullOrEmpty(sourcePath))
-                {
-                    return keys;
-                }
+                directory = Path.GetDirectoryName(sourcePath);
+            }
+            catch (Exception)
+            {
+            }
 
-                string directory = Path.GetDirectoryName(sourcePath);
-
-                // The key sits in the game folder, so every container beside it resolves to the same answer.
+            if (!string.IsNullOrEmpty(directory))
+            {
                 lock (DiscoveryCache)
                 {
                     List<string> cached;
-                    if (!string.IsNullOrEmpty(directory) && DiscoveryCache.TryGetValue(directory, out cached))
+                    if (DiscoveryCache.TryGetValue(directory, out cached))
                     {
-                        return new List<string>(cached);
+                        return cached;
                     }
                 }
+            }
 
-                for (int level = 0; level < 5 && !string.IsNullOrEmpty(directory); level++)
+            var keys = new List<string>();
+            try
+            {
+                // The FMOD Unity integration stores the bank key beside its settings marker.
+                string folder = directory;
+                for (int level = 0; level < 5 && !string.IsNullOrEmpty(folder) && keys.Count == 0; level++)
                 {
                     string[] assets;
                     try
                     {
-                        assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
+                        assets = Directory.GetFiles(folder, "*.assets", SearchOption.TopDirectoryOnly);
                     }
                     catch (Exception)
                     {
@@ -962,35 +1046,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    if (keys.Count > 0)
-                    {
-                        break;
-                    }
-
-                    directory = Path.GetDirectoryName(directory);
+                    folder = Path.GetDirectoryName(folder);
                 }
             }
             catch (Exception)
             {
             }
 
-            // A real key is usually the longest token in the settings neighbourhood; testing them longest first
-            // finds it sooner and keeps the noise tokens at the end of the list.
-            keys.Sort((left, right) => right.Length.CompareTo(left.Length));
-
-            try
+            // The marker candidates stay in front: they are the ones most likely to be the answer, and the folder
+            // list is tried before the per-container guesses.
+            foreach (string candidate in CollectFolderCandidates(sourcePath))
             {
-                string cacheKey = Path.GetDirectoryName(sourcePath);
-                if (!string.IsNullOrEmpty(cacheKey))
+                if (!keys.Contains(candidate))
                 {
-                    lock (DiscoveryCache)
-                    {
-                        DiscoveryCache[cacheKey] = new List<string>(keys);
-                    }
+                    keys.Add(candidate);
                 }
             }
-            catch (Exception)
+
+            if (!string.IsNullOrEmpty(directory))
             {
+                lock (DiscoveryCache)
+                {
+                    DiscoveryCache[directory] = keys;
+                }
             }
 
             return keys;
