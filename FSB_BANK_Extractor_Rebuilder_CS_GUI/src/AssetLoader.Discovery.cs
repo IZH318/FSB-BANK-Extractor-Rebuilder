@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -161,6 +161,64 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (fsbOffsets.Count == 0)
             {
+                // An encrypted FSB payload hides even the signature, so the scan above finds nothing. Try the
+                // session key once and parse the decrypted container when one is produced.
+                string decryptedPath;
+                if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath))
+                {
+                    // The decrypted copy is the whole bank, so the FSB chunk keeps its original offset.
+                    byte[] decrypted = null;
+                    try
+                    {
+                        decrypted = File.ReadAllBytes(decryptedPath);
+                    }
+                    catch (IOException)
+                    {
+                        decrypted = null;
+                    }
+
+                    var decryptedOffsets = new List<uint>();
+                    if (decrypted != null)
+                    {
+                        for (int i = 0; i + MIN_HEADER_CHECK_SIZE <= decrypted.Length; i++)
+                        {
+                            if (decrypted[i] == FSB_SIG_CHAR_1 && decrypted[i + 1] == FSB_SIG_CHAR_2
+                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i))
+                            {
+                                decryptedOffsets.Add((uint)i);
+                            }
+                        }
+                    }
+
+                    int index = 0;
+                    foreach (uint offset in decryptedOffsets)
+                    {
+                        string baseName = decryptedOffsets.Count > 1
+                            ? Path.GetFileNameWithoutExtension(path) + "_" + offset.ToString("X") + FilePatterns.FsbExtension
+                            : Path.GetFileNameWithoutExtension(path) + "_decrypted" + FilePatterns.FsbExtension;
+                        TreeNode decryptedNode = new TreeNode(baseName,
+                            FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder,
+                            FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
+                        {
+                            Tag = new FsbFileNode(decryptedPath, offset)
+                        };
+                        root.Nodes.Add(decryptedNode);
+
+                        ParseFsbFromSource(decryptedPath, offset, decryptedNode, progressReporter);
+                        if (decryptedNode.Nodes.Count == 0)
+                        {
+                            AddUnparsedPlaceholder(decryptedNode, Utilities.GetFsbVersion(decryptedPath, offset));
+                        }
+
+                        index++;
+                    }
+
+                    if (index == 0)
+                    {
+                        progressReporter("[ANALYZING] The decrypted bank holds no FSB chunk.", 60);
+                    }
+                }
+
                 return;
             }
 

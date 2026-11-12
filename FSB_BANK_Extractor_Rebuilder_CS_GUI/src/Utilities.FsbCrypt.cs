@@ -409,18 +409,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region FSB Password Prompt
         /// <summary>
-        /// Returns the session password, showing the dialog on every call that finds none known yet; once a password is set it is reused without asking.
+        /// Returns the session password, discovering it from the game's data or asking the user once.
         /// </summary>
-        /// <param name="fileName">File that triggered the request, shown in the dialog.</param>
+        /// <param name="sourcePath">File that triggered the request; also the anchor for automatic discovery.</param>
         /// <returns><c>true</c> when a password is available afterwards.</returns>
         /// <remarks>
-        /// Headless callers (the verification harnesses) have no main window, so the dialog is skipped there and the
-        /// caller keeps its normal failure path unless it set <see cref="FsbPassword"/> directly.
+        /// Headless callers (the verification harnesses) have no main window, so the dialog is skipped there; the
+        /// automatic search still runs, and <see cref="FsbPassword"/> can also be set directly.
         /// </remarks>
-        public static bool EnsureFsbPassword(string fileName)
+        public static bool EnsureFsbPassword(string sourcePath)
         {
             if (!string.IsNullOrEmpty(FsbPassword))
             {
+                return true;
+            }
+
+            // The FMOD Unity integration stores the bank key beside its settings marker, so a game folder usually
+            // yields it without any typing.
+            string discovered = TryDiscoverEncryptionKey(sourcePath);
+            if (!string.IsNullOrEmpty(discovered))
+            {
+                FsbPassword = discovered;
                 return true;
             }
 
@@ -430,6 +439,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             var owner = System.Windows.Forms.Application.OpenForms[0];
+            string fileName = Path.GetFileName(sourcePath);
             string answer = null;
             try
             {
@@ -460,6 +470,204 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Unity Asset Key Discovery
+        /// <summary>Marker the FMOD Unity integration serialises into the game's Unity asset file.</summary>
+        private const string FmodSettingsMarker = "FMODStudioSettings";
+
+        /// <summary>Shortest key this search accepts.</summary>
+        private const int MinDiscoveredKeyLength = 6;
+
+        /// <summary>Longest key this search accepts.</summary>
+        private const int MaxDiscoveredKeyLength = 64;
+
+        /// <summary>Largest asset file the key search reads.</summary>
+        private const long MaxAssetScanBytes = 256L * 1024 * 1024;
+
+        /// <summary>
+        /// Tries to recover the bank key from the game's Unity data beside the container.
+        /// </summary>
+        /// <param name="sourcePath">Container being opened.</param>
+        /// <returns>The candidate key, or <c>null</c> when none is found.</returns>
+        /// <remarks>
+        /// The FMOD Unity integration serialises its settings into a *.assets file, and the bank encryption key sits
+        /// beside the "FMODStudioSettings" marker there. Scanning the container's parent folders for that marker
+        /// lets the password be filled in automatically instead of being typed on every run.
+        /// </remarks>
+        private static string TryDiscoverEncryptionKey(string sourcePath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(sourcePath))
+                {
+                    return null;
+                }
+
+                string directory = Path.GetDirectoryName(sourcePath);
+                for (int level = 0; level < 5 && !string.IsNullOrEmpty(directory); level++)
+                {
+                    string[] assets;
+                    try
+                    {
+                        assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
+                    }
+                    catch (Exception)
+                    {
+                        assets = new string[0];
+                    }
+
+                    foreach (string assetPath in assets)
+                    {
+                        string key = FindKeyInAsset(assetPath);
+                        if (!string.IsNullOrEmpty(key))
+                        {
+                            return key;
+                        }
+                    }
+
+                    directory = Path.GetDirectoryName(directory);
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Finds the FMOD settings marker in one asset file and returns the key-like token beside it.
+        /// </summary>
+        /// <param name="assetPath">Asset file to scan.</param>
+        /// <returns>The candidate key, or <c>null</c>.</returns>
+        private static string FindKeyInAsset(string assetPath)
+        {
+            try
+            {
+                var info = new FileInfo(assetPath);
+                if (info.Length <= 0 || info.Length > MaxAssetScanBytes)
+                {
+                    return null;
+                }
+
+                byte[] data = File.ReadAllBytes(assetPath);
+                int index = IndexOfBytes(data, Encoding.ASCII.GetBytes(FmodSettingsMarker), 0);
+                if (index < 0)
+                {
+                    return null;
+                }
+
+                int start = Math.Max(0, index - 64);
+                int end = Math.Min(data.Length, index + 512);
+                return FindKeyToken(data, start, end);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        #endregion
+        #region Asset Token Extraction & Byte Search
+        /// <summary>
+        /// Returns the longest alphanumeric printable run in the window, which is what a bank key looks like.
+        /// </summary>
+        /// <param name="data">Buffer to scan.</param>
+        /// <param name="start">Window start.</param>
+        /// <param name="end">Window end.</param>
+        /// <returns>The candidate token, or <c>null</c>.</returns>
+        private static string FindKeyToken(byte[] data, int start, int end)
+        {
+            string best = null;
+            int runStart = -1;
+            for (int i = start; i <= end; i++)
+            {
+                bool printable = i < end && data[i] >= 0x21 && data[i] <= 0x7E;
+                if (printable)
+                {
+                    if (runStart < 0)
+                    {
+                        runStart = i;
+                    }
+
+                    continue;
+                }
+
+                if (runStart < 0)
+                {
+                    continue;
+                }
+
+                int length = i - runStart;
+                if (length >= MinDiscoveredKeyLength && length <= MaxDiscoveredKeyLength)
+                {
+                    string token = Encoding.ASCII.GetString(data, runStart, length);
+                    if (token != FmodSettingsMarker && IsKeyLike(token) && (best == null || token.Length > best.Length))
+                    {
+                        best = token;
+                    }
+                }
+
+                runStart = -1;
+            }
+
+            return best;
+        }
+
+        /// <summary>
+        /// Reports whether the token could be a bank key: letters and digits only.
+        /// </summary>
+        /// <param name="token">Token to test.</param>
+        /// <returns><c>true</c> when every character is alphanumeric.</returns>
+        private static bool IsKeyLike(string token)
+        {
+            for (int i = 0; i < token.Length; i++)
+            {
+                if (!char.IsLetterOrDigit(token[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns the first occurrence of a byte pattern.
+        /// </summary>
+        /// <param name="data">Buffer to search.</param>
+        /// <param name="pattern">Pattern to find.</param>
+        /// <param name="from">Start offset.</param>
+        /// <returns>The match offset, or -1.</returns>
+        private static int IndexOfBytes(byte[] data, byte[] pattern, int from)
+        {
+            if (data == null || pattern == null || pattern.Length == 0 || data.Length < pattern.Length)
+            {
+                return -1;
+            }
+
+            int last = data.Length - pattern.Length;
+            for (int i = Math.Max(0, from); i <= last; i++)
+            {
+                bool match = true;
+                for (int j = 0; j < pattern.Length; j++)
+                {
+                    if (data[i + j] != pattern[j])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+
+                if (match)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        #endregion
         #region Encrypted-FSB Decrypt Entry Points
         /// <summary>
         /// Decrypts a container that failed the signature check, using the session password.
@@ -472,7 +680,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             decryptedPath = null;
 
-            if (!EnsureFsbPassword(Path.GetFileName(path)))
+            if (!EnsureFsbPassword(path))
             {
                 return false;
             }
