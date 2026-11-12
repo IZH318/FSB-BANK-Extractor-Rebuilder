@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -61,6 +61,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             token.Register(() => _isClosing = true);
 
+            // A new load starts with no keyword: the dialog for this file set decides which one applies.
+            Utilities.ResetEncryptedSession();
+
             // Report the external tool layout once per load. Those tools are optional now: legacy CELT is decoded
             // in-process, and the external decoder is only a fallback for payloads that decoder does not recognise.
             if (!_externalToolsReported)
@@ -100,6 +103,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 progress?.Report(new ProgressReport("[INFO] No compatible .bank or .fsb files were found.", 100));
                 return (new List<TreeNode>(), failedFiles);
             }
+
+            // Step 2b: The file list is complete now, so every encrypted container is collected and its keyword
+            // asked for in one dialog before the parallel analysis starts. Checking a keyword decrypts containers,
+            // so it runs off the UI thread and leaves the window responsive.
+            await Task.Run(() => Utilities.ResolveEncryptedContainers(allContentFiles));
 
             // Step 3: Pre-load all strings banks to resolve event and bus names automatically.
             // Strings banks must be loaded before main banks so FMOD can map GUIDs to paths/names.

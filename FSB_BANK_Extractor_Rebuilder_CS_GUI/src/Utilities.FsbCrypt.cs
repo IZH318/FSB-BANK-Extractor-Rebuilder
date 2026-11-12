@@ -407,66 +407,371 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region FSB Password Prompt
+        #region Password Lock & Batch State
+        /// <summary>Serialises keyword acquisition so parallel file analysis cannot open several dialogs.</summary>
+        private static readonly object PasswordLock = new object();
+
+        /// <summary>Key candidates already searched for, per folder.</summary>
+        private static readonly Dictionary<string, List<string>> DiscoveryCache =
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Whether the current <see cref="FsbPassword"/> actually opened a container already.</summary>
+        private static bool _passwordConfirmed;
+
+        /// <summary>Whether the encrypted-file dialog was already answered in this session.</summary>
+        private static bool _batchDone;
+
+        /// <summary>Keyword the dialog produced for each container.</summary>
+        private static readonly Dictionary<string, string> BatchKeys =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Most containers listed in one dialog.</summary>
+        private const int MaxBatchFiles = 200;
+
+        #endregion
+        #region Session Reset
         /// <summary>
-        /// Returns the session password, discovering it from the game's data or asking the user once.
+        /// Clears the keyword state of the previous load, so a new file set asks for its own keywords.
         /// </summary>
-        /// <param name="sourcePath">File that triggered the request; also the anchor for automatic discovery.</param>
-        /// <returns><c>true</c> when a password is available afterwards.</returns>
-        /// <remarks>
-        /// Headless callers (the verification harnesses) have no main window, so the dialog is skipped there; the
-        /// automatic search still runs, and <see cref="FsbPassword"/> can also be set directly.
-        /// </remarks>
-        public static bool EnsureFsbPassword(string sourcePath)
+        public static void ResetEncryptedSession()
         {
-            if (!string.IsNullOrEmpty(FsbPassword))
+            lock (PasswordLock)
             {
-                return true;
+                _batchDone = false;
+                _passwordConfirmed = false;
+                BatchKeys.Clear();
+                FsbPassword = null;
+            }
+        }
+
+        #endregion
+        #region Encrypted Container Resolution
+        /// <summary>
+        /// Collects every encrypted container of a freshly discovered file list and asks for their keywords in one
+        /// dialog before analysis starts.
+        /// </summary>
+        /// <param name="loadedPaths">Containers discovered for this load.</param>
+        public static void ResolveEncryptedContainers(IEnumerable<string> loadedPaths)
+        {
+            lock (PasswordLock)
+            {
+                if (_batchDone)
+                {
+                    return;
+                }
+
+                _batchDone = true;
+
+                List<string> candidates = CollectEncryptedCandidates(loadedPaths);
+                if (candidates.Count > 0)
+                {
+                    RunEncryptionBatch(candidates);
+                }
+            }
+        }
+
+        #endregion
+        #region Keyword Search Entry Points
+        /// <summary>
+        /// Runs the automatic search for one container and returns the first candidate that opens it.
+        /// </summary>
+        /// <param name="path">Container to open.</param>
+        /// <param name="keyword">Receives the working keyword.</param>
+        /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        public static bool TryFindKeyword(string path, out string keyword)
+        {
+            foreach (string candidate in DiscoverEncryptionKeys(path))
+            {
+                if (TryDecryptFsbFile(path, candidate, out _))
+                {
+                    keyword = candidate;
+                    return true;
+                }
             }
 
-            // The FMOD Unity integration stores the bank key beside its settings marker, so a game folder usually
-            // yields it without any typing.
-            string discovered = TryDiscoverEncryptionKey(sourcePath);
-            if (!string.IsNullOrEmpty(discovered))
-            {
-                FsbPassword = discovered;
-                return true;
-            }
+            keyword = null;
+            return false;
+        }
 
-            if (System.Windows.Forms.Application.OpenForms.Count == 0)
+        #endregion
+        #region Encrypted Candidate Collection
+        /// <summary>
+        /// Reports whether a loaded file is a container whose payload is encrypted.
+        /// </summary>
+        /// <param name="path">File to inspect.</param>
+        /// <returns><c>true</c> when a keyword could be needed for it.</returns>
+        public static bool LooksLikeEncryptedContainer(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length < 16)
+                {
+                    return false;
+                }
+
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(fs))
+                {
+                    byte[] head = reader.ReadBytes(4);
+                    if (head.Length < 4)
+                    {
+                        return false;
+                    }
+
+                    // A bank keeps its RIFF header readable and encrypts only the "SND " chunk.
+                    if (head[0] == (byte)'R' && head[1] == (byte)'I' && head[2] == (byte)'F' && head[3] == (byte)'F')
+                    {
+                        return HasEncryptedPayload(path);
+                    }
+
+                    if (head[0] == (byte)'F' && head[1] == (byte)'S' && head[2] == (byte)'B'
+                        && head[3] >= (byte)'1' && head[3] <= (byte)'5')
+                    {
+                        return false;
+                    }
+
+                    // An unknown signature means encryption unless a plain FSB signature shows up in the first block.
+                    int probe = (int)Math.Min(info.Length, 65536);
+                    byte[] buffer = reader.ReadBytes(probe);
+                    for (int i = 0; i + 4 <= buffer.Length; i++)
+                    {
+                        if (buffer[i] == (byte)'F' && buffer[i + 1] == (byte)'S' && buffer[i + 2] == (byte)'B'
+                            && buffer[i + 3] >= (byte)'1' && buffer[i + 3] <= (byte)'5')
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }
+            }
+            catch (Exception)
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Collects the containers of a file list that need a keyword.
+        /// </summary>
+        /// <param name="loadedPaths">Containers discovered for this load.</param>
+        /// <returns>The candidate paths.</returns>
+        private static List<string> CollectEncryptedCandidates(IEnumerable<string> loadedPaths)
+        {
+            var candidates = new List<string>();
+            if (loadedPaths == null)
+            {
+                return candidates;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in loadedPaths)
+            {
+                if (candidates.Count >= MaxBatchFiles)
+                {
+                    break;
+                }
+
+                if (string.IsNullOrEmpty(file) || !seen.Add(file))
+                {
+                    continue;
+                }
+
+                if (LooksLikeEncryptedContainer(file))
+                {
+                    candidates.Add(file);
+                }
+            }
+
+            return candidates;
+        }
+
+        /// <summary>
+        /// Collects the single container whose analysis reached the encrypted path, for callers that did not go
+        /// through the load-time collection.
+        /// </summary>
+        /// <param name="triggerPath">Container being analyzed.</param>
+        /// <returns>The candidate list.</returns>
+        private static List<string> CollectEncryptedCandidates(string triggerPath)
+        {
+            var candidates = new List<string>();
+            if (!string.IsNullOrEmpty(triggerPath))
+            {
+                candidates.Add(triggerPath);
+            }
+
+            return candidates;
+        }
+
+        #endregion
+        #region Batch Key Prompt & Encryption Help
+        /// <summary>
+        /// Shows the encrypted-file dialog for the given containers and returns the keywords the user supplied.
+        /// </summary>
+        /// <param name="pending">Containers that still need a keyword.</param>
+        /// <param name="rejected">Containers whose previous keyword failed.</param>
+        /// <returns>The map of keywords, or <c>null</c> when the user cancelled.</returns>
+        private static Dictionary<string, string> AskEncryptionBatch(List<string> pending, List<string> rejected)
+        {
+            if (System.Windows.Forms.Application.OpenForms.Count == 0)
+            {
+                // Headless callers have no window, so the automatic search stands in for the dialog.
+                var automatic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string file in pending)
+                {
+                    string keyword;
+                    if (TryFindKeyword(file, out keyword))
+                    {
+                        automatic[file] = keyword;
+                    }
+                }
+
+                return automatic;
+            }
 
             var owner = System.Windows.Forms.Application.OpenForms[0];
-            string fileName = Path.GetFileName(sourcePath);
-            string answer = null;
+            Dictionary<string, string> result = null;
             try
             {
                 owner.Invoke((Action)(() =>
                 {
-                    using (var form = new FsbPasswordForm(fileName))
+                    using (var form = new FsbEncryptionBatchForm(pending, rejected))
                     {
                         if (form.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
                         {
-                            answer = form.Password;
+                            result = form.Keys;
                         }
                     }
                 }));
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("EnsureFsbPassword: dialog failed: " + ex.Message);
-                return false;
+                System.Diagnostics.Debug.WriteLine("AskEncryptionBatch: dialog failed: " + ex.Message);
+                return null;
             }
 
-            if (string.IsNullOrEmpty(answer))
+            return result;
+        }
+
+        /// <summary>
+        /// Lists every encrypted container once, applies the keywords per file and re-opens the dialog with the
+        /// files that still could not be opened.
+        /// </summary>
+        /// <param name="candidates">Containers that need a keyword.</param>
+        private static void RunEncryptionBatch(List<string> candidates)
+        {
+            const int MaxPasses = 3;
+
+            if (candidates == null || candidates.Count == 0)
             {
-                return false;
+                return;
             }
 
-            FsbPassword = answer;
-            return true;
+            List<string> pending = candidates;
+            List<string> rejected = new List<string>();
+
+            for (int pass = 0; pass < MaxPasses && pending.Count > 0; pass++)
+            {
+                Dictionary<string, string> answers = AskEncryptionBatch(pending, rejected);
+                if (answers == null)
+                {
+                    return;
+                }
+
+                var stillFailing = new List<string>();
+                var newRejected = new List<string>();
+                int supplied = 0;
+
+                foreach (string file in pending)
+                {
+                    string keyword;
+                    if (!answers.TryGetValue(file, out keyword) || keyword.Length == 0)
+                    {
+                        // Nothing was typed for this row, so the session default is tried before asking again.
+                        if (!string.IsNullOrEmpty(FsbPassword) && TryDecryptFsbFile(file, FsbPassword, out _))
+                        {
+                            _passwordConfirmed = true;
+                            continue;
+                        }
+
+                        stillFailing.Add(file);
+                        continue;
+                    }
+
+                    supplied++;
+                    if (TryDecryptFsbFile(file, keyword, out _))
+                    {
+                        BatchKeys[file] = keyword;
+
+                        // The first keyword that works becomes the session default, so the remaining containers
+                        // are opened without asking again.
+                        if (string.IsNullOrEmpty(FsbPassword))
+                        {
+                            FsbPassword = keyword;
+                        }
+
+                        _passwordConfirmed = true;
+                    }
+                    else
+                    {
+                        stillFailing.Add(file);
+                        newRejected.Add(file);
+                    }
+                }
+
+                // Nothing was entered at all, so looping would ask the same question again.
+                if (supplied == 0)
+                {
+                    break;
+                }
+
+                rejected = newRejected;
+                pending = stillFailing;
+            }
+
+            // A keyword was tried and rejected and the file stayed closed: explain what to do and where to report it.
+            if (pending.Count > 0 && rejected.Count > 0)
+            {
+                ShowEncryptionHelp(pending[0]);
+            }
+        }
+
+        /// <summary>
+        /// Explains what to do when no keyword opens the container, and where to report an unsupported variant.
+        /// </summary>
+        /// <param name="sourcePath">Container that could not be opened.</param>
+        private static void ShowEncryptionHelp(string sourcePath)
+        {
+            const string message =
+                "The keyword for this container could not be found automatically, and the keyword entered did not open it.\n\n" +
+                "Add the whole game folder instead of the audio file alone:\n" +
+                "  - Drag the game folder (the folder that contains the game executable and the *_Data folder) into the window, or\n" +
+                "  - Use the \"Add Folder\" button and select it.\n\n" +
+                "If the automatic search still fails, this container uses a variant the program does not implement.\n" +
+                "Please report it here:\n" +
+                "https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues";
+
+            try
+            {
+                if (System.Windows.Forms.Application.OpenForms.Count == 0)
+                {
+                    System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
+                    return;
+                }
+
+                var owner = System.Windows.Forms.Application.OpenForms[0];
+                owner.Invoke((Action)(() =>
+                {
+                    System.Windows.Forms.MessageBox.Show(owner, message,
+                        "Encrypted container could not be opened",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Warning);
+                }));
+            }
+            catch (Exception)
+            {
+            }
         }
 
         #endregion
@@ -495,14 +800,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private static string TryDiscoverEncryptionKey(string sourcePath)
         {
+            List<string> keys = DiscoverEncryptionKeys(sourcePath);
+            return keys.Count > 0 ? keys[0] : null;
+        }
+
+        /// <summary>
+        /// Collects the key candidates the game's Unity data offers, longest first.
+        /// </summary>
+        /// <param name="sourcePath">Container being opened.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        private static List<string> DiscoverEncryptionKeys(string sourcePath)
+        {
+            var keys = new List<string>();
             try
             {
                 if (string.IsNullOrEmpty(sourcePath))
                 {
-                    return null;
+                    return keys;
                 }
 
                 string directory = Path.GetDirectoryName(sourcePath);
+
+                // The key sits in the game folder, so every container beside it resolves to the same answer.
+                lock (DiscoveryCache)
+                {
+                    List<string> cached;
+                    if (!string.IsNullOrEmpty(directory) && DiscoveryCache.TryGetValue(directory, out cached))
+                    {
+                        return new List<string>(cached);
+                    }
+                }
+
                 for (int level = 0; level < 5 && !string.IsNullOrEmpty(directory); level++)
                 {
                     string[] assets;
@@ -517,11 +845,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     foreach (string assetPath in assets)
                     {
-                        string key = FindKeyInAsset(assetPath);
-                        if (!string.IsNullOrEmpty(key))
+                        foreach (string key in FindKeysInAsset(assetPath))
                         {
-                            return key;
+                            if (!keys.Contains(key))
+                            {
+                                keys.Add(key);
+                            }
                         }
+                    }
+
+                    if (keys.Count > 0)
+                    {
+                        break;
                     }
 
                     directory = Path.GetDirectoryName(directory);
@@ -531,53 +866,75 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
             }
 
-            return null;
+            // A real key is usually the longest token in the settings neighbourhood; testing them longest first
+            // finds it sooner and keeps the noise tokens at the end of the list.
+            keys.Sort((left, right) => right.Length.CompareTo(left.Length));
+
+            try
+            {
+                string cacheKey = Path.GetDirectoryName(sourcePath);
+                if (!string.IsNullOrEmpty(cacheKey))
+                {
+                    lock (DiscoveryCache)
+                    {
+                        DiscoveryCache[cacheKey] = new List<string>(keys);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return keys;
         }
 
+        #endregion
+        #region Settings Marker Scanning
         /// <summary>
-        /// Finds the FMOD settings marker in one asset file and returns the key-like token beside it.
+        /// Finds the FMOD settings marker in one asset file and returns every key-like token beside it.
         /// </summary>
         /// <param name="assetPath">Asset file to scan.</param>
-        /// <returns>The candidate key, or <c>null</c>.</returns>
-        private static string FindKeyInAsset(string assetPath)
+        /// <returns>The candidates, possibly empty.</returns>
+        private static List<string> FindKeysInAsset(string assetPath)
         {
+            var keys = new List<string>();
             try
             {
                 var info = new FileInfo(assetPath);
                 if (info.Length <= 0 || info.Length > MaxAssetScanBytes)
                 {
-                    return null;
+                    return keys;
                 }
 
                 byte[] data = File.ReadAllBytes(assetPath);
                 int index = IndexOfBytes(data, Encoding.ASCII.GetBytes(FmodSettingsMarker), 0);
                 if (index < 0)
                 {
-                    return null;
+                    return keys;
                 }
 
                 int start = Math.Max(0, index - 64);
                 int end = Math.Min(data.Length, index + 512);
-                return FindKeyToken(data, start, end);
+                return FindKeyTokens(data, start, end);
             }
             catch (Exception)
             {
-                return null;
+                return keys;
             }
         }
 
         #endregion
         #region Asset Token Extraction & Byte Search
         /// <summary>
-        /// Returns the longest alphanumeric printable run in the window, which is what a bank key looks like.
+        /// Returns every alphanumeric printable run in the window, which is what a bank key looks like.
         /// </summary>
         /// <param name="data">Buffer to scan.</param>
         /// <param name="start">Window start.</param>
         /// <param name="end">Window end.</param>
-        /// <returns>The candidate token, or <c>null</c>.</returns>
-        private static string FindKeyToken(byte[] data, int start, int end)
+        /// <returns>The candidate tokens, possibly empty.</returns>
+        private static List<string> FindKeyTokens(byte[] data, int start, int end)
         {
-            string best = null;
+            var tokens = new List<string>();
             int runStart = -1;
             for (int i = start; i <= end; i++)
             {
@@ -601,16 +958,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (length >= MinDiscoveredKeyLength && length <= MaxDiscoveredKeyLength)
                 {
                     string token = Encoding.ASCII.GetString(data, runStart, length);
-                    if (token != FmodSettingsMarker && IsKeyLike(token) && (best == null || token.Length > best.Length))
+                    if (token != FmodSettingsMarker && IsKeyLike(token) && !tokens.Contains(token))
                     {
-                        best = token;
+                        tokens.Add(token);
                     }
                 }
 
                 runStart = -1;
             }
 
-            return best;
+            return tokens;
         }
 
         /// <summary>
@@ -680,21 +1037,135 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             decryptedPath = null;
 
-            if (!EnsureFsbPassword(path))
+            lock (PasswordLock)
             {
-                return false;
-            }
+                string keyword;
 
-            if (!TryDecryptFsbFile(path, FsbPassword, out decryptedPath))
-            {
+                // A keyword chosen for this file by the encrypted-file dialog wins over the session default.
+                if (BatchKeys.TryGetValue(path, out keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+                {
+                    _passwordConfirmed = true;
+                    ReportDecrypted(progressReporter, path);
+                    return true;
+                }
+
+                // A key that already opened one container is reused without asking again.
+                if (!string.IsNullOrEmpty(FsbPassword))
+                {
+                    if (TryDecryptFsbFile(path, FsbPassword, out decryptedPath))
+                    {
+                        _passwordConfirmed = true;
+                        ReportDecrypted(progressReporter, path);
+                        return true;
+                    }
+
+                    if (!_passwordConfirmed)
+                    {
+                        FsbPassword = null;
+                    }
+                }
+
+                // Nothing to ask for when the container carries no encrypted payload at all.
+                if (!HasEncryptedPayload(path))
+                {
+                    progressReporter?.Invoke(
+                        $"[WARNING] '{Path.GetFileName(path)}' carries no encrypted FSB payload to open.", 100);
+                    return false;
+                }
+
+                // One dialog lists every loaded encrypted container; files that still cannot be opened come back
+                // in the next pass.
+                if (!_batchDone)
+                {
+                    _batchDone = true;
+                    RunEncryptionBatch(CollectEncryptedCandidates(path));
+                }
+
+                if (BatchKeys.TryGetValue(path, out keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+                {
+                    _passwordConfirmed = true;
+                    ReportDecrypted(progressReporter, path);
+                    return true;
+                }
+
                 progressReporter?.Invoke(
-                    $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but the supplied keyword did not decrypt it.", 100);
+                    $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but no supplied keyword decrypted it.", 100);
                 return false;
             }
+        }
 
+        #endregion
+        #region Progress Reporting
+        /// <summary>
+        /// Reports that a decrypted copy is being parsed.
+        /// </summary>
+        /// <param name="progressReporter">Optional status reporter.</param>
+        /// <param name="path">Container that was decrypted.</param>
+        private static void ReportDecrypted(Action<string, int> progressReporter, string path)
+        {
             progressReporter?.Invoke(
                 $"[DECRYPT] '{Path.GetFileName(path)}' is password protected; parsing a decrypted copy.", 100);
-            return true;
+        }
+
+        #endregion
+        #region Encrypted Payload Probe
+        /// <summary>
+        /// Reports whether a container holds a decryptable payload chunk.
+        /// </summary>
+        /// <param name="path">Container to inspect.</param>
+        /// <returns><c>true</c> for a RIFF bank with a "SND " chunk, or for any non-RIFF file.</returns>
+        private static bool HasEncryptedPayload(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(fs))
+                {
+                    if (fs.Length < 12)
+                    {
+                        return false;
+                    }
+
+                    byte[] head = reader.ReadBytes(12);
+                    bool riff = head.Length == 12 && head[0] == (byte)'R' && head[1] == (byte)'I'
+                        && head[2] == (byte)'F' && head[3] == (byte)'F';
+                    if (!riff)
+                    {
+                        return true;
+                    }
+
+                    long offset = 12;
+                    while (offset + 8 <= fs.Length)
+                    {
+                        fs.Seek(offset, SeekOrigin.Begin);
+                        byte[] chunk = reader.ReadBytes(8);
+                        if (chunk.Length < 8)
+                        {
+                            break;
+                        }
+
+                        int size = BitConverter.ToInt32(chunk, 4);
+                        if (size <= 0 || offset + 8 + size > fs.Length)
+                        {
+                            break;
+                        }
+
+                        if (chunk[0] == (byte)'S' && chunk[1] == (byte)'N'
+                            && chunk[2] == (byte)'D' && chunk[3] == (byte)' ')
+                        {
+                            return true;
+                        }
+
+                        offset += 8 + size + (size & 1);
+                    }
+
+                    return false;
+                }
+            }
+            catch (Exception)
+            {
+                return true;
+            }
         }
 
         #endregion
