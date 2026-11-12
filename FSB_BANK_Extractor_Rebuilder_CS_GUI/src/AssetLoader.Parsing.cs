@@ -141,8 +141,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
 
                 default:
-                    // For unknown or very old versions, attempt the API as a fallback.
-                    progressReporter($"[WARNING] Unsupported FSB version '{version}'. Attempting to parse with FMOD API...", 50);
+                    // An unrecognized signature means the container is encrypted (a password is required) or not
+                    // an FSB file at all, so say which possibilities remain before falling back to the API.
+                    progressReporter(
+                        $"[WARNING] Unsupported FSB version '{version}': the file may be encrypted (a password is required) or not an FSB container. Trying the FMOD API...",
+                        50);
                     ParseFsbViaFmod(path, offset, parentNode, progressReporter);
                     break;
             }
@@ -702,6 +705,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint LegacyFlagMpegPadded4 = 0x00000040;
 
         /// <summary>
+        /// First four payload bytes of an Ogg Vorbis stream ("OggS"), read as a little-endian word.
+        /// </summary>
+        private const uint OGG_PAYLOAD_MAGIC = 0x5367674F;
+
+        /// <summary>
         /// Per-sample flag (FSOUND_DUPLICATE) marking a sample that reuses the previous sample's data
         /// instead of appending its own bytes to the data block.
         /// </summary>
@@ -1064,6 +1072,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             sampleDataLength = previousDataLength;
                         }
 
+                        // Ogg Vorbis and CELT share one mode bit, and the libcelt version word is inherited across
+                        // the container, so an Ogg sample can be given a CELT version and then re-encoded as CELT.
+                        // The payload magic decides the codec: Ogg starts with "OggS", CELT with its frame magic.
+                        uint sampleCeltVersion = celtLibVersion != 0 ? celtLibVersion : containerCeltLibVersion;
+                        if ((mode & LegacyFlagOggCelt) != 0 && sampleCeltVersion != 0 && sampleDataLength >= 4
+                            && sampleDataPointer + 4 <= fs.Length)
+                        {
+                            long savedPosition = br.BaseStream.Position;
+                            br.BaseStream.Position = sampleDataPointer;
+                            uint payloadMagic = br.ReadUInt32();
+                            br.BaseStream.Position = savedPosition;
+                            if (payloadMagic == OGG_PAYLOAD_MAGIC)
+                            {
+                                sampleCeltVersion = 0;
+                            }
+                        }
+
                         // Construct the AudioInfo object from the raw header data.
                         var info = new AudioInfo
                         {
@@ -1073,7 +1098,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             FileOffset = offset,
                             DataOffset = (uint)(sampleDataPointer - offset),
                             DataLength = sampleDataLength,
-                            CeltLibVersion = celtLibVersion != 0 ? celtLibVersion : containerCeltLibVersion,
+                            CeltLibVersion = sampleCeltVersion,
                             NonInterleaved = (globalMode & LegacyFlagNotInterleaved) != 0,
                             DspCoefficients = dspCoefficients,
                             Channels = channels,

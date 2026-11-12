@@ -29,9 +29,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Container-wide mode bit (FSOUND_FSB_SOURCE_MPEG_PADDED4) that pads every sample's data block end up to
-        /// a 0x20 boundary, so the running data-offset walk must align after each sample.
+        /// a 0x20 boundary. LocateSample aligns its running data cursor for this bit, but the cursor it computes
+        /// is never read or compared with anything, so the alignment never affects the returned entry.
         /// </summary>
         private const uint LegacyGlobalFlagMpegPadded4 = 0x00000040;
+
+        /// <summary>
+        /// Per-sample flag (FSOUND_DUPLICATE) marking a sample that reuses the previous sample's data.
+        /// </summary>
+        private const uint LegacyFlagDuplicate = 0x00008000;
+
+        /// <summary>
+        /// Container-wide flag (FSOUND_FSB_SOURCE_BASICHEADERS) that stores every sample after the first as an
+        /// 8-byte compact header carrying only the two length fields.
+        /// </summary>
+        private const uint LegacyGlobalFlagBasicHeaders = 0x00000002;
 
         /// <summary>
         /// Field offsets of a legacy sample header, which differ between FSB1 and the FSB2/3/4 family.
@@ -43,6 +55,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int LoopStartOffset;
             public int LoopEndOffset;
             public int ModeOffset;
+            public bool Compact;
         }
 
         /// <summary>
@@ -91,7 +104,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int numSamples;
                     int sampleHeadersSize;
                     bool alignSampleDataTo32;
-                    if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize, out alignSampleDataTo32))
+                    bool hasBasicHeaders;
+                    if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize, out alignSampleDataTo32, out hasBasicHeaders))
                     {
                         reason = "레거시 FSB 헤더를 읽지 못했습니다.";
                         return false;
@@ -105,7 +119,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    LegacySampleFields? located = LocateSample(fs, reader, version, baseOffset, tableStart, tableEnd, numSamples, alignSampleDataTo32, baseOffset + info.DataOffset);
+                    LegacySampleFields? located = LocateSample(fs, reader, version, baseOffset, tableStart, tableEnd, numSamples, alignSampleDataTo32, hasBasicHeaders, info.Index);
                     if (located == null)
                     {
                         reason = "해당 서브사운드의 샘플 헤더를 찾지 못했습니다.";
@@ -132,25 +146,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     fs.Seek(target.EntryOffset + target.LengthSamplesOffset, SeekOrigin.Begin);
                     writer.Write(newSampleCount);
 
-                    fs.Seek(target.EntryOffset + target.LoopStartOffset, SeekOrigin.Begin);
-                    writer.Write(loopStart);
-                    writer.Write(loopEnd);
-
-                    fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
-                    uint mode = reader.ReadUInt32();
-                    if (loopEnd > loopStart)
+                    // Compact headers store no loop or mode fields: those attributes are inherited from the full header
+                    // of the first sample, so only the payload and the sample count can be updated for them.
+                    if (!target.Compact)
                     {
-                        mode |= LEGACY_MODE_LOOP_NORMAL;
-                        mode &= ~LEGACY_MODE_LOOP_OFF;
-                    }
-                    else
-                    {
-                        mode &= ~LEGACY_MODE_LOOP_NORMAL;
-                        mode |= LEGACY_MODE_LOOP_OFF;
+                        fs.Seek(target.EntryOffset + target.LoopStartOffset, SeekOrigin.Begin);
+                        writer.Write(loopStart);
+                        writer.Write(loopEnd);
+
+                        fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
+                        uint mode = reader.ReadUInt32();
+                        if (loopEnd > loopStart)
+                        {
+                            mode |= LEGACY_MODE_LOOP_NORMAL;
+                            mode &= ~LEGACY_MODE_LOOP_OFF;
+                        }
+                        else
+                        {
+                            mode &= ~LEGACY_MODE_LOOP_NORMAL;
+                            mode |= LEGACY_MODE_LOOP_OFF;
+                        }
+
+                        fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
+                        writer.Write(mode);
                     }
 
-                    fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
-                    writer.Write(mode);
                     writer.Flush();
                     return true;
                 }
@@ -173,12 +193,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="alignSampleDataTo32">Receives whether sample blocks are padded up to a 0x20 boundary.</param>
         /// <returns><c>true</c> when the header could be read.</returns>
         private static bool ReadLegacyTableHeader(FileStream fs, BinaryReader reader, long baseOffset, out char version,
-            out int numSamples, out int sampleHeadersSize, out bool alignSampleDataTo32)
+            out int numSamples, out int sampleHeadersSize, out bool alignSampleDataTo32, out bool hasBasicHeaders)
         {
             version = '0';
             numSamples = 0;
             sampleHeadersSize = 0;
             alignSampleDataTo32 = false;
+            hasBasicHeaders = false;
 
             fs.Seek(baseOffset, SeekOrigin.Begin);
             byte[] signature = reader.ReadBytes(4);
@@ -212,11 +233,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // FSB3/4 store the container-wide mode word at 0x14; the MPEG_PADDED4 bit pads every sample's
-            // data block up to a 0x20 boundary, which the data-offset walk below must reproduce.
+            // data block up to a 0x20 boundary. LocateSample aligns its running data cursor for this bit, but
+            // that cursor is never read, so the alignment neither moves nor validates any sample.
             if (parsed == '3' || parsed == '4')
             {
                 fs.Seek(baseOffset + 0x14, SeekOrigin.Begin);
-                alignSampleDataTo32 = (reader.ReadUInt32() & LegacyGlobalFlagMpegPadded4) != 0;
+                uint globalMode = reader.ReadUInt32();
+                alignSampleDataTo32 = (globalMode & LegacyGlobalFlagMpegPadded4) != 0;
+                hasBasicHeaders = (globalMode & LegacyGlobalFlagBasicHeaders) != 0;
             }
 
             version = parsed;
@@ -248,7 +272,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Walks the sample header table and returns the entry whose payload starts at the requested data offset.
+        /// Walks the sample header table and returns the entry for the requested sub-sound index.
         /// </summary>
         /// <param name="fs">Open container stream.</param>
         /// <param name="reader">Reader over the same stream.</param>
@@ -256,27 +280,87 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="tableStart">Offset of the first sample header.</param>
         /// <param name="tableEnd">Offset just past the sample header table.</param>
         /// <param name="numSamples">Declared sample count.</param>
-        /// <param name="alignSampleDataTo32">Whether each sample's data block is padded up to a 0x20 boundary.</param>
-        /// <param name="wantedDataOffset">Payload offset relative to the container start.</param>
+        /// <param name="alignSampleDataTo32">Whether each sample's data block is padded up to a 0x20 boundary;
+        /// the walk applies the padding to its running data cursor only, and that cursor is never read.</param>
+        /// <param name="hasBasicHeaders">Whether samples after the first use the 8-byte compact header.</param>
+        /// <param name="wantedIndex">Sub-sound index inside the container.</param>
         /// <returns>The matching entry's field layout, or <c>null</c>.</returns>
         private static LegacySampleFields? LocateSample(FileStream fs, BinaryReader reader, char version, long baseOffset,
-            long tableStart, long tableEnd, int numSamples, bool alignSampleDataTo32, long wantedDataOffset)
+            long tableStart, long tableEnd, int numSamples, bool alignSampleDataTo32, bool hasBasicHeaders, int wantedIndex)
         {
             long entryOffset = tableStart;
             long dataCursor = tableEnd;
 
+            // Compact entries inherit their mode from the first sample, so a duplicate flag there applies to all.
+            bool basicDuplicate = false;
+            if (hasBasicHeaders)
+            {
+                int firstModeOffset = version == '1' ? 0x34 : 0x30;
+                fs.Seek(tableStart + firstModeOffset, SeekOrigin.Begin);
+                basicDuplicate = (reader.ReadUInt32() & LegacyFlagDuplicate) != 0;
+            }
+
             for (int i = 0; i < numSamples; i++)
             {
-                if (entryOffset + 0x40 > tableEnd)
+                if (entryOffset + 0x08 > tableEnd)
                 {
                     return null;
                 }
 
-                fs.Seek(entryOffset, SeekOrigin.Begin);
-                long entrySize = version == '1' ? FsbSpecs.Fsb1SampleHeaderSize : reader.ReadUInt16();
-                if (entrySize < 0x40 || entryOffset + entrySize > tableEnd)
+                bool compact = hasBasicHeaders && i > 0;
+                long entrySize;
+                if (compact)
+                {
+                    entrySize = FsbSpecs.CompactSampleHeaderSize;
+                }
+                else
+                {
+                    fs.Seek(entryOffset, SeekOrigin.Begin);
+                    entrySize = version == '1' ? FsbSpecs.Fsb1SampleHeaderSize : reader.ReadUInt16();
+                    if (entrySize < 0x40 || entryOffset + entrySize > tableEnd)
+                    {
+                        return null;
+                    }
+                }
+
+                if (entryOffset + entrySize > tableEnd)
                 {
                     return null;
+                }
+
+                if (compact)
+                {
+                    // Only the two length fields are stored; name, rate, channels, mode and loop are inherited.
+                    if (i == wantedIndex)
+                    {
+                        return new LegacySampleFields
+                        {
+                            EntryOffset = entryOffset,
+                            LengthSamplesOffset = 0x00,
+                            LoopStartOffset = -1,
+                            LoopEndOffset = -1,
+                            ModeOffset = -1,
+                            Compact = true
+                        };
+                    }
+
+                    fs.Seek(entryOffset + 0x04, SeekOrigin.Begin);
+                    uint compactCompressed = reader.ReadUInt32();
+                    if (!basicDuplicate)
+                    {
+                        dataCursor += compactCompressed;
+                        if (alignSampleDataTo32)
+                        {
+                            long compactRemainder = (dataCursor - baseOffset) % 0x20;
+                            if (compactRemainder != 0)
+                            {
+                                dataCursor += 0x20 - compactRemainder;
+                            }
+                        }
+                    }
+
+                    entryOffset += entrySize;
+                    continue;
                 }
 
                 // FSB1 lays the fields out without the leading size field, so its mode offset shifts by 4 bytes and
@@ -286,12 +370,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int loopEndOffset = version == '1' ? 0x3C : 0x2C;
                 int modeOffset = version == '1' ? 0x34 : 0x30;
 
-                fs.Seek(entryOffset + lengthSamplesOffset, SeekOrigin.Begin);
-                reader.ReadUInt32();
                 fs.Seek(entryOffset + 0x24, SeekOrigin.Begin);
                 uint compressed = reader.ReadUInt32();
+                fs.Seek(entryOffset + modeOffset, SeekOrigin.Begin);
+                uint sampleMode = reader.ReadUInt32();
 
-                if ((long)wantedDataOffset == dataCursor)
+                // The index identifies the entry unambiguously: a duplicate sample shares the previous sample's
+                // data offset, so matching on the offset alone would return the earlier entry instead.
+                if (i == wantedIndex)
                 {
                     return new LegacySampleFields
                     {
@@ -303,13 +389,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     };
                 }
 
-                dataCursor += compressed;
-                if (alignSampleDataTo32)
+                // FSOUND_DUPLICATE samples store no data of their own, so the parser leaves the cursor in place.
+                bool isDuplicate = i > 0 && (sampleMode & LegacyFlagDuplicate) != 0;
+                if (!isDuplicate)
                 {
-                    long alignedRemainder = (dataCursor - baseOffset) % 0x20;
-                    if (alignedRemainder != 0)
+                    dataCursor += compressed;
+                    if (alignSampleDataTo32)
                     {
-                        dataCursor += 0x20 - alignedRemainder;
+                        long alignedRemainder = (dataCursor - baseOffset) % 0x20;
+                        if (alignedRemainder != 0)
+                        {
+                            dataCursor += 0x20 - alignedRemainder;
+                        }
                     }
                 }
 

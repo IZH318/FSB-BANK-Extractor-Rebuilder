@@ -179,7 +179,7 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     -   **XBOX IMA:** `xboxima_rebuilt{,2,3}.fsb` 각 12/12, 세 파일 SHA256 **완전 동일**(305,152B). Witcher 2 **122/122**, FSB4 `cs306_debate.fsb` **12/12** 페이로드 원본 동일.
     -   **MP2:** `mp2_final.fsb` RMS **3,436.5**(기준 3,437 일치). Inversion 원본 `music_loading.fsb`도 정상 추출(RMS 3,437.9 / Peak 19,162, 899,712프레임).
     -   **MP3:** `mp3_x64.fsb`/`mp3_x86.fsb` RMS 2,356.6/2,050.4.
-    -   **CELT 0.6.1:** `pl_FSB3-CELT-real.fsb` 6/6, 첫 샘플 RMS **3,023.0**(기준 일치).
+    -   **CELT 0.6.1:** `pl_FSB4-CELT-real.fsb` 6/6, 첫 샘플 RMS **3,023.0**(기준 일치).
     -   **CELT 0.11.0:** `_FSB5_CELT_Synthetic` 1/1, RMS **11,278.1**(기준 일치).
     -   **Ogg Vorbis:** `_OGG_Synthetic\synthetic_fsb3_ogg.fsb` 1/1, RMS **2,916.3**(기준 2,916 일치).
     -   **VAG / GC-ADPCM:** RMS **8,457.1** / **8,542.9**(기준 일치).
@@ -280,6 +280,11 @@ CLI 환경에서의 사용이 필요하시다면, 마지막 안정 버전인 **[
     -   **FSB5 Opus(codec 17):** 2바이트 길이 프리픽스 패킷을 libopus로 디코드하고 인코더 프리스킵(960프레임)을 제거합니다. 생성한 파일 2종에서 WAV 길이가 헤더 선언 샘플 수와 바이트 단위로 일치.
     -   **복호화 키 검증:** `FSB`+숫자 4바이트만 보던 검사를 헤더 정합성(버전·샘플 수·테이블/데이터 크기·코덱 id)까지 확장해 오답 키를 거부합니다.
     -   **짧은 FSB5 입력:** 추출 오류 메시지에 컨테이너 선언 크기·실제 크기·부족 바이트 수를 표시합니다.
+    -   **레거시 리빌드 BASICHEADERS:** 샘플 0 이후가 8바이트 컴팩트 헤더인 컨테이너(Manhunt 2 FSB3 16개)를 리빌드하지 못하던 문제를 수정했습니다. 헤더 탐색을 오프셋이 아닌 **샘플 인덱스** 기준으로 바꾸고, 컴팩트 엔트리는 페이로드·샘플 수만 갱신합니다(loop/mode는 컨테이너 공용 헤더 소유). `A01_Escape_Asylum.fsb` 2,352/2,352 · `A03_Neighbourhood.fsb` 1,207/1,207 재추출 정상.
+    -   **암호화 파일 안내:** 시그니처가 없는 파일을 만나면 `"암호화되었을 수 있습니다(비밀번호 필요)"` 경고를 표시합니다. 이전에는 조용히 0노드로 실패했습니다.
+    -   **Ogg Vorbis 리빌드:** Ogg와 CELT가 공유하는 모드 비트 때문에 Ogg 샘플이 CELT로 재인코딩되던 문제를 수정했습니다. 페이로드 매직(`OggS` ↔ CELT)으로 판별하고, x64 `libvorbis`가 요구하는 `libogg64.dll`을 함께 배포하며 모듈 의존성 탐색 경로를 지정합니다. 출력 페이로드가 `OggS`로 시작합니다.
+    -   **IMA 재인코딩 바이트 일치:** 짝수 니블을 쓸 때 상위 니블을 지우던 인코더 결함을 수정했습니다. 오라클 기준(제품 인코더 디스패치 + 스플라이스 패딩)을 반영한 재측정에서 Manhunt 2 **30,287/30,287** 완전 일치.
+    -   **CELT 픽스처 이름:** 실제 컨테이너가 FSB4인 `pl_FSB3-CELT-real.fsb`를 `pl_FSB4-CELT-real.fsb`로 정정했습니다.
     -   **하네스 WAV 통계:** `_Harness\cs\BatchVerify.cs`의 `WavStats()`가 `fmt ` 청크를 읽어 8/24/32-bit·float32를 실제 비트 깊이로 측정합니다. 이전에는 offset 44부터 항상 int16으로 읽어 float·8-bit RMS가 17,500~17,800으로 왜곡됐습니다.
 
 <BR>
@@ -1003,7 +1008,11 @@ FSB5 블록 **54개**(직접 38 + 중첩 16)의 코덱 분포는 **Vorbis 27 · 
 
 **재생 · 추출 전수 검증 (2026-11-11)**
 
-확장 코퍼스 666개 컨테이너를 실제 앱 로더·추출기로 전수 실행했습니다. **513개에서 서브사운드가 열거되고 47,990개 중 47,987개 추출 성공(실패 3건)** 이며, 실패 3건은 모두 원인이 확인된 건입니다(`mp3test.fsb`·`mp3_x86b.fsb` 퇴화 픽스처, `data_sound_character_human.fsb` 4바이트 잘림). 노드 0개 146건은 암호화(Creaks 136 · mws 2 · `_FSB_Encrypted` 2 · `_Harness\inputs` 2)·RIFF 메타데이터 `.bank`·`gcadpcm.fsb`(codec 6 미열거)입니다. 250 MB 초과 7개는 별도 실행 대상입니다.
+확장 코퍼스 666개 컨테이너를 실제 앱 로더·추출기로 전수 실행했습니다. **514개에서 서브사운드가 열거되고 47,991개 중 47,988개 추출 성공(실패 3건)** 이며, 실패 3건은 모두 원인이 확인된 건입니다(`mp3test.fsb`·`mp3_x86b.fsb` 퇴화 픽스처, `data_sound_character_human.fsb` 4바이트 잘림). 노드 0개 145건은 암호화(Creaks 136 · mws 2 · `_FSB_Encrypted` 2 · `_Harness\inputs` 2)·RIFF 메타데이터 `.bank`입니다. 250 MB 초과 7개는 별도 실행 대상입니다.
+
+**리빌드 전수 검증 (2026-11-11)**
+
+100 MB 이하 652개 컨테이너를 파일당 8개 서브사운드로 리빌드했습니다. **성공 486 · 실패 21 · 노드 없음 143 · 크기 초과 14 · 추출 불가 2**. 실패 21건은 FSB5 CELT·AT9·XMA·GC-ADPCM(인코더/포맷 미지원, 4건), 레거시 XMA(인코더 없음, 1건), 중복 샘플이 있는 Manhunt 2 FSB3 뱅크(16건)입니다.
 
 **리빌드 가능 범위 (2026-11-11)**
 
@@ -1031,32 +1040,45 @@ v3.4.0 기록에서 확인이 끝나지 않았거나 보완이 필요한 항목�
 
 ### 2. 표본·재측정이 필요한 항목
 
+**2-a. 시간·실행만 있으면 확인 가능**
+
 | 항목 | 상태 | 조치 |
 | :--- | :--- | :--- |
-| **확장 코퍼스 전체 재프로브** | 666개 컨테이너에 대한 노드·추출 전수 재측정 미실시(기록된 6,528노드는 확장 전 143개 기준) | 전체 재실행 |
-| **XMA 실제 디코딩** | 자체 XMA1/XMA2 디코더는 탑재됐으나, 보존 픽스처(`synthetic_fsb4_xma.fsb`, `synthetic_fsb5_xma.fsb`)의 페이로드 8,192바이트가 전부 0이라 파싱·WAV 생성까지만 확인. 확장 코퍼스에도 실제 XMA 비트스트림 없음 | 실제 비트스트림 1건 확보 후 디코드 결과 교차검증 |
-| **3채널 이상 XMA** | 내부 2채널 분해는 구현했으나 3채널+ 표본 없음 | 표본 확보 후 확인 |
-| **PCM 24/32-bit** | 확장 코퍼스 666개 파일에도 codec 3/4가 0건 | 실파일 확보 시 검증 |
-| **PCM Float 32-bit 소스** | 소스가 Float인 FSB 0건. FSB5 Vorbis/MPEG의 float32 WAV 출력만 확인 | 실파일 확보 시 검증 |
-| **FSB5 Vorbis · PCM 리빌드** | `_Generated files from v3.3.1 rebuild test (verified)`에 v3.3.1 산출물이 있어 **비교 기준은 확보**(PCM16 · Vorbis). v3.4.0 재현은 미실시 | 동일 소스·타깃으로 v3.4.0 리빌드 후 비교(PCM은 byte, Vorbis는 RMS·크기) |
-| **v3.3.1 RIFF 크기 필드** | v3.3.1 산출물 `ui_pcm.bank`(40,109,440B)·`ui_fadpcm.bank`(11,072,352B)은 커졌는데도 RIFF size 필드를 원본값(`0x5268D8`)으로 유지 → 컨테이너 불일치 | v3.4.0 리빌드가 이 필드를 갱신하는지 확인 |
+| **확장 코퍼스 전체 재프로브** | 최신 수정(GC-ADPCM·Opus·BASICHEADERS) 반영 후 전수 재측정은 미실시 | 전체 재실행 |
+| **대용량 7개 파일** | 250 MB 초과 7개(`BekinTech\VO.fsb` 687 MB · `Inversion\stream_iga.fsb` 674 MB · `Redelax\FMB_Pacenotes.assets.bank` 477 MB · `Celeste\music.bank` 375 MB · `Manhunt 2\Scripted.fsb` 315 MB · `Strike Suit Zero\StreamBank.fsb` 287 MB · `Inversion\en\ex.fsb` 285 MB)는 노드 상한 프로브가 20분 이상 소요되어 중단 | 상한·시간 확보 후 재실행 |
+| **FSB5 Vorbis · PCM 리빌드** | `_Generated files from v3.3.1 rebuild test (verified)`로 **비교 기준 확보**. v3.4.0 재현은 미실시 | 동일 소스·타깃으로 리빌드 후 비교(PCM은 byte, Vorbis는 RMS·크기) |
+| **v3.3.1 RIFF 크기 필드** | v3.3.1 산출물 `ui_pcm.bank`(40,109,440B)·`ui_fadpcm.bank`(11,072,352B)이 커졌는데도 RIFF size 필드를 원본값(`0x5268D8`)으로 유지 | v3.4.0 리빌드가 이 필드를 갱신하는지 확인 |
 | **FADPCM(codec 16)** | 실측 표본 확보(`effects_fadpcm.fsb`·`ui_fadpcm.bank`, non-zero). 인하우스 열거 목록에 16이 없어 FMOD 경로 의존 | 디코드 결과 확인 |
-| **Roguelands Ogg/MP2 경로** | "별도 코드 경로 없이 일반 Ogg/MP2와 동일"이라는 서술의 코드 근거를 확인하지 못함 | 해당 뱅크로 재확인 후 서술 확정 |
-| **ATRAC9 3채널+** | 표본 없음(유일한 AT9 블록 `synthetic_fsb5_at9.fsb`는 2채널) | 표본 확보 |
-| **대용량 7개 파일** | 250 MB 초과 7개는 확보됐으나 프로브 미실시(`BekinTech\VO.fsb` 687 MB · `Inversion\stream_iga.fsb` 674 MB · `Redelax\FMB_Pacenotes.assets.bank` 477 MB · `Celeste\music.bank` 375 MB · `Manhunt 2\Scripted.fsb` 315 MB · `Strike Suit Zero\StreamBank.fsb` 287 MB · `Inversion\en\ex.fsb` 285 MB) | 상한 올려 재실행 |
-| **암호화 실게임 뱅크** | Creaks 은행 136개가 모두 RIFF/FEV로 내부에 파싱 가능한 FSB가 없어, 무키 시 예외 없이 0노드로 실패(`UI_SFX.bank` 90,848B · `Zombies_SFX.bank` 1,956,544B 포함). "암호화 파일" 안내 없음 | Creaks 키 확보 또는 안내 문구 추가 |
-| **리빌드 하네스 픽스처 표기** | `_RB_Check\rb_FSB3-VAG.fsb`·`rb_FSB3-Ogg.fsb`·`rb_FSB4-DSP.fsb`·`rb_FSB5-PCM-real.fsb`는 이름과 달리 실제로는 **FSB5 Vorbis**(magic `FSB5`, codec 15) | 파일명 정정 또는 재생성 |
-| **XMA/AT9 · PCM24/32/Float 생성 불가** | `fsbankcl` 인코더 DLL(`xmaencoder64.dll`·`libatrac9.dll`)이 없어 XMA/AT9 생성 불가, PCM24/32/Float 포맷 미지원(입력이 24/32/float여도 PCM16으로 다운컨버트) | SDK 인코더 또는 별도 픽스처 |
+| **Roguelands Ogg/MP2 경로** | "별도 코드 경로 없이 일반 Ogg/MP2와 동일"이라는 서술의 코드 근거를 확인하지 못함 | 해당 뱅크로 재확인 |
+| **리빌드 하네스 픽스처 표기** | `_RB_Check\rb_*` 4종은 이름과 달리 실제로는 **FSB5 Vorbis**(magic `FSB5`, codec 15) | 파일명 정정 또는 재생성 |
 
-### 3. 측정값이 어긋난 항목 (원인 확인 필요)
+**2-b. 외부 표본이 있어야 확인 가능**
 
-| 항목 | 측정값 |
+| 항목 | 필요한 자료 |
 | :--- | :--- |
-| **8-bit PCM 리빌드** | 1,088B로 성공하나 산출물이 보존본과 SHA 불일치 |
-| **`.bank` 내부 FSB 리빌드** | 같은 984B·청크 시그니처 유지이나 보존본과 **572바이트 차이** |
-| **다채널 IMA 리빌드** | 2,032B·헤더 유지이나 보존본 `ch3_rebuilt.fsb`(RMS 21,325.8)와 **1,246바이트 차이**(헤더 2 + 본문 1,244) |
-| **Ogg Vorbis 리빌드** | 산출물 5,185B에서 페이로드가 `OggS`가 아니어서 RMS 2,916→2,884 재현 불가 |
-| **FSB3→FSB3 컨테이너 유지** | 현재 보존 산출물로 재현 불가 |
-| **Manhunt 2 IMA 재인코딩** | **163/690** 일치(527 불일치). `_RB_Check` 37/38, 전체 322/850 |
-| **`data_sound_character_human.fsb` 마지막 노드** | 71개 노드가 정상 열거되나 70/71만 추출 성공. 파일이 선언 크기보다 4바이트 짧음(헤더상 끝 `0xAB320`, 실제 `0xAB31C`) — 잘린 입력에 대해 예외 대신 사유를 반환하는지 미확인 |
-| **`pl_FSB3-CELT-real.fsb` 표기** | 이름과 달리 실제 컨테이너는 FSB4이며, `reg_FSB4-CELT-real.fsb`와는 별개 파일(같은 42,912B, 6,165B 차이). 파일명 정정 여부 미결 |
+| **XMA 실제 디코딩** | 실제 XMA1/XMA2 비트스트림 1건 — 현재 보존 픽스처의 페이로드 8,192바이트가 전부 0이라 파싱·WAV 생성까지만 확인 |
+| **3채널 이상 XMA** | 3채널+ XMA 뱅크 (내부 2채널 분해는 구현됨) |
+| **ATRAC9 3채널+** | 3채널+ AT9 뱅크 (유일한 AT9 블록은 2채널) |
+| **PCM 24/32-bit** | codec 3/4 실파일 — 확장 코퍼스 666개에도 0건 |
+| **PCM Float 32-bit 소스** | 소스가 Float인 FSB — 현재는 float32 **출력**만 확인 |
+| **암호화 실게임 뱅크(Creaks)** | 복호화 키 — 은행 136개가 RIFF/FEV이며 내부에 파싱 가능한 FSB가 없음. 안내 문구는 추가됨 |
+
+**2-c. 도구 한계로 생성 자체가 불가**
+
+| 항목 | 이유 |
+| :--- | :--- |
+| **XMA / ATRAC9 표본 생성** | `fsbankcl`이 `xmaencoder64.dll`·`libatrac9.dll`을 요구하지만 번들에 없음 |
+| **PCM24 / PCM32 / Float32 표본 생성** | `fsbankcl`의 `-format`이 `pcm·xma·at9·vorbis·fadpcm·opus`뿐이고, 24/32/float 입력도 PCM16으로 다운컨버트 |
+
+### 3. 측정값 재확인 결과 (2026-11-11)
+
+| 항목 | 결과 |
+| :--- | :--- |
+| **8-bit PCM 리빌드 SHA** | **결함 아님** — 원본 `pcm8.fsb` 페이로드가 전부 0인데 보존본에는 실제 파형이 있어 비교 자체가 성립하지 않음 |
+| **`.bank` 내부 FSB 572B 차이** | **해결** — 현재 리빌드가 보존본과 SHA256 일치(diff 0) |
+| **다채널 IMA 1,246B 차이** | **오디오 무관** — 1,245B(헤더 1 + 본문 1,244)이고 입력이 전무음 픽스처라 비교 대상이 아님 |
+| **Ogg Vorbis 리빌드 (비OggS)** | **수정 완료** — 페이로드 매직으로 Ogg/CELT 판별 + libvorbis 로드 경로 수정. 출력 페이로드가 `OggS`로 시작 |
+| **FSB3→FSB3 컨테이너 유지** | **해결** — `ogg_final.fsb`·`mp3_x64.fsb` 모두 byte 3 `'3'`·크기 동일 |
+| **Manhunt 2 IMA 재인코딩** | **해결** — 인코더 니블 보존 수정 + 오라클 기준 정정 후 **30,287/30,287 완전 일치(0 불일치)** |
+| **`data_sound_character_human.fsb`** | **해결** — 실패 메시지에 선언·실제 크기와 부족 바이트 표시 |
+| **`pl_FSB3-CELT-real.fsb` 표기** | **해결** — 실제 FSB4이므로 `pl_FSB4-CELT-real.fsb`로 이름 정정 |

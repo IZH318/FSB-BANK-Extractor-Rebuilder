@@ -465,7 +465,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if ((i & 1) == 0)
                         {
-                            output[packedOffset] = (byte)(bestNibble & 0x0F);
+                            // Keep the high nibble the block pre-copy already stored: the decoder ignores the
+                            // unused trailing nibble, but clearing it would break byte-identical re-encodes.
+                            output[packedOffset] = (byte)((output[packedOffset] & 0xF0) | (bestNibble & 0x0F));
                         }
                         else
                         {

@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-12
  */
 
 using System;
@@ -27,6 +27,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Ogg Vorbis Encoder
 
         #region Vorbis Interop Types & Encoder State
+        /// <summary>LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: search the module's own directory for its dependencies.</summary>
+        private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
+
+        /// <summary>LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: keep the standard application and system directories.</summary>
+        private const uint LoadLibrarySearchDefaultDirs = 0x00001000;
+
+        /// <summary>Dependency search policy used when loading libogg / libvorbis.</summary>
+        private const uint LoadLibrarySearchFlags = LoadLibrarySearchDllLoadDir | LoadLibrarySearchDefaultDirs;
+
+        /// <summary>
+        /// Loads a native module with an explicit dependency search policy.
+        /// </summary>
+        /// <param name="fileName">Full path of the module.</param>
+        /// <param name="file">Reserved; must be <see cref="IntPtr.Zero"/>.</param>
+        /// <param name="flags">Search flags.</param>
+        /// <returns>The module handle, or <see cref="IntPtr.Zero"/> when the load fails.</returns>
+        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr LoadLibraryExW(string fileName, IntPtr file, uint flags);
+
         /// <summary>
         /// libvorbis encoder info block.
         /// </summary>
@@ -162,8 +181,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     continue;
                 }
 
-                _oggModule = LoadLibraryW(oggPath);
-                _vorbisModule = LoadLibraryW(vorbisPath);
+                // libvorbis links against libogg by name (the x64 build imports libogg64.dll), so its own folder
+                // must take part in the dependency search. Plain LoadLibraryW only searches the application and
+                // system directories and fails with "module not found".
+                _oggModule = LoadLibraryExW(oggPath, IntPtr.Zero, LoadLibrarySearchFlags);
+                _vorbisModule = LoadLibraryExW(vorbisPath, IntPtr.Zero, LoadLibrarySearchFlags);
                 if (_oggModule != IntPtr.Zero && _vorbisModule != IntPtr.Zero)
                 {
                     break;
