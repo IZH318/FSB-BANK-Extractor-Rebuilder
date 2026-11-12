@@ -206,6 +206,98 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Container Consistency Checks
+        /// <summary>
+        /// Reports whether a decrypted container is consistent beyond its main header.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <param name="offset">Offset of the container inside the copy.</param>
+        /// <returns><c>true</c> when the sample table can be walked.</returns>
+        /// <remarks>
+        /// The keystream repeats with the key length, so a password longer than the real one still decodes the main
+        /// header and only corrupts what follows it. For FSB5 the sample table is walked the same way the parser
+        /// walks it, which rejects those keys; the legacy formats keep the check their header already provides.
+        /// </remarks>
+        private static bool IsConsistentContainer(string path, long offset)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (offset < 0 || offset + FSB_SIGNATURE_SIZE > stream.Length)
+                    {
+                        return false;
+                    }
+
+                    stream.Seek(offset, SeekOrigin.Begin);
+                    byte[] signature = new byte[FSB_SIGNATURE_SIZE];
+                    if (stream.Read(signature, 0, FSB_SIGNATURE_SIZE) != FSB_SIGNATURE_SIZE)
+                    {
+                        return false;
+                    }
+
+                    if (signature[3] != (byte)'5')
+                    {
+                        return true;
+                    }
+                }
+
+                return ParseFsb5SampleTable(path, offset) != null;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        #endregion
+        #region Container Offset Probing
+        /// <summary>
+        /// Finds the first offset that holds a plausible FSB container.
+        /// </summary>
+        /// <param name="data">Buffer to scan.</param>
+        /// <returns>The offset, or -1 when none is found.</returns>
+        private static int FindFsbContainerOffset(byte[] data)
+        {
+            if (data == null)
+            {
+                return -1;
+            }
+
+            for (int i = 0; i + FSB_SIGNATURE_SIZE <= data.Length; i++)
+            {
+                if (data[i] == (byte)'F' && data[i + 1] == (byte)'S' && data[i + 2] == (byte)'B'
+                    && data[i + 3] >= (byte)'1' && data[i + 3] <= (byte)'5'
+                    && LooksLikeFsbContainer(data, i))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        #endregion
+        #region Temp File Deletion Helper
+        /// <summary>
+        /// Removes a decrypted copy whose keyword turned out to be wrong.
+        /// </summary>
+        /// <param name="path">Copy to remove.</param>
+        private static void DeleteTemp(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        #endregion
         #region FSB File Decrypt Entry Points (TryDecryptFsbFile)
         /// <summary>
         /// Decrypts an encrypted container into a temporary file so the normal parser can read it.
@@ -270,6 +362,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
+                    // The header alone is far too weak a test: the keystream repeats with the key length, so a key
+                    // that is longer than the real one still decodes the main header while corrupting everything
+                    // after it. Walking the sample table proves the header came out whole.
+                    if (!IsConsistentContainer(tempPath, 0))
+                    {
+                        DeleteTemp(tempPath);
+                        continue;
+                    }
+
                     DecryptedFiles[cacheKey] = tempPath;
                     RegisterDecryptedCleanup();
                     decryptedPath = tempPath;
@@ -291,6 +392,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     catch (Exception ex)
                     {
                         System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{bankPath}': {ex.Message}");
+                        return false;
+                    }
+
+                    int payloadOffset = FindFsbContainerOffset(bankPayload);
+                    if (payloadOffset < 0 || !IsConsistentContainer(bankPath, payloadOffset))
+                    {
+                        DeleteTemp(bankPath);
                         return false;
                     }
 
