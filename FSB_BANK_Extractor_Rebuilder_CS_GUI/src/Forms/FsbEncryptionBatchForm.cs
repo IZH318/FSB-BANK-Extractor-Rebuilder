@@ -4,9 +4,17 @@
  *
  * @details
  * An encrypted container hides even its signature, so its keyword has to come from the user or from the game's own
- * data. One row is shown per container - the file name, a keyword box and a per-row automatic search - inside a
- * scrolling panel. Files that still cannot be opened are handed back to the caller, which opens this dialog again
- * with just those rows.
+ * data. One numbered row is shown per container - the file name and its folder on separate lines, a keyword box and
+ * a per-row automatic search - inside a panel that scrolls vertically only: every row is laid out from the current
+ * panel width, so no horizontal scrollbar ever appears.
+ *
+ * A container list can hold hundreds of entries, and giving each one its own controls makes both scrolling and
+ * resizing crawl, so the rows are virtualized: a tall canvas provides the scroll range and a small pool of row
+ * controls is rebound to whichever rows are on screen. Keywords and search outcomes live in arrays, which keeps
+ * typed values when a row is scrolled out of view and back.
+ *
+ * Files that still cannot be opened are handed back to the caller, which opens this dialog again with just those
+ * rows.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -17,6 +25,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -29,22 +38,73 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     internal sealed class FsbEncryptionBatchForm : Form
     {
         #region Layout Constants
-        /// <summary>Vertical space one file row occupies.</summary>
-        private const int RowHeight = 58;
+        /// <summary>Vertical space one container row occupies.</summary>
+        private const int RowHeight = 78;
+
+        /// <summary>Gap above the first row.</summary>
+        private const int TopMargin = 8;
+
+        /// <summary>Width of the leading number column.</summary>
+        private const int NumberWidth = 40;
+
+        /// <summary>Width reserved for the search outcome on the first line.</summary>
+        private const int StatusWidth = 96;
+
+        /// <summary>Width of the per-row search button.</summary>
+        private const int SearchButtonWidth = 88;
+
+        /// <summary>Gap between the panel edge and the row content.</summary>
+        private const int RowPadding = 8;
+
+        /// <summary>Narrowest layout that still shows a usable keyword box.</summary>
+        private const int MinimumContentWidth = 360;
+
+        #endregion
+        #region Row Controls & Job Types
+        /// <summary>
+        /// The controls of one row, reused for whichever container is currently in that slot.
+        /// </summary>
+        private sealed class RowControls
+        {
+            public Label Number;
+            public Label Name;
+            public Label Path;
+            public TextBox Box;
+            public Button Search;
+            public Label Status;
+
+            /// <summary>Index of the container currently shown, or -1 while the row is unused.</summary>
+            public int BoundIndex = -1;
+
+            /// <summary>Shows or hides the whole row.</summary>
+            /// <param name="visible">Whether the row is on screen.</param>
+            public void SetVisible(bool visible)
+            {
+                Number.Visible = visible;
+                Name.Visible = visible;
+                Path.Visible = visible;
+                Box.Visible = visible;
+                Search.Visible = visible;
+                Status.Visible = visible;
+            }
+        }
 
         #endregion
         #region Form State & Result
         /// <summary>Containers shown in the list.</summary>
         private readonly List<string> _paths;
 
-        /// <summary>Keyword box of each row, in the same order as <see cref="_paths"/>.</summary>
-        private readonly List<TextBox> _boxes = new List<TextBox>();
+        /// <summary>Keyword typed for each container.</summary>
+        private readonly string[] _values;
 
-        /// <summary>Outcome label of each row, in the same order as <see cref="_paths"/>.</summary>
-        private readonly List<Label> _statuses = new List<Label>();
+        /// <summary>Search outcome text of each container.</summary>
+        private readonly string[] _statusText;
 
-        /// <summary>Scrolling container that holds the rows.</summary>
-        private readonly Panel _rows;
+        /// <summary>Search outcome colour of each container.</summary>
+        private readonly Color[] _statusColors;
+
+        /// <summary>Row controls available for reuse; only the on-screen ones are bound.</summary>
+        private readonly List<RowControls> _pool = new List<RowControls>();
 
         /// <summary>Rows waiting to be searched, guarded by <see cref="_queueLock"/>.</summary>
         private readonly Queue<int> _queue = new Queue<int>();
@@ -54,6 +114,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Guards the queue and the queued set.</summary>
         private readonly object _queueLock = new object();
+
+        /// <summary>Scrolling container that clips the canvas.</summary>
+        private readonly Panel _rowPanel;
+
+        /// <summary>Tall canvas that provides the scroll range.</summary>
+        private readonly Panel _canvas;
+
+        /// <summary>Strip that holds the buttons.</summary>
+        private readonly Panel _buttonPanel;
+
+        /// <summary>Button that starts the automatic search for every eligible row.</summary>
+        private readonly Button _searchAll;
+
+        /// <summary>Button that accepts the keywords.</summary>
+        private readonly Button _ok;
+
+        /// <summary>Button that abandons the keywords.</summary>
+        private readonly Button _cancel;
+
+        /// <summary>Sentence shown above the list.</summary>
+        private readonly Label _header;
+
+        /// <summary>Font used for the row number and the file name.</summary>
+        private readonly Font _boldFont;
+
+        /// <summary>Index of the first container currently bound, or -1 when nothing is bound.</summary>
+        private int _firstVisible = -1;
+
+        /// <summary>Guards against re-entering the layout while a panel reports a size change.</summary>
+        private bool _layingOut;
 
         /// <summary>Whether the worker pool is draining the queue.</summary>
         private bool _workerRunning;
@@ -76,141 +166,338 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public FsbEncryptionBatchForm(IList<string> paths, IList<string> rejected)
         {
             _paths = new List<string>(paths);
+            _values = new string[_paths.Count];
+            _statusText = new string[_paths.Count];
+            _statusColors = new Color[_paths.Count];
+
+            for (int i = 0; i < _paths.Count; i++)
+            {
+                _values[i] = string.Empty;
+                _statusText[i] = string.Empty;
+                _statusColors[i] = SystemColors.GrayText;
+            }
+
             bool retry = rejected != null && rejected.Count > 0;
+            _boldFont = new Font(Font, FontStyle.Bold);
 
             Text = retry ? "These files could not be opened" : "Encrypted files";
-            FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
-            MaximizeBox = false;
-            MinimizeBox = false;
+            MinimumSize = new Size(620, 420);
+            ClientSize = new Size(780, 500);
             ShowInTaskbar = false;
-            ClientSize = new Size(660, 430);
 
-            var header = new Label
+            _header = new Label
             {
-                AutoSize = false,
-                Location = new Point(10, 8),
-                Size = new Size(640, 44),
-                Text = retry
-                    ? _paths.Count + " file(s) did not open with the keyword supplied. Correct the keyword or use "
-                        + "Search. Files left empty are skipped."
-                    : _paths.Count + " encrypted file(s) were found. Type a keyword for each file, or press Search "
-                        + "to look for the game's own key."
+                Dock = DockStyle.Top,
+                Height = 64,
+                Padding = new Padding(12, 8, 12, 0),
+                Text = BuildHeaderText(retry)
             };
 
-            _rows = new Panel
+            _rowPanel = new Panel
             {
-                Location = new Point(10, 56),
-                Size = new Size(640, 326),
+                Dock = DockStyle.Fill,
                 AutoScroll = true,
                 BorderStyle = BorderStyle.FixedSingle
             };
 
-            var searchAll = new Button
-            {
-                Text = "Search All Automatically",
-                Location = new Point(10, 392),
-                Size = new Size(190, 30)
-            };
-            searchAll.Click += (sender, args) => SearchAll();
+            _canvas = new Panel { Location = new Point(0, 0) };
+            _rowPanel.Controls.Add(_canvas);
 
-            var ok = new Button
-            {
-                Text = "OK",
-                Location = new Point(478, 392),
-                Size = new Size(80, 30)
-            };
-            ok.Click += (sender, args) => Accept();
+            _buttonPanel = new Panel { Dock = DockStyle.Bottom, Height = 52 };
 
-            var cancel = new Button
+            _searchAll = new Button { Text = "Search All Automatically", Size = new Size(196, 30), FlatStyle = FlatStyle.System };
+            _searchAll.Click += (sender, args) => SearchAll();
+
+            _ok = new Button { Text = "OK", Size = new Size(84, 30), FlatStyle = FlatStyle.System };
+            _ok.Click += (sender, args) => Accept();
+
+            _cancel = new Button
             {
                 Text = "Cancel",
-                DialogResult = DialogResult.Cancel,
-                Location = new Point(564, 392),
-                Size = new Size(86, 30)
+                Size = new Size(84, 30),
+                FlatStyle = FlatStyle.System,
+                DialogResult = DialogResult.Cancel
             };
 
-            AcceptButton = ok;
-            CancelButton = cancel;
+            _buttonPanel.Controls.Add(_searchAll);
+            _buttonPanel.Controls.Add(_ok);
+            _buttonPanel.Controls.Add(_cancel);
 
-            Controls.Add(header);
-            Controls.Add(_rows);
-            Controls.Add(searchAll);
-            Controls.Add(ok);
-            Controls.Add(cancel);
+            AcceptButton = _ok;
+            CancelButton = _cancel;
 
-            BuildRows();
+            Controls.Add(_rowPanel);
+            Controls.Add(_buttonPanel);
+            Controls.Add(_header);
+
+            RebuildLayout();
+            LayoutButtons();
+
+            _rowPanel.Scroll += (sender, args) => RebindRows(FirstVisibleRow());
+
+            // The canvas is what actually moves when the panel scrolls, so it rebinds as soon as the new position
+            // is applied - the Scroll event alone can arrive before the offset is current, which would leave the
+            // rows showing the previous window of containers.
+            _canvas.LocationChanged += (sender, args) => RebindRows(FirstVisibleRow());
+
+            _rowPanel.ClientSizeChanged += (sender, args) => RebuildLayout();
+            _buttonPanel.ClientSizeChanged += (sender, args) => LayoutButtons();
         }
 
         #endregion
-        #region Row Building & Path Shortening
+        #region Header Text
         /// <summary>
-        /// Creates one label, keyword box, search button and status label per container.
+        /// Builds the sentence shown above the list, wrapped over a few short lines.
         /// </summary>
-        private void BuildRows()
+        /// <param name="retry">Whether this is the second pass over previously rejected files.</param>
+        /// <returns>The header text.</returns>
+        private string BuildHeaderText(bool retry)
         {
-            for (int i = 0; i < _paths.Count; i++)
+            string count = _paths.Count.ToString(CultureInfo.InvariantCulture);
+
+            if (retry)
             {
-                int top = (i * RowHeight) + 4;
-                string path = _paths[i];
+                return count + " file(s) did not open with the keyword supplied." + Environment.NewLine
+                    + "Correct the keyword, or press Search to look for the game's own key." + Environment.NewLine
+                    + "Files left empty are skipped.";
+            }
 
-                var label = new Label
+            return count + " encrypted file(s) were found." + Environment.NewLine
+                + "Each numbered row is one container: type its keyword, or press Search." + Environment.NewLine
+                + "A keyword that opens one file is reused for the rest of the session.";
+        }
+
+        #endregion
+        #region Layout Management
+        /// <summary>
+        /// Sizes the canvas, grows the row pool and binds the rows that are on screen.
+        /// </summary>
+        private void RebuildLayout()
+        {
+            if (_layingOut)
+            {
+                return;
+            }
+
+            _layingOut = true;
+            try
+            {
+                int width = Math.Max(MinimumContentWidth, _rowPanel.ClientSize.Width);
+                var size = new Size(width, (_paths.Count * RowHeight) + (TopMargin * 2));
+
+                int needed = Math.Max(1, (_rowPanel.ClientSize.Height / RowHeight) + 3);
+                while (_pool.Count < needed)
                 {
-                    Text = Path.GetFileName(path) + "   -   " + Shorten(Path.GetDirectoryName(path)),
-                    AutoSize = false,
-                    AutoEllipsis = true,
-                    Location = new Point(6, top),
-                    Size = new Size(620, 18)
-                };
+                    AddPoolRow();
+                }
 
-                var box = new TextBox
+                if (_canvas.Size != size)
                 {
-                    Location = new Point(6, top + 22),
-                    Size = new Size(430, 24)
-                };
+                    _canvas.Size = size;
+                }
 
-                var search = new Button
-                {
-                    Text = "Search",
-                    Location = new Point(444, top + 21),
-                    Size = new Size(84, 26)
-                };
+                _firstVisible = -1;
+                RebindRows(FirstVisibleRow());
 
-                int index = i;
-                search.Click += (sender, args) => SearchRow(index);
-
-                var status = new Label
-                {
-                    AutoSize = false,
-                    Location = new Point(536, top + 26),
-                    Size = new Size(100, 18),
-                    ForeColor = SystemColors.GrayText
-                };
-
-                _boxes.Add(box);
-                _statuses.Add(status);
-
-                _rows.Controls.Add(label);
-                _rows.Controls.Add(box);
-                _rows.Controls.Add(search);
-                _rows.Controls.Add(status);
+                // The panel recomputes its scrollbars while it is being resized and would briefly show a horizontal
+                // one against the previous canvas width; asking it to lay out again settles that in the same step.
+                _rowPanel.PerformLayout();
+            }
+            finally
+            {
+                _layingOut = false;
             }
         }
 
         /// <summary>
-        /// Keeps a long folder path short enough for the row label.
+        /// Keeps the buttons aligned with the current window width.
         /// </summary>
-        /// <param name="directory">Folder to shorten.</param>
-        /// <returns>The shortened folder.</returns>
-        private static string Shorten(string directory)
+        private void LayoutButtons()
         {
-            const int MaxLength = 68;
-            if (string.IsNullOrEmpty(directory))
+            int width = _buttonPanel.ClientSize.Width;
+            int top = Math.Max(0, (_buttonPanel.ClientSize.Height - _ok.Height) / 2);
+
+            _searchAll.Location = new Point(12, top);
+            _cancel.Location = new Point(Math.Max(12, width - _cancel.Width - 12), top);
+            _ok.Location = new Point(Math.Max(12, _cancel.Left - _ok.Width - 8), top);
+        }
+
+        /// <summary>
+        /// Index of the first container the scroll position shows.
+        /// </summary>
+        /// <returns>The row index, clamped to the list.</returns>
+        private int FirstVisibleRow()
+        {
+            // The canvas position is the on-screen truth: the panel moves it while scrolling, which keeps this
+            // correct whether the user dragged the scrollbar or the position was assigned programmatically.
+            int top = _canvas.Top;
+            if (top >= 0)
             {
-                return string.Empty;
+                return 0;
             }
 
-            return directory.Length <= MaxLength ? directory : "..." + directory.Substring(directory.Length - MaxLength);
+            int first = (-top) / RowHeight;
+            return first > _paths.Count ? _paths.Count : first;
+        }
+
+        #endregion
+        #region Row Pool & Binding
+        /// <summary>
+        /// Creates one reusable row of controls and wires its input.
+        /// </summary>
+        private void AddPoolRow()
+        {
+            var row = new RowControls
+            {
+                Number = new Label
+                {
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Font = _boldFont
+                },
+                Name = new Label
+                {
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Font = _boldFont
+                },
+                Path = new Label { AutoSize = false, AutoEllipsis = true, ForeColor = SystemColors.GrayText },
+                Box = new TextBox { AutoSize = false },
+                Search = new Button { Text = "Search", FlatStyle = FlatStyle.System },
+                Status = new Label
+                {
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    ForeColor = SystemColors.GrayText
+                }
+            };
+
+            // A pooled row shows different containers over time, so the handlers read the bound index instead of
+            // capturing one.
+            row.Box.TextChanged += (sender, args) =>
+            {
+                if (row.BoundIndex >= 0)
+                {
+                    _values[row.BoundIndex] = row.Box.Text;
+                }
+            };
+
+            row.Search.Click += (sender, args) =>
+            {
+                if (row.BoundIndex >= 0)
+                {
+                    SearchRow(row.BoundIndex);
+                }
+            };
+
+            _pool.Add(row);
+            _canvas.Controls.Add(row.Number);
+            _canvas.Controls.Add(row.Name);
+            _canvas.Controls.Add(row.Status);
+            _canvas.Controls.Add(row.Path);
+            _canvas.Controls.Add(row.Box);
+            _canvas.Controls.Add(row.Search);
+        }
+
+        /// <summary>
+        /// Points the row pool at the containers starting at the given index.
+        /// </summary>
+        /// <param name="first">First container to show.</param>
+        private void RebindRows(int first)
+        {
+            if (first == _firstVisible)
+            {
+                return;
+            }
+
+            _firstVisible = first;
+            int width = _canvas.Width;
+
+            // Moving and refilling the pooled rows is one batch: letting each control run its own layout pass would
+            // multiply the cost of every scroll step.
+            _canvas.SuspendLayout();
+
+            for (int i = 0; i < _pool.Count; i++)
+            {
+                int index = first + i;
+                RowControls row = _pool[i];
+
+                if (index < 0 || index >= _paths.Count)
+                {
+                    row.BoundIndex = -1;
+                    row.SetVisible(false);
+                    continue;
+                }
+
+                SetRowBounds(row, (index * RowHeight) + TopMargin, width);
+
+                // The index is stored before the text is assigned: the assignment raises TextChanged, which writes
+                // the value back through that index.
+                row.BoundIndex = index;
+                row.Number.Text = (index + 1).ToString(CultureInfo.InvariantCulture) + ".";
+                row.Name.Text = Path.GetFileName(_paths[index]);
+                row.Path.Text = Path.GetDirectoryName(_paths[index]) ?? string.Empty;
+                row.Box.Text = _values[index];
+                row.Status.Text = _statusText[index];
+
+                if (row.Status.ForeColor != _statusColors[index])
+                {
+                    row.Status.ForeColor = _statusColors[index];
+                }
+
+                // Visibility only changes at the ends of the list; skipping the redundant toggles keeps scrolling
+                // from redrawing every row on each step.
+                if (!row.Name.Visible)
+                {
+                    row.SetVisible(true);
+                }
+            }
+
+            _canvas.ResumeLayout(false);
+        }
+
+        /// <summary>
+        /// Places one row from the current canvas width, so nothing ever needs a horizontal scrollbar.
+        /// </summary>
+        /// <param name="row">Row to place.</param>
+        /// <param name="top">Top edge inside the canvas.</param>
+        /// <param name="width">Canvas width.</param>
+        private static void SetRowBounds(RowControls row, int top, int width)
+        {
+            // Three columns: the number, everything describing the container, then the search button.
+            int numberLeft = RowPadding;
+            int middleLeft = numberLeft + NumberWidth;
+            int middleWidth = Math.Max(160, width - middleLeft - RowPadding);
+
+            int nameWidth = Math.Max(120, middleWidth - StatusWidth - RowPadding);
+            int boxWidth = Math.Max(120, middleWidth - SearchButtonWidth - RowPadding);
+
+            row.Number.SetBounds(numberLeft, top, NumberWidth, 18);
+            row.Name.SetBounds(middleLeft, top, nameWidth, 18);
+            row.Status.SetBounds(middleLeft + middleWidth - StatusWidth, top, StatusWidth, 18);
+            row.Path.SetBounds(middleLeft, top + 19, middleWidth, 16);
+            row.Box.SetBounds(middleLeft, top + 40, boxWidth, 24);
+            row.Search.SetBounds(middleLeft + middleWidth - SearchButtonWidth, top + 39, SearchButtonWidth, 26);
+        }
+
+        /// <summary>
+        /// Returns the pooled row currently showing a container, if any.
+        /// </summary>
+        /// <param name="index">Container index.</param>
+        /// <returns>The row, or <c>null</c> when the container is scrolled out of view.</returns>
+        private RowControls FindBoundRow(int index)
+        {
+            foreach (RowControls row in _pool)
+            {
+                if (row.BoundIndex == index)
+                {
+                    return row;
+                }
+            }
+
+            return null;
         }
 
         #endregion
@@ -239,9 +526,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void SearchAll()
         {
-            for (int i = 0; i < _paths.Count; i++)
+            for (int i = 0; i < _values.Length; i++)
             {
-                if (_boxes[i].Text.Trim().Length == 0)
+                if (_values[i].Trim().Length == 0)
                 {
                     SearchRow(i);
                 }
@@ -287,7 +574,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     index = _queue.Dequeue();
                 }
 
-                MarkSearching(index);
+                SetRowStatus(index, "searching...", SystemColors.ControlText);
 
                 string keyword;
                 bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
@@ -299,11 +586,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (found)
                 {
-                    MarkFound(index, keyword);
+                    SetRowStatus(index, "found", Color.ForestGreen);
+                    Post(() =>
+                    {
+                        _values[index] = keyword;
+
+                        RowControls row = FindBoundRow(index);
+                        if (row != null)
+                        {
+                            row.Box.Text = keyword;
+                        }
+                    });
                 }
                 else
                 {
-                    MarkNotFound(index);
+                    SetRowStatus(index, "not found", Color.Firebrick);
                 }
             }
         }
@@ -332,43 +629,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Marks a row as being searched.
+        /// Stores a row outcome and shows it when that row is on screen.
         /// </summary>
-        /// <param name="index">Row to mark.</param>
-        private void MarkSearching(int index)
+        /// <param name="index">Container index.</param>
+        /// <param name="text">Outcome text.</param>
+        /// <param name="color">Outcome colour.</param>
+        private void SetRowStatus(int index, string text, Color color)
         {
             Post(() =>
             {
-                _statuses[index].Text = "searching...";
-                _statuses[index].ForeColor = SystemColors.ControlText;
-            });
-        }
+                _statusText[index] = text;
+                _statusColors[index] = color;
 
-        /// <summary>
-        /// Fills the keyword of a row that the search opened.
-        /// </summary>
-        /// <param name="index">Row that was searched.</param>
-        /// <param name="keyword">Keyword that opened the container.</param>
-        private void MarkFound(int index, string keyword)
-        {
-            Post(() =>
-            {
-                _boxes[index].Text = keyword;
-                _statuses[index].Text = "found";
-                _statuses[index].ForeColor = Color.ForestGreen;
-            });
-        }
-
-        /// <summary>
-        /// Marks a row whose search found nothing.
-        /// </summary>
-        /// <param name="index">Row that was searched.</param>
-        private void MarkNotFound(int index)
-        {
-            Post(() =>
-            {
-                _statuses[index].Text = "not found";
-                _statuses[index].ForeColor = Color.Firebrick;
+                RowControls row = FindBoundRow(index);
+                if (row != null)
+                {
+                    row.Status.Text = text;
+                    row.Status.ForeColor = color;
+                }
             });
         }
 
@@ -395,9 +673,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             StopWorker();
 
             var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < _paths.Count; i++)
+            for (int i = 0; i < _values.Length; i++)
             {
-                string value = _boxes[i].Text.Trim();
+                string value = _values[i].Trim();
                 if (value.Length > 0)
                 {
                     keys[_paths[i]] = value;
