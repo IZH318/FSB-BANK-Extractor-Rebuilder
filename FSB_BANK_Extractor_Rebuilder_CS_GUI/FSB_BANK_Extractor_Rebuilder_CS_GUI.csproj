@@ -189,6 +189,7 @@
     <Compile Include="src\RebuildService.PublicApi.cs" />
     <Compile Include="src\RebuildService.Workflow.cs" />
     <Compile Include="src\RebuildService.Legacy.cs" />
+    <Compile Include="src\RebuildService.Fsb5Celt.cs" />
     <Compile Include="src\RebuildService.Helpers.cs" />
     <Compile Include="src\SearchController.cs" />
     <Compile Include="src\Utilities.cs" />

@@ -18,13 +18,14 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
@@ -201,6 +202,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Highest FSB5 codec id this validation accepts.</summary>
         private const int MaxFsb5CodecId = 20;
 
+        /// <summary>FSB1 main header size: signature, sample count, data size, unused field.</summary>
+        private const int Fsb1HeaderSize = 16;
+
+        /// <summary>FSB1 sample entry size; the table has no per-entry size field.</summary>
+        private const int Fsb1SampleHeaderSize = 64;
+
+        /// <summary>Hard ceiling for the FSB1 sample count accepted from a decrypted header.</summary>
+        private const int MaxFsb1SampleCount = 1 << 20;
+
+        /// <summary>FSB1 per-sample flag (FSOUND_DUPLICATE): reuse the previous entry's data block.</summary>
+        private const uint Fsb1DuplicateFlag = 0x00008000;
+
+        /// <summary>
+        /// Sample count above which the byte-buffer scanner validates only the header. The offset scan runs per
+        /// byte of a decrypted bank, so walking a 64 MB table for every candidate would make crafted input
+        /// quadratic; the full file check (<see cref="IsConsistentFsb1"/>) validates the table afterwards.
+        /// </summary>
+        private const int MaxFsb1ScanSamples = 1 << 12;
+
         /// <summary>
         /// Reports whether the buffer at the offset holds a plausible FSB container rather than just the four
         /// signature bytes.
@@ -283,8 +303,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (version == 1)
             {
-                // FSB1 has no sample header size field: the table is always 64 bytes per sample.
-                return !requireWholeContainer || data.Length >= offset + 16 + (long)legacySamples * 64;
+                // FSB1 has no sample header size field: the table is always 64 bytes per sample. The data size is
+                // at 0x08; a non-positive value is already a strong sign that the key produced a garbage header.
+                if (data.Length < offset + Fsb1HeaderSize)
+                {
+                    return false;
+                }
+
+                int fsb1DataSize = BitConverter.ToInt32(data, offset + 0x08);
+                if (fsb1DataSize <= 0)
+                {
+                    return false;
+                }
+
+                long tableOffset = (long)offset + Fsb1HeaderSize;
+                long tableBytes = (long)legacySamples * Fsb1SampleHeaderSize;
+                long tableEnd = tableOffset + tableBytes;
+
+                if (data.Length >= tableEnd)
+                {
+                    if (requireWholeContainer && legacySamples > MaxFsb1ScanSamples)
+                    {
+                        return true;
+                    }
+
+                    if (!ValidateFsb1SampleTable(data, (int)tableOffset, legacySamples, fsb1DataSize))
+                    {
+                        return false;
+                    }
+                }
+                else if (requireWholeContainer)
+                {
+                    return false;
+                }
+
+                return true;
             }
 
             if (data.Length < offset + (requireWholeContainer ? 0x18 : 0x0C))
@@ -297,7 +350,205 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region FSB1 Sample Table Validation
+        /// <summary>
+        /// Validates the fixed 64-byte entries of an FSB1 sample table.
+        /// </summary>
+        /// <param name="data">Buffer holding the table (the FSB1 header may precede it).</param>
+        /// <param name="tableOffset">Offset of the first 64-byte entry.</param>
+        /// <param name="samples">Number of entries the header declares.</param>
+        /// <param name="dataSize">Data-block size the header declares.</param>
+        /// <returns><c>true</c> when the table fields and the data-block sum are self-consistent.</returns>
+        /// <remarks>
+        /// FSB1 has no global mode word, so it has neither MPEG_PADDED4 alignment nor 8-byte compact entries. The
+        /// non-duplicate compressed lengths must therefore add up to the declared data size (a small per-entry
+        /// tolerance is allowed for third-party writers that pre-align blocks). This is the check that a wrong key
+        /// cannot reproduce: it has to produce ~4·samples coherent 32-bit values, not just the first 8 header bytes.
+        /// </remarks>
+        private static bool ValidateFsb1SampleTable(byte[] data, int tableOffset, int samples, int dataSize)
+        {
+            if (samples < 1 || samples > MaxFsb1SampleCount || tableOffset < 0 || dataSize <= 0)
+            {
+                return false;
+            }
+
+            long tableBytes = (long)samples * Fsb1SampleHeaderSize;
+            if (tableBytes > data.Length - tableOffset)
+            {
+                return false;
+            }
+
+            long compressedTotal = 0;
+            if (!ValidateFsb1Entries(data, tableOffset, samples, 0, dataSize, ref compressedTotal))
+            {
+                return false;
+            }
+
+            return IsFsb1DataSizeConsistent(compressedTotal, dataSize);
+        }
+
+        /// <summary>
+        /// Validates one contiguous run of FSB1 sample entries and accumulates their compressed data length.
+        /// </summary>
+        /// <param name="data">Buffer holding the entries.</param>
+        /// <param name="tableOffset">Offset of the first entry in this run.</param>
+        /// <param name="count">Number of entries in this run.</param>
+        /// <param name="firstIndex">Index of the first entry within the whole table.</param>
+        /// <param name="dataSize">Data-block size the header declares.</param>
+        /// <param name="compressedTotal">Running non-duplicate compressed length.</param>
+        /// <returns><c>true</c> when every entry in the run is plausible.</returns>
+        private static bool ValidateFsb1Entries(byte[] data, int tableOffset, int count, int firstIndex,
+            int dataSize, ref long compressedTotal)
+        {
+            if (count < 1 || tableOffset < 0 || (long)count * Fsb1SampleHeaderSize > data.Length - tableOffset)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                int entry = tableOffset + i * Fsb1SampleHeaderSize;
+                uint lengthSamples = BitConverter.ToUInt32(data, entry + 0x20);
+                uint lengthCompressed = BitConverter.ToUInt32(data, entry + 0x24);
+                int frequency = BitConverter.ToInt32(data, entry + 0x28);
+                ushort channels = BitConverter.ToUInt16(data, entry + 0x2E);
+                ushort volume = BitConverter.ToUInt16(data, entry + 0x30);
+                ushort pan = BitConverter.ToUInt16(data, entry + 0x32);
+                uint mode = BitConverter.ToUInt32(data, entry + 0x34);
+                uint loopStart = BitConverter.ToUInt32(data, entry + 0x38);
+                uint loopEnd = BitConverter.ToUInt32(data, entry + 0x3C);
+
+                // Bounds chosen to reject random table bytes without excluding any known FSB1 layout: 0 is a
+                // legal "use the default" value for frequency and channels, and loopEnd may equal lengthSamples.
+                // A non-looping writer may leave loopStart set while loopEnd is 0, so only compare when loopEnd
+                // is present.
+                if (lengthSamples > 0x40000000u
+                    || lengthCompressed > (uint)dataSize
+                    || frequency < 0 || frequency > 384000
+                    || channels > 32
+                    || volume > 255
+                    || pan > 255
+                    || (loopEnd != 0 && loopStart > loopEnd))
+                {
+                    return false;
+                }
+
+                // FSOUND_DUPLICATE reuses the previous entry's data and does not advance the data pointer, so its
+                // compressed length must not be counted toward the block size.
+                bool duplicate = firstIndex + i > 0 && (mode & Fsb1DuplicateFlag) != 0;
+                if (!duplicate)
+                {
+                    compressedTotal += lengthCompressed;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Reports whether the accumulated compressed lengths fit the declared FSB1 data block.
+        /// </summary>
+        private static bool IsFsb1DataSizeConsistent(long compressedTotal, int dataSize)
+        {
+            // FSB1 has no global mode word and therefore no per-entry padding: the non-duplicate compressed
+            // lengths must cover the declared data block. A zero total with a positive data size is not a valid
+            // table either, and allowing one trailing 0x20 block keeps room for an external writer's tail pad.
+            if (compressedTotal <= 0 || compressedTotal > dataSize)
+            {
+                return false;
+            }
+
+            return dataSize - compressedTotal <= 0x20L;
+        }
+
+        /// <summary>
+        /// Validates an FSB1 table directly from the file, one small run of entries at a time.
+        /// </summary>
+        private static bool ValidateFsb1StreamTable(FileStream stream, long tableOffset, int samples, int dataSize)
+        {
+            const int EntriesPerChunk = 64;
+            byte[] buffer = new byte[EntriesPerChunk * Fsb1SampleHeaderSize];
+            long compressedTotal = 0;
+
+            for (int start = 0; start < samples; start += EntriesPerChunk)
+            {
+                int count = Math.Min(EntriesPerChunk, samples - start);
+                int bytes = count * Fsb1SampleHeaderSize;
+                stream.Seek(tableOffset + (long)start * Fsb1SampleHeaderSize, SeekOrigin.Begin);
+
+                int read = 0;
+                while (read < bytes)
+                {
+                    int chunk = stream.Read(buffer, read, bytes - read);
+                    if (chunk <= 0)
+                    {
+                        return false;
+                    }
+                    read += chunk;
+                }
+
+                if (!ValidateFsb1Entries(buffer, 0, count, start, dataSize, ref compressedTotal))
+                {
+                    return false;
+                }
+            }
+
+            return IsFsb1DataSizeConsistent(compressedTotal, dataSize);
+        }
+
+        #endregion
         #region Container Consistency Checks
+        /// <summary>
+        /// Reports whether an FSB1 decrypted copy is consistent beyond its main header.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <param name="offset">Offset of the FSB1 container inside the copy.</param>
+        /// <returns><c>true</c> when the header, table and data block fit and the table is self-consistent.</returns>
+        private static bool IsConsistentFsb1(string path, long offset)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (offset < 0 || offset + Fsb1HeaderSize > stream.Length)
+                    {
+                        return false;
+                    }
+
+                    byte[] header = new byte[Fsb1HeaderSize];
+                    stream.Seek(offset, SeekOrigin.Begin);
+                    if (stream.Read(header, 0, header.Length) != header.Length
+                        || !HasFsbSignature(header, 0)
+                        || header[3] != (byte)'1')
+                    {
+                        return false;
+                    }
+
+                    int samples = BitConverter.ToInt32(header, 0x04);
+                    int dataSize = BitConverter.ToInt32(header, 0x08);
+                    if (samples < 1 || samples > MaxFsb1SampleCount || dataSize <= 0)
+                    {
+                        return false;
+                    }
+
+                    long tableOffset = offset + Fsb1HeaderSize;
+                    long tableBytes = (long)samples * Fsb1SampleHeaderSize;
+                    if (tableOffset + tableBytes > stream.Length)
+                    {
+                        return false;
+                    }
+
+                    // The parser clamps a declared data block that is longer than the stored bytes, so the fit test
+                    // only covers the table. The table walk verifies the declared size against the entry lengths.
+                    return ValidateFsb1StreamTable(stream, tableOffset, samples, dataSize);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         /// <summary>
         /// Reports whether a decrypted container is consistent beyond its main header.
         /// </summary>
@@ -306,8 +557,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when the sample table can be walked.</returns>
         /// <remarks>
         /// The keystream repeats with the key length, so a password longer than the real one still decodes the main
-        /// header and only corrupts what follows it. For FSB5 the sample table is walked the same way the parser
-        /// walks it, which rejects those keys; the legacy formats keep the check their header already provides.
+        /// header and only corrupts what follows it. Every version therefore validates its own sample table after
+        /// the header: FSB1 walks fixed 64-byte entries, FSB2~4 use the legacy parser's geometry/sample walk, and
+        /// FSB5 walks its sample table.
         /// </remarks>
         private static bool IsConsistentContainer(string path, long offset)
         {
@@ -327,13 +579,55 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    if (signature[3] != (byte)'5')
+                    char version = (char)signature[3];
+                    if (version == '1')
                     {
-                        return true;
+                        return IsConsistentFsb1(path, offset);
+                    }
+
+                    if (version >= '2' && version <= '4')
+                    {
+                        return IsConsistentLegacyFsb(path, offset, version);
+                    }
+
+                    if (version != '5')
+                    {
+                        return false;
                     }
                 }
 
                 return ParseFsb5SampleTable(path, offset) != null;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Validates an FSB2/3/4 table by reusing the legacy parser's geometry, sample-header and data-window checks.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <param name="offset">Offset of the FSB container inside the copy.</param>
+        /// <param name="version">Container version character ('2'..'4').</param>
+        /// <returns><c>true</c> when the parser accepts every declared sample.</returns>
+        /// <remarks>
+        /// A full parse is used instead of a second hand-written table walker so the key check and normal extraction
+        /// accept exactly the same layouts, including FSB3.0/3.1/4 headers and BASICHEADERS compact entries. It runs
+        /// only after a candidate has already passed the fast header probe and full decryption.
+        /// </remarks>
+        private static bool IsConsistentLegacyFsb(string path, long offset, char version)
+        {
+            if (offset < 0 || offset > uint.MaxValue)
+            {
+                return false;
+            }
+
+            try
+            {
+                var root = new TreeNode(Path.GetFileName(path));
+                bool parsed = AssetLoader.ParseLegacyFsb(path, (uint)offset, root, version, (message, percent) => { });
+                return parsed && root.Nodes.Count > 0;
             }
             catch (Exception)
             {
@@ -669,7 +963,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Array.Resize(ref probe, read);
             }
 
-            return LooksLikeFsbContainer(probe, 0);
+            // The probe is only 0x100 bytes, not the whole container: asking for a whole-container guarantee here
+            // rejected valid FSB1 files with 4+ samples (16 + 64*4 > 0x100) and large FSB5 name tables. The full
+            // file is validated by IsConsistentContainer immediately after this check.
+            return LooksLikeFsbContainer(probe, 0, false);
         }
 
         #endregion
@@ -988,6 +1285,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when a candidate decrypted the container.</returns>
         public static bool TryFindKeyword(string path, out string keyword)
         {
+            return TryFindKeywordCore(path, out keyword, false);
+        }
+
+        /// <summary>
+        /// Searches the container's own bytes first, then falls back to its folder and every subfolder.
+        /// </summary>
+        /// <param name="path">Container to open.</param>
+        /// <param name="keyword">Receives the working keyword.</param>
+        /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        /// <remarks>
+        /// This is the second stage used after per-file discovery has failed for the current load. The scope is the
+        /// container's own folder, widened to the folder the user loaded when that root contains the container;
+        /// files and folders outside that scope are still excluded.
+        /// </remarks>
+        public static bool TryFindKeywordWithFolder(string path, out string keyword)
+        {
+            return TryFindKeywordCore(path, out keyword, true);
+        }
+
+        #endregion
+        #region Keyword Search Core
+        /// <summary>
+        /// Runs the candidate search at the requested scope.
+        /// </summary>
+        /// <param name="path">Container to open.</param>
+        /// <param name="keyword">Receives the working keyword.</param>
+        /// <param name="includeFolder">Whether folder and subfolder candidates are added after the file's own.</param>
+        /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        private static bool TryFindKeywordCore(string path, out string keyword, bool includeFolder)
+        {
             keyword = null;
 
             byte[] probe;
@@ -996,7 +1323,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            foreach (string candidate in DiscoverEncryptionKeys(path, probe))
+            foreach (string candidate in DiscoverEncryptionKeys(path, probe, includeFolder))
             {
                 // A full attempt decrypts the whole container and walks its sample table, which is far too much work
                 // for a candidate list this size; the payload's leading bytes decide first.
@@ -1143,7 +1470,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 foreach (string file in pending)
                 {
                     string keyword;
-                    if (TryFindKeyword(file, out keyword))
+                    if (TryFindKeyword(file, out keyword) || TryFindKeywordWithFolder(file, out keyword))
                     {
                         automatic[file] = keyword;
                     }
@@ -1270,10 +1597,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 rejected = newRejected;
                 pending = stillFailing;
+
+                // The first working key becomes the session default while this pass runs. Containers processed before
+                // that point were skipped with an empty answer, so retry them with the now-known key before asking
+                // the user for another pass.
+                string sessionKey;
+                lock (PasswordLock)
+                {
+                    sessionKey = FsbPassword;
+                }
+
+                if (!string.IsNullOrEmpty(sessionKey) && pending.Count > 0)
+                {
+                    for (int i = pending.Count - 1; i >= 0; i--)
+                    {
+                        if (!TryDecryptFsbFile(pending[i], sessionKey, out _))
+                        {
+                            continue;
+                        }
+
+                        lock (PasswordLock)
+                        {
+                            BatchKeys[pending[i]] = sessionKey;
+                            _passwordConfirmed = true;
+                        }
+
+                        pending.RemoveAt(i);
+                    }
+                }
             }
 
-            // A keyword was tried and rejected and the file stayed closed: explain what to do and where to report it.
-            if (pending.Count > 0 && rejected.Count > 0)
+            // Nothing closed the remaining containers: explain the game-folder path and where to report an
+            // unsupported variant. This also covers the case where the automatic search found no key at all.
+            if (pending.Count > 0)
             {
                 ShowEncryptionHelp(pending[0]);
             }
@@ -1283,10 +1639,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Explains what to do when no keyword opens the container, and where to report an unsupported variant.
         /// </summary>
         /// <param name="sourcePath">Container that could not be opened.</param>
-        private static void ShowEncryptionHelp(string sourcePath)
+        public static void ShowEncryptionHelp(string sourcePath)
         {
             const string message =
-                "The keyword for this container could not be found automatically, and the keyword entered did not open it.\n\n" +
+                "The keyword for this container could not be found automatically, and no entered keyword opened it.\n\n" +
                 "Add the whole game folder instead of the audio file alone:\n" +
                 "  - Drag the game folder (the folder that contains the game executable and the *_Data folder) into the window, or\n" +
                 "  - Use File > Open Folder... (Ctrl+Shift+O) and select it.\n\n" +
@@ -1331,30 +1687,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const long MaxAssetScanBytes = 256L * 1024 * 1024;
 
         /// <summary>
-        /// Tries to recover the bank key from the game's Unity data beside the container.
+        /// Tries to recover the bank key from the container itself.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
         /// <returns>The candidate key, or <c>null</c> when none is found.</returns>
         /// <remarks>
-        /// The FMOD Unity integration serialises its settings into a *.assets file, and the bank encryption key sits
-        /// beside the "FMODStudioSettings" marker there. Scanning the container's parent folders for that marker
-        /// lets the password be filled in automatically instead of being typed on every run.
+        /// Folder files, parent folders and asset metadata are outside the search scope.
         /// </remarks>
         private static string TryDiscoverEncryptionKey(string sourcePath)
         {
             byte[] probe;
             TryReadKeyProbe(sourcePath, out probe);
-            List<string> keys = DiscoverEncryptionKeys(sourcePath, probe);
+            List<string> keys = DiscoverEncryptionKeys(sourcePath, probe, false);
             return keys.Count > 0 ? keys[0] : null;
         }
 
         /// <summary>
-        /// Collects the keyword candidates the container and its neighbourhood suggest.
+        /// Collects the keyword candidates from the container and, when requested, its folder tree.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
         /// <param name="probe">Leading bytes of the encrypted payload, used for the header reconstruction.</param>
+        /// <param name="includeFolder">Whether folder and subfolder candidates are added.</param>
         /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> DiscoverEncryptionKeys(string sourcePath, byte[] probe)
+        private static List<string> DiscoverEncryptionKeys(string sourcePath, byte[] probe, bool includeFolder)
         {
             var keys = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1363,11 +1718,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // bytes of the sample table leave it visible, so this needs no other file at all.
             AddCandidates(keys, seen, RecoverKeysFromRepeats(probe));
 
-            // The FMOD Unity settings marker names the key directly, so it comes before the broader guesses.
-            AddCandidates(keys, seen, GetFolderCandidates(sourcePath));
-
-            // Then whatever this container says about itself: its name and the strings it holds.
+            // Then whatever the container itself holds. The file name is deliberately excluded.
             AddCandidates(keys, seen, CollectContainerCandidates(sourcePath));
+
+            // Folder candidates are a fallback only: they are considered after every candidate from the container
+            // itself has been tried.
+            if (includeFolder)
+            {
+                AddCandidates(keys, seen, CollectFolderCandidates(sourcePath));
+            }
 
             return keys;
         }
@@ -1438,14 +1797,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var keys = new List<string>();
             try
             {
-                // The FMOD Unity integration stores the bank key beside its settings marker.
-                string folder = directory;
-                for (int level = 0; level < 5 && !string.IsNullOrEmpty(folder) && keys.Count == 0; level++)
+                // The FMOD Unity integration stores the bank key beside its settings marker in the same folder.
+                // Parent folders are deliberately not searched: key discovery is limited to the container and
+                // the files in its own directory.
+                if (!string.IsNullOrEmpty(directory))
                 {
                     string[] assets;
                     try
                     {
-                        assets = Directory.GetFiles(folder, "*.assets", SearchOption.TopDirectoryOnly);
+                        assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
                     }
                     catch (Exception)
                     {
@@ -1462,8 +1822,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
                     }
-
-                    folder = Path.GetDirectoryName(folder);
                 }
             }
             catch (Exception)

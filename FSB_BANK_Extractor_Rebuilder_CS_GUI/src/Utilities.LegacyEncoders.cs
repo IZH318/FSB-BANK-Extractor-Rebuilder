@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -988,6 +988,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (encoder == IntPtr.Zero)
             {
+                var destroyModeOnFailure = ResolveCeltExport<CeltModeDestroy>(module, "celt_mode_destroy", suffix);
+                if (destroyModeOnFailure != null)
+                {
+                    destroyModeOnFailure(mode);
+                }
+
                 reason = "libcelt 인코더를 만들지 못했습니다.";
                 return false;
             }

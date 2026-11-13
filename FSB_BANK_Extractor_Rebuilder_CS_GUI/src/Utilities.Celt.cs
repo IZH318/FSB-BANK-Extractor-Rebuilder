@@ -10,13 +10,14 @@
  * vgmstream remains the fallback for anything this cannot cover.
  *
  * The bitstream comes in two flavours that are not interchangeable, and a decoder built for the other one can
- * crash, so the version always comes from the container (<see cref="AudioInfo.CeltLibVersion"/>) and no guessing is
- * done: 0x80000009 = libcelt 0.6.1 (older FSB4), 0x80000010 = libcelt 0.11.0 (newer FSB4/FSB5).
+ * crash. FSB3/4 store the revision in the container (<see cref="AudioInfo.CeltLibVersion"/>); FSB5 stores only
+ * codec id 12, so its revision is identified once per container by bounded trial decoding:
+ * 0x80000009 = libcelt 0.6.1, 0x80000010 = libcelt 0.11.0.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -72,6 +73,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint CELT_LIB_VERSION_0_11_0 = 0x80000010;
 
         #endregion
+        #region Decode Statistics & Revision Helpers
+        /// <summary>
+        /// Statistics from a bounded CELT decode, used to identify the bitstream revision when FSB5 does not store one.
+        /// </summary>
+        private struct CeltDecodeStats
+        {
+            /// <summary>Frames that reached the decoder.</summary>
+            public int FramesAttempted;
+
+            /// <summary>Frames the decoder accepted.</summary>
+            public int FramesDecoded;
+
+            /// <summary>Frames that failed before a complete decode.</summary>
+            public int ErrorFrames;
+
+            /// <summary>Interleaved PCM16 samples produced.</summary>
+            public long Samples;
+
+            /// <summary>Sum of squared PCM16 samples.</summary>
+            public double SumSquares;
+
+            /// <summary>Largest absolute PCM16 sample.</summary>
+            public double Peak;
+
+            /// <summary>RMS of the decoded PCM16 samples, or 0 when nothing decoded.</summary>
+            public double Rms
+            {
+                get { return Samples > 0 ? Math.Sqrt(SumSquares / Samples) : 0; }
+            }
+        }
+
+        /// <summary>
+        /// Reports whether a value is one of the libcelt bitstream revisions this build understands.
+        /// </summary>
+        public static bool IsCeltLibVersionKnown(uint version)
+        {
+            return version == CELT_LIB_VERSION_0_6_1 || version == CELT_LIB_VERSION_0_11_0;
+        }
+
+        /// <summary>
+        /// The revision used when an FSB5 probe cannot decide; 0.11.0 fails more loudly than 0.6.1 when wrong.
+        /// </summary>
+        public static uint DefaultCeltLibVersion
+        {
+            get { return CELT_LIB_VERSION_0_11_0; }
+        }
+
+        #endregion
         #region Library State & Native Interop
         /// <summary>
         /// Folder under <see cref="RUNTIME_FOLDER_NAME"/> that is searched first for the libcelt builds this
@@ -120,17 +169,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void CeltDestroy(IntPtr handle);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int CeltModeInfo(IntPtr mode, int request, out int value);
+
+        /// <summary>
+        /// libcelt request id that reports the library's bitstream revision.
+        /// </summary>
+        private const int CELT_GET_BITSTREAM_VERSION = 2000;
+
         #endregion
         #region Public Decode Entry Point
         /// <summary>
         /// Decodes a legacy FSB3/FSB4 CELT sub-sound with the bundled libcelt build.
         /// </summary>
-        /// <param name="info">The sub-sound to decode. Its container must state a known libcelt version.</param>
+        /// <param name="info">The CELT sub-sound to decode. A missing or non-conclusive revision is probed here.</param>
         /// <returns>The decoded WAV bytes, or <c>null</c> when the sample is not CELT, the library is missing or the
         /// decode failed - the caller then keeps its external-tool fallback.</returns>
         /// <remarks>
         /// Only the mono/stereo layouts FSB CELT uses are handled, and the container's own playback rate is written
-        /// into the WAV header exactly as the previous external decode did.
+        /// into the WAV header exactly as the previous external decode did. When the container's revision is not
+        /// conclusive, the same libcelt probe used by the parser chooses the decoder before any audio is emitted.
         /// </remarks>
         public static byte[] TryDecodeLegacyCeltToWav(AudioInfo info)
         {
@@ -139,10 +197,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
-            uint version = info.CeltLibVersion;
+            uint version = ResolveCeltDecodeVersion(info);
             if (version != CELT_LIB_VERSION_0_6_1 && version != CELT_LIB_VERSION_0_11_0)
             {
-                // No stated version: let the external decoder deal with it rather than risking a wrong bitstream.
+                // Neither the container nor the probe identified a usable bitstream revision.
                 return null;
             }
 
@@ -166,15 +224,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                short[] pcm = DecodeCeltFrames(module, version, channels, payload, (int)info.LengthPcm);
-                if (pcm == null || pcm.Length == 0)
+                int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
+                short[] pcm = DecodeCeltFrames(module, version, channels, payload, (int)info.LengthPcm, rate, 0,
+                    out CeltDecodeStats stats);
+                if (pcm == null || pcm.Length == 0 || stats.ErrorFrames > 0)
                 {
+                    // A truncated or zero-length frame must not be delivered as a normal partial WAV. Returning
+                    // null lets the caller use its normal failure/fallback path instead of silently shortening audio.
                     return null;
                 }
 
                 byte[] pcmBytes = new byte[pcm.Length * 2];
                 Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
-                int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
                 byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false);
 
                 byte[] wav = new byte[header.Length + pcmBytes.Length];
@@ -187,6 +248,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Debug.WriteLine($"GetDecodedWavBytes: in-house CELT decode failed for '{info.Name}': {ex.Message}");
                 return null;
             }
+        }
+
+        #endregion
+        #region Decode Version Resolution
+        /// <summary>
+        /// Selects the libcelt revision used for one decode.
+        /// </summary>
+        /// <param name="info">Sub-sound being decoded.</param>
+        /// <returns>The known revision, or zero when neither the container nor the probe identifies one.</returns>
+        /// <remarks>
+        /// A conclusive parser result is trusted. Otherwise the bounded 0.6.1/0.11.0 probe runs here, so a caller
+        /// that supplied a stale or missing revision still receives the matching decoder instead of audio decoded by
+        /// the wrong library revision.
+        /// </remarks>
+        private static uint ResolveCeltDecodeVersion(AudioInfo info)
+        {
+            uint stated = info.CeltLibVersion;
+            bool known = stated == CELT_LIB_VERSION_0_6_1 || stated == CELT_LIB_VERSION_0_11_0;
+
+            if (known && info.CeltLibVersionConclusive)
+            {
+                return stated;
+            }
+
+            string reason;
+            bool conclusive;
+            uint detected = DetectCeltLibVersion(info, 64, out reason, out conclusive);
+            if (conclusive && (detected == CELT_LIB_VERSION_0_6_1 || detected == CELT_LIB_VERSION_0_11_0))
+            {
+                if (detected != stated)
+                {
+                    Debug.WriteLine($"GetDecodedWavBytes: CELT revision corrected from 0x{stated:X8} to " +
+                        $"0x{detected:X8}: {reason}");
+                }
+
+                return detected;
+            }
+
+            return known ? stated : 0;
         }
 
         #endregion
@@ -248,9 +348,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="channels">Channel count of the sub-sound.</param>
         /// <param name="payload">The framed CELT stream.</param>
         /// <param name="declaredFrames">Sample frames the container declares, or 0 when unknown.</param>
+        /// <param name="sampleRate">CELT mode rate: the container's declared rate (32–96 kHz).</param>
+        /// <param name="maxFrames">Maximum frames to decode, or 0 for the whole payload.</param>
+        /// <param name="stats">Receives frame/error/energy statistics for version probing.</param>
         /// <returns>The decoded samples, or <c>null</c> when the stream or the library could not be used.</returns>
-        private static short[] DecodeCeltFrames(IntPtr module, uint version, int channels, byte[] payload, int declaredFrames)
+        private static short[] DecodeCeltFrames(IntPtr module, uint version, int channels, byte[] payload, int declaredFrames,
+            int sampleRate, int maxFrames, out CeltDecodeStats stats)
         {
+            stats = default(CeltDecodeStats);
+            if (sampleRate < 32000 || sampleRate > 96000)
+            {
+                return null;
+            }
+
             bool isNewLibrary = version == CELT_LIB_VERSION_0_11_0;
             string suffix = isNewLibrary ? "_0110" : "_0061";
 
@@ -277,7 +387,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     return null;
                 }
-                mode = modeCreate(CELT_INTERNAL_RATE, CELT_FRAME_SAMPLES, out error);
+                mode = modeCreate(sampleRate, CELT_FRAME_SAMPLES, out error);
             }
             else
             {
@@ -286,12 +396,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     return null;
                 }
-                mode = modeCreateWithChannels(CELT_INTERNAL_RATE, channels, CELT_FRAME_SAMPLES, out error);
+                mode = modeCreateWithChannels(sampleRate, channels, CELT_FRAME_SAMPLES, out error);
             }
 
             if (mode == IntPtr.Zero)
             {
                 return null;
+            }
+
+            // The bundled DLLs are the vgmstream decode builds and should report the revision they implement.
+            // A mismatched/renamed DLL would make the 4-arg/5-arg decode choice unsafe, so refuse it before decoding.
+            var modeInfo = ResolveCeltExport<CeltModeInfo>(module, "celt_mode_info", suffix);
+            if (modeInfo != null)
+            {
+                int libraryVersion;
+                if (modeInfo(mode, CELT_GET_BITSTREAM_VERSION, out libraryVersion) != 0
+                    || (uint)libraryVersion != version)
+                {
+                    DestroyCeltHandle(module, "celt_mode_destroy", suffix, mode);
+                    return null;
+                }
             }
 
             IntPtr decoder = IntPtr.Zero;
@@ -318,12 +442,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 int offset = 0;
                 int producedFrames = 0;
-                while (offset + 8 <= payload.Length && producedFrames < frameCapacity)
+                while (offset + 8 <= payload.Length && producedFrames < frameCapacity
+                    && (maxFrames <= 0 || stats.FramesDecoded < maxFrames))
                 {
                     uint magic = ((uint)payload[offset] << 24) | ((uint)payload[offset + 1] << 16)
                         | ((uint)payload[offset + 2] << 8) | payload[offset + 3];
                     if (magic != CELT_FRAME_MAGIC)
                     {
+                        // Zero fill after the last complete frame is normal padding, not a damaged frame.
+                        if (stats.FramesDecoded > 0 && IsAllZero(payload, offset))
+                        {
+                            break;
+                        }
+
+                        stats.ErrorFrames++;
                         Debug.WriteLine("GetDecodedWavBytes: CELT frame marker missing at payload offset " + offset + ".");
                         break;
                     }
@@ -331,10 +463,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int frameSize = BitConverter.ToInt32(payload, offset + 4);
                     if (frameSize <= 0 || frameSize > CELT_MAX_FRAME_BYTES || offset + 8 + frameSize > payload.Length)
                     {
+                        stats.ErrorFrames++;
                         Debug.WriteLine("GetDecodedWavBytes: CELT block length " + frameSize + " is not usable at offset " + offset + ".");
                         break;
                     }
 
+                    stats.FramesAttempted++;
                     byte[] block = new byte[frameSize];
                     Buffer.BlockCopy(payload, offset + 8, block, 0, frameSize);
 
@@ -344,6 +478,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         : decode(decoder, block, frameSize, framePcm);
                     if (status != 0)
                     {
+                        stats.ErrorFrames++;
                         Debug.WriteLine("GetDecodedWavBytes: CELT block at offset " + offset + " failed to decode.");
                         break;
                     }
@@ -351,9 +486,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int count = CELT_FRAME_SAMPLES * channels;
                     for (int i = 0; i < count; i++)
                     {
-                        samples.Add(framePcm[i]);
+                        short sample = framePcm[i];
+                        samples.Add(sample);
+                        stats.SumSquares += (double)sample * sample;
+                        double magnitude = Math.Abs((double)sample);
+                        if (magnitude > stats.Peak)
+                        {
+                            stats.Peak = magnitude;
+                        }
                     }
 
+                    stats.Samples += count;
+                    stats.FramesDecoded++;
                     producedFrames += CELT_FRAME_SAMPLES;
                     offset += 8 + frameSize;
                 }
@@ -375,6 +519,184 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 DestroyCeltHandle(module, "celt_decoder_destroy", suffix, decoder);
                 DestroyCeltHandle(module, "celt_mode_destroy", suffix, mode);
             }
+        }
+
+        /// <summary>
+        /// Reports whether every byte from <paramref name="offset"/> to the end of the buffer is zero.
+        /// </summary>
+        private static bool IsAllZero(byte[] data, int offset)
+        {
+            for (int i = offset; i < data.Length; i++)
+            {
+                if (data[i] != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        #endregion
+        #region Bitstream Version Probing
+        /// <summary>
+        /// Identifies the libcelt bitstream revision of an FSB5 CELT sample by bounded trial decoding.
+        /// </summary>
+        /// <param name="info">CELT sample whose payload is probed.</param>
+        /// <param name="maxFrames">Maximum frames decoded per candidate, or 0 for the default (16).</param>
+        /// <param name="reason">Receives the probe scores or failure reason.</param>
+        /// <param name="conclusive">Receives whether the result is a real detection rather than the 0.11.0 fallback.</param>
+        /// <returns>The detected revision, or <see cref="DefaultCeltLibVersion"/> when the probe is inconclusive.</returns>
+        /// <remarks>
+        /// FSB5 stores only codec id 12, not the libcelt revision. A 0.11.0 decoder rejects most 0.6.1 frames
+        /// loudly, while a 0.6.1 decoder is permissive. The detector therefore prefers the candidate with fewer
+        /// frame errors, then the candidate with materially higher RMS. Ties default to 0.11.0 because a wrong
+        /// 0.11.0 choice fails visibly and can fall back, while a wrong 0.6.1 choice can silently decode noise.
+        /// </remarks>
+        public static uint DetectCeltLibVersion(AudioInfo info, int maxFrames, out string reason, out bool conclusive)
+        {
+            reason = null;
+            conclusive = false;
+            uint fallback = DefaultCeltLibVersion;
+
+            if (info.SourcePath == null || info.DataLength == 0)
+            {
+                reason = "CELT 페이로드가 없습니다.";
+                return fallback;
+            }
+
+            int channels = info.Channels;
+            if (channels < 1 || channels > 2)
+            {
+                reason = "CELT 채널 수가 감지 범위를 벗어났습니다: " + channels;
+                return fallback;
+            }
+
+            int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
+            if (rate < 32000 || rate > 96000)
+            {
+                reason = "CELT 샘플레이트가 지원 범위를 벗어났습니다: " + rate;
+                return fallback;
+            }
+
+            byte[] payload;
+            try
+            {
+                payload = ReadLegacyCeltPayload(info);
+            }
+            catch (Exception ex)
+            {
+                reason = "CELT 페이로드를 읽지 못했습니다: " + ex.Message;
+                return fallback;
+            }
+
+            if (payload == null || payload.Length < 8)
+            {
+                reason = "CELT 페이로드를 읽지 못했습니다.";
+                return fallback;
+            }
+
+            // A missing DLL must not be mistaken for "the other revision decoded the stream". Without both
+            // candidates the comparison is meaningless, so report an inconclusive probe.
+            if (GetCeltModule(CELT_LIB_VERSION_0_6_1) == IntPtr.Zero
+                || GetCeltModule(CELT_LIB_VERSION_0_11_0) == IntPtr.Zero)
+            {
+                reason = "libcelt 0.6.1/0.11.0 DLL 중 하나를 불러오지 못해 버전을 판정하지 못했습니다.";
+                return fallback;
+            }
+
+            int frames = maxFrames > 0 ? maxFrames : 16;
+            bool ok61 = TryProbeCelt(CELT_LIB_VERSION_0_6_1, channels, rate, payload, frames, out CeltDecodeStats stats61);
+            bool ok11 = TryProbeCelt(CELT_LIB_VERSION_0_11_0, channels, rate, payload, frames, out CeltDecodeStats stats11);
+
+            uint detected;
+            if (ok61 && !ok11)
+            {
+                detected = CELT_LIB_VERSION_0_6_1;
+                conclusive = true;
+            }
+            else if (ok11 && !ok61)
+            {
+                detected = CELT_LIB_VERSION_0_11_0;
+                conclusive = true;
+            }
+            else if (!ok61 && !ok11)
+            {
+                reason = "0.6.1/0.11.0 프로브가 모두 실패해 기본값 0.11.0을 사용합니다.";
+                return fallback;
+            }
+            else
+            {
+                int errors61 = stats61.ErrorFrames;
+                int errors11 = stats11.ErrorFrames;
+                if (errors61 < errors11)
+                {
+                    detected = CELT_LIB_VERSION_0_6_1;
+                    conclusive = true;
+                }
+                else if (errors11 < errors61)
+                {
+                    detected = CELT_LIB_VERSION_0_11_0;
+                    conclusive = true;
+                }
+                else
+                {
+                    double rms61 = stats61.Rms;
+                    double rms11 = stats11.Rms;
+                    bool silent61 = rms61 < 32;
+                    bool silent11 = rms11 < 32;
+
+                    if (silent61 != silent11)
+                    {
+                        detected = silent61 ? CELT_LIB_VERSION_0_11_0 : CELT_LIB_VERSION_0_6_1;
+                        conclusive = true;
+                    }
+                    else if (Math.Abs(rms61 - rms11) < 100)
+                    {
+                        // Near-silent or near-identical decodes carry no reliable revision evidence.
+                        detected = CELT_LIB_VERSION_0_11_0;
+                    }
+                    else if (rms61 > rms11 * 1.02)
+                    {
+                        detected = CELT_LIB_VERSION_0_6_1;
+                        conclusive = true;
+                    }
+                    else if (rms11 > rms61 * 1.02)
+                    {
+                        detected = CELT_LIB_VERSION_0_11_0;
+                        conclusive = true;
+                    }
+                    else
+                    {
+                        detected = CELT_LIB_VERSION_0_11_0;
+                    }
+                }
+            }
+
+            reason = string.Format(
+                "CELT probe: 0.6.1 frames={0} err={1} rms={2:F0}; 0.11.0 frames={3} err={4} rms={5:F0} -> {6}",
+                stats61.FramesDecoded, stats61.ErrorFrames, stats61.Rms,
+                stats11.FramesDecoded, stats11.ErrorFrames, stats11.Rms,
+                detected == CELT_LIB_VERSION_0_6_1 ? "0.6.1" : "0.11.0")
+                + (conclusive ? "" : " (판정 불가 -> 기본값 0.11.0)");
+            return detected;
+        }
+
+        /// <summary>
+        /// Decodes a bounded number of frames with one libcelt revision and returns its statistics.
+        /// </summary>
+        private static bool TryProbeCelt(uint version, int channels, int sampleRate, byte[] payload, int maxFrames,
+            out CeltDecodeStats stats)
+        {
+            stats = default(CeltDecodeStats);
+            IntPtr module = GetCeltModule(version);
+            if (module == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            short[] pcm = DecodeCeltFrames(module, version, channels, payload, 0, sampleRate, maxFrames, out stats);
+            return pcm != null && pcm.Length > 0 && stats.FramesDecoded > 0;
         }
 
         #endregion

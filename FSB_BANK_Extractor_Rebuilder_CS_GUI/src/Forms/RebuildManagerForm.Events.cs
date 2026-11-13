@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -356,7 +356,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void btnStart_Click(object sender, EventArgs e)
         {
+            ResultOptions.ForcedCeltLibVersion = 0;
+            if (_isCeltVersionInconclusive)
+            {
+                DialogResult choice = MessageBox.Show(
+                    "The libcelt revision (0.6.1 vs 0.11.0) could not be confirmed.\n\n" +
+                    "Yes = force 0.6.1\nNo = force 0.11.0\nCancel = abort the rebuild",
+                    "CELT revision", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+
+                if (choice == DialogResult.Cancel)
+                {
+                    DialogResult = DialogResult.None;
+                    return;
+                }
+
+                ResultOptions.ForcedCeltLibVersion = choice == DialogResult.Yes ? 0x80000009u : 0x80000010u;
+            }
+
             ResultBatchItems.Clear();
+            // FSB5 CELT sources keep their source codec; RebuildService.Fsb5Celt ignores this value for them.
             ResultOptions.EncodingFormat = (SOUND_TYPE)cmbFormat.SelectedItem;
             ResultOptions.Quality = 100; // Quality is determined by the binary search later.
             int longWarningCount = 0;
@@ -439,6 +457,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // A locked CELT source keeps the source codec; never let a selection event replace the explanation.
+            if (_isFsb5CeltSource)
+            {
+                lblFormatInfo.Text = GetCeltFormatText();
+                return;
+            }
+
             SOUND_TYPE type = (SOUND_TYPE)cmbFormat.SelectedItem;
 
             if (type == SOUND_TYPE.VORBIS)
@@ -467,7 +492,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (e.Index >= 0)
             {
                 SOUND_TYPE type = (SOUND_TYPE)cmbFormat.Items[e.Index];
-                string text = type == SOUND_TYPE.USER ? "PCM" : type.ToString();
+                string text = _isFsb5CeltSource && e.Index == cmbFormat.SelectedIndex
+                    ? "CELT (source)"
+                    : type == SOUND_TYPE.USER ? "PCM" : type.ToString();
                 using (Brush brush = new SolidBrush(e.ForeColor))
                 {
                     e.Graphics.DrawString(text, e.Font, brush, e.Bounds);

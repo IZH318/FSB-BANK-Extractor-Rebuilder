@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -111,6 +111,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly List<AudioInfo> _sourceList;
 
         /// <summary>
+        /// Whether every selected item belongs to an FSB5 CELT container, whose rebuild keeps CELT and ignores the
+        /// target-format selector.
+        /// </summary>
+        private readonly bool _isFsb5CeltSource;
+
+        /// <summary>
+        /// Whether the FSB5 CELT revision probe could not confidently identify 0.6.1 vs 0.11.0.
+        /// </summary>
+        private readonly bool _isCeltVersionInconclusive;
+
+        /// <summary>
         /// The name of the parent container (e.g., .bank or .fsb file).
         /// </summary>
         private readonly string _containerName;
@@ -146,6 +157,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             _containerName = containerName;
             _sourceList = audioItems;
+            _isFsb5CeltSource = audioItems != null && audioItems.Count > 0
+                && audioItems.TrueForAll(a => a.Fsb5Codec == Utilities.Fsb5CodecCelt);
+            _isCeltVersionInconclusive = _isFsb5CeltSource
+                && audioItems.Exists(a => !a.CeltLibVersionConclusive);
             ResultOptions = new RebuildOptions();
             ResultBatchItems = new List<BatchItem>();
 
@@ -303,8 +318,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             cmbFormat.DrawItem += CmbFormat_DrawItem;
             cmbFormat.SelectedIndexChanged += CmbFormat_SelectedIndexChanged;
 
+            // FSB5 CELT is rebuilt by splicing the source codec; fsbankcl cannot encode it, so make the fixed
+            // codec explicit instead of letting the user believe Vorbis/FADPCM/PCM will be written.
+            if (_isFsb5CeltSource)
+            {
+                cmbFormat.Enabled = false;
+                lblFormatInfo.ForeColor = ColorTextWarningLoop;
+                lblFormatInfo.Text = GetCeltFormatText();
+                return;
+            }
+
             // Trigger the event handler to set the initial info label text.
             CmbFormat_SelectedIndexChanged(null, null);
+        }
+
+        #endregion
+        #region Format Explanation Text
+        /// <summary>
+        /// Builds the format-panel explanation for an FSB5 CELT source, including the detected revision or the
+        /// notice that Start will ask the user to choose 0.6.1 or 0.11.0 when the probe was inconclusive.
+        /// </summary>
+        private string GetCeltFormatText()
+        {
+            if (_isCeltVersionInconclusive)
+            {
+                return "CELT source: libcelt revision could not be confirmed; Start will ask 0.6.1/0.11.0.";
+            }
+
+            string revision = _sourceList[0].CeltLibVersion == 0x80000009 ? "0.6.1" : "0.11.0";
+            return "CELT source (libcelt " + revision + "): source codec kept; target format does not apply.";
         }
 
         #endregion

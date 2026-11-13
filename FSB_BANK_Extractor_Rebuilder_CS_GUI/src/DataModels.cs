@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -588,10 +588,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// The libcelt bitstream version of an Ogg Vorbis / CELT sample, or 0 when it is not known. FSB3.1/FSB4
-        /// store it in the header; FSB5 CELT goes to libcelt 0.11.0 (0x80000010) from the parser instead. It decides which bundled libcelt build can decode the
-        /// payload (<c>0x80000009</c> = libcelt 0.6.1, <c>0x80000010</c> = libcelt 0.11.0).
+        /// store the value; FSB5 stores only codec id 12, so the parser fills this after a bounded 0.6.1/0.11.0
+        /// probe. It decides which bundled libcelt build can decode the payload
+        /// (<c>0x80000009</c> = libcelt 0.6.1, <c>0x80000010</c> = libcelt 0.11.0).
         /// </summary>
         public uint CeltLibVersion;
+
+        /// <summary>
+        /// Whether <see cref="CeltLibVersion"/> came from a reliable source. Legacy FSB3/4 read it from the
+        /// container; FSB5 fills it from the bounded probe, which can be inconclusive.
+        /// </summary>
+        public bool CeltLibVersionConclusive;
 
         /// <summary>
         /// Whether the container stores the per-channel payloads one after another instead of interleaving them.
@@ -754,6 +761,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets or sets the compression quality (primarily for Vorbis).
         /// </summary>
         public int Quality { get; set; }
+
+        /// <summary>
+        /// Forces the FSB5 CELT libcelt revision; any known value overrides the automatic probe, and zero means auto.
+        /// </summary>
+        public uint ForcedCeltLibVersion { get; set; }
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RebuildOptions"/> class.

@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -186,6 +186,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Set when the dialog closes, so the worker stops touching the controls.</summary>
         private volatile bool _stopped;
+
+        /// <summary>Whether the automatic pass has already shown its no-key guidance.</summary>
+        private int _batchHelpShown;
 
         /// <summary>
         /// Gets the keyword chosen for each file; files left empty are absent from the map.
@@ -360,6 +363,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             RebuildLayout();
             LayoutButtons();
 
+            Shown += (sender, args) => SearchAll();
+
             _rowPanel.Scroll += (sender, args) => RebindRows(FirstVisibleRow());
 
             // The canvas is what actually moves when the panel scrolls, so it rebinds as soon as the new position
@@ -394,9 +399,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // always draws with the font's tight line pitch.
             return count + " encrypted file(s) were found — one keyword per file." + Environment.NewLine
                 + "    •  Check  — tests the keyword you type." + Environment.NewLine
-                + "    •  Search — looks for the game's own key." + Environment.NewLine
+                + "    •  Search — tries the file, then its folder and subfolders." + Environment.NewLine
                 + "    •  Empty rows are skipped; the first working keyword is reused for the rest." + Environment.NewLine
-                + "    •  Automatic search needs the whole game folder:" + Environment.NewLine
+                + "    •  If every file fails, load the whole game folder:" + Environment.NewLine
                 + "            File > Open Folder... (Ctrl+Shift+O), or drag the folder into the window.";
         }
 
@@ -768,13 +773,68 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void SearchAll()
         {
+            int queued = 0;
             for (int i = 0; i < _values.Length; i++)
             {
                 if (_values[i].Trim().Length == 0)
                 {
                     SearchRow(i);
+                    queued++;
                 }
             }
+
+            if (queued > 0)
+            {
+                WatchBatchCompletion();
+            }
+        }
+
+        /// <summary>
+        /// Shows the game-folder guidance once the automatic pass has finished without opening anything.
+        /// </summary>
+        private void WatchBatchCompletion()
+        {
+            Task.Run(async () =>
+            {
+                while (true)
+                {
+                    await Task.Delay(100);
+
+                    bool busy;
+                    lock (_queueLock)
+                    {
+                        busy = _stopped || (_activeWorkers > 0 || _queue.Count > 0);
+                    }
+
+                    if (!busy)
+                    {
+                        break;
+                    }
+
+                    if (_stopped)
+                    {
+                        return;
+                    }
+                }
+
+                Post(() =>
+                {
+                    if (_stopped || System.Threading.Interlocked.Exchange(ref _batchHelpShown, 1) != 0)
+                    {
+                        return;
+                    }
+
+                    for (int i = 0; i < _solved.Length; i++)
+                    {
+                        if (_solved[i])
+                        {
+                            return;
+                        }
+                    }
+
+                    Utilities.ShowEncryptionHelp(_paths.Count > 0 ? _paths[0] : null);
+                });
+            });
         }
 
         /// <summary>
@@ -860,6 +920,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string keyword;
             bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
+
+            if (!found)
+            {
+                // File-internal candidates failed. The next stage is the containing folder and its subfolders.
+                SetRowStatus(index, "searching folder...", SystemColors.ControlText);
+                found = Utilities.TryFindKeywordWithFolder(_paths[index], out keyword);
+            }
 
             if (!found)
             {

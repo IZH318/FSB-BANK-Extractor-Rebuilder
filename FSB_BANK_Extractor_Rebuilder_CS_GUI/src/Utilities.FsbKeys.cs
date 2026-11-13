@@ -17,10 +17,11 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -35,9 +36,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Scan Limits & Extension Filters
         /// <summary>Bytes read for the key probe; enough to see the repeating key pattern.</summary>
         private const int KeyProbeBytes = 4096;
-
-        /// <summary>Folders above the container that are searched for key material.</summary>
-        private const int MaxAncestorLevels = 3;
 
         /// <summary>Extensions that carry written settings rather than media, scanned before everything else.</summary>
         private static readonly string[] TextLikeExtensions =
@@ -71,6 +69,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Upper bound on the candidate list handed to the container for testing.</summary>
         private const int MaxCandidates = 60000;
+
+        #endregion
+        #region Folder Cache State & Entries
+        /// <summary>Folder scans are reused across the containers that share the same directory.</summary>
+        private static readonly ConcurrentDictionary<string, List<string>> FolderCandidateCache =
+            new ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        #endregion
+        #region Folder Search Root
+        /// <summary>Explicit folder the user loaded, used as the fallback scan root when it contains the container.</summary>
+        private static volatile string _encryptionSearchRoot;
 
         #endregion
         #region Key-Building Constants
@@ -321,7 +330,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Container Candidates
         /// <summary>
-        /// Collects what the container itself suggests: its name and the strings it holds.
+        /// Collects what the container itself holds: the strings inside its own bytes.
         /// </summary>
         /// <param name="containerPath">Container that has to be opened.</param>
         /// <returns>The candidate keywords, which may be empty.</returns>
@@ -335,8 +344,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                AddNameTokens(Path.GetFileNameWithoutExtension(containerPath), candidates);
-
+                // Only bytes inside the container are eligible. The file name is metadata outside the encrypted
+                // payload, so it is deliberately not used as a key candidate.
                 long budget = MaxContainerScanBytes;
                 AddStringsFromFile(containerPath, candidates, MaxContainerScanBytes, ref budget);
                 AddTokenCombinations(candidates);
@@ -349,6 +358,87 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return candidates.ToList();
+        }
+
+        #endregion
+        #region Search Root Setup & Containment
+        /// <summary>
+        /// Remembers the folder the user explicitly loaded, so a game-folder drop can search the whole tree once.
+        /// </summary>
+        /// <param name="inputPaths">Files and folders selected for the current load.</param>
+        public static void SetEncryptionSearchRoot(IEnumerable<string> inputPaths)
+        {
+            string root = null;
+            if (inputPaths != null)
+            {
+                foreach (string input in inputPaths)
+                {
+                    if (string.IsNullOrEmpty(input))
+                    {
+                        continue;
+                    }
+
+                    string folder;
+                    try
+                    {
+                        folder = Directory.Exists(input)
+                            ? Path.GetFullPath(input)
+                            : Path.GetDirectoryName(Path.GetFullPath(input));
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrEmpty(folder))
+                    {
+                        continue;
+                    }
+
+                    if (root == null)
+                    {
+                        root = folder;
+                    }
+                    else if (!string.Equals(root, folder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Multiple independent roots have no common game folder; keep the per-container scope.
+                        root = null;
+                        break;
+                    }
+                }
+            }
+
+            _encryptionSearchRoot = root;
+        }
+
+        /// <summary>
+        /// Reports whether a folder is the remembered root or is below it.
+        /// </summary>
+        /// <param name="folder">Folder to test.</param>
+        /// <param name="root">Candidate root.</param>
+        /// <returns><c>true</c> when the folder is inside the root.</returns>
+        private static bool IsUnderFolder(string folder, string root)
+        {
+            if (string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(root))
+            {
+                return false;
+            }
+
+            try
+            {
+                folder = Path.GetFullPath(folder);
+                root = Path.GetFullPath(root);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            string normalizedFolder = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string normalizedRoot = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return normalizedFolder.Equals(normalizedRoot, StringComparison.OrdinalIgnoreCase)
+                || normalizedFolder.StartsWith(normalizedRoot + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase);
         }
 
         #endregion
@@ -366,18 +456,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return candidates.ToList();
             }
 
+            string scanRoot = null;
             try
             {
-                long budget = MaxTotalScanBytes;
-                string start = Path.GetDirectoryName(containerPath);
+                string containerFolder = Path.GetDirectoryName(containerPath);
+                scanRoot = containerFolder;
 
-                // Only the folder the container itself lives in, including every subfolder below it. Nothing above
-                // that folder is read: a key that belongs to another folder would open a bank the user did not
-                // point the program at.
-                if (!string.IsNullOrEmpty(start))
+                // When the user loaded a whole game folder, that explicit root is the fallback scope instead of the
+                // container's small subfolder. With a single file, the container folder remains the scope.
+                string selectedRoot = _encryptionSearchRoot;
+                if (IsUnderFolder(containerFolder, selectedRoot))
                 {
-                    AddNameTokens(start, candidates);
-                    ScanTree(start, containerPath, candidates, ref budget);
+                    scanRoot = selectedRoot;
+                }
+
+                if (!string.IsNullOrEmpty(scanRoot))
+                {
+                    List<string> cached;
+                    if (FolderCandidateCache.TryGetValue(scanRoot, out cached))
+                    {
+                        return new List<string>(cached);
+                    }
+                }
+
+                long budget = MaxTotalScanBytes;
+
+                // The scan root and every folder below it are scanned. Files above that root are excluded.
+                if (!string.IsNullOrEmpty(scanRoot))
+                {
+                    AddNameTokens(Path.GetFileName(scanRoot), candidates);
+                    ScanTree(scanRoot, containerPath, candidates, ref budget);
                 }
 
                 AddTokenCombinations(candidates);
@@ -389,7 +497,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot scan the folder of '{containerPath}': {ex.Message}");
             }
 
-            return candidates.ToList();
+            List<string> result = candidates.ToList();
+            if (!string.IsNullOrEmpty(scanRoot))
+            {
+                FolderCandidateCache[scanRoot] = new List<string>(result);
+            }
+
+            return result;
         }
 
         #endregion

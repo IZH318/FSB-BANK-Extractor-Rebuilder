@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -64,6 +64,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A new load starts with no keyword: the dialog for this file set decides which one applies.
             Utilities.ResetEncryptedSession();
 
+            // If the user dropped a game folder, its tree is the fallback key-search scope for every container below
+            // it. A single-file load keeps the container's own folder as the scope.
+            var inputList = inputPaths as IList<string> ?? inputPaths.ToList();
+            Utilities.SetEncryptionSearchRoot(inputList);
+
             // Report the external tool layout once per load. Those tools are optional now: legacy CELT is decoded
             // in-process, and the external decoder is only a fallback for payloads that decoder does not recognise.
             if (!_externalToolsReported)
@@ -95,7 +100,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Step 2: Discover all relevant .bank and .fsb files from the input paths.
             // This separates file discovery logic from analysis logic for cleaner separation of concerns.
-            var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputPaths, failedFiles);
+            var (allContentFiles, allStringsBanks) = await DiscoverFilesAsync(inputList, failedFiles);
             int totalFilesToScan = allContentFiles.Count;
 
             if (totalFilesToScan == 0)

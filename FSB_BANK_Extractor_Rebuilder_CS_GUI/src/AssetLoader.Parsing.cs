@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -325,6 +325,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 : codec == Utilities.Fsb5CodecVorbis ? "VORBIS" : "XMA";
 
             var nodes = new List<TreeNode>(entries.Count);
+            uint celtVersion = Utilities.DefaultCeltLibVersion;
+            bool celtVersionDetected = false;
+            bool celtVersionConclusive = false;
             foreach (Utilities.Fsb5SampleEntry entry in entries)
             {
                 if (entry.DataLength == 0)
@@ -339,6 +342,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         : entry.Name,
                     SourcePath = path,
                     FileOffset = offset,
+                    Index = entry.Index,
                     DataOffset = entry.DataOffset,
                     DataLength = entry.DataLength,
                     Channels = (ushort)Math.Max(1, entry.Channels),
@@ -365,12 +369,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         info.Mode = (FMOD.MODE)LegacyFlagOggCelt;
                         // These synthesized flags are a raw FSB sample mode, not an FMOD MODE value.
                         info.ModeIsFsbSample = true;
-                        // A declared length of zero lets the decoder consume every frame in the payload.
-                        info.LengthPcm = 0;
+                        // SampleCount is expressed at the container/output rate; the decoder converts it to its
+                        // internal 44100-rate frame count. Keeping it here also gives the UI a real duration.
+                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                         info.Type = SOUND_TYPE.RAW;
-                        // FSB5 records only codec id 12 for CELT - not the libcelt bitstream revision - so the revision
-                        // (0.6.1 or 0.11.0) has to be probed instead of assuming one.
-                        info.CeltLibVersion = 0x80000010;
+                        // FSB5 stores only codec id 12. The revision is probed below and shared by the container.
+                        info.CeltLibVersion = Utilities.DefaultCeltLibVersion;
                         break;
 
                     case Utilities.Fsb5CodecAt9:
@@ -427,6 +431,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // (VAG, or anything newer). Such an entry is skipped: a node for it would carry a wrong type and
                         // then be decoded with the wrong codec.
                         continue;
+                }
+
+                if (codec == Utilities.Fsb5CodecCelt)
+                {
+                    if (!celtVersionDetected)
+                    {
+                        celtVersion = Utilities.DetectCeltLibVersion(info, 64, out string detectReason,
+                            out bool detectConclusive);
+                        celtVersionDetected = true;
+                        celtVersionConclusive = detectConclusive;
+                        progressReporter("[INFO] FSB5 CELT libcelt " +
+                            (celtVersion == 0x80000009 ? "0.6.1" : "0.11.0") +
+                            (detectConclusive ? "" : " (inconclusive)") + ": " + detectReason, 100);
+                    }
+
+                    info.CeltLibVersion = celtVersion;
+                    info.CeltLibVersionConclusive = celtVersionConclusive;
                 }
 
                 if (info.Frequency > 0)

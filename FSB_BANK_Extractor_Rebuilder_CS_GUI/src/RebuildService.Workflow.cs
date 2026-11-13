@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -984,6 +984,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string tempPath = Path.Combine(finalDirectory, Path.GetFileName(finalSavePath) + EXTENSION_TEMP);
 
+            long oldFsbLength = 0;
+            long newFsbLength = 0;
+
             try
             {
                 using (FileStream sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -999,7 +1002,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Calculate where the original FSB chunk ends. This seeks the source stream, which is why it runs
                     // after the prefix copy; the suffix below seeks explicitly.
-                    long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+                    oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+                    newFsbLength = newFsbFs.Length;
 
                     // The rebuilt FSB has to fit in the chunk it replaces when something follows that chunk: those
                     // bytes are copied over verbatim, so a longer payload would overwrite them with audio data instead
@@ -1026,6 +1030,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Flush the buffered data to the underlying file before it is moved into place.
                     destFs.Flush(true);
                 }
+
+                // A RIFF bank carries the container length in its header and the FSB length in the SND chunk.
+                // Both become stale when the rebuilt FSB has a different size, so patch them before publishing.
+                PatchRiffSizes(tempPath, fsbOffset, oldFsbLength, newFsbLength);
 
                 ReplaceOutputFile(tempPath, finalSavePath);
             }
@@ -1055,6 +1063,102 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     throw new InvalidDataException("The rebuilt file does not contain a valid FSB5 header.");
                 }
             }
+        }
+
+        #endregion
+        #region RIFF Size Patching
+        /// <summary>
+        /// Updates the RIFF container length and the size field of the RIFF chunk that holds the FSB after a rebuilt
+        /// FSB changes size.
+        /// </summary>
+        /// <param name="path">The completed temporary container. Must exist.</param>
+        /// <param name="fsbOffset">Offset of the FSB payload inside the container.</param>
+        /// <param name="oldFsbLength">Length of the FSB payload that was replaced.</param>
+        /// <param name="newFsbLength">Length of the rebuilt FSB payload.</param>
+        /// <param name="reason">Receives the reason the sizes could not be patched.</param>
+        /// <returns><c>true</c> when the sizes were patched or the file carries no RIFF header to update; otherwise <c>false</c>.</returns>
+        /// <remarks>
+        /// A RIFF bank stores the container length at offset 4 and the FSB payload length in the header of the RIFF
+        /// chunk that contains it (usually <c>SND </c>). Both fields otherwise keep the source values and describe a
+        /// file that no longer exists. Non-RIFF containers (standalone FSB files, FSB1~4 banks with a different header)
+        /// are left untouched.
+        /// </remarks>
+        private static void PatchRiffSizes(string path, long fsbOffset, long oldFsbLength, long newFsbLength)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                if (fs.Length < 12)
+                {
+                    return;
+                }
+
+                byte[] header = new byte[12];
+                if (fs.Read(header, 0, header.Length) != header.Length
+                    || Encoding.ASCII.GetString(header, 0, 4) != WAV_RIFF_SIGNATURE)
+                {
+                    return;
+                }
+
+                long fileLength = fs.Length;
+                if (fileLength - 8 <= uint.MaxValue)
+                {
+                    fs.Seek(4, SeekOrigin.Begin);
+                    WriteLittleEndianUInt32(fs, (uint)(fileLength - 8));
+                }
+
+                long delta = newFsbLength - oldFsbLength;
+                long chunkOffset = 12;
+                byte[] chunkHeader = new byte[8];
+
+                while (chunkOffset + 8 <= fileLength)
+                {
+                    fs.Seek(chunkOffset, SeekOrigin.Begin);
+                    if (fs.Read(chunkHeader, 0, chunkHeader.Length) != chunkHeader.Length)
+                    {
+                        break;
+                    }
+
+                    string chunkId = Encoding.ASCII.GetString(chunkHeader, 0, 4);
+                    uint chunkSize = BitConverter.ToUInt32(chunkHeader, 4);
+                    long bodyOffset = chunkOffset + 8;
+
+                    if (chunkId == "SND " && fsbOffset >= bodyOffset && fsbOffset < bodyOffset + chunkSize)
+                    {
+                        // When the SND chunk reaches the end of the file, its length is exactly the remaining
+                        // bytes. That also repairs a source whose SND size was already stale (the v3.3.1 bank
+                        // outputs). Otherwise the size changes by the rebuilt FSB's size difference.
+                        bool sndReachesEnd = bodyOffset + chunkSize + (chunkSize & 1) >= fileLength;
+                        bool fsbReachesEnd = fsbOffset + oldFsbLength >= fileLength;
+                        long newSize = (sndReachesEnd || fsbReachesEnd)
+                            ? fileLength - bodyOffset
+                            : (long)chunkSize + delta;
+                        if (newSize >= 0 && newSize <= uint.MaxValue)
+                        {
+                            fs.Seek(chunkOffset + 4, SeekOrigin.Begin);
+                            WriteLittleEndianUInt32(fs, (uint)newSize);
+                        }
+
+                        break;
+                    }
+
+                    long nextOffset = bodyOffset + chunkSize + (chunkSize & 1);
+                    if (nextOffset <= chunkOffset)
+                    {
+                        break;
+                    }
+
+                    chunkOffset = nextOffset;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Writes a 32-bit little-endian value to the current stream position.
+        /// </summary>
+        private static void WriteLittleEndianUInt32(Stream stream, uint value)
+        {
+            byte[] bytes = BitConverter.GetBytes(value);
+            stream.Write(bytes, 0, bytes.Length);
         }
 
         #endregion

@@ -131,22 +131,50 @@ We will provide an update via this README if development on the CLI versions res
 ## 🔄 Update History
 
 ### v3.4.0 (2026-11-10) - GUI Only
-This update expands **native parsing/decoding without external CLI tools**. FSB1/2/3/4 are parsed directly, and codecs Windows FMOD cannot decode (**Xbox IMA, FSB5 ATRAC9**) are decoded by in-app decoders for playback and extraction. **Xbox IMA additionally has a built-in encoder, so rebuild is supported.** An XMA1/XMA2 decoder is also included. **(No changes to CLI versions)**
+This update expands **native parsing/decoding without external CLI tools**. FSB1/2/3/4 are parsed directly, and codecs Windows FMOD cannot decode (**Xbox IMA, FSB5 CELT, ATRAC9, IMA, GC-ADPCM, Opus**) are decoded by in-app decoders for playback and extraction. **Xbox IMA additionally has a built-in encoder, and FSB5 CELT now has a same-codec splice rebuild path that detects 0.6.1/0.11.0 and handles 44.1k/48k container output rates.** The XMA decoding path is included, but a real XMA bitstream has not yet been verified; that remains in the temporary notes. **(No changes to CLI versions)**
 
 -   #### **🎧 Codec support**
     | Codec | Playback | Extract | Decoder |
     | :--- | :---: | :---: | :--- |
     | XBOX IMA | 1 | 1 | in-app (decoder + encoder) |
     | FSB5 AT9 | 2 | 2 | in-app decoder (LibAtrac9 port) |
-    | FSB5 CELT / FSB5 IMA | 2 | 2 | in-app decoder |
+    | FSB5 CELT | 2 | 2 | in-app reader + libcelt 0.11.0 |
+    | FSB5 IMA | 2 | 2 | in-app decoder |
+    | FSB5 GC-ADPCM | 2 | 2 | in-app decoder (type-7 coefficient table) |
+    | FSB5 Opus | 2 | 2 | in-app decoder (libopus) |
 
     Numbers: 1 = verified with real game/SDK files, 2 = verified with self-made fixtures only.
 
 -   #### **🩺 Full code review fixes**
     A full code review of the GUI project found and fixed defects in four areas: **crashes** (missing `Cdecl` on the Opus delegates; an out-of-bounds native read in the audio analyzer's FFT block), **data corruption** (an extraction that truncated the destination before decoding; non-atomic loop injection; a VAG end flag that silenced the last 28 samples; a missing `ogg_stream_flush`; GC-ADPCM interleave mismatch; lost FSB5 loop points), **correctness** (`AudioInfo.ModeIsFsbSample` to stop `MODE.IGNORETAGS` / `FsbModeFlags.GcAdpcm` bit collisions from mis-detecting codecs; O(n²) FSB5 re-parsing; ASCII-only name/password decoding; legacy header size cap), and **concurrency** (a tool-batch pipe deadlock; cancellation tokens for extract/rebuild; a lock-ordering violation in `GetPlaybackStatus`; streaming decryption to remove the x86 OOM path).
 
+-   #### **🔧 Rebuild stability additions**
+    -   **RIFF/SND size patch:** when an embedded FSB changes size in a `.bank`, both the RIFF size at offset 4 and the `SND ` chunk size are updated before the final publish. Verified with `ui_pcm.bank` → Vorbis: RIFF 40,109,432 / SND 39,989,788, 150/150 extraction.
+    -   **Wrong-key validation (FSB1–4):** the FSB1 64-byte entry table is checked against `dataSize` (excluding duplicate entries); FSB2–4 reuse the legacy parser's sample-table/sample-window validation; FSB5 walks its sample table. Correct keys pass and wrong keys are rejected.
+    -   **FSB5 in-house sample index:** FSB5 fallback nodes now carry their real sample-table index, so multi-sample CELT/IMA/GC-ADPCM/Opus banks map rebuild targets to the correct sub-sound.
+    -   **CELT damaged frames:** a truncated or zero-length CELT frame now returns `null` instead of a normal-looking partial WAV; trailing zero padding is still accepted.
+    -   **CELT revision auto-correction:** when the stored revision is missing or non-conclusive, the bounded 0.6.1/0.11.0 probe selects the matching decoder before decoding. A 0.11.0 fixture decoded with stale 0.6.1 metadata now produces byte-identical output to the correctly labelled decode.
+    -   **Unsupported FSB5 codecs:** AT9/XMA/GC-ADPCM/Opus are rejected before the build with a codec-specific reason and no artifact.
+    -   **Automatic key search stages:** container bytes are tried first. If that fails, the container's own folder and every subfolder are scanned as a second stage. When the user loaded a whole game folder, that explicit game root and its subtree become the fallback scope. If no container opens even after that, the dialog points the user to loading the whole game folder.
+
 -   #### **🛠️ Rebuild policy**
     -   **Decode-only for codecs without an encoder:** XMA and ATRAC9 have no public encoder or require a separate SDK, so only playback and extraction are supported. On rebuild, the app reports "no encoder: … decode-only" and leaves the original unchanged.
+    -   **FSB5 CELT same-codec splice:** The CELT mode is created from the container `Frequency` (libcelt supports 32–96 kHz). A 44.1k file stays 44.1k and a 48k file stays 48k, with no resampling. (32/96 kHz mode creation is accepted, but only 44.1/48 kHz have real fixtures.) FSB5 stores no libcelt revision, so the app probes both 0.6.1 and 0.11.0 with a bounded decode and compares frame errors/RMS; extraction falls back to 0.11.0 when inconclusive, but a rebuild is refused rather than mixing revisions. The original sample count is preserved by padding/trimming PCM, and the sample table and loop flags are left untouched. If the encoded payload is larger than the original window, the rebuild fails without an artifact. The UI disables the target-format combo for a CELT source and explains that the source codec is kept. If the revision probe is inconclusive, Start asks the user to force 0.6.1, force 0.11.0, or cancel.
+    -   **FSB5 AT9 / XMA / GC-ADPCM / Opus:** the bundled `fsbankcl` has no matching encoder and FMOD cannot enumerate these banks. They are **not rebuild targets** in the current build; the rebuild is rejected before the build with a codec-specific reason and no artifact. FSB5 IMA is the exception: FMOD can open it, so Vorbis/PCM/FADPCM transcode rebuild works.
+
+-   #### **📊 FSB5 CELT rebuild verification (2026-11-13)**
+    | Test | Result |
+    | :--- | :--- |
+    | Single-sample `synthetic_fsb5_celt.fsb` | 15,224 B preserved, codec 12, extract 1/1, RMS **11,243.9** |
+    | Two-sample fixture | 30,404 B preserved, sample table/name byte-identical, extract 2/2, RMS 11,243.9 |
+    | 0.6.1 / 0.11.0 probes | 0.6.1 and 0.11.0 fixtures each parsed and rebuilt with the correct revision |
+    | 48 kHz internal | 0.11 mono 14,304 B→14,304 B (WAV 41,004 B), 0.11 stereo 20,904 B→20,904 B (WAV 81,964 B), 0.6.1 mono 20,278 B→20,278 B (WAV 41,004 B); RMS 11,240–11,275 |
+    | Loop fixture | 1000/5000 loop survived rebuild (`looped=1`, table byte-identical, points 0x3E8/0x1388) |
+    | x86 build | 0.6.1 20,257 B, 48k 0.11 14,304 B (WAV 41,004 B), loop 15,512 B; all extracted; decoded results match x64 |
+    | Legacy FSB4 CELT regression | 42,912 B preserved, 6/6 extraction |
+    | Corrupt sample count / duplicate target / pre-cancel | rejected (`Failed` or `CancelledByUser`) with no output |
+
+    The version probe is heuristic: extraction defaults to 0.11.0 on an inconclusive result; a rebuild requires the user to force 0.6.1 or 0.11.0 (or it is refused). A real-game FSB5 CELT 0.6.1 sample and a real game looped CELT sample are still not available; the current evidence is synthetic 0.6.1/0.11.0 and loop fixtures.
 
 -   #### **📦 Build**
     -   **x86/x64 split:** `..._x86.exe` / `..._x64.exe` are provided separately. Each build prefers `runtime\fmod\native\<arch>`, `celt\<arch>`, `mp2\<arch>`, `mp3\<arch>`, `vorbis\<arch>` and falls back to `runtime\<lib>` or `<lib>` next to the exe. FSBank tools are shared from `runtime\fmod\fsbank`.

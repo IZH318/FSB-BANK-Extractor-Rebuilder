@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -188,6 +188,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (legacyResult != null)
                 {
                     return legacyResult;
+                }
+
+                // FSB5 CELT also keeps its own container: the bundled fsbankcl has no CELT encoder and FMOD cannot
+                // enumerate the bank, so the generic FSB5 workspace would be empty. The payload is the same framed
+                // libcelt stream used by FSB3/4, so it is re-encoded and spliced in place instead.
+                RebuildResult fsb5CeltResult = TryRebuildFsb5CeltContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken);
+                if (fsb5CeltResult != null)
+                {
+                    return fsb5CeltResult;
+                }
+
+                // FSB5 in-house codecs that FMOD cannot enumerate and fsbankcl cannot encode have no workspace.
+                // Reject them with a concrete reason instead of letting the generic build fail obscurely.
+                RebuildResult unsupportedFsb5 = RejectUnsupportedFsb5Rebuild(targetNode);
+                if (unsupportedFsb5 != null)
+                {
+                    return unsupportedFsb5;
                 }
 
                 // Step 1: Calculate the exact size of the original FSB chunk.
