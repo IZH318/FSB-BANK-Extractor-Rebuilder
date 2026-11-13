@@ -24,7 +24,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -157,9 +157,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Set once the external decoder layout has been reported to the caller, so the message is not repeated for
-        /// every load. The flag is static, so it also suppresses the report for later sessions.
+        /// every load while this loader instance is alive. It is an instance field on purpose: an AssetLoader is
+        /// created per load, so a session-wide static flag silenced the report for every load after the first.
         /// </summary>
-        private static bool _externalToolsReported;
+        private bool _externalToolsReported;
 
         /// <summary>
         /// The FMOD Studio System instance for high-level operations like loading banks.

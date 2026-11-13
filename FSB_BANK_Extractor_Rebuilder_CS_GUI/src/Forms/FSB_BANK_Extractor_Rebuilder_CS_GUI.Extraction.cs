@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -23,6 +23,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD;
@@ -80,17 +81,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e)
+        private async void extractCheckedToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            try
-            {
-                PerformExtractionAsync(onlyChecked: true);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}", UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                RestoreUiAfterError();
-            }
+            // The task is tracked so the window close path can wait for it before releasing the FMOD systems.
+            _jobTask = PerformExtractionAsync(onlyChecked: true);
+            await _jobTask;
         }
 
         /// <summary>
@@ -98,17 +93,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void extractAllToolStripMenuItem_Click(object sender, EventArgs e)
+        private async void extractAllToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            try
-            {
-                PerformExtractionAsync(onlyChecked: false);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}", UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                RestoreUiAfterError();
-            }
+            // The task is tracked so the window close path can wait for it before releasing the FMOD systems.
+            _jobTask = PerformExtractionAsync(onlyChecked: false);
+            await _jobTask;
         }
 
         /// <summary>
@@ -136,34 +125,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (selectedMode == ExtractLocationMode.CustomPath)
             {
-                // Prompt the user to select a custom folder.
-                using (var fbd = new FolderBrowserDialog())
+                if (!PromptForCustomExtractPath())
                 {
-                    fbd.Description = "Select a custom folder for all future extractions.";
-                    if (!string.IsNullOrEmpty(_customExtractPath) && Directory.Exists(_customExtractPath))
-                    {
-                        fbd.SelectedPath = _customExtractPath;
-                    }
-
-                    if (fbd.ShowDialog() == DialogResult.OK)
-                    {
-                        // Save the selected path.
-                        _customExtractPath = fbd.SelectedPath;
-                        lblStatus.Text = $"[INFO] Custom extraction path set to: {_customExtractPath}";
-                        cmbExtractLocation.Tag = (int)selectedMode;
-                    }
-                    else
-                    {
-                        // If canceled, revert to the previous selection.
-                        lblStatus.Text = "[INFO] Custom path selection cancelled.";
-                        cmbExtractLocation.SelectedIndex = previousIndex;
-                    }
+                    // If canceled, revert to the previous selection.
+                    lblStatus.Text = "[INFO] Custom path selection cancelled.";
+                    cmbExtractLocation.SelectedIndex = previousIndex;
+                    return;
                 }
+
+                lblStatus.Text = $"[INFO] Custom extraction path set to: {_customExtractPath}";
             }
-            else
+
+            // For other modes, just save the selection.
+            cmbExtractLocation.Tag = (int)selectedMode;
+        }
+
+        /// <summary>
+        /// Asks for a custom extraction folder and stores the answer.
+        /// </summary>
+        /// <returns><c>true</c> when a folder was chosen; <c>false</c> when the user cancelled.</returns>
+        /// <remarks>
+        /// This is a separate method because it is also called from the extraction start path when the saved folder
+        /// disappeared. Re-entering the SelectedIndexChanged handler from there re-raised the same event, which could
+        /// run the dialog a second time on top of itself.
+        /// </remarks>
+        private bool PromptForCustomExtractPath()
+        {
+            using (var fbd = new FolderBrowserDialog())
             {
-                // For other modes, just save the selection.
-                cmbExtractLocation.Tag = (int)selectedMode;
+                fbd.Description = "Select a custom folder for all future extractions.";
+                if (!string.IsNullOrEmpty(_customExtractPath) && Directory.Exists(_customExtractPath))
+                {
+                    fbd.SelectedPath = _customExtractPath;
+                }
+
+                if (fbd.ShowDialog() != DialogResult.OK)
+                {
+                    return false;
+                }
+
+                _customExtractPath = fbd.SelectedPath;
+                return true;
             }
         }
 
@@ -195,17 +197,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Use the previously saved custom path.
                     if (string.IsNullOrEmpty(_customExtractPath) || !Directory.Exists(_customExtractPath))
                     {
-                        // If the path is invalid, re-prompt the user.
-                        MessageBox.Show("The previously set custom path is no longer valid. Please select a new one.", "Invalid Path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        CmbExtractLocation_SelectedIndexChanged(null, null);
+                        // If the path is invalid, re-prompt the user through the helper rather than by re-raising the
+                        // combo-box event, which used to re-enter this same handler.
+                        MessageBox.Show(this, "The previously set custom path is no longer valid. Please select a new one.", "Invalid Path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-                        if (string.IsNullOrEmpty(_customExtractPath) || !Directory.Exists(_customExtractPath))
+                        if (PromptForCustomExtractPath() && !string.IsNullOrEmpty(_customExtractPath))
                         {
-                            basePath = null;
+                            basePath = _customExtractPath;
                         }
                         else
                         {
-                            basePath = _customExtractPath;
+                            basePath = null;
                         }
                     }
                     else
@@ -243,7 +245,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  5) Report results and cleanup.
         /// </remarks>
         /// <param name="onlyChecked"><c>true</c> to extract only checked items; <c>false</c> to extract all.</param>
-        private async void PerformExtractionAsync(bool onlyChecked)
+        /// <returns>A task that completes when the run finished, so the close path can wait for it.</returns>
+        private async Task PerformExtractionAsync(bool onlyChecked)
         {
             // Step 1: Collect the list of nodes to be extracted.
             // This filters the selection by checkbox state only: the unchecked branch walks the whole loaded
@@ -298,57 +301,100 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetApplicationState(ApplicationState.Extracting);
             _extractionService.SetTotalFilesForSession(extractList.Count);
 
-            // Set up a progress handler for UI updates.
-            var progressHandler = new Progress<ProgressReport>(report =>
+            // The status-bar Cancel button stops the run at the next item boundary.
+            CancellationToken cancellationToken = BeginCancellableJob();
+
+            try
             {
-                if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                // Set up a progress handler for UI updates.
+                var progressHandler = new Progress<ProgressReport>(report =>
                 {
-                    return;
-                }
-                if (_currentState != ApplicationState.Extracting)
+                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                    {
+                        return;
+                    }
+                    if (_currentState != ApplicationState.Extracting)
+                    {
+                        return;
+                    }
+
+                    lblStatus.Text = report.Status;
+                    if (report.Percentage >= 0)
+                    {
+                        // The service reports overall progress, so it climbs; the bar is still guarded against a
+                        // report that arrives out of order, which would otherwise drag it backwards.
+                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
+                        if (safeValue > progressBar.Value)
+                        {
+                            progressBar.Value = safeValue;
+                        }
+                    }
+                });
+
+                // Step 4: Delegate the extraction task to the ExtractionService.
+                var (successCount, failCount, totalBytes, failures) = await _extractionService.ExtractAsync(
+                    extractList,
+                    userSelectedPath,
+                    chkVerboseLog.Checked,
+                    progressHandler,
+                    cancellationToken
+                );
+
+                // Step 5: Finalize process and report results.
+                progressBar.Value = progressBar.Maximum;
+                SetApplicationState(ApplicationState.Idle);
+
+                // A cancelled run reports how much of it completed rather than pretending the whole set ran.
+                bool cancelled = cancellationToken.IsCancellationRequested;
+                lblStatus.Text = cancelled
+                    ? $"{UiConstants.StatusExtractionCancelled} Success: {successCount}, Failed: {failCount}"
+                    : $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
+
+                // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
+                string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
+                    ? $"{totalBytes / AppConstants.BytesToGigabytes:F2} GB"
+                    : $"{totalBytes / AppConstants.BytesToMegabytes:F2} MB";
+
+                string reportMessage = (cancelled ? "Extraction Cancelled.\n\n" : "Process Complete!\n\n") +
+                                       $"Total Processed: {extractList.Count}\n" +
+                                       $"Success: {successCount}\n" +
+                                       $"Failed: {failCount}\n\n" +
+                                       $"Extracted Size: {extractedSizeText}\n" +
+                                       $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
+                                       $"Output Location:\n{reportRootPath}";
+
+                // List the causes so a failure can be acted on; the full list is capped so the dialog stays readable.
+                if (failures != null && failures.Count > 0)
                 {
-                    return;
+                    const int MaxListedFailures = 10;
+                    reportMessage += "\n\nFailed items:";
+                    for (int i = 0; i < failures.Count && i < MaxListedFailures; i++)
+                    {
+                        reportMessage += $"\n  - {failures[i]}";
+                    }
+
+                    if (failures.Count > MaxListedFailures)
+                    {
+                        reportMessage += $"\n  ... and {failures.Count - MaxListedFailures} more (see the extraction log).";
+                    }
                 }
 
-                lblStatus.Text = report.Status;
-                if (report.Percentage >= 0)
-                {
-                    // Clamp value against Maximum to prevent crashes if Percentage exceeds 100 or Maximum is incorrect.
-                    int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                    progressBar.Value = safeValue;
-                }
-            });
-
-            // Step 4: Delegate the extraction task to the ExtractionService.
-            var (successCount, failCount, totalBytes) = await _extractionService.ExtractAsync(
-                extractList,
-                userSelectedPath,
-                chkVerboseLog.Checked,
-                progressHandler
-            );
-
-            // Step 5: Finalize process and report results.
-            progressBar.Value = progressBar.Maximum;
-            SetApplicationState(ApplicationState.Idle);
-            lblStatus.Text = $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
-
-            // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
-            string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
-                ? $"{totalBytes / AppConstants.BytesToGigabytes:F2} GB"
-                : $"{totalBytes / AppConstants.BytesToMegabytes:F2} MB";
-
-            string reportMessage = $"Process Complete!\n\n" +
-                                   $"Total Processed: {extractList.Count}\n" +
-                                   $"Success: {successCount}\n" +
-                                   $"Failed: {failCount}\n\n" +
-                                   $"Extracted Size: {extractedSizeText}\n" +
-                                   $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
-                                   $"Output Location:\n{reportRootPath}";
-
-            MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
-            MessageBox.Show(reportMessage, UiConstants.TitleExtractionReport, MessageBoxButtons.OK, icon);
-
-            SetApplicationState(ApplicationState.Idle);
+                MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
+                MessageBox.Show(this, reportMessage, UiConstants.TitleExtractionReport, MessageBoxButtons.OK, icon);
+            }
+            catch (Exception ex)
+            {
+                // An exception here used to escape an async void call and reached the application-level handler, which
+                // announced that the program would close although it keeps running.
+                lblStatus.Text = $"[ERROR] {ex.Message}";
+                MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}",
+                    UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RestoreUiAfterError();
+            }
+            finally
+            {
+                EndCancellableJob();
+            }
         }
 
         #endregion

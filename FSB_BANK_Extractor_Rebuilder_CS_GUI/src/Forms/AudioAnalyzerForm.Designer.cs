@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-13
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -280,7 +280,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.Controls.Add(this.panelSettings);
             this.DoubleBuffered = true;
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
-            this.MinimumSize = new System.Drawing.Size(720, 520);
+            this.MinimumSize = new System.Drawing.Size(640, 460);
             this.Name = "AudioAnalyzerForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "Audio Analyzer";

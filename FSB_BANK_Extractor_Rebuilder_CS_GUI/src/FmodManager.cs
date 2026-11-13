@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -148,6 +148,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The key is a combined string of "FilePath|Offset" and the value is the open FMOD Sound handle.
         /// </remarks>
         private readonly ConcurrentDictionary<string, FMOD.Sound> _containerCache = new ConcurrentDictionary<string, FMOD.Sound>();
+
+        /// <summary>
+        /// Upper bound on cached containers. Each entry keeps a native stream and a file handle open, so an
+        /// unbounded cache would hold one of each for every bank a session ever touched. When the bound is reached
+        /// the least recently registered entries are dropped - released, or retired while a session still pins them.
+        /// </summary>
+        private const int MaxCachedContainers = 512;
+
+        /// <summary>
+        /// Registration order of the cached keys, used to pick eviction candidates. Guarded by
+        /// <see cref="SyncLock"/>; the dictionary itself stays lock-free for reads.
+        /// </summary>
+        private readonly Queue<string> _containerCacheOrder = new Queue<string>();
+
+        /// <summary>
+        /// Set at the start of <see cref="Dispose"/>, before the native systems are released, so a playback attempt
+        /// that is still decoding does not publish a session against freed handles.
+        /// </summary>
+        private volatile bool _disposed;
 
         /// <summary>
         /// Gets the FMOD Core System instance.
@@ -372,6 +391,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public void Dispose()
         {
+            // Published before the native systems are released, so a playback attempt that is still decoding can see
+            // it and refrain from installing a session against handles that are about to be freed.
+            _disposed = true;
+
             // Stop any active playback and cancel pending tasks.
             Stop();
             _playCts?.Cancel();

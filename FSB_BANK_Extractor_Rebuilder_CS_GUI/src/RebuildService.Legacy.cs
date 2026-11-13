@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file RebuildService.Legacy.cs
  * @brief Partial of the RebuildService class: rebuild path for legacy FSB1/2/3/4 containers.
  *
@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -35,11 +35,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="batchReplacements">Sub-sound index to replacement file mapping.</param>
         /// <param name="finalSavePath">Destination container path.</param>
         /// <param name="progress">Optional progress sink.</param>
-        /// <returns>The result, or <c>null</c> when the container is not a legacy FSB.</returns>
+        /// <returns>
+        /// The result, or <c>null</c> when the container is not a legacy FSB (so the FSB5 pipeline handles it).
+        /// </returns>
+        /// <remarks>
+        /// A legacy container is always handled here, even with no replacements selected: the FSB5 pipeline would
+        /// rewrite it into a format the original game build cannot load.
+        /// </remarks>
         private RebuildResult TryRebuildLegacyContainer(AudioDataNode targetNode, List<BatchItem> batchReplacements,
             string finalSavePath, IProgress<ProgressReport> progress)
         {
-            if (targetNode == null || batchReplacements == null || batchReplacements.Count == 0)
+            if (targetNode == null)
             {
                 return null;
             }
@@ -49,6 +55,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (version != '1' && version != '2' && version != '3' && version != '4')
             {
                 return null;
+            }
+
+            // The container is legacy, so the FSB5 pipeline is wrong for it regardless of whether any replacement was
+            // selected. Falling through with an empty list rebuilt an FSB3/4 container as FSB5, which the game's FMOD
+            // build cannot load; an empty list now means "nothing to change" and succeeds by copying the container
+            // path the loader read. That path is the decrypted temporary copy when the source was encrypted, so the
+            // delivered file holds decrypted bytes rather than the original file's own bytes.
+            if (batchReplacements == null || batchReplacements.Count == 0)
+            {
+                return LegacyNoChangesResult(container.SourcePath, finalSavePath);
             }
 
             if (targetNode.FsbChunkOffset < 0 || targetNode.FsbChunkOffset > uint.MaxValue)
@@ -82,7 +98,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                DeleteQuietly(workPath);
+                Utilities.TryDeleteFile(workPath);
                 return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
             }
 
@@ -113,7 +129,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!Utilities.CanEncodeLegacyPayload(target, out string supportReason))
                 {
-                    DeleteQuietly(workPath);
+                    Utilities.TryDeleteFile(workPath);
                     return LegacyFailure(string.Format("'{0}' 코덱은 이 빌드에서 리빌드할 수 없습니다: {1}", target.Name, supportReason));
                 }
 
@@ -123,21 +139,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!Utilities.TryDecodeReplacementToPcm16(_coreSystem, _coreSystemLock, item.NewFilePath, out pcm, out channels,
                         out frequency, out string decodeReason))
                 {
-                    DeleteQuietly(workPath);
+                    Utilities.TryDeleteFile(workPath);
                     return LegacyFailure("대체 오디오를 디코딩하지 못했습니다: " + decodeReason);
                 }
 
                 if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared, out int preparedChannels,
                         out string prepareReason))
                 {
-                    DeleteQuietly(workPath);
+                    Utilities.TryDeleteFile(workPath);
                     return LegacyFailure("대체 오디오를 컨테이너 규격에 맞추지 못했습니다: " + prepareReason);
                 }
 
                 if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
                         out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
                 {
-                    DeleteQuietly(workPath);
+                    Utilities.TryDeleteFile(workPath);
                     return LegacyFailure(string.Format("'{0}' 인코딩에 실패했습니다: {1}", target.Name, encodeReason));
                 }
 
@@ -157,7 +173,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!Utilities.TrySpliceLegacySample(workPath, target, encoded.Payload, encoded.SampleCount,
                         loopStart, loopEnd, out string spliceReason))
                 {
-                    DeleteQuietly(workPath);
+                    Utilities.TryDeleteFile(workPath);
                     return LegacyFailure(string.Format("'{0}' 패치에 실패했습니다: {1}", target.Name, spliceReason));
                 }
 
@@ -168,7 +184,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             #region Completion Check & Result
             if (replaced == 0)
             {
-                DeleteQuietly(workPath);
+                Utilities.TryDeleteFile(workPath);
                 return LegacyFailure("교체할 서브사운드를 찾지 못했습니다.");
             }
 
@@ -176,15 +192,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
             #endregion
                 #region Result Publishing & Temp Cleanup
-                File.Copy(workPath, finalSavePath, true);
+                // Published like the FSB5 path: an existing output is replaced atomically, so an interrupted copy
+                // never leaves a half-written file where the previous rebuild used to be.
+                ReplaceOutputFile(workPath, finalSavePath);
             }
             catch (Exception ex)
             {
-                DeleteQuietly(workPath);
+                Utilities.TryDeleteFile(workPath);
                 return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
             }
 
-            DeleteQuietly(workPath);
+            Utilities.TryDeleteFile(workPath);
 
             progress?.Report(new ProgressReport("완료", 100));
             OnLogReceived?.Invoke(string.Format("[legacy] {0}: {1}개 서브사운드를 원본 컨테이너(FSB{2})에 반영했습니다.",
@@ -211,23 +229,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Temporary File Cleanup
+        #region No-Changes Copy Result
         /// <summary>
-        /// Deletes a temporary file, ignoring any failure so cleanup never masks the real result.
+        /// Produces the result for a legacy container rebuild that was asked to change nothing.
         /// </summary>
-        /// <param name="path">File to remove; a missing or empty path is ignored.</param>
-        private static void DeleteQuietly(string path)
+        /// <param name="sourcePath">Path of the container that was read. Must not be null.</param>
+        /// <param name="finalSavePath">The requested destination. Must not be null.</param>
+        /// <returns>
+        /// A success result whose message states that the container was copied. The copy is taken from
+        /// <paramref name="sourcePath"/>, which is the decrypted temporary copy when the loaded container was encrypted.
+        /// </returns>
+        /// <remarks>
+        /// The container keeps its own format on purpose. Re-encoding a legacy FSB1-4 container into FSB5 would produce
+        /// a bank the original game build cannot open, which is worse than delivering the container as it was read.
+        /// The copy comes from the path the loader read, so an encrypted source is delivered decrypted. A destination
+        /// equal to the source needs no copy at all.
+        /// </remarks>
+        private static RebuildResult LegacyNoChangesResult(string sourcePath, string finalSavePath)
         {
+            const string NoChangesMessage = "교체할 항목이 없어 원본 컨테이너를 그대로 유지했습니다.";
+
             try
             {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                bool samePath = string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(finalSavePath),
+                    StringComparison.OrdinalIgnoreCase);
+                if (!samePath)
                 {
-                    File.Delete(path);
+                    File.Copy(sourcePath, finalSavePath, true);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                return new RebuildResult
+                {
+                    Status = RebuildStatus.Failed,
+                    Message = $"원본 컨테이너를 복사하지 못했습니다: {ex.Message}"
+                };
             }
+
+            return new RebuildResult { Status = RebuildStatus.Success, Message = NoChangesMessage };
         }
 
         #endregion

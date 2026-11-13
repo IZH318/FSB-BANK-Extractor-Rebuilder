@@ -14,12 +14,14 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using FMOD; // Core API
 
@@ -141,6 +143,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
                 g.Clip = prev;
+                prev.Dispose();
             }
 
             // Draw the Vectorscope panel.
@@ -207,6 +210,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 g.Clip = prev;
+                prev.Dispose();
             }
         }
 
@@ -266,6 +270,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 DrawLoudnessPanel(g, rRight);
 
                 g.Clip = prev;
+                prev.Dispose();
             }
         }
 
@@ -295,6 +300,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
             {
                 g.Clip = prev;
+                prev.Dispose();
                 return;
             }
 
@@ -349,42 +355,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 float[] spectrum = _spectrumHistory[_spectrumHistory.Count - 1];
                 int numBins = spectrum.Length / 2;
 
-                // Iterate through each horizontal pixel of the graph area.
-                for (int x = 0; x < graphRect.Width; x++)
+                // One gradient brush spans the whole graph height and every bar is filled with it; the previous code
+                // created a separate LinearGradientBrush per pixel column, which is thousands of native GDI+ objects
+                // per second at 60 fps. The gradient is vertical only, so a single brush paints the same result.
+                using (Brush barBrush = new LinearGradientBrush(
+                    new PointF(graphRect.Left, graphRect.Bottom),
+                    new PointF(graphRect.Left, graphRect.Top),
+                    AppTheme.FFT_BOTTOM,
+                    AppTheme.FFT_TOP))
                 {
-                    // Map the pixel's x-coordinate to a logarithmic frequency.
-                    float xRatio = (float)x / graphRect.Width;
-                    float freq = 20.0f * (float)Math.Pow(_currentSampleRate / 2.0 / 20.0, xRatio);
-                    int bin = (int)(freq * spectrum.Length / _currentSampleRate);
-
-                    if (bin >= numBins)
+                    // Iterate through each horizontal pixel of the graph area.
+                    for (int x = 0; x < graphRect.Width; x++)
                     {
-                        continue;
-                    }
+                        // Map the pixel's x-coordinate to a logarithmic frequency.
+                        float xRatio = (float)x / graphRect.Width;
+                        float freq = 20.0f * (float)Math.Pow(_currentSampleRate / 2.0 / 20.0, xRatio);
+                        int bin = (int)(freq * spectrum.Length / _currentSampleRate);
 
-                    // Convert the magnitude from the FFT bin to decibels.
-                    float db = 20 * (float)Math.Log10(spectrum[bin] + 1e-9);
-                    float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
-                    float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
-                    if (yRatio < 0)
-                    {
-                        yRatio = 0;
-                    }
-
-                    float h = yRatio * graphRect.Height;
-
-                    // Draw the vertical bar with a gradient.
-                    if (h > 1)
-                    {
-                        float barX = graphRect.Left + x;
-                        using (Brush b = new LinearGradientBrush(new PointF(barX, graphRect.Bottom), new PointF(barX, graphRect.Bottom - h), AppTheme.FFT_BOTTOM, AppTheme.FFT_TOP))
+                        if (bin >= numBins)
                         {
-                            g.FillRectangle(b, barX, graphRect.Bottom - h, 1, h);
+                            continue;
+                        }
+
+                        // Convert the magnitude from the FFT bin to decibels.
+                        float db = 20 * (float)Math.Log10(spectrum[bin] + 1e-9);
+                        float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
+                        float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
+                        if (yRatio < 0)
+                        {
+                            yRatio = 0;
+                        }
+
+                        float h = yRatio * graphRect.Height;
+
+                        // Draw the vertical bar with the shared gradient.
+                        if (h > 1)
+                        {
+                            g.FillRectangle(barBrush, graphRect.Left + x, graphRect.Bottom - h, 1, h);
                         }
                     }
                 }
             }
             g.Clip = prev;
+            prev.Dispose();
         }
 
         #endregion
@@ -409,6 +422,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
             {
                 g.Clip = prev;
+                prev.Dispose();
                 return;
             }
 
@@ -425,57 +439,100 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _spectrogramBitmap = new Bitmap(graphRect.Width, graphRect.Height);
             }
 
-            // Shift the existing spectrogram image one pixel to the left to make room for the new data.
-            using (Graphics bmpG = Graphics.FromImage(_spectrogramBitmap))
-            {
-                bmpG.DrawImage(_spectrogramBitmap, new Rectangle(-1, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height));
-            }
+            // Shift the existing spectrogram image one pixel to the left and draw the newest column. Both operations
+            // run on the raw pixel buffer: Bitmap.SetPixel per sample and a self-DrawImage shift were the two slowest
+            // GDI+ paths available. This method still advances the image exactly one column per call, so the time axis
+            // follows how often it runs rather than elapsed time.
+            BitmapData bitmapData = _spectrogramBitmap.LockBits(
+                new Rectangle(0, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height),
+                ImageLockMode.ReadWrite,
+                PixelFormat.Format32bppArgb);
 
-            // Draw the newest spectrum data on the far right column.
-            if (_spectrumHistory.Count > 0)
+            try
             {
-                float[] latestSpectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                int numBins = latestSpectrum.Length / 2;
+                int stride = bitmapData.Stride;
+                int width = _spectrogramBitmap.Width;
+                int height = _spectrogramBitmap.Height;
+                int rowBytes = width * 4;
 
-                // Iterate through each vertical pixel of the new column.
-                for (int y = 0; y < graphRect.Height; y++)
+                if (_spectrogramPixels == null || _spectrogramPixels.Length != stride * height)
                 {
-                    // Map the y-coordinate to a logarithmic frequency.
-                    double logY = 1.0 - (double)y / graphRect.Height;
-                    double freq = 20 * Math.Pow(nyquist / 20, logY);
-                    int binIndex = (int)(freq * _fftData.length / _currentSampleRate);
-
-                    // Set the pixel color based on the magnitude at that frequency.
-                    if (binIndex >= 0 && binIndex < numBins)
+                    _spectrogramPixels = new byte[stride * height];
+                    // A fresh 32bpp bitmap is transparent black, which would render as a clear strip against the
+                    // dark graph background; fill the scratch buffer with opaque black once.
+                    for (int i = 3; i < _spectrogramPixels.Length; i += 4)
                     {
-                        float magnitude = latestSpectrum[binIndex];
-                        _spectrogramBitmap.SetPixel(graphRect.Width - 1, y, GetColorForMagnitude(magnitude));
+                        _spectrogramPixels[i] = 0xFF;
+                    }
+                    Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                }
+
+                Marshal.Copy(bitmapData.Scan0, _spectrogramPixels, 0, _spectrogramPixels.Length);
+
+                // Scroll left by one pixel: each row moves its own bytes, and the last column is overwritten below.
+                for (int y = 0; y < height; y++)
+                {
+                    int rowStart = y * stride;
+                    Buffer.BlockCopy(_spectrogramPixels, rowStart + 4, _spectrogramPixels, rowStart, rowBytes - 4);
+                }
+
+                // Draw the newest spectrum data on the far right column.
+                if (_spectrumHistory.Count > 0)
+                {
+                    float[] latestSpectrum = _spectrumHistory[_spectrumHistory.Count - 1];
+                    int numBins = latestSpectrum.Length / 2;
+                    int columnOffset = width - 1;
+
+                    // Iterate through each vertical pixel of the new column.
+                    for (int y = 0; y < height; y++)
+                    {
+                        // Map the y-coordinate to a logarithmic frequency.
+                        double logY = 1.0 - (double)y / height;
+                        double freq = 20 * Math.Pow(nyquist / 20, logY);
+                        int binIndex = (int)(freq * _fftData.length / _currentSampleRate);
+
+                        // Set the pixel color based on the magnitude at that frequency.
+                        if (binIndex >= 0 && binIndex < numBins)
+                        {
+                            Color color = GetColorForMagnitude(latestSpectrum[binIndex]);
+                            int pixel = y * stride + columnOffset * 4;
+
+                            // 32bppArgb is stored as B, G, R, A.
+                            _spectrogramPixels[pixel] = color.B;
+                            _spectrogramPixels[pixel + 1] = color.G;
+                            _spectrogramPixels[pixel + 2] = color.R;
+                            _spectrogramPixels[pixel + 3] = 0xFF;
+                        }
                     }
                 }
+
+                Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
             }
+            finally
+            {
+                _spectrogramBitmap.UnlockBits(bitmapData);
+            }
+
             g.DrawImage(_spectrogramBitmap, graphRect);
 
-            // Draw the Y-Axis (Frequency) grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+            // Draw the Y-Axis (Frequency) grid and labels. The pen, brush and label format are reused across frames:
+            // allocating them on every render tick was part of what the UI thread paid for each spectrogram frame.
+            float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
+            foreach (float freq in freqMarkers)
             {
-                float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
-                foreach (float freq in freqMarkers)
+                if (freq > nyquist || freq < 20.0f)
                 {
-                    if (freq > nyquist || freq < 20.0f)
-                    {
-                        continue;
-                    }
-
-                    double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
-                    int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, yPos, graphRect.Right, yPos);
-                    string label = (freq >= 1000) ? $"{freq / 1000}kHz" : $"{freq}Hz";
-                    g.DrawString(label, _fontAxis, axisBrush, graphRect.Left - 4, yPos, sfRight);
+                    continue;
                 }
+
+                double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
+                int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
+                g.DrawLine(_spectrogramGridPen, graphRect.Left, yPos, graphRect.Right, yPos);
+                string label = (freq >= 1000) ? $"{freq / 1000}kHz" : $"{freq}Hz";
+                g.DrawString(label, _fontAxis, _spectrogramAxisBrush, graphRect.Left - 4, yPos, _spectrogramAxisFormat);
             }
             g.Clip = prev;
+            prev.Dispose();
         }
 
         #endregion
@@ -500,6 +557,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
             {
                 g.Clip = prev;
+                prev.Dispose();
                 return;
             }
 
@@ -527,15 +585,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, sfCenter);
             }
 
-            // Plot the raw FFT magnitude bins in the _waveData buffer as a waveform: the buffer holds the
-            // per-channel frequency-domain spectrum, not time-domain audio.
-            if (_waveData != null && _fftData.length > 0)
+            // Draw the waveform from the real PCM window that the dedicated reader publishes. The FFT DSP block
+            // holds frequency magnitudes only, so it cannot supply a time-domain trace.
+            int samplesPerChannel = 0;
+            int sourceChannels = 0;
+            float[] sourceSamples = null;
+            if (_vectorscopeReaderEnabled)
             {
-                int samplesPerChannel = _fftData.length;
+                // The frame count is read here, but the buffer is overwritten in place by the next publish, so the snapshot can still be torn.
+                sourceChannels = _vectorscopeChannels;
+                samplesPerChannel = _vectorscopeFrames;
+                sourceSamples = _vectorscopePcm;
+            }
+
+            if (sourceSamples != null && sourceChannels >= 1 && samplesPerChannel >= 1)
+            {
+                // Bound the readable frames by the buffer so a torn snapshot can never read out of range.
+                samplesPerChannel = Math.Min(samplesPerChannel, sourceSamples.Length / sourceChannels);
+            }
+
+            if (samplesPerChannel >= 2)
+            {
                 int pointsToDraw = Math.Min(graphRect.Width, samplesPerChannel);
                 if (pointsToDraw < 2)
                 {
                     g.Clip = prev;
+                prev.Dispose();
                     return;
                 }
 
@@ -549,10 +624,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Map the sample index to the horizontal pixel coordinate.
                     float x = graphRect.Left + ((float)i / (pointsToDraw - 1)) * (graphRect.Width - 1);
 
-                    // _waveData holds the FFT magnitude bins of every channel copied back to back from the first
-                    // channel pointer (channel-major), so this stride reads one magnitude every numchannels values.
-                    int sampleIndex = i * _fftData.numchannels;
-                    float sampleValue = (sampleIndex < _waveData.Length) ? _waveData[sampleIndex] : 0.0f;
+                    // Read the sample value from the interleaved window (L, R, L, R...).
+                    // We only visualize the first channel for simplicity.
+                    int sampleIndex = i * sourceChannels;
+                    float sampleValue = (sampleIndex < sourceSamples.Length) ? sourceSamples[sampleIndex] : 0.0f;
 
                     // Invert Y-axis for screen coordinates (0,0 is top-left).
                     float y = yCenter - (sampleValue * yScale);
@@ -568,6 +643,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.SmoothingMode = SmoothingMode.Default;
             }
             g.Clip = prev;
+            prev.Dispose();
         }
 
         /// <summary>
@@ -593,6 +669,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (graphRect.Width <= 0 || graphRect.Height <= 0)
             {
                 g.Clip = prev;
+                prev.Dispose();
                 return;
             }
 
@@ -630,9 +707,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
             }
 
-            // Choose the L/R source for the Lissajous figure. The dedicated vectorscope reader supplies real
-            // time-domain L/R pairs; when the reader is disabled (for example a legacy FSB3/4 container that
-            // FMOD cannot open) the 3.3.1 FFT based drawing is kept as the fallback.
+            // Choose the L/R source for the Lissajous figure. Only the dedicated vectorscope reader supplies real
+            // time-domain L/R pairs, so the figure stays empty while the reader is disabled (for example on a
+            // legacy FSB3/4 container that FMOD cannot open).
             float[] scopeSamples = null;
             int scopeChannels = 0;
             int scopeFrames = 0;
@@ -643,12 +720,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 scopeFrames = _vectorscopeFrames;
                 scopeChannels = _vectorscopeChannels;
                 scopeSamples = _vectorscopePcm;
-            }
-            else if (_fftData.numchannels >= 2 && _waveData != null)
-            {
-                scopeFrames = _fftData.length;
-                scopeChannels = _fftData.numchannels;
-                scopeSamples = _waveData;
             }
 
             if (scopeSamples != null && scopeChannels >= 2 && scopeFrames >= 1)
@@ -719,6 +790,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
             g.Clip = prev;
+            prev.Dispose();
         }
 
         #endregion

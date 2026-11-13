@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System.Drawing;
@@ -44,24 +44,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 dgvItems.RowCount = _sourceList.Count;
             }
 
+            // Layout is suspended while the rows are filled and resumed again in the finally block below, so the
+            // per-row cell writes do not run layout passes. SuspendLayout does not suppress painting, so the grid
+            // still repaints while the loop below writes the rows.
+            dgvItems.SuspendLayout();
+
             // Build the grid rows based on the source audio list.
             // The initial state is set to 'Original' until the user supplies a replacement.
-            for (int i = 0; i < _sourceList.Count; i++)
+            try
             {
-                token.ThrowIfCancellationRequested();
+                for (int i = 0; i < _sourceList.Count; i++)
+                {
+                    token.ThrowIfCancellationRequested();
 
-                var audio = _sourceList[i];
-                DataGridViewRow row = dgvItems.Rows[i];
-                row.Cells[COL_IDX].Value = audio.Index;
-                row.Cells[COL_INTERNAL_NAME].Value = audio.Name;
+                    var audio = _sourceList[i];
+                    DataGridViewRow row = dgvItems.Rows[i];
+                    row.Cells[COL_IDX].Value = audio.Index;
+                    row.Cells[COL_INTERNAL_NAME].Value = audio.Name;
 
-                // Display "PCM" for USER type for better readability.
-                string fmt = audio.Type == SOUND_TYPE.USER ? "PCM" : audio.Type.ToString();
-                row.Cells[COL_ORIGINAL_INFO].Value = $"{fmt} / {audio.LengthMs}ms";
-                row.Tag = audio;
+                    // Display "PCM" for USER type for better readability.
+                    string fmt = audio.Type == SOUND_TYPE.USER ? "PCM" : audio.Type.ToString();
+                    row.Cells[COL_ORIGINAL_INFO].Value = $"{fmt} / {audio.LengthMs}ms";
+                    row.Tag = audio;
 
-                // Set the initial state of the row to "Original".
-                await SetRowStateAsync(row, null);
+                    // Set the initial state of the row to "Original". That path does no I/O, so awaiting it never
+                    // yields; without an explicit yield the whole grid was built before the window could paint, which
+                    // made the dialog appear frozen for its first seconds on a large container.
+                    await SetRowStateAsync(row, null);
+
+                    if ((i & 0xFF) == 0xFF)
+                    {
+                        await Task.Yield();
+                    }
+                }
+            }
+            finally
+            {
+                dgvItems.ResumeLayout();
             }
 
             SetWorkingState(false, "[READY] Waiting for user input.");

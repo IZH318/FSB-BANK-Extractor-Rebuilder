@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -61,7 +61,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int MAX_NAME_LENGTH = 256;
         private const int MIN_VALID_SAMPLE_RATE = 100;
         private const int FSB_HEADER_SIGNATURE_SIZE = 4;
-        private const char INVALID_FSB_VERSION_CHAR = '0';
+        /// <summary>
+        /// The version character <see cref="GetFsbVersion"/> returns when a header cannot be read, either because
+        /// the file is too small, unreadable, or does not start with the FSB signature.
+        /// </summary>
+        internal const char INVALID_FSB_VERSION_CHAR = '0';
         private const char SANITIZATION_REPLACEMENT_CHAR = '_';
 
         // GUID formatting constants.
@@ -75,7 +79,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int IMA_ADPCM_BLOCK_HEADER_SIZE = 4;
         private const int IMA_ADPCM_BLOCK_SIZE_MONO = 36;
         private const int IMA_ADPCM_EXTRA_FMT_BYTES = 2;
+        private const ushort IMA_ADPCM_BITS_PER_SAMPLE = 4;
         private const ushort IMA_ADPCM_SAMPLES_PER_BLOCK_HINT = 0x0040;
+
+        // Size of the "WAVE" tag that follows the RIFF size field.
+        private const int WAVE_TAG_SIZE = 4;
 
         // FSB5 variable-length sample header table layout.
         private const int FSB5_SAMPLE_MODE_FIELD_SIZE = 8;

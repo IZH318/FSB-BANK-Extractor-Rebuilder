@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -76,7 +76,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// This is the only handler that shows a dialog, and it shows exactly one: a summary that names the
         /// log file. The exception is swallowed here (never rethrown), so a single failure cannot produce a
-        /// cascade of dialogs on top of each other.
+        /// cascade of dialogs on top of each other. The message deliberately does not promise a shutdown: a
+        /// ThreadException does not terminate the message loop, so the application keeps running.
         /// </remarks>
         private static void OnUiThreadException(object sender, ThreadExceptionEventArgs e)
         {
@@ -84,7 +85,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string logLocation = string.IsNullOrEmpty(logPath) ? "(no log file could be written)" : logPath;
 
             MessageBox.Show(
-                $"An unexpected error occurred and the application will close.\n\nDetails were written to:\n{logLocation}",
+                $"An unexpected error occurred.\n\nDetails were written to:\n{logLocation}",
                 "FSB BANK Extractor - Unexpected Error",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);

@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -305,8 +305,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
+                // The declared frame count is header-controlled, so the preallocation is capped: an oversized value
+                // reserved - or overflowed - far more memory than the payload can decode to. The count itself still
+                // bounds the decode loop below.
+                const int MaxPreallocatedFrames = 1 << 20;
                 int frameCapacity = declaredFrames > 0 ? declaredFrames : int.MaxValue;
-                int sampleCapacity = frameCapacity == int.MaxValue ? 0 : frameCapacity * channels;
+                int sampleCapacity = frameCapacity == int.MaxValue
+                    ? 0
+                    : (int)Math.Min((long)frameCapacity * channels, MaxPreallocatedFrames);
                 var samples = sampleCapacity > 0 ? new List<short>(sampleCapacity) : new List<short>();
                 short[] framePcm = new short[CELT_FRAME_SAMPLES * 2];
 

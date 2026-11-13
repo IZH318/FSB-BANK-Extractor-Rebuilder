@@ -546,12 +546,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.trackSeek.TickStyle = System.Windows.Forms.TickStyle.None;
             this.trackSeek.MouseDown += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseDown);
             this.trackSeek.MouseUp += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseUp);
+            this.trackSeek.MouseCaptureChanged += new System.EventHandler(this.trackSeek_MouseCaptureChanged);
             // 
             // lblTime
             // 
             this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.lblTime.AutoSize = true;
-            this.lblTime.Font = new System.Drawing.Font("굴림", 9.75F);
+            this.lblTime.Font = new System.Drawing.Font("Segoe UI", 9.75F);
             this.lblTime.Location = new System.Drawing.Point(440, 17);
             this.lblTime.Name = "lblTime";
             this.lblTime.Size = new System.Drawing.Size(135, 13);
@@ -620,7 +621,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.labelOptions.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.labelOptions.AutoSize = true;
-            this.labelOptions.Font = new System.Drawing.Font("굴림", 9F);
+            this.labelOptions.Font = new System.Drawing.Font("Segoe UI", 9F);
             this.labelOptions.Location = new System.Drawing.Point(13, 54);
             this.labelOptions.Name = "labelOptions";
             this.labelOptions.Size = new System.Drawing.Size(52, 12);

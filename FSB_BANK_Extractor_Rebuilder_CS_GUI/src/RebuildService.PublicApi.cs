@@ -13,13 +13,14 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -130,6 +131,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  4) Patch the newly built FSB data back into the final container file.
         ///  5) Finalize the operation and perform cleanup.
         /// </remarks>
+        /// <param name="cancellationToken">
+        /// Cancels the rebuild. The token is bound to the running fsbankcl.exe through a kill registration, so the
+        /// build in flight is terminated as well instead of finishing; the workflow also stops between phases and
+        /// between quality trials, and the destination file is only written after those checks, so a cancelled run
+        /// publishes no output file.
+        /// </param>
         public async Task<RebuildResult> RebuildAsync(
             AudioDataNode targetNode,
             List<BatchItem> batchReplacements,
@@ -137,7 +144,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             RebuildOptions options,
             IProgress<ProgressReport> progress,
             bool forceOversize = false,
-            RebuildResult previousResult = null)
+            RebuildResult previousResult = null,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             string workspacePath = previousResult?.WorkspacePath;
 
@@ -160,6 +168,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 string rebuiltFsbPath;
                 long originalFsbSize = 0;
+
+                // Honour a cancel that arrived before the workspace was built, so no temporary files are created at
+                // all for a run the user already stopped.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user.", WorkspacePath = workspacePath };
+                }
 
                 // Fail fast when the destination is the source container; the patch step refuses this later anyway.
                 if (string.Equals(Path.GetFullPath(targetNode.CachedAudio.SourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
@@ -190,7 +205,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var prepareProgressHandler = new Progress<ProgressReport>(report =>
                     {
                         string phaseStatus = $"{PHASE_PREPARING} {report.Status}";
-                        int overallProgress = (int)(report.Percentage * PROGRESS_WEIGHT_PREPARE);
+
+                        // A status-only report (-1) must not advance the bar, and scaling it would produce a negative
+                        // percentage that the UI then clamps back to zero, which looked like progress jumping back.
+                        int overallProgress = report.Percentage < 0
+                            ? -1
+                            : (int)(report.Percentage * PROGRESS_WEIGHT_PREPARE);
                         LogAndReport(phaseStatus, overallProgress);
                     });
 
@@ -200,6 +220,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // re-applying loops to replacement WAVs and restoring whole-file loops that fsbankcl drops.
                     Utilities.Fsb5LoopInfo[] originalLoops = Utilities.GetFsb5LoopInfos(
                         Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0);
+
+                    // A walk that aborts yields no loop state at all, and every loop the container carried is then
+                    // dropped from the delivered file without a trace. A failed read cannot be told apart from "this
+                    // container has no loops", so the loss is reported whenever the source really is an FSB5 container.
+                    if (originalLoops == null
+                        && Utilities.ReadFsb5Codec(Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0) >= 0)
+                    {
+                        LogAndReport("[WARNING] 원본 컨테이너의 루프 정보를 읽지 못해 루프 복원을 건너뜁니다.", PROGRESS_OFFSET_BUILD);
+                    }
 
                     string replaceMsg = string.Format(MSG_REPLACING_FILES_FORMAT, batchReplacements.Count);
                     LogAndReport($"{PHASE_PREPARING} {replaceMsg}", PROGRESS_OFFSET_BUILD);
@@ -239,7 +268,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         originalFsbSize,
                         buildProgressHandler,
                         forceOversize,
-                        effectiveLoops
+                        effectiveLoops,
+                        cancellationToken
                     );
 
                     buildResult.WorkspacePath = workspacePath;
@@ -291,6 +321,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception ex)
             {
                 LogAndReport($"[ERROR] {ex.Message}", 100);
+
+                // SetupWorkspaceAsync may have failed after creating (and partly filling) the workspace, in which
+                // case 'workspacePath' still holds the previous value. Recomputing it here lets the caller delete the
+                // leftovers instead of leaving gigabytes behind in the temp folder.
+                if (string.IsNullOrEmpty(workspacePath))
+                {
+                    workspacePath = GetWorkspacePath(targetNode.CachedAudio.SourcePath, targetNode.FsbChunkOffset);
+                }
+
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
             }
         }

@@ -983,6 +983,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             StopWorker();
+
+            // The bold font belongs to this form alone and no control owns it, so it is released here.
+            _boldFont?.Dispose();
+
             base.OnFormClosing(e);
         }
         #endregion

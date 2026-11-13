@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -242,9 +242,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int entryBase = 8;
 
                         // Some FSB5 version-1 banks (including FMOD's CELT output) append a separate 32-bit
-                        // sample count and leave the count bits of the mode word zero. Detect that form only
-                        // when the following word is plausibly a sample count.
-                        if (sampleCount == 0 && cursor + 12 <= table.Length)
+                        // sample count and leave the count bits of the mode word zero. Detect that form only when the
+                        // following word is plausibly a sample count and no extra-flag chain is present: with the chain
+                        // bit set that word is a flag word, and reading it as a count shifted every later entry.
+                        //
+                        // The heuristic can still misfire when the next entry's mode word happens to look like a count.
+                        // Tightening it further needs real container samples to verify against, because the same word is
+                        // either "a count" or "the next entry's low half" depending on the writer.
+                        if (sampleCount == 0 && (mode & 0x01) == 0 && cursor + 12 <= table.Length)
                         {
                             uint separate = BitConverter.ToUInt32(table, cursor + 8);
                             uint candidate = separate >> 2;
@@ -366,18 +371,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Bits 7.. of the mode word hold the data offset; convert every entry once the table has
-                    // been walked so the next entry's offset can bound the current one.
-                    uint dataSectionStart = (uint)(headerSize + sampleHeadersSize + nameTableSize);
+                    // been walked so the next entry's offset can bound the current one. The 27-bit field times 32
+                    // bytes already reaches 0xFFFFFFE0, and adding the data-section start passes 32 bits, so the
+                    // arithmetic is done in long and each window is clamped to the declared data section instead
+                    // of wrapping around.
+                    long dataSectionStart = (long)headerSize + sampleHeadersSize + nameTableSize;
+                    long dataSectionEnd = dataSectionStart + dataSize;
                     for (int i = 0; i < entries.Count; i++)
                     {
                         Fsb5SampleEntry entry = entries[i];
-                        uint start = dataSectionStart + (uint)entryDataOffsets[i] * 32u;
-                        uint end = i + 1 < entries.Count
-                            ? dataSectionStart + (uint)entryDataOffsets[i + 1] * 32u
-                            : dataSectionStart + dataSize;
+                        long start = Math.Min(dataSectionStart + (long)entryDataOffsets[i] * 32L, dataSectionEnd);
+                        long end = i + 1 < entries.Count
+                            ? Math.Min(dataSectionStart + (long)entryDataOffsets[i + 1] * 32L, dataSectionEnd)
+                            : dataSectionEnd;
 
-                        entry.DataOffset = start;
-                        entry.DataLength = end > start ? end - start : 0;
+                        entry.DataOffset = (uint)start;
+                        entry.DataLength = end > start ? (uint)(end - start) : 0;
                         entries[i] = entry;
                     }
 
@@ -431,7 +440,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 end = nameTable.Length;
             }
 
-            return Encoding.ASCII.GetString(nameTable, nameOffset, end - nameOffset);
+            return DecodeFsbText(nameTable, nameOffset, end - nameOffset);
         }
 
         #endregion

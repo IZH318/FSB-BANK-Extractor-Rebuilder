@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -22,6 +22,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using FMOD; // Core API
 using Newtonsoft.Json; // Required for manifest generation.
@@ -32,6 +33,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 4. Private Rebuild Workflow Methods
 
+        #region Workspace Naming, Path Keys & Active Workspace Tracking
+        /// <summary>
+        /// Builds the deterministic workspace path for a container and offset.
+        /// </summary>
+        /// <param name="sourcePath">The container path. Must not be <c>null</c>.</param>
+        /// <param name="fsbOffset">The offset of the FSB chunk inside the container.</param>
+        /// <returns>The workspace folder that a rebuild of that chunk uses.</returns>
+        /// <remarks>
+        /// The path is computed without touching the disk so a caller can report (and delete) the workspace even when
+        /// building it fails halfway, which otherwise left gigabytes of extracted WAVs in the temp folder.
+        /// </remarks>
+        private static string GetWorkspacePath(string sourcePath, long fsbOffset)
+        {
+            string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
+            return Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
+        }
+
+        #endregion
         #region Workspace Setup & Path Resolution
         /// <summary>
         /// Prepares the temporary workspace directory and extracts all original sub-sounds (in parallel except the FSB5 Opus path).
@@ -54,8 +73,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Name the workspace after the sanitized file name and offset; the directory is not part of the name,
             // so containers with the same file name in different folders map to the same workspace folder.
-            string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
-            string workspacePath = Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
+            string workspacePath = GetWorkspacePath(sourcePath, fsbOffset);
 
             // Step 1: Initialize the workspace directory.
             progress?.Report(new ProgressReport("Initializing workspace...", 5));
@@ -281,6 +299,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return workspacePath;
         }
 
+        /// <summary>
+        /// Resolves a manifest-supplied file name inside a base directory, refusing anything that escapes it.
+        /// </summary>
+        /// <param name="baseDirectory">The directory the file must live in. Must not be null.</param>
+        /// <param name="fileName">The name stored in the manifest. Must not be null.</param>
+        /// <returns>The full path of the file inside <paramref name="baseDirectory"/>.</returns>
+        /// <exception cref="InvalidDataException">
+        /// Thrown when the name resolves outside <paramref name="baseDirectory"/>. The manifest is a plain JSON file in
+        /// the temp folder, so a name it carries is treated as untrusted input rather than a trusted relative path.
+        /// </exception>
+        private static string ResolveWorkspacePath(string baseDirectory, string fileName)
+        {
+            string combined = Path.GetFullPath(Path.Combine(baseDirectory, fileName));
+            string root = Path.GetFullPath(baseDirectory);
+
+            // The comparison has to include the trailing separator, otherwise "C:\work" would also accept
+            // "C:\workspace-escape".
+            if (!combined.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(combined, root, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"The rebuild manifest references '{fileName}', which resolves outside the workspace.");
+            }
+
+            return combined;
+        }
+
         #endregion
         #region Audio Replacement in Workspace
         /// <summary>
@@ -297,6 +342,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
             var manifest = JsonConvert.DeserializeObject<FsbManifest>(manifestText);
+
+            // A manifest without a sub_sounds array is a corrupt or older file, not an empty bank; treating it as null
+            // turned the failure into an unexplained NullReferenceException later in the method.
+            if (manifest == null || manifest.SubSounds == null)
+            {
+                throw new InvalidDataException($"The rebuild manifest at '{manifestPath}' has no sub-sound list.");
+            }
+
             string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
             Sound newSound = new Sound();
 
@@ -332,6 +385,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // The rate and channel count of every original sub-sound. The replacement is encoded at its own rate, so
+            // loop points measured in the original rate would otherwise land at the wrong time in the rebuilt sound.
+            // A legacy FSB3/4 source has no FSB5 sample table, so nothing is rescaled for it.
+            var originalSamples = Utilities.ParseFsb5SampleTable(Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0);
+
             try
             {
                 foreach (var item in replacements)
@@ -339,7 +397,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
                     if (targetSubSound == null) continue;
 
-                    string targetWavPath = Path.Combine(audioSourcePath, targetSubSound.OriginalFileName);
+                    string targetWavPath = ResolveWorkspacePath(audioSourcePath, targetSubSound.OriginalFileName);
                     AudioInfo tempInfo;
                     lock (_coreSystemLock)
                     {
@@ -359,6 +417,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint loopStartSample = targetSubSound.LoopStartSamples;
                     uint loopEndSample = targetSubSound.LoopEndSamples;
 
+                    // The millisecond fallback below converts through the replacement's own rate, so the points it
+                    // produces are already expressed in the rebuilt sound's samples and must not be scaled again.
+                    bool loopPointsUseReplacementRate = false;
+
                     if (loopStartSample == 0 && loopEndSample == 0)
                     {
                         uint legacyLoopStart = targetSubSound.LoopStart ?? 0;
@@ -369,11 +431,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             double loopRate = tempInfo.Frequency > 0 ? tempInfo.Frequency : MIN_SAMPLE_RATE;
                             loopStartSample = (uint)(legacyLoopStart * loopRate / 1000.0);
                             loopEndSample = (uint)(legacyLoopEnd * loopRate / 1000.0);
+                            loopPointsUseReplacementRate = true;
                         }
                         else if (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length)
                         {
                             loopStartSample = originalLoops[loopIndex].LoopStartSample;
                             loopEndSample = originalLoops[loopIndex].LoopEndSample;
+                        }
+                    }
+
+                    // A replacement is encoded at its own sample rate, and the rebuilt sub-sound inherits it. The loop
+                    // points were measured in the original rate, so they are rescaled by the rate ratio to keep the
+                    // loop at the same position in time; the mismatch is reported because the sound's pitch is now
+                    // decided by the replacement.
+                    if (originalSamples != null && loopIndex >= 0 && loopIndex < originalSamples.Count)
+                    {
+                        int originalRate = originalSamples[loopIndex].Frequency;
+                        if (!loopPointsUseReplacementRate
+                            && originalRate > 0 && tempInfo.Frequency > 0 && tempInfo.Frequency != originalRate)
+                        {
+                            double rateRatio = (double)tempInfo.Frequency / originalRate;
+                            loopStartSample = (uint)(loopStartSample * rateRatio);
+                            loopEndSample = (uint)(loopEndSample * rateRatio);
+                            OnLogReceived?.Invoke(string.Format(
+                                "[WARNING] '{0}' 대체 파일의 샘플레이트({1} Hz)가 원본({2} Hz)과 달라 루프 포인트를 비율에 맞춰 조정했습니다.",
+                                targetSubSound.Name, tempInfo.Frequency, originalRate));
+                        }
+
+                        int originalChannels = originalSamples[loopIndex].Channels;
+                        if (originalChannels > 0 && tempInfo.Channels > 0 && tempInfo.Channels != originalChannels)
+                        {
+                            OnLogReceived?.Invoke(string.Format(
+                                "[WARNING] '{0}' 대체 파일의 채널 수({1})가 원본({2})과 다릅니다.",
+                                targetSubSound.Name, tempInfo.Channels, originalChannels));
                         }
                     }
 
@@ -699,6 +789,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progress">The progress reporter. Can be null.</param>
         /// <param name="forceOversize">Allow oversized output if true.</param>
         /// <param name="originalLoops">The original per-sub-sound loop state (samples), used to restore dropped loops. Can be null.</param>
+        /// <param name="cancellationToken">Cancels the quality search: the token is passed to BuildAndGetSizeAsync, which kills the running fsbankcl.exe and abandons the trial in flight, and the search also stops between trials. Can be default.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating the build outcome.</returns>
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
             string sourceAudioPath,
@@ -707,7 +798,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             long targetSize,
             IProgress<ProgressReport> progress,
             bool forceOversize,
-            Utilities.Fsb5LoopInfo[] originalLoops)
+            Utilities.Fsb5LoopInfo[] originalLoops,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             // Check the tool once up front: a build without the bundled FSBank executable would otherwise report
             // the same failure for every quality trial of the search.
@@ -775,6 +867,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
             {
+                // Each trial spawns fsbankcl, so the search is the longest part of a rebuild and the place a cancel
+                // request has to be honoured. The trial in flight always finishes, so no half-built file is kept.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    progress?.Report(new ProgressReport("[CANCELLED] Quality search stopped by user.", 100));
+                    if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user." };
+                }
+
                 attempts++;
                 int midQuality = minQuality + (maxQuality - minQuality) / 2;
                 string tempBuildPath = outputPath + EXTENSION_TEMP;
@@ -889,17 +990,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 using (FileStream newFsbFs = new FileStream(newFsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (FileStream destFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
-                    // Copy data from the source file before the FSB chunk.
+                    // Copy data from the source file before the FSB chunk. The range copy reads from the current
+                    // position, and the stream is still at its start here.
                     if (fsbOffset > 0)
                     {
                         await CopyStreamRangeAsync(sourceFs, destFs, fsbOffset).ConfigureAwait(false);
                     }
 
+                    // Calculate where the original FSB chunk ends. This seeks the source stream, which is why it runs
+                    // after the prefix copy; the suffix below seeks explicitly.
+                    long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
+
+                    // The rebuilt FSB has to fit in the chunk it replaces when something follows that chunk: those
+                    // bytes are copied over verbatim, so a longer payload would overwrite them with audio data instead
+                    // of extending the container. When the chunk ends the file there is nothing to protect, which is
+                    // the standalone case where saving a larger rebuild is deliberately allowed.
+                    if (newFsbFs.Length > oldFsbLength && fsbOffset + oldFsbLength < sourceFs.Length)
+                    {
+                        throw new InvalidDataException(
+                            $"The rebuilt FSB is {newFsbFs.Length} bytes but the chunk it replaces holds {oldFsbLength} bytes; the container was left unchanged.");
+                    }
+
                     // Write the new FSB data.
                     await newFsbFs.CopyToAsync(destFs).ConfigureAwait(false);
 
-                    // Calculate where the original FSB chunk ended.
-                    long oldFsbLength = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
                     long suffixStart = fsbOffset + oldFsbLength;
 
                     // Copy data from the source file that appeared after the original FSB chunk.
@@ -917,7 +1031,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch
             {
-                TryDeleteFile(tempPath);
+                Utilities.TryDeleteFile(tempPath);
                 throw;
             }
         }
@@ -954,31 +1068,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (File.Exists(finalPath))
             {
-                File.Replace(tempPath, finalPath, null);
-            }
-            else
-            {
-                File.Move(tempPath, finalPath);
-            }
-        }
-
-        /// <summary>
-        /// Deletes a file if it exists, ignoring any I/O errors.
-        /// </summary>
-        /// <param name="path">The path of the file to delete. Can be null or empty.</param>
-        private static void TryDeleteFile(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                try
                 {
-                    File.Delete(path);
+                    File.Replace(tempPath, finalPath, null);
+                    return;
                 }
+                catch (IOException)
+                {
+                    // Some volumes cannot replace a file in place (network shares, removable media). The copy below
+                    // keeps the publish working there, without the atomic swap.
+                }
+                catch (PlatformNotSupportedException)
+                {
+                }
+
+                File.Copy(tempPath, finalPath, true);
+                Utilities.TryDeleteFile(tempPath);
+                return;
             }
-            catch (Exception)
-            {
-                // A locked file is left in place; the caller reports the failure instead.
-            }
+
+            File.Move(tempPath, finalPath);
         }
 
         #endregion

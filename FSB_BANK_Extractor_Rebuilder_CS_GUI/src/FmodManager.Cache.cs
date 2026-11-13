@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System.Collections.Generic;
@@ -35,13 +35,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The source file path, used as part of the cache key. Must not be null.</param>
         /// <param name="offset">The file offset, used as part of the cache key.</param>
         /// <param name="sound">The open FMOD Sound handle to cache. Must be a valid handle.</param>
-        public void RegisterContainer(string path, long offset, Sound sound)
+        /// <returns>
+        /// <c>true</c> when the cache took ownership of <paramref name="sound"/>; <c>false</c> when an entry for the
+        /// same key already exists, in which case the caller still owns the handle and must release it.
+        /// </returns>
+        public bool RegisterContainer(string path, long offset, Sound sound)
         {
-            if (sound.hasHandle())
+            if (!sound.hasHandle())
             {
-                string key = $"{path}|{offset}";
-                _containerCache.TryAdd(key, sound);
+                return false;
             }
+
+            string key = $"{path}|{offset}";
+
+            // A handle that loses the race never enters the cache, so nothing else would ever release it. Reporting
+            // the loss lets the caller release it once its sub-sound walk is done.
+            bool added = _containerCache.TryAdd(key, sound);
+            if (!added)
+            {
+                return false;
+            }
+
+            // Track the registration order and evict the oldest entries once the bound is reached. Both the queue and
+            // the release run under SyncLock, but the dictionary lookup path is lock-free, so a reader can still observe
+            // a handle that an eviction is removing and releasing.
+            lock (SyncLock)
+            {
+                _containerCacheOrder.Enqueue(key);
+
+                // Eviction is only safe while no playback session is alive: a session borrows a cached container
+                // without owning it (OwnsSoundAsset = false), so releasing that entry would free the handle the
+                // session is decoding from. Loads stop playback before analysing, which is when registrations happen,
+                // so the bound is still enforced in practice; a registration made during playback leaves the cache
+                // above the cap until a later registration runs the eviction loop.
+                if (_currentSession != null)
+                {
+                    return true;
+                }
+
+                while (_containerCacheOrder.Count > MaxCachedContainers)
+                {
+                    string oldest = _containerCacheOrder.Dequeue();
+                    if (_containerCache.TryRemove(oldest, out Sound evicted))
+                    {
+                        Sound toRelease = evicted;
+                        Utilities.SafeRelease(ref toRelease);
+                    }
+                }
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -81,6 +124,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // the releases.
                 var cached = new List<Sound>(_containerCache.Values);
                 _containerCache.Clear();
+                _containerCacheOrder.Clear();
 
                 foreach (Sound entry in cached)
                 {

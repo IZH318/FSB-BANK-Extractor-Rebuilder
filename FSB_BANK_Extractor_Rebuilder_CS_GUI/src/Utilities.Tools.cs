@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -253,17 +253,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     process.StartInfo = startInfo;
                     process.Start();
 
-                    // Read stdout to the end and then stderr: a decoder that fills the stderr pipe while stdout is
-                    // still open blocks the child and this read never returns, so the timeout below is never reached.
-                    string stdout = process.StandardOutput.ReadToEnd();
-                    string stderr = process.StandardError.ReadToEnd();
+                    // Both pipes are drained at the same time. Reading them one after the other lets a decoder that
+                    // writes to the second pipe fill it and block forever, which also made the timeout below
+                    // unreachable: the read of the first pipe never returned.
+                    System.Threading.Tasks.Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                    System.Threading.Tasks.Task<string> stderrTask = process.StandardError.ReadToEndAsync();
 
                     if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS))
                     {
                         try { process.Kill(); } catch (Exception) { }
+
+                        // The readers are given a moment to end before the process is disposed, so they cannot fault
+                        // against a stream that is being closed under them.
+                        try
+                        {
+                            System.Threading.Tasks.Task.WaitAll(
+                                new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 2000);
+                        }
+                        catch (Exception)
+                        {
+                            // A reader that ends with an error after the kill has nothing left to report.
+                        }
+
                         System.Diagnostics.Debug.WriteLine($"vgmstream timed out decoding '{info.Name}'.");
                         return null;
                     }
+
+                    // The process has ended, so the pipes are closed and both reads complete.
+                    string stdout = stdoutTask.Result;
+                    string stderr = stderrTask.Result;
 
                     if (process.ExitCode != 0 || !File.Exists(outputPath))
                     {

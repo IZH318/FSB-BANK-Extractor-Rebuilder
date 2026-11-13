@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -43,6 +43,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _fontValue?.Dispose();
             _fontTitle?.Dispose();
             _fontAxis?.Dispose();
+
+            // The objects the spectrogram renders with live for the whole form, so they are released with the rest.
+            _spectrogramGridPen?.Dispose();
+            _spectrogramAxisBrush?.Dispose();
+            _spectrogramAxisFormat?.Dispose();
         }
 
         /// <summary>
@@ -67,6 +72,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The reader reads this flag instead of touching the control from its background task.
             _isFormVisible = this.Visible;
+
+            // This handler only stops the timer when this.Visible turns false, i.e. when the form is actually hidden. A
+            // minimized or covered window keeps Visible true, so its 60 fps FFT read and repaint keep running and keep
+            // competing for the FMOD lock while the user works elsewhere.
+            if (!_isInitialized)
+            {
+                return;
+            }
+
+            if (this.Visible)
+            {
+                if (!renderTimer.Enabled)
+                {
+                    renderTimer.Start();
+                }
+            }
+            else
+            {
+                renderTimer.Stop();
+            }
         }
 
         /// <summary>
@@ -158,47 +183,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             this.SuspendLayout();
 
+            // Every fixed pixel distance below except the loudness panel width is converted from logical (96 DPI)
+            // units. PerMonitorV2 keeps the form's
+            // scaling up to date, but a bare "x + 150" is a device-pixel offset and therefore collapsed at 150-200%,
+            // which is what pushed the child controls out of the drawn panel area.
+            int Scale(int logicalPixels) => this.LogicalToDeviceUnits(logicalPixels);
+            int padding = Scale(LayoutConstants.PADDING);
+
             // Calculate available drawing area dimensions.
             int topOffset = panelSettings.Height;
             int w = this.ClientSize.Width;
             int h = this.ClientSize.Height - topOffset;
 
-            int availH = h - (LayoutConstants.PADDING * 4);
+            int availH = h - (padding * 4);
             int hWave = (int)(availH * LayoutConstants.RATIO_WAVEFORM);
             int hAnalysis = (int)(availH * LayoutConstants.RATIO_ANALYSIS);
             int hStats = availH - hWave - hAnalysis;
 
             // Define the rectangles for the main drawing areas.
-            Rectangle rectAnalysis = new Rectangle(LayoutConstants.PADDING, LayoutConstants.PADDING + hWave + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hAnalysis);
-            Rectangle rectStats = new Rectangle(LayoutConstants.PADDING, rectAnalysis.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hStats);
+            Rectangle rectAnalysis = new Rectangle(padding, padding + hWave + padding, w - (padding * 2), hAnalysis);
+            Rectangle rectStats = new Rectangle(padding, rectAnalysis.Bottom + padding, w - (padding * 2), hStats);
 
             // Position dynamic controls inside the analysis panel's control bar area.
-            int controlBarHeight = 30;
+            int controlBarHeight = Scale(30);
             Rectangle rectAnalysisControls = new Rectangle(rectAnalysis.X, panelDrawingSurface.Top + rectAnalysis.Y, rectAnalysis.Width, controlBarHeight);
 
-            cmbView1.Location = new Point(rectAnalysisControls.X + 150, rectAnalysisControls.Y + 5);
-            cmbView2.Location = new Point(rectAnalysisControls.Right - cmbView2.Width - 5, rectAnalysisControls.Y + 5);
+            cmbView1.Location = new Point(rectAnalysisControls.X + Scale(150), rectAnalysisControls.Y + Scale(5));
+            cmbView2.Location = new Point(rectAnalysisControls.Right - cmbView2.Width - Scale(5), rectAnalysisControls.Y + Scale(5));
 
-            int labelPadding = 8;
-            lblSplitLeft.Location = new Point(cmbView1.Right + labelPadding, rectAnalysisControls.Y + 7);
+            int labelPadding = Scale(8);
+            lblSplitLeft.Location = new Point(cmbView1.Right + labelPadding, rectAnalysisControls.Y + Scale(7));
 
             int sliderX = lblSplitLeft.Right + labelPadding;
-            lblSplitRight.Location = new Point(cmbView2.Left - lblSplitRight.Width - labelPadding, rectAnalysisControls.Y + 7);
+            lblSplitRight.Location = new Point(cmbView2.Left - lblSplitRight.Width - labelPadding, rectAnalysisControls.Y + Scale(7));
 
             int sliderWidth = lblSplitRight.Left - sliderX - labelPadding;
-            trackViewSplit.Location = new Point(sliderX, rectAnalysisControls.Y + 3);
+            trackViewSplit.Location = new Point(sliderX, rectAnalysisControls.Y + Scale(3));
             trackViewSplit.Width = sliderWidth > 0 ? sliderWidth : 1;
 
             // Position loudness controls inside the stats panel.
             Rectangle rRight = new Rectangle(rectStats.Right - LayoutConstants.LOUDNESS_PANEL_WIDTH, panelDrawingSurface.Top + rectStats.Y, LayoutConstants.LOUDNESS_PANEL_WIDTH, rectStats.Height);
 
             // Ensure the panel is large enough to contain the controls before positioning them.
-            if (rRight.Width > 20 && rRight.Height > 60)
+            if (rRight.Width > Scale(20) && rRight.Height > Scale(60))
             {
-                comboBoxStandards.Location = new Point(rRight.X + 10, rRight.Y + 25);
-                comboBoxStandards.Width = rRight.Width - 20;
-                btnResetLoudness.Location = new Point(rRight.X + 10, rRight.Bottom - 30);
-                btnResetLoudness.Width = rRight.Width - 20;
+                comboBoxStandards.Location = new Point(rRight.X + Scale(10), rRight.Y + Scale(25));
+                comboBoxStandards.Width = rRight.Width - Scale(20);
+                btnResetLoudness.Location = new Point(rRight.X + Scale(10), rRight.Bottom - Scale(30));
+                btnResetLoudness.Width = rRight.Width - Scale(20);
             }
 
             this.ResumeLayout(true);
@@ -209,7 +241,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void UpdateSettingsLabels()
         {
-            lblSmoothing.Text = $"Meter Response: {Math.Round(_smoothingFactor * 100)}%";
+            // The slider value is the smoothing coefficient itself: a higher value means the meter reacts more slowly.
+            // Labelling it "Meter Response" told the user the opposite of what the control does.
+            lblSmoothing.Text = $"Smoothing: {Math.Round(_smoothingFactor * 100)}%";
             lblPeakHold.Text = $"Peak Hold: {_peakHoldTimeMs}ms";
         }
 

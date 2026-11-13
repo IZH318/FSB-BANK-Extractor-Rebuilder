@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -40,6 +40,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The delay in milliseconds before triggering a search after the user stops typing.
         /// </summary>
         private const int DEBOUNCE_INTERVAL_MS = 500;
+
+        /// <summary>
+        /// Upper bound on the rows a single search may produce. Every row becomes a non-virtualised ListView item
+        /// on the UI thread, so an unbounded result set turns each keystroke into a multi-second freeze. A query
+        /// that reaches the cap is reported as truncated instead of silently showing only the first part.
+        /// </summary>
+        private const int MAX_SEARCH_RESULTS = 5000;
 
         /// <summary>
         /// Status message indicating the controller is idle and ready.
@@ -65,6 +72,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Format string for displaying the number of found items.
         /// </summary>
         private const string MSG_FOUND_FORMAT = "[SEARCH] Found {0} items.";
+
+        /// <summary>
+        /// Format string used when the result set reached <see cref="MAX_SEARCH_RESULTS"/> and was cut off.
+        /// Arguments: the shown count and the cap.
+        /// </summary>
+        private const string MSG_FOUND_TRUNCATED_FORMAT = "[SEARCH] Showing the first {0} matches (limit {1}); narrow the query to see more.";
 
         /// <summary>
         /// Default type name to display if a node's data is missing or invalid.
@@ -201,10 +214,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="query">The search string entered by the user. Can be <c>null</c> or whitespace, which will clear the results.</param>
         private async Task PerformSearchAsync(string query)
         {
-            string lowerQuery = query?.ToLower() ?? "";
+            // The comparison itself is culture-independent (OrdinalIgnoreCase), so the query is only trimmed here.
+            string searchQuery = query?.Trim() ?? "";
 
             // Validate the query; if empty, clear the search state.
-            if (string.IsNullOrWhiteSpace(lowerQuery))
+            if (string.IsNullOrWhiteSpace(searchQuery))
             {
                 ClearSearch();
                 return;
@@ -217,18 +231,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Check if there is data available to search.
             if (_dataSource.Count > 0)
             {
-                // Execute the recursive search synchronously on the UI thread.
-                // Accessing TreeNode properties (like Text) from a background thread via Task.Run 
-                // causes cross-thread exceptions, so we perform this operation directly here.
+                // Accessing TreeNode properties from a background thread raises cross-thread exceptions, and the
+                // result rows are seeded from the node state anyway, so the walk runs on the UI thread.
                 var matchedItems = new List<SearchResultItem>();
-                SearchNodesRecursive(_dataSource, lowerQuery, matchedItems);
+                SearchNodesRecursive(_dataSource, searchQuery, matchedItems);
 
                 Results = matchedItems;
 
                 // Update the status message based on whether items were found.
                 if (Results.Count > 0)
                 {
-                    OnStatusChanged?.Invoke(string.Format(MSG_FOUND_FORMAT, Results.Count));
+                    // A capped result set is reported as truncated so an incomplete list is never mistaken for the
+                    // complete one.
+                    OnStatusChanged?.Invoke(Results.Count >= MAX_SEARCH_RESULTS
+                        ? string.Format(MSG_FOUND_TRUNCATED_FORMAT, Results.Count, MAX_SEARCH_RESULTS)
+                        : string.Format(MSG_FOUND_FORMAT, Results.Count));
                     OnProgressChanged?.Invoke(false, Results.Count);
                 }
                 else
@@ -260,10 +277,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="results">A list to which matched items will be added. Must not be <c>null</c>.</param>
         private void SearchNodesRecursive(IEnumerable<TreeNode> nodes, string query, List<SearchResultItem> results)
         {
+            if (results.Count >= MAX_SEARCH_RESULTS)
+            {
+                return;
+            }
+
             foreach (TreeNode node in nodes)
             {
-                // Check if the node's text matches the query (case-insensitive).
-                if (node.Text.ToLower().Contains(query))
+                if (results.Count >= MAX_SEARCH_RESULTS)
+                {
+                    return;
+                }
+
+                // Ordinal comparison on purpose: ToLower() follows the current culture, so under a Turkish locale
+                // "INFO".ToLower() is "ınfo" and a plain lowercase query no longer matches.
+                if (node.Text != null && node.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     // Attempt to resolve the node type from its tag data.
                     string type = TYPE_UNKNOWN;

@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -31,8 +31,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Largest frame libopus emits per channel (120 ms at 48 kHz).</summary>
         private const int OpusMaxFrameSamples = 5760;
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr OpusDecoderCreate(int sampleRate, int channels, out int error);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int OpusDecode(IntPtr decoder, byte[] data, int length, short[] pcm, int frameSize, int decodeFec);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void OpusDecoderDestroy(IntPtr decoder);
 
         private static IntPtr _opusModule;
@@ -92,8 +97,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // A read failure used to be indistinguishable from "libopus is missing" and from a malformed payload;
+                // the message is what tells them apart when a user reports a silent Opus sample.
+                System.Diagnostics.Debug.WriteLine($"Opus: cannot read payload of '{info.Name}': {ex.Message}");
                 return null;
             }
 
@@ -110,7 +118,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                var samples = new List<short>(payload.Length * 4);
+                // The decoded length is not known in advance. Sizing the list from the payload assumed four samples per
+                // byte, which overflowed for a large payload and reserved far more than the audio needs, so the
+                // preallocation is capped and the list grows on demand.
+                const int MaxPreallocatedSamples = 1 << 20;
+                int initialCapacity = (int)Math.Min((long)payload.Length * 4, MaxPreallocatedSamples);
+                var samples = new List<short>(initialCapacity);
                 var frame = new short[OpusMaxFrameSamples * channels];
                 var packet = new byte[0];
 

@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -71,8 +71,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 finally
                 {
-                    // Safety net for the case where the locked block threw before its own release ran.
-                    Utilities.SafeRelease(ref containerSound);
+                    // Safety net for the case where the locked block threw before its own release ran. The release
+                    // is taken under the lock here too: a free that overlapped another thread's FMOD call is exactly
+                    // what the lock exists to prevent.
+                    lock (_fmodLock)
+                    {
+                        Utilities.SafeRelease(ref containerSound);
+                    }
                 }
             }
 
@@ -93,10 +98,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            if (version == '\0')
+            if (version == Utilities.INVALID_FSB_VERSION_CHAR)
             {
                 progressReporter($"[ERROR] Could not determine FSB version at offset 0x{offset:X}", 100);
-                AddUnparsedPlaceholder(parentNode, '?');
+                AddUnparsedPlaceholder(parentNode, Utilities.INVALID_FSB_VERSION_CHAR);
                 return;
             }
 
@@ -164,7 +169,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             Sound sound = new Sound();
             Sound subSound = new Sound();
-            bool registrationSuccess = false;
+            bool containerOpened = false;
+            bool cacheOwnsHandle = false;
 
             try
             {
@@ -185,16 +191,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // Register the open container handle with the FmodManager immediately.
                         // This pre-caching strategy keeps the file handle open and its headers parsed,
                         // eliminating playback latency when the user selects the sound.
-                        _fmodManager.RegisterContainer(path, offset, sound);
-                        registrationSuccess = true;
+                        // The cache only takes ownership when it did not already hold this key; otherwise the
+                        // handle stays with this method and is released in the finally block below.
+                        containerOpened = true;
+                        cacheOwnsHandle = _fmodManager.RegisterContainer(path, offset, sound);
 
                         sound.getNumSubSounds(out numSub);
                     }
                 }
 
-                // 'registrationSuccess' is true exactly when the container opened, so it also gates the
-                // sub-sound walk that used to sit inside the same lock window.
-                if (registrationSuccess)
+                // The container opened exactly when 'containerOpened' is set, so it gates the sub-sound walk that
+                // used to sit inside the same lock window.
+                if (containerOpened)
                 {
                     if (numSub > 0)
                     {
@@ -215,9 +223,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 sound.getSubSound(i, out subSound);
                             }
 
-                            // Runs unlocked: Utilities.GetAudioInfo queries the borrowed sub-sound and then
-                            // re-parses the FSB5 sample headers from the file itself.
-                            AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset);
+                            // The native metadata read runs under the shared lock; the FSB5 table re-parse this also
+                            // performs stays outside it, because it is file I/O and holding the lock across it stalls
+                            // playback and the analyzer for the whole file.
+                            AudioInfo info = Utilities.GetAudioInfo(subSound, i, path, offset, _fmodLock);
 
                             string displayName = string.IsNullOrEmpty(info.Name) ? $"Sub_{i}" : info.Name;
                             TreeNode node = new TreeNode(displayName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
@@ -254,13 +263,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                // Do not release the main 'sound' handle if registration was successful.
-                // Its ownership is transferred to the FmodManager's cache and will be released upon application disposal
-                // to ensure the handle remains valid for playback.
-                if (!registrationSuccess)
+                // Only the cache's copy is retained for playback. When registration lost to an existing entry (or
+                // never happened), this handle is still owned here and must be released, under the shared lock like
+                // every other native call.
+                if (!cacheOwnsHandle)
                 {
-                    Utilities.SafeRelease(ref sound);
+                    lock (_fmodLock)
+                    {
+                        Utilities.SafeRelease(ref sound);
+                    }
                 }
+                else
+                {
+                    // The cache owns it now; this wrapper must not keep pointing at the retained handle.
+                    Utilities.SafeClearHandle(ref sound);
+                }
+
                 // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
                 Utilities.SafeClearHandle(ref subSound);
             }
@@ -281,9 +299,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private bool ParseFsb5CeltFallback(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             int codec = Utilities.ReadFsb5Codec(path, offset);
-            if (codec != Utilities.Fsb5CodecCelt && codec != Utilities.Fsb5CodecAt9
-                && codec != Utilities.Fsb5CodecXma && codec != Utilities.Fsb5CodecImaAdpcm
-                && codec != Utilities.Fsb5CodecGcadpcm && codec != Utilities.Fsb5CodecOpus)
+            if (codec < 0)
             {
                 return false;
             }
@@ -294,11 +310,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
+            // Loop points live in the type-3 extra flag, not in the entry the table walk returns. They are read once
+            // for the container here so each sample can carry them into its decoded WAV: without them a lossy
+            // codec's replacement decodes as a one-shot sound after a rebuild.
+            Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetCachedFsb5LoopInfos(path, offset);
+
             string codecLabel = codec == Utilities.Fsb5CodecCelt ? "CELT"
                 : codec == Utilities.Fsb5CodecAt9 ? "ATRAC9"
                 : codec == Utilities.Fsb5CodecImaAdpcm ? "IMA"
                 : codec == Utilities.Fsb5CodecGcadpcm ? "GC-ADPCM"
-                : codec == Utilities.Fsb5CodecOpus ? "OPUS" : "XMA";
+                : codec == Utilities.Fsb5CodecOpus ? "OPUS"
+                : codec == Utilities.Fsb5CodecVag ? "VAG"
+                : codec == Utilities.Fsb5CodecMpeg ? "MPEG"
+                : codec == Utilities.Fsb5CodecVorbis ? "VORBIS" : "XMA";
 
             var nodes = new List<TreeNode>(entries.Count);
             foreach (Utilities.Fsb5SampleEntry entry in entries)
@@ -324,10 +348,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     Fsb5Codec = codec
                 };
 
+                // Carry the loop points into the metadata, both as PCM samples and as milliseconds. Extraction uses
+                // the sample pair to emit a WAV smpl chunk, which is what keeps the loop across a rebuild.
+                if (loopInfos != null && entry.Index >= 0 && entry.Index < loopInfos.Length && loopInfos[entry.Index].HasLoop)
+                {
+                    Utilities.Fsb5LoopInfo loop = loopInfos[entry.Index];
+                    info.LoopStartSamples = loop.LoopStartSample;
+                    info.LoopEndSamples = loop.LoopEndSample;
+                    info.LoopStart = Utilities.SamplesToMs(loop.LoopStartSample, info.Frequency);
+                    info.LoopEnd = Utilities.SamplesToMs(loop.LoopEndSample, info.Frequency);
+                }
+
                 switch (codec)
                 {
                     case Utilities.Fsb5CodecCelt:
                         info.Mode = (FMOD.MODE)LegacyFlagOggCelt;
+                        // These synthesized flags are a raw FSB sample mode, not an FMOD MODE value.
+                        info.ModeIsFsbSample = true;
                         // A declared length of zero lets the decoder consume every frame in the payload.
                         info.LengthPcm = 0;
                         info.Type = SOUND_TYPE.RAW;
@@ -346,6 +383,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     case Utilities.Fsb5CodecImaAdpcm:
                         // FSB5 codec 7 uses the same Xbox/FSB IMA layouts as the legacy containers.
                         info.Mode = (FMOD.MODE)(uint)FsbModeFlags.ImaAdpcm;
+                        info.ModeIsFsbSample = true;
                         info.Type = SOUND_TYPE.RAW;
                         info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                         break;
@@ -353,6 +391,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     case Utilities.Fsb5CodecGcadpcm:
                         // GC-ADPCM needs the coefficient table stored in the sample's type-7 extra flag.
                         info.Mode = (FMOD.MODE)(uint)FsbModeFlags.GcAdpcm;
+                        info.ModeIsFsbSample = true;
                         info.Type = SOUND_TYPE.RAW;
                         info.Format = SOUND_FORMAT.BITSTREAM;
                         info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
@@ -366,11 +405,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                         break;
 
-                    default: // FSB5 XMA is always XMA2.
+                    case Utilities.Fsb5CodecXma:
+                        // FSB5 XMA is always XMA2.
                         info.Type = SOUND_TYPE.XMA;
                         info.XmaVersion = 2;
                         info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                         break;
+
+                    case Utilities.Fsb5CodecMpeg:
+                        info.Type = SOUND_TYPE.MPEG;
+                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                        break;
+
+                    case Utilities.Fsb5CodecVorbis:
+                        info.Type = SOUND_TYPE.VORBIS;
+                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                        break;
+
+                    default:
+                        // The table walk now runs for every FSB5 codec, so it can reach one this build cannot represent
+                        // (VAG, or anything newer). Such an entry is skipped: a node for it would carry a wrong type and
+                        // then be decoded with the wrong codec.
+                        continue;
                 }
 
                 if (info.Frequency > 0)
@@ -832,7 +888,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         var header = Utilities.ReadStruct<FSB1Header>(br);
                         numSamples = header.NumSamples;
-                        shdrSize = numSamples * FsbSpecs.Fsb1SampleHeaderSize;
+
+                        // FSB1 has no per-entry size field, so the table size is derived. That multiplication has to
+                        // happen in 64 bits: a corrupt sample count overflows a 32-bit product and the truncation
+                        // happened before any validation could reject the header.
+                        long derivedShdrSize = (long)numSamples * FsbSpecs.Fsb1SampleHeaderSize;
+                        if (numSamples <= 0 || derivedShdrSize > int.MaxValue || derivedShdrSize > fs.Length)
+                        {
+                            return false;
+                        }
+
+                        shdrSize = (int)derivedShdrSize;
                         globalMode = 0;
                         dataSize = (uint)header.DataSize;
                         sampleHeaderStart = fs.Position;
@@ -862,11 +928,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // legal stride, otherwise a full header is), and LegacyMaxSampleCount is a hard ceiling
                     // on top of that. This turns a crafted "NumSamples = 100000000" into an immediate false
                     // instead of an unbounded loop that re-parses the same bytes.
-                    int minEntrySize = hasBasicHeaders ? FsbSpecs.CompactSampleHeaderSize : FsbSpecs.MinSampleHeaderSize;
+                    int minEntrySize = hasBasicHeaders ? FsbSpecs.CompactSampleHeaderSize : SampleHeaderMinSize_Short;
                     if (shdrSize <= 0 || numSamples > shdrSize / minEntrySize || numSamples > LegacyMaxSampleCount)
                     {
                         return false;
                     }
+
+                    // A container with basic headers starts with one full header and continues with the compact
+                    // entries, so its table cannot be shorter than those two parts together. Below that bound a
+                    // compact entry runs past the table and reads audio bytes as its length field.
+                    if (hasBasicHeaders
+                        && shdrSize < SampleHeaderMinSize_Short + (long)(numSamples - 1) * FsbSpecs.CompactSampleHeaderSize)
+                    {
+                        return false;
+                    }
+
+                    // The header table ends here. Every entry has to stay inside it: a stride that walks past the end
+                    // reads audio bytes as headers and shifts every following sample.
+                    long headerTableEnd = sampleHeaderStart + shdrSize;
 
                     // The declared data block must start inside the file. Its size is clamped rather than rejected:
                     // encoders that pad each sample's block to a boundary (MPEG_PADDED4) count the final padding in
@@ -934,7 +1013,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             var legacyHeader = Utilities.ReadStruct<LegacySampleHeader1>(br);
                             lengthSamples = legacyHeader.LengthSamples;
                             lengthCompressedBytes = legacyHeader.LengthCompressedBytes;
-                            name = Encoding.ASCII.GetString(legacyHeader.Name).TrimEnd('\0');
+                            name = Utilities.DecodeFixedNameField(legacyHeader.Name);
                             mode = legacyHeader.Mode;
                             frequency = legacyHeader.DefFreq > 0 ? legacyHeader.DefFreq : DEFAULT_FREQUENCY;
                             channels = legacyHeader.NumChannels > 0 ? legacyHeader.NumChannels : (ushort)1;
@@ -959,23 +1038,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         else
                         {
                             // Full header, prefixed with a uint16 size field that is the entry stride.
+                            if (sampleHeaderStart + SampleHeaderMinSize_Short > headerTableEnd)
+                            {
+                                return false;
+                            }
+
                             var sampleHeader = Utilities.ReadStruct<LegacySampleHeader>(br);
 
                             // The size field is the stride to the next header. Zero would stall the table
-                            // (re-parsing the same bytes forever), and a value below FsbSpecs.MinSampleHeaderSize (24)
-                            // or above FsbSpecs.MaxSampleHeaderSize (128) is rejected outright. Both bounds are fixed
-                            // constants, not the size of the 64-byte LegacySampleHeader just read or the bytes left in
-                            // the header table: a stride from 24 to 63 starts the next header inside the header just
-                            // read, and a stride longer than the remaining table walks into the audio data, yet both
-                            // stay inside the accepted range and are not rejected here.
-                            if (sampleHeader.Size < FsbSpecs.MinSampleHeaderSize || sampleHeader.Size > FsbSpecs.MaxSampleHeaderSize)
+                            // (re-parsing the same bytes forever) and a stride that leaves the header region would
+                            // walk into the audio data, so both are rejected outright.
+                            //
+                            // The upper bound is the remaining table, not a fixed 128 bytes: a multichannel GC-ADPCM
+                            // sample stores 0x2E bytes of coefficients per channel after the 0x50-byte fixed part, so a
+                            // 6-channel entry legitimately exceeds the old fixed cap and was rejected outright.
+                            long remainingTable = headerTableEnd - sampleHeaderStart;
+                            if (sampleHeader.Size < SampleHeaderMinSize_Short
+                                || sampleHeader.Size > FsbSpecs.MaxSampleHeaderSize
+                                || sampleHeader.Size > remainingTable)
                             {
                                 return false;
                             }
 
                             lengthSamples = sampleHeader.LengthSamples;
                             lengthCompressedBytes = sampleHeader.LengthCompressedBytes;
-                            name = Encoding.ASCII.GetString(sampleHeader.Name).TrimEnd('\0');
+                            name = Utilities.DecodeFixedNameField(sampleHeader.Name);
                             mode = sampleHeader.Mode;
                             frequency = sampleHeader.DefFreq > 0 ? sampleHeader.DefFreq : DEFAULT_FREQUENCY;
                             channels = sampleHeader.NumChannels > 0 ? sampleHeader.NumChannels : (ushort)1;
@@ -1009,28 +1096,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // 0x2E-byte block per channel, right after the fixed part of the header.
                             if ((mode & (uint)FsbModeFlags.GcAdpcm) != 0 && sampleHeader.Size > sampleHeaderMinSize)
                             {
-                                long savedPosition = br.BaseStream.Position;
-                                short[] coefficients = new short[channels * 16];
-                                try
+                                // The blocks live inside this entry's extra data. A header whose extra data cannot hold
+                                // one block per channel yields no coefficients instead of reading into the bytes of the
+                                // entry that follows it.
+                                if (channels * DspCoefBlockSize <= sampleHeader.Size - sampleHeaderMinSize)
                                 {
-                                    for (int channel = 0; channel < channels; channel++)
+                                    long savedPosition = br.BaseStream.Position;
+                                    short[] coefficients = new short[channels * 16];
+                                    try
                                     {
-                                        br.BaseStream.Position = sampleHeaderStart + sampleHeaderMinSize + channel * DspCoefBlockSize;
-                                        for (int coefficientIndex = 0; coefficientIndex < 16; coefficientIndex++)
+                                        for (int channel = 0; channel < channels; channel++)
                                         {
-                                            coefficients[channel * 16 + coefficientIndex] = (short)((br.ReadByte() << 8) | br.ReadByte());
+                                            br.BaseStream.Position = sampleHeaderStart + sampleHeaderMinSize + channel * DspCoefBlockSize;
+                                            for (int coefficientIndex = 0; coefficientIndex < 16; coefficientIndex++)
+                                            {
+                                                coefficients[channel * 16 + coefficientIndex] = (short)((br.ReadByte() << 8) | br.ReadByte());
+                                            }
                                         }
-                                    }
 
-                                    dspCoefficients = coefficients;
-                                }
-                                catch (EndOfStreamException)
-                                {
-                                    dspCoefficients = null;
-                                }
-                                finally
-                                {
-                                    br.BaseStream.Position = savedPosition;
+                                        dspCoefficients = coefficients;
+                                    }
+                                    catch (EndOfStreamException)
+                                    {
+                                        dspCoefficients = null;
+                                    }
+                                    finally
+                                    {
+                                        br.BaseStream.Position = savedPosition;
+                                    }
                                 }
                             }
 
@@ -1090,6 +1183,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Construct the AudioInfo object from the raw header data.
+                        // A declared sample length is clamped to what the (already clamped) data block can still hold:
+                        // a corrupt header can otherwise claim a window that runs past the block and far past the
+                        // file, and that window is carried straight into extraction and rebuild.
+                        long dataBlockEnd = dataStartOffset + dataSize;
+                        if (sampleDataPointer >= dataBlockEnd)
+                        {
+                            progressReporter(
+                                $"[WARNING] FSB{version} sample {i} starts at the end of the data block; reporting an empty window.",
+                                100);
+                            sampleDataLength = 0;
+                        }
+                        else if (sampleDataPointer + sampleDataLength > dataBlockEnd)
+                        {
+                            long clampedLength = dataBlockEnd - sampleDataPointer;
+                            progressReporter(
+                                $"[WARNING] FSB{version} sample {i} declares {sampleDataLength} bytes but only {clampedLength} remain; clamping.",
+                                100);
+                            sampleDataLength = (uint)clampedLength;
+                        }
+
                         var info = new AudioInfo
                         {
                             Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
@@ -1109,6 +1222,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Type = SOUND_TYPE.RAW,
                             Format = SOUND_FORMAT.NONE,
                             Mode = (MODE)mode,
+                            ModeIsFsbSample = true,
                             LoopStart = loopStart,
                             LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd,
                             LoopStartSamples = loopStart,

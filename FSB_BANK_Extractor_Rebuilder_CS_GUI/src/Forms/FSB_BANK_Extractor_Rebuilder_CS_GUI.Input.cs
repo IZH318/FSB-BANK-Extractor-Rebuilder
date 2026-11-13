@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -58,6 +58,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // A state change pumped through DoEvents during shutdown could otherwise start a new operation against
+            // the FMOD system that is about to be released.
+            if (_isClosing || this.IsDisposed)
+            {
+                return;
+            }
+
             _currentState = newState;
 
             switch (_currentState)
@@ -82,8 +89,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     progressBar.Style = ProgressBarStyle.Blocks;
                     progressBar.Value = 0;
 
-                    // Reset the progress bar scale to ensure standard percentage updates (0-100).
-                    // This prevents range exceptions if a previous operation (e.g., Search) altered the maximum value.
+                    // Reset the progress bar scale to ensure standard percentage updates (0-100). No operation alters
+                    // the maximum any more, so a value carried over from another step cannot exceed it.
                     progressBar.Maximum = 100;
 
                     _scanStopwatch.Restart();

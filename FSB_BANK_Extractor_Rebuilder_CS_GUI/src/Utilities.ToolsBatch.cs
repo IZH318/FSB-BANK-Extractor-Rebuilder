@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: vgmstream-cli
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -71,19 +71,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     process.StartInfo = startInfo;
                     process.Start();
 
-                    // Read stdout to the end and then stderr: a decoder that fills the stderr pipe while stdout is
-                    // still open blocks the child and this read never returns, so the timeout below is never reached.
-                    string stdout = process.StandardOutput.ReadToEnd();
-                    string stderr = process.StandardError.ReadToEnd();
+                    // Both pipes are drained at the same time. Reading them one after the other lets a decoder that
+                    // keeps writing to the second pipe fill it and block forever, which also made the timeout below
+                    // unreachable: the read of the first pipe would never return.
+                    System.Threading.Tasks.Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+                    System.Threading.Tasks.Task<string> stderrTask = process.StandardError.ReadToEndAsync();
 
                     // Converting a large container takes longer than a single sub-sound.
                     if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS * 5))
                     {
                         try { process.Kill(); } catch (Exception) { }
+
+                        // Give the readers a moment to end before the process is disposed, so they cannot fault
+                        // against a stream that is being closed under them.
+                        try
+                        {
+                            System.Threading.Tasks.Task.WaitAll(
+                                new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 2000);
+                        }
+                        catch (Exception)
+                        {
+                            // A reader that ends with an error after the kill has nothing left to report.
+                        }
+
                         Debug.WriteLine("vgmstream batch decode timed out for " + info.SourcePath);
                         TryDeleteDirectory(tempRoot);
                         return null;
                     }
+
+                    // The process has ended, so the pipes are closed and both reads complete.
+                    string stdout = stdoutTask.Result;
+                    string stderr = stderrTask.Result;
 
                     if (process.ExitCode != 0)
                     {
@@ -130,25 +148,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 ExternalDecodeFolders.Clear();
-            }
-        }
-
-        /// <summary>
-        /// Deletes a directory and swallows failures, which only leave harmless files in the temp folder.
-        /// </summary>
-        /// <param name="path">The directory to delete. Can be <c>null</c>.</param>
-        private static void TryDeleteDirectory(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && Directory.Exists(path))
-                {
-                    Directory.Delete(path, true);
-                }
-            }
-            catch (Exception)
-            {
-                // A leftover folder in the temp directory is harmless.
             }
         }
 

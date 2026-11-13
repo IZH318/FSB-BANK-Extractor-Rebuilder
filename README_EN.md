@@ -131,7 +131,7 @@ We will provide an update via this README if development on the CLI versions res
 ## 🔄 Update History
 
 ### v3.4.0 (2026-11-10) - GUI Only
-This update expands **native parsing/decoding without external CLI tools**. FSB1/2/3/4 are parsed directly, and codecs Windows FMOD cannot decode (**Xbox IMA, FSB5 ATRAC9**) are decoded by in-app decoders for playback and extraction. **Xbox IMA additionally has a built-in encoder, so rebuild is supported.** An XMA1/XMA2 decoder is also included; its decode output is not yet verified (tracked in README.md's "남은 작업" section). **(No changes to CLI versions)**
+This update expands **native parsing/decoding without external CLI tools**. FSB1/2/3/4 are parsed directly, and codecs Windows FMOD cannot decode (**Xbox IMA, FSB5 ATRAC9**) are decoded by in-app decoders for playback and extraction. **Xbox IMA additionally has a built-in encoder, so rebuild is supported.** An XMA1/XMA2 decoder is also included. **(No changes to CLI versions)**
 
 -   #### **🎧 Codec support**
     | Codec | Playback | Extract | Decoder |
@@ -141,6 +141,9 @@ This update expands **native parsing/decoding without external CLI tools**. FSB1
     | FSB5 CELT / FSB5 IMA | 2 | 2 | in-app decoder |
 
     Numbers: 1 = verified with real game/SDK files, 2 = verified with self-made fixtures only.
+
+-   #### **🩺 Full code review fixes**
+    A full code review of the GUI project found and fixed defects in four areas: **crashes** (missing `Cdecl` on the Opus delegates; an out-of-bounds native read in the audio analyzer's FFT block), **data corruption** (an extraction that truncated the destination before decoding; non-atomic loop injection; a VAG end flag that silenced the last 28 samples; a missing `ogg_stream_flush`; GC-ADPCM interleave mismatch; lost FSB5 loop points), **correctness** (`AudioInfo.ModeIsFsbSample` to stop `MODE.IGNORETAGS` / `FsbModeFlags.GcAdpcm` bit collisions from mis-detecting codecs; O(n²) FSB5 re-parsing; ASCII-only name/password decoding; legacy header size cap), and **concurrency** (a tool-batch pipe deadlock; cancellation tokens for extract/rebuild; a lock-ordering violation in `GetPlaybackStatus`; streaming decryption to remove the x86 OOM path).
 
 -   #### **🛠️ Rebuild policy**
     -   **Decode-only for codecs without an encoder:** XMA and ATRAC9 have no public encoder or require a separate SDK, so only playback and extraction are supported. On rebuild, the app reports "no encoder: … decode-only" and leaves the original unchanged.

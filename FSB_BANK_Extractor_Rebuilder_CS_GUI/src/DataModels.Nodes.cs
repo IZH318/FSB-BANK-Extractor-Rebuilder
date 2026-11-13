@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System.Collections.Generic;
@@ -175,12 +175,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             else
             {
                 // Handle legacy and compressed formats by inspecting mode flags.
-                // These FSB sample-mode flags are only meaningful for a legacy FSB3/FSB4 container, which is the
-                // only path that keeps a raw FSB sample mode in AudioInfo.Mode. For FSB5 (and other sounds) Mode
-                // is an FMOD MODE value whose bits collide with these flags (MODE.IGNORETAGS == 0x02000000 ==
-                // FsbModeFlags.GcAdpcm), so the GC-ADPCM bit is only tested for the legacy containers.
-                char fsbVersion = Utilities.GetFsbVersion(info.SourcePath, info.FileOffset);
-                bool isLegacyFsbContainer = fsbVersion == '3' || fsbVersion == '4';
+                // These FSB sample-mode flags are only meaningful when AudioInfo.Mode really is a raw FSB sample mode
+                // (it is set by the legacy parser and by the FSB5 branches that synthesize a codec flag). For a sound
+                // FMOD reported, Mode is an FMOD MODE value whose bits collide with these flags
+                // (MODE.IGNORETAGS == 0x02000000 == FsbModeFlags.GcAdpcm).
+                bool isLegacyFsbContainer = info.ModeIsFsbSample;
 
                 if ((modeFlags & (uint)FsbModeFlags.ImaAdpcm) != 0)
                 {

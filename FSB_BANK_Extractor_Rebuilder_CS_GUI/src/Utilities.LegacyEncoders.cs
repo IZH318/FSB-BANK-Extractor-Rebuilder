@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -94,18 +94,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            if (((uint)info.Mode & (uint)FsbModeFlags.Mpeg) != 0 || info.Type == FMOD.SOUND_TYPE.MPEG)
+            // The raw sample-mode flags are only meaningful for a legacy FSB3/4 container, which is the only parser
+            // that stores a raw mode word. An FSB5 sample carries an FMOD MODE value whose bits collide with these
+            // flags (MODE.IGNORETAGS == FsbModeFlags.GcAdpcm, MODE.CREATECOMPRESSEDSAMPLE == FsbModeFlags.Mpeg), so
+            // every test below is gated on this.
+            uint sampleMode = info.ModeIsFsbSample ? (uint)info.Mode : 0u;
+
+            if ((sampleMode & (uint)FsbModeFlags.Mpeg) != 0 || info.Type == FMOD.SOUND_TYPE.MPEG)
             {
+                // The encoding step picks the library from the stream's MPEG layer, so the capability check has to
+                // follow the same split. Requiring TwoLAME for a Layer III sample (or LAME for Layer II) reported a
+                // missing encoder for content the bundled libraries could actually produce.
+                int mpegLayer = DetectMpegLayer(info);
+                if (mpegLayer == 1)
+                {
+                    if (!IsMp3EncoderAvailable())
+                    {
+                        reason = "MP3 인코더(LAME)를 찾지 못했습니다. runtime\\mp3\\" + NativeFmod.ArchFolderName + "\\libmp3lame.dll 을 확인하세요.";
+                        return false;
+                    }
+
+                    // LAME produces the standard MPEG Layer III rates: 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz.
+                    if (info.Frequency != 8000 && info.Frequency != 11025 && info.Frequency != 12000
+                        && info.Frequency != 16000 && info.Frequency != 22050 && info.Frequency != 24000
+                        && info.Frequency != 32000 && info.Frequency != 44100 && info.Frequency != 48000)
+                    {
+                        reason = "MP3로 인코딩할 수 없는 샘플레이트입니다 (" + info.Frequency + " Hz).";
+                        return false;
+                    }
+
+                    return true;
+                }
+
                 if (!IsTwoLameAvailable())
                 {
                     reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다. runtime\\mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll 을 확인하세요.";
                     return false;
                 }
 
+                // The encoder only produces the MPEG frame rates, so a sample at any other rate cannot be re-encoded
+                // even though the library is present. Without this the check promised a payload that the encoder then
+                // refused to produce, and the failure surfaced as a generic encode error instead of a clear reason.
+                if (info.Frequency != 16000 && info.Frequency != 22050 && info.Frequency != 24000
+                    && info.Frequency != 32000 && info.Frequency != 44100 && info.Frequency != 48000)
+                {
+                    reason = "MP2로 인코딩할 수 없는 샘플레이트입니다 (" + info.Frequency + " Hz).";
+                    return false;
+                }
+
                 return true;
             }
 
-            if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
                 if (info.DspCoefficients == null || info.DspCoefficients.Length < info.Channels * 16)
                 {
@@ -116,17 +156,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return true;
             }
 
-            if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+            if ((sampleMode & (uint)FsbModeFlags.Vag) != 0)
             {
                 return true;
             }
 
-            if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            if ((sampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
                 return true;
             }
 
-            if ((((uint)info.Mode & LegacyFlagCelt) != 0))
+            if ((sampleMode & LegacyFlagCelt) != 0)
             {
                 // FSB3/4 use the same mode bit for Ogg Vorbis and CELT; only CELT records a libcelt revision.
                 if (info.CeltLibVersion == 0)
@@ -201,6 +241,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             byte[] payload;
             uint sampleCount;
 
+            // Same gating as CanEncodeLegacyPayload: these mode bits only mean a codec in a legacy container mode word,
+            // and collide with FMOD MODE bits otherwise.
+            uint payloadSampleMode = info.ModeIsFsbSample ? (uint)info.Mode : 0u;
+
             if (info.Format == FMOD.SOUND_FORMAT.PCM16)
             {
                 int frames = pcm.Length / channels;
@@ -266,7 +310,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 });
                 sampleCount = (uint)(pcm.Length / channels);
             }
-            else if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            else if ((payloadSampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
                 // Up to two channels without the multichannel flag or a non-interleaved layout use the Xbox IMA
                 // frame layout; every other IMA sample takes the interleaved-header FSB layout the managed decoder
@@ -276,17 +320,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     : EncodeXboxIma(pcm, channels, ReadOriginalImaPayload(info));
                 sampleCount = (uint)(pcm.Length / channels);
             }
-            else if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+            else if ((payloadSampleMode & (uint)FsbModeFlags.Vag) != 0)
             {
                 payload = EncodeVag(pcm, channels, planar);
                 sampleCount = (uint)(pcm.Length / channels);
             }
-            else if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            else if ((payloadSampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
                 payload = EncodeGcAdpcm(info, pcm, channels, planar);
                 sampleCount = (uint)(pcm.Length / channels);
             }
-            else if ((((uint)info.Mode & LegacyFlagCelt) != 0))
+            else if ((payloadSampleMode & LegacyFlagCelt) != 0)
             {
                 if (channels > 2)
                 {
@@ -614,7 +658,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int outSampleShift = 20 - bestShift;
 
                     output[outPos] = (byte)((bestPredictor << 4) | bestShift);
-                    output[outPos + 1] = (byte)(block == blocks - 1 ? 0x07 : 0x00);
+
+                    // Every block written here carries audio, including the last one. The end-marker flag makes a
+                    // decoder treat the block as silence, so it must not be set here: the container's compressed
+                    // length already delimits the payload.
+                    output[outPos + 1] = 0x00;
 
                     for (int i = 0; i < 28; i++)
                     {
@@ -720,18 +768,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    int outPos = planar ? channel * (frameCount * 8) + frame * 8 : (frame * 8 * channels) + channel * 8;
-                    output[outPos] = (byte)((bestCoef << 4) | bestScale);
-                    for (int i = 0; i < 14; i++)
+                    if (planar)
                     {
-                        int byteIndex = outPos + 1 + i / 2;
-                        if ((i & 1) == 0)
+                        // One contiguous run per channel.
+                        int planarPos = channel * (frameCount * 8) + frame * 8;
+                        output[planarPos] = (byte)((bestCoef << 4) | bestScale);
+                        for (int i = 0; i < 14; i++)
                         {
-                            output[byteIndex] = (byte)(bestNibbles[i] << 4);
+                            int byteIndex = planarPos + 1 + i / 2;
+                            if ((i & 1) == 0)
+                            {
+                                output[byteIndex] = (byte)(bestNibbles[i] << 4);
+                            }
+                            else
+                            {
+                                output[byteIndex] |= (byte)bestNibbles[i];
+                            }
                         }
-                        else
+                    }
+                    else
+                    {
+                        // The interleaved layout alternates two-byte units between the channels
+                        // (see Utilities.ExtractInterleavedFrame), so byte b of this channel's frame lives at
+                        // (frame * 8 * channels) + ((b / 2) * 2 * channels) + (channel * 2) + (b % 2).
+                        int frameBase = frame * 8 * channels;
+                        for (int b = 0; b < 8; b++)
                         {
-                            output[byteIndex] |= (byte)bestNibbles[i];
+                            int target = frameBase + ((b / 2) * 2 * channels) + (channel * 2) + (b % 2);
+
+                            byte value;
+                            if (b == 0)
+                            {
+                                // Header: predictor in the high nibble, scale exponent in the low nibble.
+                                value = (byte)((bestCoef << 4) | bestScale);
+                            }
+                            else
+                            {
+                                // Each remaining byte carries two samples: the earlier one in the high nibble.
+                                int high = bestNibbles[(b - 1) * 2];
+                                int low = bestNibbles[(b - 1) * 2 + 1];
+                                value = (byte)((high << 4) | low);
+                            }
+
+                            output[target] = value;
                         }
                     }
 
@@ -1636,7 +1715,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (result != null && result.Length <= maxBytes)
                 {
                     payload = result;
-                    sampleCount = (uint)Math.Max((int)originalSampleCount, frames);
+
+                    // The encoded frames are what the payload actually holds. Declaring the larger of the two recorded
+                    // a length the bitstream never filled, which the decoder renders as a tail of silence.
+                    sampleCount = frames > 0 ? (uint)frames : (uint)originalSampleCount;
                     return true;
                 }
             }

@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -235,11 +235,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception writeEx)
             {
-                // If logging fails, show the log content in a message box as a fallback.
+                // Report where the log could not be written, not the whole session dump: the text below is a full
+                // stack trace and the internal installation path, which must not be pasted into a dialog. The
+                // %LOCALAPPDATA% fallback used by the crash log is tried next, since the installation folder is often
+                // read-only (Program Files with asInvoker).
+                string fallbackPath = TryWriteLogToLocalAppData(logFileName, sb.ToString());
+                if (fallbackPath != null)
+                {
+                    return fallbackPath;
+                }
+
                 MessageBox.Show(
                     this,
                     $"Failed to create the log file.\n\nError: {writeEx.Message}\n\n" +
-                    "Please copy the following details manually:\n\n" + sb.ToString(),
+                    $"Tried: {logFilePath}\nand the %LOCALAPPDATA% fallback folder.",
                     "Log Creation Failed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
@@ -247,6 +256,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return logFilePath;
+        }
+
+        /// <summary>
+        /// Writes a log to <c>%LOCALAPPDATA%\FSB_BANK_Extractor\logs</c> as a fallback.
+        /// </summary>
+        /// <param name="fileName">The log file name. Must not be null.</param>
+        /// <param name="contents">The text to write. Must not be null.</param>
+        /// <returns>The path that was written, or <c>null</c> when the folder is unavailable.</returns>
+        private static string TryWriteLogToLocalAppData(string fileName, string contents)
+        {
+            try
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localAppData))
+                {
+                    return null;
+                }
+
+                string directory = Path.Combine(localAppData, "FSB_BANK_Extractor", "logs");
+                Directory.CreateDirectory(directory);
+
+                string path = Path.Combine(directory, fileName);
+                File.WriteAllText(path, contents, new UTF8Encoding(false));
+                return path;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>
@@ -261,6 +299,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Cursor = Cursors.Default;
             }
         }
+
+        /// <summary>
+        /// How long the startup temp cleanup waits for one <c>cmd.exe</c> deletion before moving on.
+        /// </summary>
+        private const int CleanupProcessTimeoutMs = 15000;
 
         #endregion
         #region Startup Temp Cleanup
@@ -307,7 +350,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 UseShellExecute = false,
                                 WindowStyle = ProcessWindowStyle.Hidden
                             };
-                            Process.Start(psi);
+
+                            // Each folder used to start a cmd.exe that was never disposed and never waited for, so a
+                            // backlog of folders meant a burst of concurrent processes. They are now run one at a time,
+                            // disposed on every path, and abandoned after a short bound rather than left running.
+                            using (Process process = Process.Start(psi))
+                            {
+                                if (process != null)
+                                {
+                                    try
+                                    {
+                                        process.WaitForExit(CleanupProcessTimeoutMs);
+                                    }
+                                    catch (Exception)
+                                    {
+                                        // A process that cannot be waited for is left to finish on its own.
+                                    }
+                                }
+                            }
                         }
                         catch
                         {

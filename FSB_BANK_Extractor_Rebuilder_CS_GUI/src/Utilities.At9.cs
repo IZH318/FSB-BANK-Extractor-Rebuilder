@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: LibAtrac9
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -28,6 +28,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the sample header, but every ATRAC9 stream uses the same 256-sample delay.
         /// </summary>
         private const int Atrac9EncoderDelay = 256;
+
+        /// <summary>
+        /// Smallest superframe the decoder accepts. The densest real ATRAC9 configuration needs far more than
+        /// eight bytes per superframe (about three samples per payload byte), so eight bytes is already
+        /// below anything a real stream produces while still rejecting
+        /// the one-byte frame a corrupt configuration word can claim.
+        /// </summary>
+        private const int Atrac9MinSuperframeBytes = 8;
+
+        /// <summary>
+        /// Upper bound on decoded samples per payload byte. The densest real ATRAC9 stream carries about three
+        /// samples per byte (32 kbps at 11.025 kHz), so sixteen is a generous ceiling that only a corrupt header
+        /// can exceed.
+        /// </summary>
+        private const int Atrac9MaxSamplesPerPayloadByte = 16;
 
         /// <summary>
         /// Decodes an FSB5 ATRAC9 sub-sound into a PCM16 WAV.
@@ -98,6 +113,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
+            // The configuration word is only four bytes of header data, so it can claim an implausibly small
+            // frame (one byte) against an implausibly large sample count. Left unchecked, a small payload then
+            // expands to hundreds of megabytes of PCM. Both limits below only reject configurations that cannot
+            // describe real ATRAC9 content: a superframe is at least Atrac9MinSuperframeBytes bytes (8), and one
+            // byte of payload never carries more than Atrac9MaxSamplesPerPayloadByte samples (16).
+            if (superframeBytes < Atrac9MinSuperframeBytes || superframeSamples > superframeBytes * Atrac9MaxSamplesPerPayloadByte)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"ATRAC9: implausible configuration for '{info.Name}' ({superframeBytes} bytes / {superframeSamples} samples per superframe).");
+                return null;
+            }
+
             int superframeCount = payload.Length / superframeBytes;
             if (superframeCount <= 0)
             {
@@ -114,12 +141,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
+            // The payload length is the authoritative bound: no stream can decode to more PCM than its own data
+            // can describe, so a declared length that exceeds it is a corrupt header rather than a long sample.
+            long payloadBound = (long)payload.Length * Atrac9MaxSamplesPerPayloadByte;
+            if (framesLong > payloadBound)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"ATRAC9: '{info.Name}' declares {framesLong} frames but its payload can hold {payloadBound}; truncating.");
+                framesLong = payloadBound;
+            }
+
             int framesToWrite = (int)framesLong;
 
-            short[][] output = new short[channels][];
-            for (int channel = 0; channel < channels; channel++)
+            short[][] output;
+            try
             {
-                output[channel] = new short[framesToWrite];
+                output = new short[channels][];
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    output[channel] = new short[framesToWrite];
+                }
+            }
+            catch (OutOfMemoryException)
+            {
+                // A corrupt header must not take the whole extraction down with it.
+                System.Diagnostics.Debug.WriteLine($"ATRAC9: not enough memory for {framesToWrite} frames of '{info.Name}'.");
+                return null;
             }
 
             short[][] framePcm = new short[channels][];
@@ -175,7 +222,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int rate = config.SampleRate > 0 ? config.SampleRate : info.Frequency;
-            byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false);
+
+            // Keep the container's loop points: without the smpl chunk a rebuilt ATRAC9 sound plays once and stops.
+            ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
             byte[] wav = new byte[header.Length + pcm.Length];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
             Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);

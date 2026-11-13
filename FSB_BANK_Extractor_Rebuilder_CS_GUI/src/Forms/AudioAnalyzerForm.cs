@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -250,6 +250,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private Font _fontTitle;
         private Font _fontAxis;
 
+        /// <summary>Grid pen shared by every spectrogram frame; it used to be allocated on each render tick.</summary>
+        private readonly Pen _spectrogramGridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot };
+
+        /// <summary>Axis text brush shared by every spectrogram frame.</summary>
+        private readonly Brush _spectrogramAxisBrush = new SolidBrush(AppTheme.AXIS_TEXT);
+
+        /// <summary>Right-aligned axis label format shared by every spectrogram frame.</summary>
+        private readonly StringFormat _spectrogramAxisFormat = new StringFormat
+        {
+            Alignment = StringAlignment.Far,
+            LineAlignment = StringAlignment.Center
+        };
+
         // State variables for the dynamic analysis view.
         private AnalysisTool _panel1Tool = AnalysisTool.Spectrum;
         private AnalysisTool _panel2Tool = AnalysisTool.Spectrogram;
@@ -274,9 +287,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
 
-        // Buffer for time-domain wave data from the FFT DSP.
-        private float[] _waveData;
-
         #endregion
         #region Static Waveform & Spectrogram State
         // State variables for visualization.
@@ -291,6 +301,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private int _staticWaveformGeneration;
 
         private Bitmap _spectrogramBitmap;
+
+        /// <summary>
+        /// Scratch pixel buffer used to scroll and extend the spectrogram without per-pixel GDI+ calls. Allocated once
+        /// per bitmap size and reused for every frame.
+        /// </summary>
+        private byte[] _spectrogramPixels;
         private List<float[]> _spectrumHistory;
         #endregion
         #region Audio Info & Session State
@@ -662,7 +678,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _smoothedRMS = new float[safeChannels];
             _smoothedPeak = new float[safeChannels];
             _clipResetTime = new long[safeChannels];
-            _waveData = new float[AnalysisSettings.FFT_WINDOW_SIZE * Math.Max(1, numChannels)];
 
             // Clear arrays to ensure a clean state.
             Array.Clear(_statMinRMS, 0, safeChannels);
@@ -764,7 +779,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _spectrogramBitmap = null;
 
             _spectrumHistory?.Clear();
-            _waveData = null;
         }
 
         /// <summary>

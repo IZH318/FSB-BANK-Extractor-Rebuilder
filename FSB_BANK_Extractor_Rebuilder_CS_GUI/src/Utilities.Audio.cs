@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -55,7 +55,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return true;
             }
 
-            if (((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            // The raw sample-mode flags are only present in a legacy container mode word; an FSB5 sample carries an
+            // FMOD MODE value whose bits collide with them.
+            if (info.ModeIsFsbSample && ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
                 return true;
             }
@@ -276,7 +278,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // uses the interleaved-header FSB layout: more than two channels, the multichannel flag, or a
                 // non-interleaved payload (measured on Manhunt 2's 8-channel STREAMS.fsb). Mono/stereo samples in
                 // the Xbox IMA frame layout are decoded in-process as well, so the managed decoders own IMA ADPCM.
-                bool isImaAdpcm = ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
+                bool isImaAdpcm = info.ModeIsFsbSample && ((uint)info.Mode & (uint)FsbModeFlags.ImaAdpcm) != 0;
 
                 // Uncompressed PCM needs no decoder: the payload already is the WAV data chunk, so it is wrapped
                 // directly. Routing it through FMOD's in-memory stream used to fail for FSB3 containers (their raw
@@ -314,7 +316,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // VAG (PlayStation ADPCM) payloads are plain 16-byte block streams, so they are decoded in-process.
                 // FMOD cannot open the FSB3/4 containers they come from, and the payload carries no VAG file header
                 // that an external decoder could use.
-                if (((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
+                // The raw-flag tests below are gated on ModeIsFsbSample: for an FSB5 sample Mode is an FMOD MODE value
+                // whose bits collide with these flags (MODE.IGNORETAGS == FsbModeFlags.GcAdpcm), and decoding on a
+                // collision produced noise from a container that had been read correctly.
+                bool hasRawSampleMode = info.ModeIsFsbSample;
+                if (hasRawSampleMode && ((uint)info.Mode & (uint)FsbModeFlags.Vag) != 0)
                 {
                     byte[] vagWav = DecodeVagToWav(rawAudioData, info);
                     if (vagWav != null)
@@ -325,7 +331,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // GC-ADPCM uses 8-byte DSP frames plus the coefficients stored in the sample extra data, so it is
                 // decoded in-process as well.
-                if (((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
+                if (hasRawSampleMode && ((uint)info.Mode & (uint)FsbModeFlags.GcAdpcm) != 0)
                 {
                     byte[] dspWav = DecodeGcAdpcmToWav(rawAudioData, info);
                     if (dspWav != null)
@@ -641,7 +647,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (BinaryWriter bw = new BinaryWriter(ms))
             {
                 bw.Write(Encoding.ASCII.GetBytes(RIFF_SIGNATURE));
-                bw.Write(36 + rawData.Length);
+
+                // RIFF size counts the "WAVE" tag, both chunk signatures, the fmt chunk size value and the payload;
+                // the two 4-byte chunk size fields written below are not counted, so the value is 8 bytes short.
+                int riffSize = WAVE_TAG_SIZE + (FMT_SIGNATURE.Length + IMA_ADPCM_CHUNK_SIZE) + (DATA_SIGNATURE.Length + rawData.Length);
+                bw.Write(riffSize);
                 bw.Write(Encoding.ASCII.GetBytes(WAVE_SIGNATURE));
                 bw.Write(Encoding.ASCII.GetBytes(FMT_SIGNATURE));
 
@@ -662,7 +672,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bw.Write(blockAlign);
 
                 // Write extra format bytes required for IMA ADPCM specification.
-                bw.Write((ushort)(IMA_ADPCM_BLOCK_HEADER_SIZE * channels));
+                bw.Write(IMA_ADPCM_BITS_PER_SAMPLE);
                 bw.Write((ushort)IMA_ADPCM_EXTRA_FMT_BYTES);
                 bw.Write(IMA_ADPCM_SAMPLES_PER_BLOCK_HINT);
 
@@ -874,7 +884,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     src.CopyTo(dst);
                 }
 
-                File.Copy(tempPath, wavPath, true);
+                // Replace atomically so an interrupted write never leaves a truncated WAV behind.
+                ReplaceFileAtomic(tempPath, wavPath);
                 return true;
             }
             catch (Exception)

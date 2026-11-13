@@ -121,7 +121,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
                 if (files != null && files.Length > 0)
                 {
-                    await LoadContextAsync(files);
+                    // Loading clears the current tree before it discovers anything, so a drop that contains no
+                    // supported container would destroy the results already on screen for nothing. Unsupported
+                    // items are dropped here and the load is skipped entirely when none remain.
+                    string[] supported = SelectSupportedInputs(files);
+                    if (supported.Length == 0)
+                    {
+                        lblStatus.Text = UiConstants.StatusNoCompatibleFiles;
+                        return;
+                    }
+
+                    await LoadContextAsync(supported);
                 }
             }
             catch (Exception ex)
@@ -130,6 +140,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 RestoreUiAfterError();
             }
         }
+
+        /// <summary>
+        /// Filters a drop down to the paths that can actually produce assets: every directory, plus files whose
+        /// extension is one the loader scans for.
+        /// </summary>
+        /// <param name="paths">The dropped paths. Must not be <c>null</c>.</param>
+        /// <returns>The paths worth passing to the loader; empty when none qualify.</returns>
+        private static string[] SelectSupportedInputs(string[] paths)
+        {
+            var supported = new List<string>(paths.Length);
+            foreach (string path in paths)
+            {
+                if (string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                if (Directory.Exists(path))
+                {
+                    // A directory is always worth scanning: the loader walks it for the supported extensions.
+                    supported.Add(path);
+                    continue;
+                }
+
+                string extension = Path.GetExtension(path);
+                if (string.Equals(extension, ".bank", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(extension, ".fsb", StringComparison.OrdinalIgnoreCase))
+                {
+                    supported.Add(path);
+                }
+            }
+
+            return supported.ToArray();
+        }
+
+        #endregion
+        #region Load State & Progress
+        /// <summary>Cancellation source of the load in progress, cancelled when the window closes.</summary>
+        private CancellationTokenSource _loadCancellation;
+
+        /// <summary>Load in progress, awaited by the close path before the FMOD systems are released.</summary>
+        private Task _loadTask;
 
         #endregion
         #region Async Load Orchestration
@@ -151,6 +203,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // This ensures a clean state before loading new data.
             _fmodManager.Stop();
             lblTime.Text = UiConstants.LblFormatTimeZero;
+
+            // Clearing the tree below does not raise AfterSelect, so the previous selection would otherwise keep a
+            // reference to a node of the unloaded bank and Play would reopen that old sound.
+            _currentSelection = null;
+            UpdateDetailsView();
+
+            // Clear the search box as well: a left-over query keeps the empty result list in front of the tree, so a
+            // freshly loaded bank looked like it had failed to load.
+            txtSearch.Text = string.Empty;
             _searchController.ClearSearch();
 
             // Set the application state to Loading to disable UI and show progress.
@@ -180,7 +241,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 var assetLoader = new AssetLoader(_fmodManager);
-                var cts = new CancellationTokenSource();
+
+                // Kept in a field so the window can cancel the load before the FMOD systems are released; without
+                // this the workers kept calling into a disposed system while shutting down.
+                _loadCancellation?.Dispose();
+                _loadCancellation = new CancellationTokenSource();
+                var cts = _loadCancellation;
 
                 // Set up a progress handler to receive updates from the background task.
                 var progressHandler = new Progress<ProgressReport>(report =>
@@ -209,7 +275,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Step 3: Asynchronously load all assets.
                 // This delegates the heavy lifting of file parsing to the AssetLoader service.
-                var result = await assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
+                var loadTask = assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
+                _loadTask = loadTask;
+                var result = await loadTask;
 
                 loadedNodes = result.Nodes;
                 foreach (var failure in result.FailedFiles)
@@ -235,8 +303,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!_isClosing)
                 {
+                    // Only record the failure here: the finally block already reports the session result, and showing
+                    // this one as well produced two modal dialogs for a single cause.
                     failedFiles.Add(("<General Operation>", ex));
-                    MessageBox.Show($"Error processing files: {ex.Message}", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally

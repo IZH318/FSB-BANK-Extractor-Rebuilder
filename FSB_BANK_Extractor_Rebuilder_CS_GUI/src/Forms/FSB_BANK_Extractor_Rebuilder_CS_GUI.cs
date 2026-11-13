@@ -30,12 +30,14 @@
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -122,6 +124,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private bool _isDraggingSeek = false;
 
+        /// <summary>
+        /// Cancels the load, extraction or rebuild that is currently running, so a long job can be stopped without
+        /// killing the process. Cancellation is observed between items and inside the long wait loops.
+        /// </summary>
+        private CancellationTokenSource _jobCancellation;
+
+        /// <summary>
+        /// The status-bar button that cancels the running job. It is created at runtime and is only visible while a
+        /// cancellable operation is in flight.
+        /// </summary>
+        private ToolStripButton _cancelButton;
+
+        /// <summary>
+        /// The most recent extraction, CSV export or rebuild, so the close path can wait for it before the
+        /// FMOD systems are released; cancellation goes through <see cref="_jobCancellation"/>. Null
+        /// only until the first job starts: the field is never cleared, and a finished task simply reads IsCompleted.
+        /// </summary>
+        private Task _jobTask;
+
         // Logging and path management.
         /// <summary>
         /// The main log writer instance used for detailed session logging during extraction or rebuilding.
@@ -157,21 +178,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _detailsViewController = new DetailsViewController(listViewDetails);
             _searchController = new SearchController();
             _fmodManager = new FmodManager();
-            _fmodManager.Initialize();
+
+            // A failed initialization used to be ignored: the window opened normally and every later operation then
+            // failed at an unrelated place. Report why instead, and say which native module is missing when the loader
+            // recorded one, because that is the usual cause.
+            if (!_fmodManager.Initialize())
+            {
+                string detail = string.IsNullOrEmpty(NativeFmod.LastLoadError)
+                    ? $"FMOD 초기화에 실패했습니다. runtime\\fmod\\native\\{NativeFmod.ArchFolderName} 폴더의 fmod.dll과 fmodstudio.dll을 확인하세요."
+                    : $"FMOD 초기화에 실패했습니다. 네이티브 모듈을 불러오지 못했습니다: {NativeFmod.LastLoadError}";
+
+                MessageBox.Show(this, detail, UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                lblStatus.Text = "[ERROR] FMOD initialization failed.";
+            }
+
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
             _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock, _extractionService);
 
             // Configure search controller events for MVVM-style interaction.
             _searchController.OnResultsUpdated += UpdateSearchResultsUI;
             _searchController.OnStatusChanged += (msg) => lblStatus.Text = msg;
-            _searchController.OnProgressChanged += (isMarquee, max) =>
+            _searchController.OnProgressChanged += (isMarquee, value) =>
             {
+                // The bar keeps the percentage scale every other operation uses; the search only switches between the
+                // marquee it shows while scanning and the block style used elsewhere. The value it carries is a result
+                // count, and making it the bar's Maximum left the next operation reporting percentages against a
+                // count - which is what made the bar jump backwards.
                 progressBar.Style = isMarquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
-                progressBar.Value = 0;
-                if (max > 0)
-                {
-                    progressBar.Maximum = max;
-                }
+                progressBar.Value = progressBar.Minimum;
             };
 
             // Bind UI events to the search controller.
@@ -264,8 +298,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // A second close request can arrive while the wait below pumps messages, and the shutdown that follows is
+            // not restartable, so it is refused instead of being run twice.
+            if (_isClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+
             // Set a flag to signal background tasks to terminate gracefully.
             _isClosing = true;
+
+            // Cancel every running job before any resource is released: the load, and the extraction/rebuild, whose
+            // workers would otherwise keep calling into the FMOD system released a few lines below.
+            try
+            {
+                _loadCancellation?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            try
+            {
+                _jobCancellation?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            // Cancellation is cooperative - the workers observe it between files/items - so both jobs are given a
+            // bounded moment to stop. The message loop is pumped while waiting because an async job needs this thread
+            // to run its own continuation; waiting without it would simply freeze the window for the whole timeout.
+            WaitForJobsToFinish(TimeSpan.FromSeconds(5));
 
             try
             {
@@ -321,6 +386,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Job Drain Wait Loop
+        /// <summary>
+        /// Waits, with a bounded deadline, for the running load and job to finish once they have been cancelled.
+        /// </summary>
+        /// <param name="timeout">How long to keep pumping before giving up on a task that will not stop.</param>
+        /// <remarks>
+        /// The message loop is pumped so an async continuation can run on this thread; without it the wait would
+        /// freeze the window. Tasks that do not complete within the deadline are abandoned - the process is already
+        /// exiting - but the work items themselves still release their own handles in their finally blocks.
+        /// </remarks>
+        private void WaitForJobsToFinish(TimeSpan timeout)
+        {
+            Task[] pending = { _loadTask, _jobTask };
+            DateTime deadline = DateTime.UtcNow + timeout;
+
+            while (DateTime.UtcNow < deadline)
+            {
+                bool allCompleted = true;
+                foreach (Task task in pending)
+                {
+                    if (task != null && !task.IsCompleted)
+                    {
+                        allCompleted = false;
+                        break;
+                    }
+                }
+
+                if (allCompleted)
+                {
+                    return;
+                }
+
+                // A re-entrant close request is refused in OnFormClosing, so pumping here cannot start a second
+                // shutdown; it only lets the in-flight continuations run.
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(10);
+            }
+        }
+
+        #endregion
         #region UI Initialization (Runtime Menus & Cancel Button)
         /// <summary>
         /// Initializes custom UI elements like context menus and menu strip items.
@@ -331,6 +436,102 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetupManualBankLoader();
             SetupHelpMenu();
             SetupAnalyzerMenu();
+            SetupCancelButton();
+        }
+
+        #endregion
+        #region Status Bar Cancel Button
+        /// <summary>
+        /// Adds the status-bar Cancel button that stops a running extraction or rebuild.
+        /// </summary>
+        /// <remarks>
+        /// Every long operation disables the whole menu and playback panel, so before this button there was no way to
+        /// stop a mis-started batch except killing the process - which is exactly the path that leaves partial output
+        /// behind. The button is placed before the progress bar and stays hidden while nothing cancellable runs.
+        /// </remarks>
+        private void SetupCancelButton()
+        {
+            _cancelButton = new ToolStripButton(UiConstants.BtnCancel)
+            {
+                Visible = false,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                ToolTipText = UiConstants.BtnCancelTooltip
+            };
+            _cancelButton.Click += (s, e) => CancelCurrentJob();
+
+            // Sit to the left of the progress bar so it does not move as the status text grows.
+            int progressIndex = statusStrip1.Items.IndexOf(progressBar);
+            if (progressIndex >= 0)
+            {
+                statusStrip1.Items.Insert(progressIndex, _cancelButton);
+            }
+            else
+            {
+                statusStrip1.Items.Add(_cancelButton);
+            }
+        }
+
+        #endregion
+        #region Cancellable Job Lifecycle
+        /// <summary>
+        /// Creates the cancellation source for a new job and shows the Cancel button.
+        /// </summary>
+        /// <returns>The token the job must observe.</returns>
+        private CancellationToken BeginCancellableJob()
+        {
+            _jobCancellation?.Dispose();
+            _jobCancellation = new CancellationTokenSource();
+
+            if (_cancelButton != null)
+            {
+                _cancelButton.Visible = true;
+                _cancelButton.Enabled = true;
+            }
+
+            return _jobCancellation.Token;
+        }
+
+        /// <summary>
+        /// Hides the Cancel button and releases the source of a finished job.
+        /// </summary>
+        private void EndCancellableJob()
+        {
+            if (_cancelButton != null)
+            {
+                _cancelButton.Visible = false;
+            }
+
+            CancellationTokenSource source = _jobCancellation;
+            _jobCancellation = null;
+            source?.Dispose();
+        }
+
+        /// <summary>
+        /// Requests cancellation of the running job.
+        /// </summary>
+        /// <remarks>
+        /// Cancellation is cooperative for the load, the extraction and the CSV export: those stop at their
+        /// next checkpoint and let the item in flight finish, so no output file is left half written. A rebuild
+        /// also has its running fsbankcl.exe killed, so a quality trial in flight ends at once. The button is
+        /// disabled right away so a second click cannot queue a second request behind it.
+        /// </remarks>
+        private void CancelCurrentJob()
+        {
+            if (_cancelButton != null)
+            {
+                _cancelButton.Enabled = false;
+            }
+
+            try
+            {
+                _jobCancellation?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The job finished between the click and this call; there is nothing left to cancel.
+            }
+
+            lblStatus.Text = UiConstants.StatusCancelling;
         }
 
         #endregion

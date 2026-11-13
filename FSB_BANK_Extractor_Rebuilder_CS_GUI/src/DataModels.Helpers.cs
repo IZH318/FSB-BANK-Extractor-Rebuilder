@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -32,7 +32,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public string Status { get; }
 
         /// <summary>
-        /// Gets the progress percentage (0-100).
+        /// Gets the progress percentage (0-100), or a negative value when the report carries only a status message
+        /// and the progress bar must be left untouched.
         /// </summary>
         public int Percentage { get; }
 
@@ -40,11 +41,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Initializes a new instance of the <see cref="ProgressReport"/> struct.
         /// </summary>
         /// <param name="status">The message describing the current step.</param>
-        /// <param name="percentage">The completion percentage, clamped between 0 and 100.</param>
+        /// <param name="percentage">
+        /// The completion percentage, clamped between 0 and 100. A negative value is preserved and means "status
+        /// only": the consumer updates its message without advancing the progress bar.
+        /// </param>
         public ProgressReport(string status, int percentage)
         {
             Status = status;
-            Percentage = Math.Max(0, Math.Min(100, percentage));
+
+            // A negative value is a status-only report, so it must survive; clamping it to zero made the sentinel
+            // indistinguishable from "0 percent complete" and silently distorted the progress bar.
+            Percentage = percentage < 0 ? -1 : Math.Min(100, percentage);
         }
     }
 

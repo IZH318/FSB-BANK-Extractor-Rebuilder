@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -63,11 +63,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // both the commit step and Stop use to tell it apart from a newer attempt.
             CancellationTokenSource cts = new CancellationTokenSource();
             long generation;
+            CancellationTokenSource previousCts;
             lock (SyncLock)
             {
+                // The previous attempt's source is already cancelled by Stop(), so replacing it here needs a
+                // dispose; without it every played sound left a timer-backed source to finalization only.
+                previousCts = _playCts;
                 _playCts = cts;
                 generation = Interlocked.Increment(ref _playGeneration);
             }
+
+            // Disposed outside the lock: a source must never be disposed while another thread may still cancel it.
+            if (previousCts != null && !ReferenceEquals(previousCts, cts))
+            {
+                try
+                {
+                    previousCts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Already disposed by a concurrent Dispose/Stop; nothing is left to release.
+                }
+            }
+
             CancellationToken token = cts.Token;
 
             // Add a small delay to allow FMOD streams to fully release their resources.
@@ -96,52 +114,70 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Execute the sound loading and playback on a background thread.
                     await Task.Run(() =>
                     {
-                        lock (SyncLock)
+                        if (token.IsCancellationRequested)
                         {
-                            if (token.IsCancellationRequested)
-                            {
-                                return;
-                            }
+                            return;
+                        }
 
-                            // Step 3: Determine the best loading method based on format and cache availability.
-                            // Legacy/MPEG/IMA content is decoded in memory (same decision as extraction); the
-                            // in-memory WAV then yields complete playback instead of a truncated stream.
-                            bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
-                            bool isStandaloneWav = false;
-                            RESULT res = RESULT.ERR_FORMAT;
+                        // The format decision and the managed decoding read the file and can take seconds. They run
+                        // outside the lock on purpose: the UI thread's 33 ms timer takes the same lock to refresh the
+                        // playback state, so holding it here is what froze the window while a sample was prepared.
+                        bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
+                        bool isStandaloneWav = false;
+                        RESULT res = RESULT.ERR_FORMAT;
 
-                            // Step 4: Load the sound data using the determined method.
-                            // First, check if the container is already open in the cache for instant access.
-                            if (!useInMemoryFallback && TryGetCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound))
+                        // Step 4: Load the sound data using the determined method. The cached container is looked up
+                        // under SyncLock, but it is used again under a later lock, so a load or shutdown can release it in between.
+                        if (!useInMemoryFallback)
+                        {
+                            lock (SyncLock)
                             {
-                                newSession.LoadedSound = cachedSound;
-                                newSession.OwnsSoundAsset = false;
-                                res = RESULT.OK;
-                            }
-                            // If not cached, attempt to create a new stream from the file.
-                            else if (!useInMemoryFallback)
-                            {
-                                CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                                if (TryGetCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound))
                                 {
-                                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
-                                    fileoffset = (uint)info.FileOffset
-                                };
-                                res = _coreSystem.createSound(info.SourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out newSession.LoadedSound);
-                                newSession.OwnsSoundAsset = true;
-                            }
+                                    newSession.LoadedSound = cachedSound;
+                                    newSession.OwnsSoundAsset = false;
+                                    res = RESULT.OK;
+                                }
+                                else
+                                {
+                                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                                    {
+                                        cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                                        fileoffset = (uint)info.FileOffset
+                                    };
 
-                            // For legacy or problematic formats, decode to an in-memory WAV buffer as a fallback.
-                            if ((res != RESULT.OK || useInMemoryFallback) && !token.IsCancellationRequested)
+                                    res = _coreSystem.createSound(
+                                        info.SourcePath,
+                                        MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS,
+                                        ref ex,
+                                        out Sound createdSound);
+                                    newSession.LoadedSound = createdSound;
+                                    newSession.OwnsSoundAsset = true;
+                                }
+                            }
+                        }
+
+                        // For legacy or problematic formats, decode to an in-memory WAV buffer as a fallback.
+                        if ((res != RESULT.OK || useInMemoryFallback) && !token.IsCancellationRequested)
+                        {
+                            byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
+                            if (wavData != null && wavData.Length > 0 && !token.IsCancellationRequested)
                             {
-                                byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
-                                if (wavData != null && wavData.Length > 0 && !token.IsCancellationRequested)
+                                lock (SyncLock)
                                 {
                                     CREATESOUNDEXINFO memEx = new CREATESOUNDEXINFO
                                     {
                                         cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
                                         length = (uint)wavData.Length
                                     };
-                                    res = _coreSystem.createSound(wavData, MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref memEx, out newSession.LoadedSound);
+
+                                    res = _coreSystem.createSound(
+                                        wavData,
+                                        MODE.OPENMEMORY | MODE.CREATESAMPLE | MODE.IGNORETAGS,
+                                        ref memEx,
+                                        out Sound memorySound);
+                                    newSession.LoadedSound = memorySound;
+
                                     if (res == RESULT.OK)
                                     {
                                         newSession.LoadedSound.getLength(out uint newLen, TIMEUNIT.MS);
@@ -151,31 +187,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     }
                                 }
                             }
+                        }
 
-                            // Step 5: Configure the channel and start playback if the sound was loaded successfully.
-                            if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
+                        // Step 5: Configure the channel and start playback if the sound was loaded successfully.
+                        if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
+                        {
+                            Sound soundToPlay = newSession.LoadedSound;
+
+                            lock (SyncLock)
                             {
-                                Sound soundToPlay;
                                 newSession.LoadedSound.getNumSubSounds(out int numSub);
 
                                 if (!isStandaloneWav && numSub > 0 && info.Index < numSub)
                                 {
                                     Utilities.CheckFmodResult(newSession.LoadedSound.getSubSound(info.Index, out soundToPlay));
                                 }
-                                else
-                                {
-                                    soundToPlay = newSession.LoadedSound;
-                                }
 
                                 newSession.PlayableSound = soundToPlay;
-                                Utilities.CheckFmodResult(_coreSystem.playSound(newSession.PlayableSound, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
+                                Utilities.CheckFmodResult(_coreSystem.playSound(
+                                    soundToPlay, new ChannelGroup(IntPtr.Zero), false, out newSession.Channel));
 
                                 if (newSession.Channel.hasHandle())
                                 {
                                     newSession.Channel.setVolume(volume);
                                     newSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
-                                    onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
                                 }
+                            }
+
+                            // Raised outside the lock: the callback may touch UI code.
+                            if (newSession.Channel.hasHandle())
+                            {
+                                onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
                             }
                         }
                     }, token);
@@ -210,8 +252,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // Publish the session only while this attempt is still the current one. If Stop (or
                         // a newer Play) superseded this attempt while the load above ran, the freshly built
-                        // session must be discarded so cancelled work can never resurrect playback.
-                        if (!token.IsCancellationRequested && generation == _playGeneration)
+                        // session must be discarded so cancelled work can never resurrect playback. The disposed
+                        // check covers a shutdown that ran while this attempt was decoding: the FMOD systems are
+                        // gone by then, so publishing a session would leave it calling into freed handles.
+                        if (!token.IsCancellationRequested && generation == _playGeneration && !_disposed)
                         {
                             _currentSession = newSession;
                             _isPlaying = true;
@@ -267,11 +311,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Snapshot this attempt's identity and cancel its token before touching SyncLock. The _playCts
             // reference read is atomic, and combined with the generation check below a stale snapshot is
             // harmless: a superseded attempt's session is disposed by the Stop of the attempt that superseded
-            // it. _playCts is only ever disposed in Dispose(), so a live Cancel cannot observe a disposed
-            // source during normal operation.
+            // it. A source is disposed in Dispose() or by the newer attempt that replaced it, and Stop catches the
+            // ObjectDisposedException that a racing dispose can produce.
             CancellationTokenSource cts = _playCts;
             long observedGeneration = Interlocked.Read(ref _playGeneration);
-            cts?.Cancel();
+            try
+            {
+                // A source replaced by a newer playback (and disposed there) is already cancelled, so cancelling it
+                // again is unnecessary; the guard is for the race where that dispose lands between the read and this call.
+                cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The attempt finished and its source was released; there is nothing left to cancel.
+            }
 
             lock (SyncLock)
             {

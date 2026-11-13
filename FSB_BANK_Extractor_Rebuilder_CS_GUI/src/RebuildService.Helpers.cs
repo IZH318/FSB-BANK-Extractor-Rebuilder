@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -34,6 +34,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The warning raised when a loop-flag patch is rejected, leaving the delivered file with the loops fsbankcl produced.
         /// </summary>
         private const string MSG_LOOP_INJECTION_REJECTED = "[WARNING] Loop restoration was rejected; the rebuilt FSB keeps the loop state fsbankcl produced, so dropped loops were not restored.";
+
+        #endregion
+        #region fsbankcl Build Timeout
+        /// <summary>
+        /// Maximum time a single fsbankcl.exe build may run before it is terminated. A hung build would otherwise
+        /// leave the whole rebuild waiting on an exit that never arrives.
+        /// </summary>
+        private const int FSBANKCL_TIMEOUT_MS = 10 * 60 * 1000;
 
         #endregion
         #region Per-Run Warning State
@@ -241,8 +249,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
                     var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
 
-                    await Task.WhenAll(outputTask, errorTask);
-                    await Task.Run(() => process.WaitForExit());
+                    // The tool is a native program that can stop making progress; without a bound the rebuild waited
+                    // forever for an exit that never came. The exit is polled while the readers drain the pipes, so a
+                    // hung build is terminated and reported instead of blocking the batch.
+                    if (!await WaitForExitAsync(process, FSBANKCL_TIMEOUT_MS).ConfigureAwait(false))
+                    {
+                        try
+                        {
+                            process.Kill();
+                        }
+                        catch (Exception)
+                        {
+                            // The process may already have ended between the poll and the kill.
+                        }
+
+                        // The pipe readers are drained before the process is disposed, so they cannot fault against a
+                        // stream that is being closed under them.
+                        await DrainReadersAsync(outputTask, errorTask).ConfigureAwait(false);
+
+                        throw new Exception(
+                            $"fsbankcl.exe did not finish within {FSBANKCL_TIMEOUT_MS / 1000} seconds and was terminated.");
+                    }
+
+                    // The readers end as soon as the process is gone and the pipes are closed. The join is still
+                    // bounded: a grandchild that inherited the pipe handles keeps them open after the parent exits,
+                    // and an unbounded wait then hangs the rebuild with the UI locked in the Rebuilding state.
+                    await DrainReadersAsync(outputTask, errorTask).ConfigureAwait(false);
 
                     if (process.ExitCode != 0)
                     {
@@ -255,6 +287,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _activeChildProcess = null;
                 }
             }
+        }
+
+        #endregion
+        #region Child Process & Command-Line Helpers
+        /// <summary>
+        /// Waits for the pipe readers of a terminated process to end.
+        /// </summary>
+        /// <param name="readers">Reader tasks to wait for.</param>
+        /// <returns>A <see cref="Task"/> that represents the short bounded wait.</returns>
+        private static async Task DrainReadersAsync(params Task[] readers)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(readers), Task.Delay(2000)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // A reader that ends with an error after the process was killed has nothing left to report.
+            }
+        }
+
+        /// <summary>
+        /// Waits for a child process to exit without blocking the calling thread.
+        /// </summary>
+        /// <param name="process">Process to wait for. Must have been started.</param>
+        /// <param name="timeoutMs">Maximum time to wait, in milliseconds.</param>
+        /// <returns><c>true</c> when the process has exited, <c>false</c> on timeout.</returns>
+        private static async Task<bool> WaitForExitAsync(Process process, int timeoutMs)
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < timeoutMs)
+            {
+                if (process.HasExited)
+                {
+                    return true;
+                }
+
+                await Task.Delay(100).ConfigureAwait(false);
+            }
+
+            return process.HasExited;
         }
 
         #endregion

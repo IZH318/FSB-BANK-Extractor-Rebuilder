@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -48,31 +48,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            string colName = dgvItems.Columns[e.ColumnIndex].Name;
-
-            // Handle the click on the "Find" button to select a replacement file.
-            if (colName == COL_BTN_FIND)
+            try
             {
-                using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Audio Files|*.wav;*.ogg;*.mp3;*.flac" })
+                string colName = dgvItems.Columns[e.ColumnIndex].Name;
+
+                // Handle the click on the "Find" button to select a replacement file.
+                if (colName == COL_BTN_FIND)
                 {
-                    if (ofd.ShowDialog() == DialogResult.OK)
+                    using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Audio Files|*.wav;*.ogg;*.mp3;*.flac" })
                     {
-                        SetWorkingState(true, "[ANALYZING] Processing selected file...");
-                        await SetRowStateAsync(dgvItems.Rows[e.RowIndex], ofd.FileName);
-                        SetWorkingState(false, "[READY] Waiting for user input.");
+                        if (ofd.ShowDialog() == DialogResult.OK)
+                        {
+                            SetWorkingState(true, "[ANALYZING] Processing selected file...");
+                            await SetRowStateAsync(dgvItems.Rows[e.RowIndex], ofd.FileName);
+                            SetWorkingState(false, "[READY] Waiting for user input.");
+                            UpdateWarningPanels();
+                        }
+                    }
+                }
+                // Handle the click on the "Reset" button to clear a replacement.
+                else if (colName == COL_BTN_RESET)
+                {
+                    // A row that has not been initialised yet has no state cell value, so reading it as a string
+                    // threw a NullReferenceException out of this async void handler.
+                    string state = dgvItems.Rows[e.RowIndex].Cells[COL_STATE].Value?.ToString();
+                    if (state != "[ORG]")
+                    {
+                        await SetRowStateAsync(dgvItems.Rows[e.RowIndex], null);
                         UpdateWarningPanels();
                     }
                 }
             }
-            // Handle the click on the "Reset" button to clear a replacement.
-            else if (colName == COL_BTN_RESET)
+            catch (Exception ex)
             {
-                string state = dgvItems.Rows[e.RowIndex].Cells[COL_STATE].Value.ToString();
-                if (state != "[ORG]")
-                {
-                    await SetRowStateAsync(dgvItems.Rows[e.RowIndex], null);
-                    UpdateWarningPanels();
-                }
+                // An exception escaping an async void handler reaches the application-level handler, which reports a
+                // fatal shutdown for what is a single failed row action.
+                SetWorkingState(false, "[ERROR] " + ex.Message);
+                UpdateWarningPanels();
             }
         }
 

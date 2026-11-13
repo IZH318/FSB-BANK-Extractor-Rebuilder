@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -293,14 +293,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Defines the minimum allowed size for a sample header.
         /// </summary>
-        /// <remarks>This constraint prevents buffer overflows when parsing potentially malformed legacy FSB files.</remarks>
+        /// <remarks>Declared for reference only: no parsing code reads this constant, so it does not bound any sample header.</remarks>
         public const int MinSampleHeaderSize = 24;
 
         /// <summary>
         /// Defines the maximum allowed size for a sample header.
         /// </summary>
-        /// <remarks>This constraint acts as a sanity check to avoid reading excessively large or invalid header data.</remarks>
-        public const int MaxSampleHeaderSize = 128;
+        /// <remarks>
+        /// This is a sanity bound, not the structural limit: the parser also requires the stride to stay inside the
+        /// declared sample-header table. It is set high enough for a multichannel GC-ADPCM entry, which stores
+        /// 0x2E bytes of coefficients per channel after the 0x50-byte fixed part (8 channels already reach 0x1C0),
+        /// because the previous 128-byte value rejected those containers outright.
+        /// </remarks>
+        public const int MaxSampleHeaderSize = 4096;
 
         /// <summary>
         /// Defines the length of the name field in legacy headers.
@@ -511,12 +516,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Looping.
 
         /// <summary>
-        /// The loop start point in milliseconds, converted from the container's PCM sample position when the sound is parsed.
+        /// The loop start point in milliseconds.
         /// </summary>
+        /// <remarks>
+        /// Milliseconds, not samples: both producers (the FMOD API read and the legacy parser's conversion) store the
+        /// millisecond form here. The exact sample positions are carried by
+        /// <see cref="LoopStartSamples"/>/<see cref="LoopEndSamples"/>.
+        /// </remarks>
         public uint LoopStart;
 
         /// <summary>
-        /// The loop end point in milliseconds, converted from the container's PCM sample position when the sound is parsed.
+        /// The loop end point in milliseconds.
         /// </summary>
         public uint LoopEnd;
 
@@ -535,7 +545,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// The mode flags, including looping and 3D settings.
         /// </summary>
+        /// <remarks>
+        /// This holds a raw FSB sample-mode word only when <see cref="ModeIsFsbSample"/> is set (the legacy FSB3/4
+        /// parser); otherwise it is an <see cref="MODE"/> value reported by FMOD. The two share bit positions -
+        /// <c>MODE.IGNORETAGS</c> equals <see cref="FsbModeFlags.GcAdpcm"/> and
+        /// <c>MODE.CREATECOMPRESSEDSAMPLE</c> equals <see cref="FsbModeFlags.Mpeg"/> - so a raw-flag test must be
+        /// gated on that flag to avoid decoding every FSB5 sample as the wrong codec.
+        /// </remarks>
         public MODE Mode;
+
+        /// <summary>
+        /// Whether <see cref="Mode"/> carries a raw FSB sample-mode word instead of an FMOD <see cref="MODE"/> value.
+        /// </summary>
+        public bool ModeIsFsbSample;
 
         // File Info.
 

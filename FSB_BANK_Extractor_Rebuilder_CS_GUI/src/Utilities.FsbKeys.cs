@@ -165,8 +165,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return probe.Length > 0;
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot read the key probe of '{path}': {ex.Message}");
                 return false;
             }
         }
@@ -242,12 +243,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int window = Math.Min(cipher.Length, 4096);
             var counts = new int[256];
 
+            var permutedKeys = new List<string>();
+            var plainKeys = new List<string>();
+
             for (int length = MinLength; length <= MaxLength; length++)
             {
-                var text = new StringBuilder(length);
-                bool printable = true;
+                // A plaintext zero byte leaves the password in the clear, and which ciphertext byte that shows up in
+                // depends on the algorithm. Algorithm 0 decrypts as the permutation applied after the XOR, so the
+                // writer permuted the plaintext first: a zero becomes the password byte itself and the plain reading
+                // applies. Algorithm 1 decrypts as the permutation applied before the XOR, so the writer XORed first:
+                // a zero becomes the password byte through the permutation and the permuted reading applies. Both are
+                // produced and the container decides.
+                var permutedText = new StringBuilder(length);
+                var plainText = new StringBuilder(length);
+                bool permutedPrintable = true;
+                bool plainPrintable = true;
 
-                for (int slot = 0; slot < length && printable; slot++)
+                for (int slot = 0; slot < length; slot++)
                 {
                     // The histogram is reused; clearing 256 counters costs far less than allocating a new array for
                     // every password slot of every length.
@@ -267,23 +279,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    // A zero plaintext byte leaves the permuted password byte in the ciphertext, and the
-                    // permutation is its own inverse.
-                    int character = PermuteFsbByte((byte)best);
-                    if (character < 0x20 || character > 0x7E)
+                    int permuted = PermuteFsbByte((byte)best);
+                    if (permuted >= 0x20 && permuted <= 0x7E)
                     {
-                        printable = false;
-                        break;
+                        permutedText.Append((char)permuted);
+                    }
+                    else
+                    {
+                        permutedPrintable = false;
                     }
 
-                    text.Append((char)character);
+                    if (best >= 0x20 && best <= 0x7E)
+                    {
+                        plainText.Append((char)best);
+                    }
+                    else
+                    {
+                        plainPrintable = false;
+                    }
                 }
 
-                if (printable)
+                if (permutedPrintable)
                 {
-                    keys.Add(text.ToString());
+                    permutedKeys.Add(permutedText.ToString());
+                }
+
+                if (plainPrintable)
+                {
+                    plainKeys.Add(plainText.ToString());
                 }
             }
+
+            // Every permuted candidate is listed before the plain ones, so a container that uses the permuted
+            // protocol is answered without paying a full decryption attempt for the other family first.
+            keys.AddRange(permutedKeys);
+            keys.AddRange(plainKeys);
 
             return keys;
         }
@@ -311,8 +341,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 AddStringsFromFile(containerPath, candidates, MaxContainerScanBytes, ref budget);
                 AddTokenCombinations(candidates);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // Best effort: a container that cannot be scanned simply contributes no candidates, but the reason is
+                // recorded so an empty candidate list can be explained.
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot scan '{containerPath}': {ex.Message}");
             }
 
             return candidates.ToList();
@@ -349,8 +382,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 AddTokenCombinations(candidates);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // Best effort: a folder that cannot be walked contributes no candidates, but the reason is recorded
+                // so a failed search can be explained.
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot scan the folder of '{containerPath}': {ex.Message}");
             }
 
             return candidates.ToList();
@@ -459,8 +495,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 files.AddRange(Directory.GetFiles(folder, "*", SearchOption.TopDirectoryOnly));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{folder}': {ex.Message}");
             }
 
             try
@@ -471,13 +508,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         files.AddRange(Directory.GetFiles(subfolder, "*", SearchOption.AllDirectories));
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
+                        System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{subfolder}': {ex.Message}");
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the subfolders of '{folder}': {ex.Message}");
             }
 
             return files;
@@ -593,8 +632,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 budget -= data.Length;
                 AddStrings(data, candidates);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // A file that cannot be read simply yields no candidates; the reason is kept for diagnostics.
+                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot read strings from '{path}': {ex.Message}");
             }
         }
 

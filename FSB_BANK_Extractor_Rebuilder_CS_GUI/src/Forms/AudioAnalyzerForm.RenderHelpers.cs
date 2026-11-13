@@ -13,11 +13,12 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
 using System.Drawing;
+using System.Globalization;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
@@ -482,23 +483,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return "-inf dB";
             }
             float db = 20.0f * (float)Math.Log10(lin);
-            return $"{db:F2} dB";
+
+            // Invariant on purpose: this string is parsed back by ParseDb to decide whether a peak is clipping, so
+            // formatting and parsing must use one explicit culture instead of depending on the machine locale; the
+            // display then reads the same whatever decimal separator the user's locale uses.
+            return db.ToString("F2", CultureInfo.InvariantCulture) + " dB";
         }
 
         /// <summary>
         /// Parses a decibel string back to a float value.
         /// </summary>
-        /// <param name="dbStr">The decibel string to parse.</param>
-        /// <returns>The parsed float value in decibels, or <c>-999</c> for a "-inf" string; a value that fails to parse leaves <c>0</c>.</returns>
+        /// <param name="dbStr">The decibel string to parse. Can be <c>null</c>.</param>
+        /// <returns>The parsed float value in decibels, or <c>-999</c> when the value cannot be read.</returns>
         private float ParseDb(string dbStr)
         {
-            if (dbStr.StartsWith("-inf"))
+            if (string.IsNullOrEmpty(dbStr) || dbStr.StartsWith("-inf", StringComparison.Ordinal))
             {
                 return -999;
             }
-            string num = dbStr.Replace(" dB", "");
-            float.TryParse(num, out float result);
-            return result;
+
+            string num = dbStr.Replace(" dB", string.Empty);
+
+            // Parsed with the same culture used by FormatDb, and a failed parse is treated as "not clipping" rather
+            // than silently reading as zero (which is exactly the 0 dBFS clipping threshold).
+            return float.TryParse(num, NumberStyles.Float, CultureInfo.InvariantCulture, out float result)
+                ? result
+                : -999;
         }
 
         /// <summary>

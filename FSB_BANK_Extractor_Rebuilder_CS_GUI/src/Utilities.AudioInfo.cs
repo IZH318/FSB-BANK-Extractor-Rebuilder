@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -98,29 +98,55 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>An AudioInfo struct populated with details from the sound object.</returns>
         public static AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset)
         {
+            // No lock supplied: the caller is responsible for serialising the native calls itself.
+            return GetAudioInfo(sub, index, path, fsbChunkOffset, null);
+        }
+
+        /// <summary>
+        /// Extracts detailed audio information from an FMOD <see cref="Sound"/> object.
+        /// </summary>
+        /// <param name="sub">The FMOD Sound object representing a sub-sound. Must have a valid handle.</param>
+        /// <param name="index">The index of the sub-sound within its parent container.</param>
+        /// <param name="path">The source file path of the parent container.</param>
+        /// <param name="fsbChunkOffset">The offset of the FSB chunk within the source file.</param>
+        /// <param name="fmodLock">
+        /// The application-wide FMOD lock. When supplied, every native call on <paramref name="sub"/> runs under it,
+        /// while the file parsing that follows runs outside it. Pass <c>null</c> when the caller already holds the lock
+        /// or owns the handle exclusively.
+        /// </param>
+        /// <returns>An AudioInfo struct populated with details from the sound object.</returns>
+        /// <remarks>
+        /// The split matters: this method makes about a dozen native calls per sub-sound, and on a borrowed handle they
+        /// must not overlap another thread's FMOD calls. The FSB5 header re-parse is file I/O, which must not run under
+        /// the lock or it would stall playback and the analyzer for the whole file.
+        /// </remarks>
+        public static AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset, object fmodLock)
+        {
             var info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
 
-            // Retrieve basic audio properties.
-            sub.getName(out info.Name, MAX_NAME_LENGTH);
-            sub.getLength(out info.LengthMs, TIMEUNIT.MS);
-            sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
-            sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
-            sub.getMode(out info.Mode);
-
-            // Retrieve default playback settings.
-            sub.getDefaults(out float frequency, out int priority);
-            info.Frequency = (int)frequency;
-            info.Priority = priority;
-
-            // Retrieve loop points if defined.
-            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
+            // Everything that touches the native handle is grouped under the lock; the loop correction and the data
+            // window below read the file instead and stay outside it.
+            if (fmodLock == null)
+            {
+                ReadNativeAudioInfo(sub, ref info);
+            }
+            else
+            {
+                lock (fmodLock)
+                {
+                    ReadNativeAudioInfo(sub, ref info);
+                }
+            }
 
             // FMOD reports the range (0, lengthMs - 1) for an FSB5 sub-sound that does not loop, which would
             // make every FSB5 sample look looped. FSB5 keeps the authoritative loop points in its sample headers
             // (a type-3 LOOP extra flag), so the display is corrected from there. Legacy containers (FSB1-FSB4)
             // are never opened through this API: their loop points come from their own sample headers in the
             // legacy parser, so every other container keeps the API result untouched.
-            if (GetFsbVersion(path, fsbChunkOffset) == FSB5_VERSION_CHAR)
+            // The sample window memo resolves the container first, so the version read is served from it instead of
+            // opening the file a second time per sub-sound.
+            GetSampleWindow(path, fsbChunkOffset, index);
+            if (_sampleWindowCacheVersion == FSB5_VERSION_CHAR)
             {
                 Fsb5LoopInfo[] loopInfos = GetCachedFsb5LoopInfos(path, fsbChunkOffset);
                 if (loopInfos != null)
@@ -141,6 +167,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            // Determine the data layout from the sample table. This is file I/O, so it stays outside the FMOD lock;
+            // the length FMOD reported for the raw payload is kept only for a container that is not FSB5, because
+            // an FSB5 window the table cannot describe marks the offset invalid and clears the length.
+            var (dataOffset, dataLength) = GetSampleWindow(path, fsbChunkOffset, index);
+            info.DataOffset = dataOffset;
+            if (dataLength > 0)
+            {
+                info.DataLength = dataLength;
+            }
+
+            return info;
+        }
+
+        /// <summary>
+        /// Reads every native property of a sub-sound into <paramref name="info"/>.
+        /// </summary>
+        /// <param name="sub">The FMOD Sound object representing a sub-sound. Must have a valid handle.</param>
+        /// <param name="info">The record to fill.</param>
+        /// <remarks>
+        /// These are the calls that must be serialised against every other FMOD call; the caller decides under which
+        /// lock they run. No file I/O happens here.
+        /// </remarks>
+        private static void ReadNativeAudioInfo(Sound sub, ref AudioInfo info)
+        {
+            // Retrieve basic audio properties.
+            sub.getName(out info.Name, MAX_NAME_LENGTH);
+            sub.getLength(out info.LengthMs, TIMEUNIT.MS);
+            sub.getLength(out info.LengthPcm, TIMEUNIT.PCM);
+            sub.getFormat(out info.Type, out info.Format, out info.Channels, out info.Bits);
+            sub.getMode(out info.Mode);
+
+            // Retrieve default playback settings.
+            sub.getDefaults(out float frequency, out int priority);
+            info.Frequency = (int)frequency;
+            info.Priority = priority;
+
+            // Retrieve loop points if defined.
+            sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
+
             // Retrieve 3D spatialization settings.
             sub.get3DMinMaxDistance(out info.MinDistance3D, out info.MaxDistance3D);
             sub.get3DConeSettings(out info.InsideConeAngle, out info.OutsideConeAngle, out info.OutsideVolume);
@@ -152,8 +217,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 sub.getMusicSpeed(out info.MusicSpeed);
             }
 
-            // Retrieve metadata tags.
-            info.Tags = new List<string>();
+            // Retrieve metadata tags. The list is only allocated when the sound actually carries tags: a container
+            // with tens of thousands of sub-sounds otherwise kept two empty lists per sub-sound alive for the whole
+            // session, which is most of the per-node memory after loading.
+            info.Tags = null;
             sub.getNumTags(out int numTags, out _);
             for (int i = 0; i < numTags; i++)
             {
@@ -166,12 +233,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string content = Marshal.PtrToStringAnsi(tag.data);
                         tagVal = $"[{tagName}]: {content}";
                     }
-                    info.Tags.Add(tagVal);
+
+                    (info.Tags ?? (info.Tags = new List<string>())).Add(tagVal);
                 }
             }
 
-            // Retrieve synchronization points.
-            info.SyncPoints = new List<string>();
+            // Retrieve synchronization points, allocated on first use for the same reason as the tags.
+            info.SyncPoints = null;
             sub.getNumSyncPoints(out int numSyncPoints);
             for (int i = 0; i < numSyncPoints; i++)
             {
@@ -179,23 +247,72 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (sub.getSyncPointInfo(pointPtr, out string syncName, MAX_NAME_LENGTH, out uint offset, TIMEUNIT.MS) == RESULT.OK)
                     {
-                        info.SyncPoints.Add($"[{i}] {syncName} @ {offset}ms");
+                        (info.SyncPoints ?? (info.SyncPoints = new List<string>())).Add($"[{i}] {syncName} @ {offset}ms");
                     }
                 }
             }
 
-            // Determine data layout (offset and length) within the physical file.
-            // This requires manual parsing as FMOD API does not always expose raw file offsets.
+            // Fallback length for the raw payload; the sample table overrides it when it describes the window.
             sub.getLength(out info.DataLength, TIMEUNIT.RAWBYTES);
+        }
 
-            var (dataOffset, dataLength) = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, index);
-            info.DataOffset = dataOffset;
-            if (dataLength > 0)
+        #endregion
+
+        #region FSB5 Sample Window Memo
+
+        // ParseFsbHeaderAndGetSampleInfo re-reads and re-walks the whole sample-header table, and GetAudioInfo calls
+        // it once per sub-sound. For a container with n sub-sounds that is n full walks (O(n^2) reads) of the same
+        // table. Each sub-sound has its own data window, memoised in a dictionary keyed by sample index for the
+        // container currently being parsed: the memo is thread-static and holds a single (path, offset) entry, which
+        // keeps a repeated ask for the same sub-sound from walking the table again without growing a long-lived
+        // global cache.
+
+        [ThreadStatic]
+        private static string _sampleWindowCachePath;
+
+        [ThreadStatic]
+        private static long _sampleWindowCacheOffset;
+
+        [ThreadStatic]
+        private static bool _sampleWindowCacheValid;
+
+        [ThreadStatic]
+        private static Dictionary<int, (uint Offset, uint Length)> _sampleWindowCache;
+
+        [ThreadStatic]
+        private static char _sampleWindowCacheVersion;
+
+        /// <summary>
+        /// Returns the data window of one FSB5 sub-sound, reusing the walk of the current container.
+        /// </summary>
+        /// <param name="path">The path to the file containing the FSB5 container. Must not be null.</param>
+        /// <param name="fsbChunkOffset">The offset of the FSB5 chunk within the file.</param>
+        /// <param name="sampleIndex">The sub-sound index. Must be non-negative.</param>
+        /// <returns>The byte offset (relative to the FSB chunk) and length of the sample data.</returns>
+        private static (uint Offset, uint Length) GetSampleWindow(string path, long fsbChunkOffset, int sampleIndex)
+        {
+            if (!_sampleWindowCacheValid
+                || _sampleWindowCacheOffset != fsbChunkOffset
+                || !string.Equals(_sampleWindowCachePath, path, StringComparison.Ordinal))
             {
-                info.DataLength = dataLength;
+                _sampleWindowCachePath = path;
+                _sampleWindowCacheOffset = fsbChunkOffset;
+                _sampleWindowCacheValid = true;
+                _sampleWindowCache = new Dictionary<int, (uint, uint)>();
+
+                // The version character needs the file opened as well, and it cannot change while the same container
+                // is being walked. Reading it here keeps GetAudioInfo from opening the file once more per sub-sound.
+                _sampleWindowCacheVersion = GetFsbVersion(path, fsbChunkOffset);
             }
 
-            return info;
+            if (_sampleWindowCache.TryGetValue(sampleIndex, out (uint Offset, uint Length) cached))
+            {
+                return cached;
+            }
+
+            (uint Offset, uint Length) window = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, sampleIndex);
+            _sampleWindowCache[sampleIndex] = window;
+            return window;
         }
 
         #endregion
@@ -230,7 +347,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The path to the file containing the FSB5 container.</param>
         /// <param name="fsbChunkOffset">The offset of the FSB5 chunk within the file.</param>
         /// <returns>The per-sub-sound loop table, or <c>null</c> when it could not be parsed.</returns>
-        private static Fsb5LoopInfo[] GetCachedFsb5LoopInfos(string path, long fsbChunkOffset)
+        internal static Fsb5LoopInfo[] GetCachedFsb5LoopInfos(string path, long fsbChunkOffset)
         {
             if (_fsb5LoopCacheValid
                 && _fsb5LoopCacheOffset == fsbChunkOffset
@@ -257,9 +374,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The truncating cast matches how the legacy FSB parser converts its loop points
         /// (see <c>AssetLoader.ParseLegacyFsb</c>), so both container families report loops the same way.
         /// </remarks>
-        private static uint SamplesToMs(uint samples, int frequency)
+        internal static uint SamplesToMs(uint samples, int frequency)
         {
             return frequency > 0 ? (uint)(samples * 1000.0 / frequency) : 0;
+        }
+
+        /// <summary>
+        /// Resolves the loop points to store in a WAV smpl chunk for a decoded sample.
+        /// </summary>
+        /// <param name="info">The sub-sound whose metadata carries the loop points.</param>
+        /// <param name="frameCount">Number of frames the decoder actually produced per channel.</param>
+        /// <param name="loopStart">Receives the loop start in frames, or <c>null</c> when there is no usable loop.</param>
+        /// <param name="loopEnd">Receives the loop end in frames, or <c>null</c> when there is no usable loop.</param>
+        /// <remarks>
+        /// The decoded WAV starts at the container's first sample (each decoder already drops its own priming
+        /// delay), so the container's loop points map straight onto output frames. Points past the produced audio
+        /// would make the smpl chunk describe samples that are not there, so they are clamped to the last frame and
+        /// a loop that collapses to nothing is reported as absent.
+        /// </remarks>
+        private static void ResolveWavLoopSamples(AudioInfo info, int frameCount, out uint? loopStart, out uint? loopEnd)
+        {
+            loopStart = null;
+            loopEnd = null;
+
+            if (frameCount <= 0 || (info.LoopStartSamples == 0 && info.LoopEndSamples == 0))
+            {
+                return;
+            }
+
+            uint lastFrame = (uint)(frameCount - 1);
+            uint start = Math.Min(info.LoopStartSamples, lastFrame);
+            uint end = Math.Min(info.LoopEndSamples, lastFrame);
+            if (end <= start)
+            {
+                return;
+            }
+
+            loopStart = start;
+            loopEnd = end;
         }
 
         #endregion

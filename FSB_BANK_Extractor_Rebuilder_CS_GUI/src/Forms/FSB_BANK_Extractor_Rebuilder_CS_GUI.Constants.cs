@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -81,9 +81,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Status Bar Messages
             public const string StatusReady = "[READY] Waiting for next operation.";
             public const string StatusInitializing = "[INITIALIZING] Preparing to load files...";
+            public const string StatusNoCompatibleFiles = "[READY] Nothing to load: drop a .bank or .fsb file, or a folder that contains one.";
             public const string StatusPlaybackLoading = "[PLAYBACK] Loading audio stream...";
             public const string StatusExtractionCancelled = "[CANCELLED] Extraction cancelled by user.";
             public const string StatusRebuildCancelled = "[CANCELLED] Rebuild cancelled by user.";
+            public const string StatusCancelling = "[CANCELLED] Stopping after the current item finishes...";
+
+            // Status Bar Controls
+            public const string BtnCancel = "Cancel";
+            public const string BtnCancelTooltip = "Stop the running extraction or rebuild after the current item finishes.";
 
             // Menu Item Texts
             public const string MenuSelectAll = "Select All";

@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -95,7 +95,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 int rate = info.Frequency > 0 ? info.Frequency : 48000;
-                byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false);
+
+                // Keep the container's loop points so a rebuilt XMA sound still loops.
+                ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
+                byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
                 byte[] wav = new byte[header.Length + pcm.Length];
                 Buffer.BlockCopy(header, 0, wav, 0, header.Length);
                 Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
@@ -630,21 +633,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 PacketLoss = true;
-                _skipFrame = true;
-            }
-
-            public int SamplesPerFrameValue => SamplesPerFrame;
-
-            public void Flush()
-            {
-                for (int c = 0; c < _channels.Length; c++)
-                {
-                    Array.Clear(_channels[c].Out, 0, _channels[c].Out.Length);
-                }
-
-                PacketLoss = true;
-                SkipPackets = 0;
-                EofDone = false;
                 _skipFrame = true;
             }
 

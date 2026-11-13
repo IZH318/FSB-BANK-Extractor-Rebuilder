@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -131,7 +131,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
 
             int rate = info.Frequency > 0 ? info.Frequency : 32000;
-            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false);
+
+            // Keep the container's loop points so a rebuilt GC-ADPCM sound still loops.
+            ResolveWavLoopSamples(info, totalFrames, out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false, loopStart, loopEnd);
             byte[] wav = new byte[header.Length + pcmBytes.Length];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
             Buffer.BlockCopy(pcmBytes, 0, wav, header.Length, pcmBytes.Length);

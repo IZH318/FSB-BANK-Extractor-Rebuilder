@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System.Collections.Generic;
@@ -28,8 +28,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public class FsbManifest
     {
         /// <summary>
-        /// Gets or sets the target encoding format for the rebuild.
+        /// Gets or sets the target encoding format the build was asked to produce.
         /// </summary>
+        /// <remarks>
+        /// This is the requested output format, not the format of the source container: the rebuild writes
+        /// <c>RebuildOptions.EncodingFormat</c> (or the fixed target format of the selected build path) here before
+        /// saving the manifest, and the property defaults to <c>SOUND_TYPE.VORBIS</c> when it is never assigned.
+        /// Changing this value in the file has no effect on the output, because the service drives the build from the
+        /// options it was given.
+        /// </remarks>
         [JsonProperty("build_format")]
         public SOUND_TYPE BuildFormat { get; set; } = SOUND_TYPE.VORBIS;
 

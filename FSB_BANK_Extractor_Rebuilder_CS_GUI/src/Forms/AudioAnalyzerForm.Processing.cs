@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -172,19 +172,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // The DC (index 0) bin of the FFT spectrum is an unnormalised magnitude, not a signed DC offset.
                             _statDcOffset = currentSpectrum[0];
 
-                            // --- Raw FFT spectrum data copied into the wave buffer ---
-                            // The 'spectrum' field of the FFT structure holds per-channel frequency-domain values;
-                            // getSpectrum() only copies them out, so this is not time-domain audio.
-                            if (_waveData != null)
-                            {
-                                // Get a pointer to the start of the native spectrum data array.
-                                IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
-                                IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
-
-                                // Copy the raw FFT spectrum floats starting at the first channel pointer into our wave buffer.
-                                int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
-                                Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
-                            }
+                            // The FFT structure carries only per-channel frequency magnitudes (its spectrum
+                            // pointer array is a private, size-bounded field), so it is never a time-domain
+                            // source. The oscilloscope reads the real PCM window that the dedicated reader
+                            // publishes instead; see DrawRealtimeOscilloscope.
                         }
                     }
                 }
@@ -218,10 +209,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // Stop the render timer if an error occurs (e.g., channel released by main thread).
-                // This prevents further exceptions and ensures application stability.
+                // This prevents further exceptions and ensures application stability. Debug.WriteLine reports the reason
+                // only in debug builds; in Release the timer stops silently and looks like an analyzer that stopped receiving audio.
+                System.Diagnostics.Debug.WriteLine($"Audio analyzer render stopped: {ex.Message}");
                 renderTimer.Stop();
             }
         }

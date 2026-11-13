@@ -3,11 +3,17 @@
  * @brief Partial of the Utilities helper class: decryption of password-protected FSB containers.
  *
  * @details
- * One part of the partial <c>Utilities</c> class. Some FSB files are XOR/permutation encrypted with a keyword, which
- * hides even the signature, so they have to be decrypted before the header can be parsed. The two algorithms match
- * the ones fsbext implements (Luigi Auriemma, GPL-2.0-or-later): every byte is passed through a fixed bit
- * permutation, combined with the password repeated over the file. Algorithm 0 applies the permutation after the
- * XOR, algorithm 1 before it.
+ * One part of the partial <c>Utilities</c> class. Some FSB files are obfuscated with a keyword: each byte is passed
+ * through a fixed bit permutation and combined with the password repeated over the file, which hides even the
+ * signature, so the container has to be de-obfuscated before the header can be parsed. The two algorithms match the
+ * ones fsbext implements (Luigi Auriemma, GPL-2.0-or-later). Algorithm 0 applies the permutation after the XOR,
+ * algorithm 1 before it.
+ *
+ * The scheme is obfuscation, not encryption: there is no IV or key schedule, only decryption is exposed here, and the
+ * key length is the period of the keystream. The transform is not its own inverse once a key is set: while both the
+ * byte permutation and keystream XOR are involutions, they do not commute, so a second pass with a non-empty key does
+ * not restore the input. A known plaintext therefore reveals keystream bytes, which is exactly what the key-recovery
+ * search in this file relies on.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -97,7 +103,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : Encoding.ASCII.GetBytes(password);
+            // The password is used as raw key bytes, so it must be encoded exactly as the bank was written. The
+            // machine's ANSI code page is what this code uses; FMOD's Windows tooling wrote the key with the Western
+            // ANSI code page (Windows-1252), so the two agree only on a Western system. ASCII replaced every non-ASCII
+            // character with '?', which made a correct password fail for any non-ASCII key.
+            byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : Encoding.Default.GetBytes(password);
             byte[] table = FsbBytePermutation;
             int keyLength = key.Length;
             int position = keyPosition % keyLength;
@@ -359,26 +369,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Temp File Deletion Helper
-        /// <summary>
-        /// Removes a decrypted copy whose keyword turned out to be wrong.
-        /// </summary>
-        /// <param name="path">Copy to remove.</param>
-        private static void DeleteTemp(string path)
-        {
-            try
-            {
-                if (File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        #endregion
         #region FSB File Decrypt Entry Points (TryDecryptFsbFile)
         /// <summary>
         /// Decrypts an encrypted container into a temporary file so the normal parser can read it.
@@ -399,20 +389,99 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
+            // The cache is keyed by password as well: the same file decrypted with another password is a different
+            // result, and reusing the first one would accept an invalid password. The password is hashed rather than
+            // embedded: the key lived in a dictionary for the whole session, which kept every keyword in plain text
+            // in memory next to the paths it unlocked.
+            string cacheKey = BuildDecryptedCacheKey(sourcePath, password);
+
+            // Only the lookup happens under the lock. The decryption below reads and transforms the whole container,
+            // and keeping that inside the lock serialised every file of the process: a search over hundreds of banks
+            // ran one container at a time while the other workers waited.
             lock (DecryptedCacheLock)
             {
-                // The cache is keyed by password as well: the same file decrypted with another password is a
-                // different result, and reusing the first one would accept an invalid password.
-                string cacheKey = sourcePath + "\n" + (password ?? string.Empty);
                 if (DecryptedFiles.TryGetValue(cacheKey, out decryptedPath) && File.Exists(decryptedPath))
                 {
                     return true;
                 }
+            }
 
+            // The leading bytes say which algorithm applies, so the container is decrypted once instead of once
+            // per algorithm. Only the header is read for that decision; the body is streamed below.
+            int chosen;
+            try
+            {
+                chosen = ChooseAlgorithmFromFile(sourcePath, password);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot read '{sourcePath}': {ex.Message}");
+                return false;
+            }
+
+            string decryptedFile;
+
+            if (chosen >= 0)
+            {
+                // The container is decrypted chunk by chunk straight into the temporary file. Reading the whole
+                // container into memory used to hold up to three copies of it (ciphertext, decrypted buffer, and the
+                // re-read after writing) and failed with OutOfMemoryException on large banks under the 32-bit build,
+                // which was then reported as a wrong keyword.
+                decryptedFile = CreateDecryptedTempPath();
+                if (decryptedFile == null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    if (!DecryptFileToPath(sourcePath, password, chosen, decryptedFile))
+                    {
+                        TryDeleteFile(decryptedFile);
+                        return false;
+                    }
+                }
+                catch (OutOfMemoryException ex)
+                {
+                    // Log the out-of-memory failure separately; it still returns the same null/false result as a wrong keyword, so the caller cannot tell them apart here.
+                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: out of memory decrypting '{sourcePath}': {ex.Message}");
+                    TryDeleteFile(decryptedFile);
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot decrypt '{sourcePath}': {ex.Message}");
+                    TryDeleteFile(decryptedFile);
+                    return false;
+                }
+
+                if (!LooksLikeFsbContainerAtFileStart(decryptedFile))
+                {
+                    TryDeleteFile(decryptedFile);
+                    return false;
+                }
+
+                // The header alone is far too weak a test: the keystream repeats with the key length, so a key
+                // that is longer than the real one still decodes the main header while corrupting everything
+                // after it. Walking the sample table proves the header came out whole.
+                if (!IsConsistentContainer(decryptedFile, 0))
+                {
+                    TryDeleteFile(decryptedFile);
+                    return false;
+                }
+
+                System.Diagnostics.Debug.WriteLine(
+                    $"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {chosen}.");
+            }
+            else
+            {
+                // FMOD bank containers keep the FSB payload encrypted in place, so decrypting the whole file above
+                // never produces a signature. Only the "SND " chunk data is transformed in that layout, and that
+                // walk needs random access over the chunk table, so this path still reads the file whole.
                 byte[] original;
                 try
                 {
-                    original = File.ReadAllBytes(sourcePath);
+                    original = ReadFileWithSizeLimit(sourcePath);
                 }
                 catch (Exception ex)
                 {
@@ -420,81 +489,240 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
 
-                // The leading bytes say which algorithm applies, so the container is decrypted once instead of once
-                // per algorithm - the second pass used to decrypt the whole file only to throw it away.
-                int chosen = ChooseAlgorithm(original, password);
-                if (chosen >= 0)
+                if (original == null)
                 {
-                    int algorithm = chosen;
-                    byte[] candidate = (byte[])original.Clone();
-                    int keyPosition = 0;
-                    CryptFsbBuffer(candidate, 0, candidate.Length, password, algorithm, ref keyPosition);
-
-                    if (!LooksLikeFsbContainer(candidate, 0))
-                    {
-                        return false;
-                    }
-
-                    string tempPath = Path.Combine(Path.GetTempPath(),
-                        "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
-                    try
-                    {
-                        File.WriteAllBytes(tempPath, candidate);
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{tempPath}': {ex.Message}");
-                        return false;
-                    }
-
-                    // The header alone is far too weak a test: the keystream repeats with the key length, so a key
-                    // that is longer than the real one still decodes the main header while corrupting everything
-                    // after it. Walking the sample table proves the header came out whole.
-                    if (!IsConsistentContainer(tempPath, 0))
-                    {
-                        DeleteTemp(tempPath);
-                        return false;
-                    }
-
-                    DecryptedFiles[cacheKey] = tempPath;
-                    RegisterDecryptedCleanup();
-                    decryptedPath = tempPath;
-                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {algorithm}.");
-                    return true;
+                    System.Diagnostics.Debug.WriteLine(
+                        $"TryDecryptFsbFile: '{sourcePath}' exceeds the in-memory decryption limit.");
+                    return false;
                 }
 
-                // FMOD bank containers keep the FSB payload encrypted in place, so decrypting the whole file above
-                // never produces a signature. Only the "SND " chunk data is transformed in that layout.
                 byte[] bankPayload;
-                if (TryDecryptBankPayload(original, password, out bankPayload))
+                if (!TryDecryptBankPayload(original, password, out bankPayload))
                 {
-                    string bankPath = Path.Combine(Path.GetTempPath(),
-                        "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
-                    try
-                    {
-                        File.WriteAllBytes(bankPath, bankPayload);
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{bankPath}': {ex.Message}");
-                        return false;
-                    }
+                    return false;
+                }
 
-                    int payloadOffset = FindFsbContainerOffset(bankPayload);
-                    if (payloadOffset < 0 || !IsConsistentContainer(bankPath, payloadOffset))
-                    {
-                        DeleteTemp(bankPath);
-                        return false;
-                    }
+                decryptedFile = WriteDecryptedCopy(bankPayload);
+                if (decryptedFile == null)
+                {
+                    return false;
+                }
 
-                    DecryptedFiles[cacheKey] = bankPath;
-                    RegisterDecryptedCleanup();
-                    decryptedPath = bankPath;
-                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: decrypted the bank payload of '{sourcePath}'.");
+                int payloadOffset = FindFsbContainerOffset(bankPayload);
+                if (payloadOffset < 0 || !IsConsistentContainer(decryptedFile, payloadOffset))
+                {
+                    TryDeleteFile(decryptedFile);
+                    return false;
+                }
+
+                System.Diagnostics.Debug.WriteLine(
+                    $"TryDecryptFsbFile: decrypted the bank payload of '{sourcePath}'.");
+            }
+
+            return PublishDecrypted(cacheKey, decryptedFile, out decryptedPath);
+        }
+
+        #endregion
+        #region In-Memory Decrypt Read Guard
+        /// <summary>
+        /// Upper bound for the in-memory decryption path, in bytes.
+        /// </summary>
+        /// <remarks>
+        /// Only the FMOD bank layout reads the container whole (it walks a RIFF chunk table). The limit keeps a
+        /// corrupt or unusually large bank from turning a decryption attempt into an OutOfMemoryException; the
+        /// whole-file FSB path streams and is not affected.
+        /// </remarks>
+        private const long MaxInMemoryDecryptBytes = 512L * 1024 * 1024;
+
+        /// <summary>
+        /// Reads a file for the in-memory decryption path, refusing anything above the limit.
+        /// </summary>
+        /// <param name="path">File to read. Must not be null.</param>
+        /// <returns>The contents, or <c>null</c> when the file is too large.</returns>
+        private static byte[] ReadFileWithSizeLimit(string path)
+        {
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length > MaxInMemoryDecryptBytes)
+            {
+                return null;
+            }
+
+            return File.ReadAllBytes(path);
+        }
+
+        #endregion
+        #region Algorithm Selection from File
+        /// <summary>
+        /// Picks the decryption algorithm by reading only the container's header.
+        /// </summary>
+        /// <param name="path">Encrypted container. Must not be null.</param>
+        /// <param name="password">Password to test.</param>
+        /// <returns>The algorithm index, or <c>-1</c> when the header does not identify one.</returns>
+        private static int ChooseAlgorithmFromFile(string path, string password)
+        {
+            const int HeaderProbeSize = 0x40;
+            byte[] head = new byte[HeaderProbeSize];
+            int read;
+
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                read = 0;
+                int chunk;
+                while (read < head.Length && (chunk = stream.Read(head, read, head.Length - read)) > 0)
+                {
+                    read += chunk;
+                }
+            }
+
+            if (read < head.Length)
+            {
+                Array.Resize(ref head, read);
+            }
+
+            return ChooseAlgorithm(head, password);
+        }
+
+        #endregion
+        #region Decrypted Temp Paths
+        /// <summary>
+        /// Creates the path of a decrypted temporary copy.
+        /// </summary>
+        /// <returns>The path, or <c>null</c> when the temp folder is unavailable.</returns>
+        private static string CreateDecryptedTempPath()
+        {
+            try
+            {
+                return Path.Combine(Path.GetTempPath(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot form a temp path: {ex.Message}");
+                return null;
+            }
+        }
+
+        #endregion
+        #region Decrypt To Destination Path
+        /// <summary>
+        /// Decrypts a container into <paramref name="destinationPath"/> in fixed-size chunks.
+        /// </summary>
+        /// <param name="sourcePath">Encrypted container. Must not be null.</param>
+        /// <param name="password">Password to apply.</param>
+        /// <param name="algorithm">Algorithm chosen for this container.</param>
+        /// <param name="destinationPath">Where the plaintext is written.</param>
+        /// <returns><c>true</c> when the whole container was written.</returns>
+        /// <remarks>
+        /// The running key position is carried across chunks, so the keystream stays aligned with the file exactly as
+        /// it would be for a single-buffer decrypt. Peak memory is one chunk regardless of container size.
+        /// </remarks>
+        private static bool DecryptFileToPath(string sourcePath, string password, int algorithm, string destinationPath)
+        {
+            const int ChunkSize = 1024 * 1024;
+            byte[] buffer = new byte[ChunkSize];
+            int keyPosition = 0;
+
+            using (FileStream source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (FileStream destination = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    CryptFsbBuffer(buffer, 0, read, password, algorithm, ref keyPosition);
+                    destination.Write(buffer, 0, read);
+                }
+
+                destination.Flush(true);
+            }
+
+            return true;
+        }
+
+        #endregion
+        #region File-Start Container Probe
+        /// <summary>
+        /// Reports whether a file starts with a plausible FSB container header.
+        /// </summary>
+        /// <param name="path">File to inspect. Must not be null.</param>
+        /// <returns><c>true</c> when the header looks like an FSB container.</returns>
+        private static bool LooksLikeFsbContainerAtFileStart(string path)
+        {
+            const int ProbeSize = 0x100;
+            byte[] probe = new byte[ProbeSize];
+            int read = 0;
+
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                int chunk;
+                while (read < probe.Length && (chunk = stream.Read(probe, read, probe.Length - read)) > 0)
+                {
+                    read += chunk;
+                }
+            }
+
+            if (read == 0)
+            {
+                return false;
+            }
+
+            if (read < probe.Length)
+            {
+                Array.Resize(ref probe, read);
+            }
+
+            return LooksLikeFsbContainer(probe, 0);
+        }
+
+        #endregion
+        #region Decrypted Temp Copy Writer
+        /// <summary>
+        /// Writes a decrypted container to a temporary file.
+        /// </summary>
+        /// <param name="data">Decrypted container.</param>
+        /// <returns>The temporary path, or <c>null</c> when it cannot be written.</returns>
+        private static string WriteDecryptedCopy(byte[] data)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+            try
+            {
+                File.WriteAllBytes(path, data);
+                return path;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot write '{path}': {ex.Message}");
+
+                // A write that failed halfway leaves a partial file behind; it is never published, so drop it here.
+                TryDeleteFile(path);
+                return null;
+            }
+        }
+
+        #endregion
+        #region Cache Publishing
+        /// <summary>
+        /// Stores a decrypted copy in the session cache.
+        /// </summary>
+        /// <param name="cacheKey">Source path and password.</param>
+        /// <param name="decryptedFile">Decrypted copy to publish.</param>
+        /// <param name="decryptedPath">Receives the cached path.</param>
+        /// <returns><c>true</c> when a copy is available.</returns>
+        private static bool PublishDecrypted(string cacheKey, string decryptedFile, out string decryptedPath)
+        {
+            lock (DecryptedCacheLock)
+            {
+                string existing;
+                if (DecryptedFiles.TryGetValue(cacheKey, out existing) && File.Exists(existing))
+                {
+                    // Another worker finished the same container first; the extra copy is dropped.
+                    TryDeleteFile(decryptedFile);
+                    decryptedPath = existing;
                     return true;
                 }
 
-                return false;
+                DecryptedFiles[cacheKey] = decryptedFile;
+                RegisterDecryptedCleanup();
+                decryptedPath = decryptedFile;
+                return true;
             }
         }
 
@@ -565,7 +793,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Process-Exit Cleanup
         /// <summary>
-        /// Registers the process-exit cleanup for decrypted temporary files.
+        /// Registers the process-exit cleanup for decrypted temporary files and, on the first call, deletes stale decrypted copies left in the temp folder.
         /// </summary>
         private static void RegisterDecryptedCleanup()
         {
@@ -575,6 +803,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             _decryptedCleanupRegistered = true;
+            CleanupStaleDecryptedFiles();
             AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
             {
                 lock (DecryptedCacheLock)
@@ -600,6 +829,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Temp Folder Cleanup Sweeps
+        /// <summary>
+        /// Deletes decrypted copies left behind by an earlier run.
+        /// </summary>
+        /// <remarks>
+        /// The process-exit hook only runs on a clean shutdown, so a crash or a kill leaves decrypted audio in the temp
+        /// directory. Copies older than a day are removed when this session registers its first one. The sweep has
+        /// no owner information, so a copy of another running instance that old is removed too unless it is still
+        /// open and the delete fails.
+        /// </remarks>
+        private static void CleanupStaleDecryptedFiles()
+        {
+            try
+            {
+                foreach (string stalePath in Directory.GetFiles(Path.GetTempPath(), "fsbdec_*.fsb"))
+                {
+                    try
+                    {
+                        if (DateTime.UtcNow - File.GetLastWriteTimeUtc(stalePath) > TimeSpan.FromDays(1))
+                        {
+                            File.Delete(stalePath);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // A file that is still in use belongs to a running instance and is left alone.
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // The temp directory cannot be enumerated: there is nothing to clean up.
+            }
+        }
+
+        #endregion
         #region Password Lock & Batch State
         /// <summary>Serialises keyword acquisition so parallel file analysis cannot open several dialogs.</summary>
         private static readonly object PasswordLock = new object();
@@ -622,6 +887,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int MaxBatchFiles = 200;
 
         #endregion
+        #region Decrypted Cache Keying
+        /// <summary>
+        /// Builds the session cache key for a decrypted container.
+        /// </summary>
+        /// <param name="sourcePath">The encrypted container path. Must not be null.</param>
+        /// <param name="password">The password the container was decrypted with. Can be null.</param>
+        /// <returns>A key that identifies the (path, password) pair without holding the password in clear text.</returns>
+        /// <remarks>
+        /// The key has to distinguish passwords, otherwise a cached result for a wrong keyword would be reused. A
+        /// SHA-256 digest of the password preserves that distinction while keeping the plain-text keyword out of the
+        /// long-lived dictionary.
+        /// </remarks>
+        private static string BuildDecryptedCacheKey(string sourcePath, string password)
+        {
+            if (string.IsNullOrEmpty(password))
+            {
+                return sourcePath + "\n";
+            }
+
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(password));
+                return sourcePath + "\n" + Convert.ToBase64String(digest);
+            }
+        }
+
+        #endregion
         #region Session Reset
         /// <summary>
         /// Clears the keyword state of the previous load, so a new file set asks for its own keywords.
@@ -635,6 +927,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 BatchKeys.Clear();
                 FsbPassword = null;
             }
+
+            // The decrypted copies of the previous session are removed here rather than at process exit: they are
+            // plain-text game audio in the shared temp folder, and a session that crashed used to leave them for up
+            // to a day. The dictionary is snapshotted under its own lock and emptied, but a decrypt that is still
+            // inside TryDecryptFsbFile can still publish into the map after the clear: the insert is not guarded by a
+            // session generation in this version.
+            List<string> staleFiles;
+            lock (DecryptedCacheLock)
+            {
+                staleFiles = new List<string>(DecryptedFiles.Values);
+                DecryptedFiles.Clear();
+            }
+
+            foreach (string path in staleFiles)
+            {
+                TryDeleteFile(path);
+            }
         }
 
         #endregion
@@ -646,6 +955,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="loadedPaths">Containers discovered for this load.</param>
         public static void ResolveEncryptedContainers(IEnumerable<string> loadedPaths)
         {
+            List<string> candidates;
+
             lock (PasswordLock)
             {
                 if (_batchDone)
@@ -654,12 +965,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 _batchDone = true;
+                candidates = CollectEncryptedCandidates(loadedPaths);
+            }
 
-                List<string> candidates = CollectEncryptedCandidates(loadedPaths);
-                if (candidates.Count > 0)
-                {
-                    RunEncryptionBatch(candidates);
-                }
+            // The dialog (and the headless automatic search) runs outside PasswordLock on purpose. AskEncryptionBatch
+            // blocks on the UI thread with Invoke + ShowDialog, and the UI thread also takes PasswordLock during a
+            // load; holding it across that wait is what could deadlock the two against each other. The batch result is
+            // merged back under the lock by RunEncryptionBatch itself.
+            if (candidates.Count > 0)
+            {
+                RunEncryptionBatch(candidates);
             }
         }
 
@@ -902,9 +1217,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!answers.TryGetValue(file, out keyword) || keyword.Length == 0)
                     {
                         // Nothing was typed for this row, so the session default is tried before asking again.
-                        if (!string.IsNullOrEmpty(FsbPassword) && TryDecryptFsbFile(file, FsbPassword, out _))
+                        string sessionPassword;
+                        lock (PasswordLock)
                         {
-                            _passwordConfirmed = true;
+                            sessionPassword = FsbPassword;
+                        }
+
+                        if (!string.IsNullOrEmpty(sessionPassword) && TryDecryptFsbFile(file, sessionPassword, out _))
+                        {
+                            lock (PasswordLock)
+                            {
+                                _passwordConfirmed = true;
+                            }
                             continue;
                         }
 
@@ -915,16 +1239,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     supplied++;
                     if (TryDecryptFsbFile(file, keyword, out _))
                     {
-                        BatchKeys[file] = keyword;
-
-                        // The first keyword that works becomes the session default, so the remaining containers
-                        // are opened without asking again.
-                        if (string.IsNullOrEmpty(FsbPassword))
+                        // The shared keyword state is written under PasswordLock: the dialog now runs outside it, so a
+                        // UI-thread reader (ResetEncryptedSession, ConfirmPassword) can observe these fields.
+                        lock (PasswordLock)
                         {
-                            FsbPassword = keyword;
-                        }
+                            BatchKeys[file] = keyword;
 
-                        _passwordConfirmed = true;
+                            // The first keyword that works becomes the session default, so the remaining containers
+                            // are opened without asking again.
+                            if (string.IsNullOrEmpty(FsbPassword))
+                            {
+                                FsbPassword = keyword;
+                            }
+
+                            _passwordConfirmed = true;
+                        }
                     }
                     else
                     {
@@ -1191,8 +1520,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int end = Math.Min(data.Length, index + 512);
                 return FindKeyTokens(data, start, end);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // Best effort: an unreadable file contributes no tokens. The reason is recorded so a failed
+                // automatic search can be told apart from a file that simply contains no keyword.
+                System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot collect key tokens from '{assetPath}': {ex.Message}");
                 return keys;
             }
         }
@@ -1311,60 +1643,116 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             decryptedPath = null;
 
+            string keyword;
+            string sessionPassword;
+            bool sessionConfirmed;
+
+            // Only the session state is read under the lock. Decrypting the container used to happen while holding it,
+            // which made every analysis worker that met an encrypted container wait for the one before it - one
+            // container at a time, on a batch that is otherwise processed in parallel.
             lock (PasswordLock)
             {
-                string keyword;
+                BatchKeys.TryGetValue(path, out keyword);
+                sessionPassword = FsbPassword;
+                sessionConfirmed = _passwordConfirmed;
+            }
 
-                // A keyword chosen for this file by the encrypted-file dialog wins over the session default.
-                if (BatchKeys.TryGetValue(path, out keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            // A keyword chosen for this file by the encrypted-file dialog wins over the session default.
+            if (!string.IsNullOrEmpty(keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            {
+                ConfirmPassword();
+                ReportDecrypted(progressReporter, path);
+                return true;
+            }
+
+            // A key that already opened one container is reused without asking again.
+            if (!string.IsNullOrEmpty(sessionPassword))
+            {
+                if (TryDecryptFsbFile(path, sessionPassword, out decryptedPath))
                 {
-                    _passwordConfirmed = true;
+                    ConfirmPassword();
                     ReportDecrypted(progressReporter, path);
                     return true;
                 }
 
-                // A key that already opened one container is reused without asking again.
-                if (!string.IsNullOrEmpty(FsbPassword))
+                if (!sessionConfirmed)
                 {
-                    if (TryDecryptFsbFile(path, FsbPassword, out decryptedPath))
-                    {
-                        _passwordConfirmed = true;
-                        ReportDecrypted(progressReporter, path);
-                        return true;
-                    }
-
-                    if (!_passwordConfirmed)
-                    {
-                        FsbPassword = null;
-                    }
+                    ClearUnconfirmedPassword(sessionPassword);
                 }
+            }
 
-                // Nothing to ask for when the container carries no encrypted payload at all.
-                if (!HasEncryptedPayload(path))
-                {
-                    progressReporter?.Invoke(
-                        $"[WARNING] '{Path.GetFileName(path)}' carries no encrypted FSB payload to open.", 100);
-                    return false;
-                }
+            // Nothing to ask for when the container carries no encrypted payload at all.
+            if (!HasEncryptedPayload(path))
+            {
+                progressReporter?.Invoke(
+                    $"[WARNING] '{Path.GetFileName(path)}' carries no encrypted FSB payload to open.", 100);
+                return false;
+            }
 
-                // One dialog lists every loaded encrypted container; files that still cannot be opened come back
-                // in the next pass.
+            // One dialog lists every loaded encrypted container; files that still cannot be opened come back
+            // in the next pass.
+            // The batch is decided under the lock but RUN outside it: RunEncryptionBatch shows a modal dialog through
+            // the UI thread's Invoke, and the UI thread takes PasswordLock during a load, so holding it across the
+            // dialog is what could deadlock the two against each other.
+            bool runBatch = false;
+            List<string> batchCandidates = null;
+            lock (PasswordLock)
+            {
                 if (!_batchDone)
                 {
                     _batchDone = true;
-                    RunEncryptionBatch(CollectEncryptedCandidates(path));
+                    runBatch = true;
+                    batchCandidates = CollectEncryptedCandidates(path);
                 }
+            }
 
-                if (BatchKeys.TryGetValue(path, out keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            if (runBatch && batchCandidates != null && batchCandidates.Count > 0)
+            {
+                RunEncryptionBatch(batchCandidates);
+            }
+
+            lock (PasswordLock)
+            {
+                BatchKeys.TryGetValue(path, out keyword);
+            }
+
+            if (!string.IsNullOrEmpty(keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            {
+                ConfirmPassword();
+                ReportDecrypted(progressReporter, path);
+                return true;
+            }
+
+            progressReporter?.Invoke(
+                $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but no supplied keyword decrypted it.", 100);
+            return false;
+        }
+
+        #endregion
+        #region Password Confirmation
+        /// <summary>
+        /// Records that the current session keyword opened a container.
+        /// </summary>
+        private static void ConfirmPassword()
+        {
+            lock (PasswordLock)
+            {
+                _passwordConfirmed = true;
+            }
+        }
+
+        /// <summary>
+        /// Drops the remembered session keyword when it did not open the current container.
+        /// </summary>
+        /// <param name="expected">The keyword the caller tried; a keyword confirmed in the meantime is left alone.</param>
+        private static void ClearUnconfirmedPassword(string expected)
+        {
+            lock (PasswordLock)
+            {
+                if (!_passwordConfirmed && string.Equals(FsbPassword, expected, StringComparison.Ordinal))
                 {
-                    _passwordConfirmed = true;
-                    ReportDecrypted(progressReporter, path);
-                    return true;
+                    FsbPassword = null;
                 }
-
-                progressReporter?.Invoke(
-                    $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but no supplied keyword decrypted it.", 100);
-                return false;
             }
         }
 

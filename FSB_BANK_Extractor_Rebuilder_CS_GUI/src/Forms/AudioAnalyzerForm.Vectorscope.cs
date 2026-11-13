@@ -193,7 +193,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     totalFrames = totalBytes / (uint)bytesPerFrame;
                 }
 
-                // A mono or empty item is not a vectorscope case; keep the 3.3.1 drawing.
+                // A mono or empty item is not a vectorscope case; disable the reader.
                 if (channels < 2 || bytesPerFrame <= 0 || totalFrames < 1)
                 {
                     _vectorscopeReaderEnabled = false;
@@ -230,7 +230,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception)
             {
-                // Disable the reader and keep the 3.3.1 drawing behaviour.
+                // Disable the reader; the vectorscope stays empty for the rest of this item.
                 _vectorscopeReaderEnabled = false;
             }
             finally
@@ -298,7 +298,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the case when the user jumped. A seek on a compressed stream decodes from a granule and is the expensive
         /// path, so it is kept rare. Every FMOD call holds the shared lock only for the individual native call, and
         /// each read stays within <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open
-        /// the handle earlier already disabled the reader, so the vectorscope keeps the 3.3.1 drawing.
+        /// the handle earlier already disabled the reader, so the vectorscope stays empty instead of drawing a fallback.
         /// </remarks>
         private bool ReadVectorscopeWindow(FMOD.Sound reader, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token)
         {

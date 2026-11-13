@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -24,6 +24,64 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     public static partial class Utilities
     {
+        #region Text Encoding Helpers
+
+        /// <summary>
+        /// Decodes the fixed-width text fields of an FSB container (sample names and name tables) without losing
+        /// bytes that are not ASCII.
+        /// </summary>
+        /// <param name="buffer">The buffer that holds the field. Must not be <c>null</c>.</param>
+        /// <param name="offset">First byte of the field. Must be inside <paramref name="buffer"/>.</param>
+        /// <param name="count">Length of the field in bytes.</param>
+        /// <returns>The decoded text.</returns>
+        /// <remarks>
+        /// FSB stores these fields as raw bytes. Well-formed banks use UTF-8, but older titles wrote the system ANSI
+        /// code page (for example CP949 or CP932). Decoding as ASCII turned every byte above 0x7F into '?', which
+        /// collapsed distinct names into the same output file name, so valid UTF-8 is tried first and the system
+        /// ANSI code page is used as the fallback.
+        /// </remarks>
+        private static string DecodeFsbText(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null || count <= 0 || offset < 0 || offset + count > buffer.Length)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(buffer, offset, count);
+            }
+            catch (DecoderFallbackException)
+            {
+                // Not valid UTF-8, so the field was written in the system ANSI code page.
+                return Encoding.Default.GetString(buffer, offset, count);
+            }
+        }
+
+        #endregion
+
+        /// <summary>
+        /// Decodes a fixed-width FSB name field, dropping the NUL padding that fills the remainder of the field.
+        /// </summary>
+        /// <param name="field">The raw field bytes. Can be <c>null</c>.</param>
+        /// <returns>The decoded name, or an empty string when the field is empty.</returns>
+        public static string DecodeFixedNameField(byte[] field)
+        {
+            if (field == null || field.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            // The name is NUL-terminated; bytes after the terminator are padding.
+            int length = Array.IndexOf(field, (byte)0);
+            if (length < 0)
+            {
+                length = field.Length;
+            }
+
+            return DecodeFsbText(field, 0, length);
+        }
+
         #region File I/O Helpers
 
         /// <summary>
@@ -58,6 +116,134 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
             {
                 return await sr.ReadToEndAsync();
+            }
+        }
+
+        /// <summary>
+        /// Replaces <paramref name="destinationPath"/> with a completed file, without ever exposing a truncated
+        /// destination.
+        /// </summary>
+        /// <param name="sourcePath">The complete file to move into place. Must exist.</param>
+        /// <param name="destinationPath">The file to replace or create. Must not be <c>null</c>.</param>
+        /// <remarks>
+        /// <c>File.Copy(source, destination, true)</c> truncates the destination before it copies, so a failure in
+        /// the middle leaves a partial file behind. This helper prefers <see cref="File.Replace(string, string, string)"/>
+        /// and falls back to delete-then-move on any IOException, PlatformNotSupportedException or
+        /// UnauthorizedAccessException - not only on a foreign volume - and that fallback deletes the destination
+        /// before the move, so a move that then fails leaves no destination file at all.
+        /// </remarks>
+        public static void ReplaceFileAtomic(string sourcePath, string destinationPath)
+        {
+            if (!File.Exists(destinationPath))
+            {
+                File.Move(sourcePath, destinationPath);
+                return;
+            }
+
+            try
+            {
+                File.Replace(sourcePath, destinationPath, null);
+            }
+            catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
+            {
+                File.Delete(destinationPath);
+                File.Move(sourcePath, destinationPath);
+            }
+        }
+
+        /// <summary>
+        /// Finds the value of one detail row produced by <c>NodeData.GetDetails</c>.
+        /// </summary>
+        /// <param name="details">The detail rows to search. Can be <c>null</c>.</param>
+        /// <param name="group">The category to match (for example "Format").</param>
+        /// <param name="propertyName">The property name prefix to match (for example "Encoding").</param>
+        /// <returns>The text after the first colon, trimmed, or an empty string when the row is absent.</returns>
+        /// <remarks>
+        /// This existed as three near-identical local functions in the extraction and context-menu code, two of which
+        /// returned an empty string and one "N/A". The tri-state is expressed by returning the raw value here and
+        /// letting each caller apply its own empty fallback.
+        /// </remarks>
+        public static string GetDetailValue(IEnumerable<KeyValuePair<string, string>> details, string group, string propertyName)
+        {
+            if (details == null || string.IsNullOrEmpty(group) || string.IsNullOrEmpty(propertyName))
+            {
+                return string.Empty;
+            }
+
+            foreach (KeyValuePair<string, string> detail in details)
+            {
+                if (detail.Key != null
+                    && detail.Key.Equals(group, StringComparison.OrdinalIgnoreCase)
+                    && detail.Value != null
+                    && detail.Value.StartsWith(propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    int separator = detail.Value.IndexOf(':');
+                    return separator >= 0 ? detail.Value.Substring(separator + 1).Trim() : string.Empty;
+                }
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Deletes a file if it exists, ignoring any I/O error.
+        /// </summary>
+        /// <param name="path">The file to delete. Can be null or empty.</param>
+        /// <returns><c>true</c> when the file no longer exists afterwards.</returns>
+        /// <remarks>
+        /// Shared by every cleanup path in the application. It replaces four near-identical private helpers that had
+        /// drifted apart (two of them silently swallowed the failure with no diagnostic), and it is deliberately
+        /// best effort: a locked temporary file is not an error for the caller, it is retried on the next run.
+        /// </remarks>
+        public static bool TryDeleteFile(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return true;
+            }
+
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDeleteFile failed for '{path}': {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Deletes a directory tree if it exists, ignoring any I/O error.
+        /// </summary>
+        /// <param name="path">The directory to delete. Can be null or empty.</param>
+        /// <returns><c>true</c> when the directory no longer exists afterwards.</returns>
+        public static bool TryDeleteDirectory(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return true;
+            }
+
+            try
+            {
+                if (Directory.Exists(path))
+                {
+                    Directory.Delete(path, true);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // A leftover folder in the temp directory is harmless; the next run retries it.
+                System.Diagnostics.Debug.WriteLine($"TryDeleteDirectory failed for '{path}': {ex.Message}");
+                return false;
             }
         }
 
@@ -189,6 +375,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 sanitized = SANITIZATION_REPLACEMENT_CHAR + sanitized;
             }
+
+            // Windows drops trailing dots and spaces from a name, and a name that consists of nothing else collapses
+            // to "." or "..", which makes the caller resolve a path outside the folder it was given. A container can
+            // supply such a name, so it is neutralised here instead of being trusted at every call site.
+            sanitized = sanitized.TrimEnd('.', ' ');
+            if (sanitized.Length == 0 || sanitized == "." || sanitized == "..")
+            {
+                return SANITIZATION_REPLACEMENT_CHAR.ToString();
+            }
+
             return sanitized;
         }
 

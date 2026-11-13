@@ -29,7 +29,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -73,6 +73,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The file extension for extracted Waveform Audio files.
         /// </summary>
         private const string WAV_EXTENSION = ".wav";
+
+        /// <summary>
+        /// The suffix of the scratch file an extraction writes before it is moved into place. Keeping the
+        /// partial data in a sibling file means a failed decode never truncates an existing output.
+        /// </summary>
+        private const string PARTIAL_FILE_SUFFIX = ".partial";
 
         /// <summary>
         /// The prefix for the extraction log file name.

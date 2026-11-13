@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 
 namespace LibAtrac9
 {
@@ -167,9 +168,18 @@ namespace LibAtrac9
 
         public static void GetBexBandInfo(out int bandCount, out int groupAUnit, out int groupBUnit, int quantUnits)
         {
-            groupAUnit = BexGroupInfo[quantUnits - 13][0];
-            groupBUnit = BexGroupInfo[quantUnits - 13][1];
-            bandCount = BexGroupInfo[quantUnits - 13][2];
+            // The table is indexed by "quantization units above 13"; a stream whose band layout puts it below that
+            // cannot have band extension at all. Reporting it here turns a raw index failure into a decode error the
+            // caller already handles.
+            int index = quantUnits - 13;
+            if (index < 0 || index >= BexGroupInfo.Length)
+            {
+                throw new InvalidDataException();
+            }
+
+            groupAUnit = BexGroupInfo[index][0];
+            groupBUnit = BexGroupInfo[index][1];
+            bandCount = BexGroupInfo[index][2];
         }
 
         public static readonly byte[][] BexGroupInfo =

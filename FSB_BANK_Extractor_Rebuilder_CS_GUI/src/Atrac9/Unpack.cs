@@ -87,7 +87,10 @@ namespace LibAtrac9
             if (block.BandCount < minBandCount || block.BandCount >
                 Tables.MaxBandCount[block.Config.SampleRateIndex])
             {
-                return;
+                // Throwing rather than returning keeps the decoder's contract: every rejected bitstream aborts the
+                // superframe. Returning here left the reused Block carrying the previous frame's stereo/extension
+                // state, which then decoded the rest of the stream at the wrong bit position.
+                throw new InvalidDataException();
             }
 
             if (block.BlockType == BlockType.Stereo)
@@ -144,11 +147,15 @@ namespace LibAtrac9
             {
                 throw new InvalidDataException();
             }
-            if (block.GradientStartUnit < 1 || block.GradientStartUnit >= 48)
+            // Gradient[] has 31 entries and is indexed up to QuantizationUnitCount (max 30), so the units must stay
+            // inside that array. The previous 48 limit came from the gradient-curve table and let a corrupt stream
+            // drive an index past the end of the array.
+            int gradientUnits = block.Gradient.Length;
+            if (block.GradientStartUnit < 1 || block.GradientStartUnit > gradientUnits)
             {
                 throw new InvalidDataException();
             }
-            if (block.GradientEndUnit < 1 || block.GradientEndUnit >= 48)
+            if (block.GradientEndUnit < 1 || block.GradientEndUnit > gradientUnits)
             {
                 throw new InvalidDataException();
             }

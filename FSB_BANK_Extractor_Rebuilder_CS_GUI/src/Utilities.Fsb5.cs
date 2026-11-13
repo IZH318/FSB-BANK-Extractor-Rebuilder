@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -167,26 +167,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint dataSectionStart = (uint)FsbSpecs.GetFsb5HeaderSize(header.Version)
                         + header.SampleHeadersSize + header.NameTableSize;
 
-                    // Convert the 32-byte-unit offsets into byte offsets relative to the data section start.
-                    uint sampleDataOffset = sampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
-                    uint sampleDataEnd = (sampleIndex + 1 >= header.NumSamples)
+                    // Convert the 32-byte-unit offsets into byte offsets relative to the data section start. The offset
+                    // field is 27 bits wide, so the byte offset overflows 32 bits once the data-section start is added;
+                    // the arithmetic is done in long and the result is rejected when it leaves the file.
+                    long sampleDataOffset = (long)sampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
+                    long sampleDataEnd = (sampleIndex + 1 >= header.NumSamples)
                         ? header.DataSize
-                        : nextSampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
+                        : (long)nextSampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
 
-                    if (sampleDataEnd <= sampleDataOffset)
+                    long dataOffsetInFsb = (long)dataSectionStart + sampleDataOffset;
+                    long dataLengthInFsb = sampleDataEnd - sampleDataOffset;
+
+                    if (dataLengthInFsb <= 0
+                        || (long)fsbChunkOffset + dataOffsetInFsb + dataLengthInFsb > fs.Length
+                        || dataOffsetInFsb > uint.MaxValue
+                        || dataLengthInFsb > uint.MaxValue)
                     {
                         return (0, 0);
                     }
 
-                    uint dataOffsetInFsb = dataSectionStart + sampleDataOffset;
-                    uint dataLengthInFsb = sampleDataEnd - sampleDataOffset;
-
-                    if ((long)fsbChunkOffset + dataOffsetInFsb + dataLengthInFsb > fs.Length)
-                    {
-                        return (0, 0);
-                    }
-
-                    return (dataOffsetInFsb, dataLengthInFsb);
+                    return ((uint)dataOffsetInFsb, (uint)dataLengthInFsb);
                 }
             }
             // Return a default value on any parsing or I/O error to avoid breaking the calling process.
@@ -492,7 +492,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                File.Copy(tempPath, fsbPath, true);
+                // Replace atomically: a plain overwrite-copy truncates the built FSB first, so a failure here would
+                // leave a partial container that still reports as a successful rebuild.
+                ReplaceFileAtomic(tempPath, fsbPath);
                 outcome = LoopInjectionOutcome.Patched;
                 return injectedTotal;
             }
@@ -750,27 +752,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return verified >= expectedInjected;
-        }
-
-        #endregion
-        #region Temporary File Cleanup
-        /// <summary>
-        /// Deletes a file if it exists, ignoring any I/O errors.
-        /// </summary>
-        /// <param name="path">The path of the file to delete. Can be <c>null</c> or empty.</param>
-        private static void TryDeleteFile(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-            }
-            catch (Exception)
-            {
-                // A locked file is left in place; callers tolerate the leftover temporary.
-            }
         }
 
         #endregion

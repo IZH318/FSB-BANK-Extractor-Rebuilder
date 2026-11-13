@@ -210,6 +210,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Clears the seek-drag flag when the control loses the mouse capture.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        /// <remarks>
+        /// MouseUp is not guaranteed: a modal dialog or a focus change during a drag swallows it, and the flag then
+        /// stayed set forever, which froze the position slider because every tick assumed a drag was in progress.
+        /// </remarks>
+        private void trackSeek_MouseCaptureChanged(object sender, EventArgs e)
+        {
+            if (!trackSeek.Capture && _isDraggingSeek)
+            {
+                _isDraggingSeek = false;
+            }
+        }
+
+        /// <summary>
         /// Handles the CheckedChanged event of the chkLoop control.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
@@ -238,9 +255,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // Use a flag to prevent recursive event firing. It must be cleared even when propagation throws,
+            // otherwise every later check stays silently unpropagated.
             _isUpdatingChecks = true;
-            CheckAllChildren(e.Node, e.Node.Checked);
-            _isUpdatingChecks = false;
+            try
+            {
+                CheckAllChildren(e.Node, e.Node.Checked);
+            }
+            finally
+            {
+                _isUpdatingChecks = false;
+            }
         }
 
         /// <summary>
@@ -426,6 +451,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Create and configure a dynamic context menu.
                     ContextMenuStrip searchMenu = new ContextMenuStrip();
 
+                    // The menu is not owned by the form, so a new one per right-click would stay alive for the whole
+                    // session; it is released as soon as it closes.
+                    searchMenu.Closed += (s, args) => searchMenu.Dispose();
+
                     ToolStripMenuItem selectAllItem = new ToolStripMenuItem(UiConstants.MenuSelectAll);
                     selectAllItem.Click += (s, args) => CheckAllInCurrentView();
                     searchMenu.Items.Add(selectAllItem);
@@ -485,11 +514,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Configure "Copy" options.
                     ToolStripMenuItem copyName = new ToolStripMenuItem(UiConstants.CtxMenuCopyName);
-                    copyName.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.Text : targetItem.Text);
+                    copyName.Click += (s, args) => CopyToClipboard(targetNode != null ? targetNode.Text : targetItem.Text);
                     searchMenu.Items.Add(copyName);
 
                     ToolStripMenuItem copyPath = new ToolStripMenuItem(UiConstants.CtxMenuCopyPath);
-                    copyPath.Click += (s, args) => Clipboard.SetText(targetNode != null ? targetNode.FullPath : targetItem.SubItems[3].Text);
+                    copyPath.Click += (s, args) => CopyToClipboard(targetNode != null ? targetNode.FullPath : targetItem.SubItems[3].Text);
                     searchMenu.Items.Add(copyPath);
 
                     ToolStripMenuItem copyGuid = new ToolStripMenuItem(UiConstants.CtxMenuCopyGuid);
@@ -497,13 +526,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {
                         eventNode.EventObject.getID(out GUID id);
-                        copyGuid.Click += (s, args) => Clipboard.SetText(Utilities.GuidToString(id));
+                        copyGuid.Click += (s, args) => CopyToClipboard(Utilities.GuidToString(id));
                         hasGuid = true;
                     }
                     else if (data is BankNode bankNode && bankNode.BankObject.isValid())
                     {
                         bankNode.BankObject.getID(out GUID id);
-                        copyGuid.Click += (s, args) => Clipboard.SetText(Utilities.GuidToString(id));
+                        copyGuid.Click += (s, args) => CopyToClipboard(Utilities.GuidToString(id));
                         hasGuid = true;
                     }
                     copyGuid.Enabled = hasGuid;
@@ -511,6 +540,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Display the context menu at the cursor's position.
                     searchMenu.Show(Cursor.Position);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Copies text to the clipboard, reporting a failure instead of letting it escape.
+        /// </summary>
+        /// <param name="text">The text to copy. A null or empty value does nothing.</param>
+        /// <remarks>
+        /// The clipboard is a shared OS resource, so another process can hold it and make SetText throw
+        /// ExternalException. That exception used to escape the Click handler and reach the application-level handler,
+        /// which reports an unexpected fatal error for what is a failed copy.
+        /// </remarks>
+        private void CopyToClipboard(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(text);
+                lblStatus.Text = "[COPIED] " + text;
+            }
+            catch (Exception ex)
+            {
+                // Another process is holding the clipboard; retrying once covers the common transient case.
+                try
+                {
+                    System.Threading.Thread.Sleep(50);
+                    Clipboard.SetText(text);
+                    lblStatus.Text = "[COPIED] " + text;
+                }
+                catch (Exception)
+                {
+                    lblStatus.Text = "[WARNING] Could not access the clipboard: " + ex.Message;
                 }
             }
         }
@@ -615,15 +681,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (results.Count > 0)
                 {
-                    // Initialize columns if not already present.
-                    if (lvSearchResults.Columns.Count == 0)
-                    {
-                        lvSearchResults.Columns.Add("", 20, HorizontalAlignment.Center);
-                        lvSearchResults.Columns.Add("Name", 220);
-                        lvSearchResults.Columns.Add("Type", 80);
-                        lvSearchResults.Columns.Add("Path", 300);
-                    }
-
                     // Populate the ListView with search results.
                     foreach (var item in results)
                     {

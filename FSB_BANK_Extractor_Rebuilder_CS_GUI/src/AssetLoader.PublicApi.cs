@@ -215,23 +215,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Step 5: Perform final logical post-processing and update the UI structure.
             // We sort nodes alphabetically and attach FMOD Studio logical data (events) to Bank nodes.
-            var nodesList = resultNodes.OrderBy(n => n.Text).ToList();
-
             progress?.Report(new ProgressReport("[FINALIZING] Building logical structure...", 98));
 
-            foreach (TreeNode node in nodesList)
+            // This runs on the thread pool, not the caller's thread: it performs one loadBankFile per bank, which is
+            // file I/O, and doing it after the await put it on the UI thread - the window sat at 98% while every bank
+            // was parsed, and every FMOD call had to wait behind it.
+            var (sortedNodes, sortedFailures) = await Task.Run(() =>
             {
-                if (_isClosing)
-                {
-                    break;
-                }
-                if (node.Tag is BankNode data)
-                {
-                    AnalyzeBankLogic(data.ExtraInfo, node);
-                }
-            }
+                var ordered = resultNodes.OrderBy(n => n.Text).ToList();
 
-            return (nodesList, failedFiles);
+                foreach (TreeNode node in ordered)
+                {
+                    if (_isClosing)
+                    {
+                        break;
+                    }
+                    if (node.Tag is BankNode data)
+                    {
+                        AnalyzeBankLogic(data.ExtraInfo, node);
+                    }
+                }
+
+                return (ordered, failedFiles);
+            }, token).ConfigureAwait(true);
+
+            return (sortedNodes, sortedFailures);
         }
 
         /// <summary>

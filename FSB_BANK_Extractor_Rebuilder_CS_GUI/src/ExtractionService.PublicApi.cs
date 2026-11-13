@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file ExtractionService.PublicApi.cs
  * @brief Partial of the extraction service: the extraction entry points.
  * @author (Github) IZH318 (https://github.com/IZH318)
@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -64,18 +64,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="userSelectedPath">The base output path. Can be a specific folder or the "##SAME_AS_SOURCE##" flag. Must not be null or empty.</param>
         /// <param name="enableVerboseLog">A flag to indicate whether detailed logging should be enabled.</param>
         /// <param name="progress">An IProgress instance to report progress back to the UI. Can be null if progress reporting is not required.</param>
+        /// <param name="cancellationToken">
+        /// Cancels the run, including the item in flight. A cancelled run returns the counts of the work that did
+        /// finish, and no output is left partial.
+        /// </param>
         /// <returns>
-        /// A task that represents the asynchronous operation. The task result contains a tuple with the count of successful extractions,
-        /// the count of failed extractions, and the total bytes written to disk.
+        /// A task that represents the asynchronous operation. The task result contains the count of successful
+        /// extractions, the count of failed extractions, the total bytes written to disk, and one line per failure
+        /// naming the item and the cause.
         /// </returns>
-        public async Task<(int SuccessCount, int FailCount, long TotalBytes)> ExtractAsync(
+        public async Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
             List<TreeNode> extractList,
             string userSelectedPath,
             bool enableVerboseLog,
-            IProgress<ProgressReport> progress)
+            IProgress<ProgressReport> progress,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             long totalExtractedBytes = 0;
             var failedExtractions = new ConcurrentBag<(string Context, Exception ex)>();
+            int cancelledCount = 0;
 
             // Reset state for the new extraction session. Any writer retained from a previous run is
             // disposed before the map is cleared so its file handle is never leaked.
@@ -108,10 +115,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Step 2: Iterate through each container group.
                     foreach (var group in groupedNodes)
                     {
+                        // Cancellation is honoured between items and between groups, so the item in flight always
+                        // finishes and no output file is left half written.
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
                         string containerPath = group.Key.SourcePath;
                         long containerOffset = group.Key.Offset;
                         Sound parentFsbSound = new Sound();
                         bool parentLoaded = false;
+
+                        // FMOD stores the container offset in a 32-bit field. A bank larger than 4 GiB would wrap
+                        // here and silently open a different chunk, so the whole group is refused instead.
+                        if (containerOffset < 0 || containerOffset > uint.MaxValue)
+                        {
+                            foreach (TreeNode skipped in group)
+                            {
+                                failedExtractions.Add((containerPath,
+                                    new NotSupportedException($"Container offset {containerOffset} exceeds the FMOD 32-bit file offset range.")));
+                            }
+                            System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' exceeds the FMOD 32-bit file offset range.");
+                            continue;
+                        }
 
                         try
                         {
@@ -134,6 +161,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Iterate through all items belonging to this container.
                             foreach (var treeNode in group)
                             {
+                                // A cancelled run skips this and every remaining item of the shard.
+                                if (cancellationToken.IsCancellationRequested)
+                                {
+                                    Interlocked.Increment(ref cancelledCount);
+                                    continue;
+                                }
+
                                 var audioNode = (AudioDataNode)treeNode.Tag;
                                 var audioInfo = audioNode.CachedAudio;
                                 int currentFileIndex = Interlocked.Increment(ref processedCount);
@@ -141,7 +175,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 try
                                 {
                                     // Step 4: For each audio item, determine output path and initialize logger.
-                                    string finalDir, outputFileName, logDirectory;
+                                    string finalDir, logDirectory;
                                     bool isStandaloneFsb = treeNode.Parent?.Parent == null;
 
                                     // Determine the final output directory and log file path based on user settings.
@@ -185,7 +219,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     string outputBaseName = string.IsNullOrWhiteSpace(audioInfo.Name)
                                         ? $"Sub_{audioInfo.Index}"
                                         : Utilities.SanitizeFileName(audioInfo.Name);
-                                    outputFileName = outputBaseName + WAV_EXTENSION;
                                     Directory.CreateDirectory(finalDir);
                                     string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName);
 
@@ -194,7 +227,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     {
                                         _loggers.GetOrAdd(logDirectory, path =>
                                         {
-                                            string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss}{LOG_FILE_EXTENSION}";
+                                            // The name used to be second-precision, but two runs started within the same second
+                                            // opened the same file; the milliseconds suffix keeps each run's log separate.
+                                            string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
                                             string logFile = Path.Combine(path, logFileName);
                                             var newLogger = new LogWriter(logFile);
                                             newLogger.WriteRaw(LOG_HEADER_SEPARATOR);
@@ -270,7 +305,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     {
                                         // The streaming attempt writes only its .partial scratch file and leaves outputPath
                                         // untouched; this clears any file already at the reserved path before the fallback writes there.
-                                        TryDeleteFile(outputPath);
+                                        Utilities.TryDeleteFile(outputPath);
                                         writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false);
                                     }
 
@@ -288,28 +323,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     {
                                         // Log detailed information about the successful extraction.
                                         var details = audioNode.GetDetails();
-                                        string GetDetailValue(string group, string propName)
-                                        {
-                                            var detail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
-                                            return detail.Value?.Split(new[] { ':' }, 2).LastOrDefault()?.Trim() ?? "";
-                                        }
 
-                                        string encoding = GetDetailValue("Format", "Encoding");
+                                        string encoding = Utilities.GetDetailValue(details, "Format", "Encoding");
                                         if (string.IsNullOrEmpty(encoding))
                                         {
                                             encoding = audioInfo.Type.ToString();
                                         }
-                                        string container = GetDetailValue("Format", "Container");
+                                        string container = Utilities.GetDetailValue(details, "Format", "Container");
                                         if (string.IsNullOrEmpty(container))
                                         {
                                             container = audioInfo.Format.ToString();
                                         }
-                                        string frequency = GetDetailValue("Format", "Frequency").Replace(" Hz", "");
+                                        string frequency = Utilities.GetDetailValue(details, "Format", "Frequency").Replace(" Hz", "");
                                         if (string.IsNullOrEmpty(frequency))
                                         {
                                             frequency = audioInfo.Frequency.ToString();
                                         }
-                                        string duration = GetDetailValue("Time", "Duration (ms)");
+                                        string duration = Utilities.GetDetailValue(details, "Time", "Duration (ms)");
                                         if (string.IsNullOrEmpty(duration))
                                         {
                                             duration = audioInfo.LengthMs.ToString();
@@ -334,7 +364,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                                 catch (Exception ex)
                                 {
+                                    // Keep the item and the cause together: a bare count left the user with no way to
+                                    // tell a locked file from a corrupt header. The message is also written to the TSV
+                                    // log when verbose logging is on, where every successful row already goes.
                                     failedExtractions.Add((audioInfo.Name, ex));
+                                    if (enableVerboseLog)
+                                    {
+                                        foreach (LogWriter failureLogger in _loggers.Values)
+                                        {
+                                            failureLogger.LogTSV(LogWriter.LogLevel.ERROR,
+                                                Path.GetFileName(audioInfo.SourcePath),
+                                                audioInfo.Name,
+                                                "FAIL",
+                                                audioInfo.Type.ToString(),
+                                                audioInfo.Format.ToString(),
+                                                audioInfo.Channels.ToString(),
+                                                audioInfo.Bits.ToString(),
+                                                audioInfo.Frequency.ToString(),
+                                                audioInfo.LengthMs.ToString(),
+                                                $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}",
+                                                $"0x{audioInfo.DataOffset:X}",
+                                                string.Empty,
+                                                "0",
+                                                ex.Message);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -359,8 +413,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Utilities.ExternalDecodeBatchMode = false;
             }
 
-            int failCount = failedExtractions.Count;
-            return (totalFiles - failCount, failCount, totalExtractedBytes);
+            // One readable line per failure, so the caller can show what actually went wrong instead of only how many
+            // items failed. The order of a ConcurrentBag is arbitrary, so it is sorted for a stable report.
+            List<string> failures = failedExtractions
+                .Select(f => $"{f.Context}: {f.ex.Message}")
+                .OrderBy(line => line, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            int failCount = failures.Count;
+            return (totalFiles - failCount - cancelledCount, failCount, totalExtractedBytes, failures);
         }
 
         #endregion
@@ -398,6 +459,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // batch processor: non-FSB5 containers and IMA ADPCM are decoded in memory, while an
                 // FSB5 MPEG sample stays on the direct streaming path.
                 bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
+
+                // FMOD's fileoffset field is 32-bit, so a container beyond 4 GiB would wrap and open a different
+                // chunk. The streaming path is consequently unavailable for such a container; the in-memory
+                // decoder reads the offset as a 64-bit value and remains correct.
+                if (!useInMemoryFallback && (info.FileOffset < 0 || info.FileOffset > uint.MaxValue))
+                {
+                    System.Diagnostics.Debug.WriteLine($"Sub-sound '{info.Name}' sits beyond the FMOD 32-bit file offset range; using the in-memory decoder.");
+                    useInMemoryFallback = true;
+                }
 
                 // Attempt the primary, high-performance stream-to-disk method first.
                 if (!useInMemoryFallback)
@@ -471,10 +541,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             double sizeMb = wavData.Length / AppConstants.BytesToMegabytes;
                             progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
 
-                            FileMode fallbackFileMode = overwriteExisting ? FileMode.Create : FileMode.CreateNew;
-                            using (var fs = new FileStream(outputPath, fallbackFileMode, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
+                            // Write to a scratch file first so a failure here cannot destroy an existing output.
+                            string fallbackPartialPath = outputPath + PARTIAL_FILE_SUFFIX;
+                            try
                             {
-                                await fs.WriteAsync(wavData, 0, wavData.Length);
+                                using (var fs = new FileStream(fallbackPartialPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
+                                {
+                                    await fs.WriteAsync(wavData, 0, wavData.Length);
+                                    fs.Flush(true);
+                                }
+                                PublishExtractedFile(fallbackPartialPath, outputPath, overwriteExisting);
+                            }
+                            finally
+                            {
+                                Utilities.TryDeleteFile(fallbackPartialPath);
                             }
                             bytesWritten = wavData.Length;
                         }

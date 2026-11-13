@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -373,7 +373,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int i = 0; i < 3; i++)
                 {
                     packetIn(streamPtr, headerPackets[i]);
-                    DrainPages(streamPtr, pagePtr, pageOut, streamFlush, output);
+
+                    // Each header packet is emitted as its own page, which is what the Vorbis encapsulation
+                    // requires; a plain pageout can hold them back until the first audio pages are full.
+                    DrainPages(streamPtr, pagePtr, pageOut, streamFlush, true, output);
                 }
 
                 int frames = pcm.Length / channels;
@@ -413,11 +416,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     while (flushPacket(dspPtr, packetPtr) == 1)
                     {
                         packetIn(streamPtr, packetPtr);
-                        DrainPages(streamPtr, pagePtr, pageOut, streamFlush, output);
+                        DrainPages(streamPtr, pagePtr, pageOut, streamFlush, false, output);
                     }
                 }
 
-                DrainPages(streamPtr, pagePtr, pageOut, streamFlush, output);
+                // Final drain: flush the held-back pages so the tail of the audio and the EOS page are written.
+                DrainPages(streamPtr, pagePtr, pageOut, streamFlush, true, output);
                 return output.ToArray();
             }
             catch (Exception ex)
@@ -451,14 +455,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="stream">Ogg stream state.</param>
         /// <param name="page">Scratch page block.</param>
         /// <param name="pageOut">Page writer.</param>
-        /// <param name="flush">Page flusher.</param>
+        /// <param name="flush">Page flusher, used only when <paramref name="flushPending"/> is set.</param>
+        /// <param name="flushPending">
+        /// <c>true</c> to also emit the partially filled pages still held by the stream. <c>ogg_stream_pageout</c>
+        /// only returns pages that are full, so the tail of the stream is otherwise never written.
+        /// </param>
         /// <param name="output">Destination stream.</param>
         private static void DrainPages(IntPtr stream, IntPtr page, OggStreamPageOut pageOut, OggStreamFlush flush,
-            MemoryStream output)
+            bool flushPending, MemoryStream output)
         {
             while (pageOut(stream, page) == 1)
             {
                 WritePage(page, output);
+            }
+
+            // A flush writes the pages that are completed but not yet full, including the EOS page on the final
+            // call. Without it the last partial page of audio and the end-of-stream marker are dropped.
+            if (flushPending && flush != null)
+            {
+                while (flush(stream, page) == 1)
+                {
+                    WritePage(page, output);
+                }
             }
         }
 

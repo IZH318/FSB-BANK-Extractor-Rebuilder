@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -22,7 +22,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -48,6 +47,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The number of bytes written to the file, or -1 on failure.</returns>
         private async Task<long> ExtractSoundDataAsync(Sound sound, AudioInfo info, string outputPath, IProgress<ProgressReport> progress, bool overwriteExisting = true)
         {
+            // The WAV is written to a sibling scratch file and only moved into place once it is complete, so a
+            // failed or interrupted decode can never truncate an existing file at the destination.
+            string partialPath = outputPath + PARTIAL_FILE_SUFFIX;
+
             long bytesWritten = 0;
             try
             {
@@ -65,8 +68,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
-                FileMode fileMode = overwriteExisting ? FileMode.Create : FileMode.CreateNew;
-                using (FileStream fs = new FileStream(outputPath, fileMode, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
+                using (FileStream fs = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
                     // Create and write the WAV header first.
                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
@@ -124,14 +126,70 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return -1;
                     }
 
+                    // Flush to the device before publishing, so the moved file is never a partially written one.
+                    fs.Flush(true);
                     bytesWritten = fs.Length;
                 }
+
+                PublishExtractedFile(partialPath, outputPath, overwriteExisting);
                 return bytesWritten;
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync Error: {ex.Message}");
                 return -1;
+            }
+            finally
+            {
+                // A failed or short decode leaves the scratch file behind; the destination is untouched.
+                Utilities.TryDeleteFile(partialPath);
+            }
+        }
+
+        #endregion
+        #region Published Output Swap
+        /// <summary>
+        /// Moves a completed scratch file into its final location.
+        /// </summary>
+        /// <param name="partialPath">The completed scratch file. Must exist.</param>
+        /// <param name="outputPath">The destination path. Must not be null.</param>
+        /// <param name="overwriteExisting">
+        /// <c>true</c> to replace a file that already exists; <c>false</c> to fail instead.
+        /// </param>
+        /// <exception cref="IOException">
+        /// Thrown when <paramref name="overwriteExisting"/> is <c>false</c> and the destination already exists.
+        /// </exception>
+        /// <remarks>
+        /// The move happens on the same volume as the destination, so it is a rename rather than a copy. A
+        /// replacement tries <see cref="File.Replace(string, string, string)"/> and falls back to delete-then-move
+        /// on any IOException, PlatformNotSupportedException or UnauthorizedAccessException, not only where the
+        /// volume lacks replace support. That fallback deletes the old file before the move, so a failed move
+        /// leaves no destination file at all, even though it never leaves a truncated one.
+        /// </remarks>
+        private static void PublishExtractedFile(string partialPath, string outputPath, bool overwriteExisting)
+        {
+            if (!overwriteExisting)
+            {
+                File.Move(partialPath, outputPath);
+                return;
+            }
+
+            if (!File.Exists(outputPath))
+            {
+                File.Move(partialPath, outputPath);
+                return;
+            }
+
+            try
+            {
+                File.Replace(partialPath, outputPath, null);
+            }
+            catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
+            {
+                // A volume without replace support (or a destination with unusual attributes) falls back to
+                // removing the old file first; the scratch file is complete, so the window holds no bad data.
+                File.Delete(outputPath);
+                File.Move(partialPath, outputPath);
             }
         }
 
@@ -178,27 +236,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 return candidate;
-            }
-        }
-
-        #endregion
-        #region File Deletion Helper
-        /// <summary>
-        /// Deletes a file if it exists, ignoring any I/O errors.
-        /// </summary>
-        /// <param name="path">The path of the file to delete. Can be null or empty.</param>
-        private static void TryDeleteFile(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-            }
-            catch (Exception)
-            {
-                // A locked or partially written file is left in place; the caller reports the failure instead.
             }
         }
 
@@ -257,13 +294,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         AudioInfo info = audioNode.CachedAudio;
                         var details = audioNode.GetDetails();
-                        string GetDetailValue(string group, string propName)
-                        {
-                            var detail = details.FirstOrDefault(d => d.Key.Equals(group, StringComparison.OrdinalIgnoreCase) && d.Value.StartsWith(propName, StringComparison.OrdinalIgnoreCase));
-                            return detail.Value?.Split(new[] { ':' }, 2).LastOrDefault()?.Trim() ?? "";
-                        }
-                        string encoding = GetDetailValue("Format", "Encoding");
-                        string container = GetDetailValue("Format", "Container");
+                        string encoding = Utilities.GetDetailValue(details, "Format", "Encoding");
+                        string container = Utilities.GetDetailValue(details, "Format", "Container");
 
                         // Add fields in the exact order of the header.
                         fields.Add(FormatCsvNumber(info.Index));

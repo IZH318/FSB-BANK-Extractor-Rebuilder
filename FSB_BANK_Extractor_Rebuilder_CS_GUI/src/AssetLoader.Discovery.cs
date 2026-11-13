@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -136,7 +136,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Check for 'F', 'S', 'B' sequence.
                             if (buffer[i] == FSB_SIG_CHAR_1 && buffer[i + 1] == FSB_SIG_CHAR_2 && buffer[i + 2] == FSB_SIG_CHAR_3)
                             {
-                                if (IsValidFsbHeader(buffer, i))
+                                if (IsValidFsbHeader(buffer, i, bytesRead))
                                 {
                                     fsbOffsets.Add((uint)(bufferStartOffset + i));
                                 }
@@ -183,7 +183,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         for (int i = 0; i + MIN_HEADER_CHECK_SIZE <= decrypted.Length; i++)
                         {
                             if (decrypted[i] == FSB_SIG_CHAR_1 && decrypted[i + 1] == FSB_SIG_CHAR_2
-                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i))
+                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i, decrypted.Length))
                             {
                                 decryptedOffsets.Add((uint)i);
                             }
@@ -283,13 +283,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="buffer">The byte buffer containing the potential header.</param>
         /// <param name="index">The starting index of the 'FSB' signature in the buffer.</param>
+        /// <param name="validLength">Number of bytes in the buffer that hold data from the file. Bytes beyond this are
+        /// left over from an earlier read and must not be read as part of a header.</param>
         /// <returns><c>true</c> if the header appears valid; otherwise, <c>false</c>.</returns>
-        private bool IsValidFsbHeader(byte[] buffer, int index)
+        private bool IsValidFsbHeader(byte[] buffer, int index, int validLength)
         {
             try
             {
-                // Ensure there is enough data in the buffer to read a minimal header.
-                if (index + MIN_HEADER_CHECK_SIZE > buffer.Length)
+                // Ensure there is enough file data in the buffer to read a minimal header.
+                if (index + MIN_HEADER_CHECK_SIZE > validLength || index + MIN_HEADER_CHECK_SIZE > buffer.Length)
                 {
                     return false;
                 }
@@ -314,6 +316,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x14);
 
                     if (sampleHeadersSize == 0 || dataSize == 0)
+                    {
+                        return false;
+                    }
+
+                    // Apply the same geometry check the FSB3/4 branch uses. Every sample needs at least one 8-byte
+                    // mode word, so a table smaller than that cannot be a real container. Without it any "FSB5" byte
+                    // run inside audio data passed the test, and each false positive cost a createSound call before
+                    // being discarded.
+                    if (sampleHeadersSize < (long)numSamples * 8L)
                     {
                         return false;
                     }
@@ -390,14 +401,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Adds a child node that explains why a container produced no sub-sounds.
         /// </summary>
         /// <param name="parentNode">The container node. Must not be <c>null</c>.</param>
-        /// <param name="version">The detected FSB version character, or <c>'0'</c> (Utilities.INVALID_FSB_VERSION_CHAR) when it could not be read.</param>
+        /// <param name="version">
+        /// The detected FSB version character, or <see cref="Utilities.INVALID_FSB_VERSION_CHAR"/> when it could
+        /// not be read.
+        /// </param>
         /// <remarks>
         /// Without this marker a rejected container looked exactly like a file that simply contains no audio, so the
         /// reason a file could not be opened was only visible in the log.
         /// </remarks>
         private static void AddUnparsedPlaceholder(TreeNode parentNode, char version)
         {
-            string label = version == '\0'
+            string label = version == Utilities.INVALID_FSB_VERSION_CHAR
                 ? "[Not parsed] unknown container: unsupported layout or unreadable file"
                 : $"[Not parsed] FSB{version}: unsupported layout or unreadable container";
             parentNode.Nodes.Add(new TreeNode(label));

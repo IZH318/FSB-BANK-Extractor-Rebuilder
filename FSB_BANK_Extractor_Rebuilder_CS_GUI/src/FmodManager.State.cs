@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-13
  */
 
 using FMOD; // Core API
@@ -38,6 +38,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public (bool IsPlaying, uint CurrentPosition, uint TotalLength) GetPlaybackStatus()
         {
+            uint finishedLengthMs = 0;
+            bool finishedWhileHeld = false;
+
             lock (SyncLock)
             {
                 // Nothing is playing (never started, or Stop/the session teardown already ran): report a
@@ -90,20 +93,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // If FMOD reports not playing but our state is playing, update and clean up.
+                // If FMOD reports not playing while our state is playing, this treats the session as finished; a paused channel also reports not playing, so the branch cannot tell a pause from completion.
                 if (_isPlaying && !playing)
                 {
-                    // Stop() drops the session, so the next poll reports (false, 0, 0) and no stale total is
-                    // left behind in the label; this call still reports the session it just tore down.
-                    Stop();
+                    _isPlaying = false;
+                    _currentTotalLengthMs = 0;
+                    finishedWhileHeld = true;
+                    finishedLengthMs = sessionLengthMs;
                 }
                 else
                 {
                     _isPlaying = playing;
+                    return (_isPlaying, currentPos, sessionLengthMs);
                 }
-
-                return (_isPlaying, currentPos, sessionLengthMs);
             }
+
+            // The teardown is deferred until the lock is released on purpose: Stop() cancels the playback token, and
+            // a cancellation runs its callbacks inline, which is exactly the call its own remarks say must not happen
+            // while SyncLock is held. The caller still receives the session it just observed finishing.
+            if (finishedWhileHeld)
+            {
+                Stop();
+            }
+            return (false, 0, finishedLengthMs);
         }
 
         /// <summary>

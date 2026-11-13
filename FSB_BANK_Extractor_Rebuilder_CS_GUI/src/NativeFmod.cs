@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio native libraries (fmod.dll, fmodstudio.dll)
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -84,6 +84,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// `fmodstudio.dll` by name, and only the folder selected here contains a build the process can load.
         /// Calling it more than once is safe.
         /// </remarks>
+        /// <summary>
+        /// Path and Win32 error of the last native module that failed to load; <c>null</c> when no load attempt failed.
+        /// A module whose file is missing is skipped without recording an error.
+        /// </summary>
+        public static string LastLoadError { get; private set; }
+
         public static void EnsureLoaded()
         {
             lock (LoadLock)
@@ -93,8 +99,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                _loaded = true;
-
+                // Set only once an attempt actually located a module folder. A run that found nothing stays
+                // unloaded so a later call retries instead of silently doing nothing.
                 string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
                 string folder = Path.Combine(
                     baseDirectory,
@@ -116,6 +122,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     folder = legacyFolder;
                 }
 
+                _loaded = true;
                 SetDllDirectory(folder);
 
                 foreach (string module in NativeModules)
@@ -123,7 +130,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string path = Path.Combine(folder, module);
                     if (File.Exists(path))
                     {
-                        LoadLibraryW(path);
+                        // A module that fails to load leaves the entry points missing, and the failure used to be
+                        // silent: the first API call then failed with an unrelated error. The reason is kept so the
+                        // caller can report what actually went wrong.
+                        if (LoadLibraryW(path) == IntPtr.Zero)
+                        {
+                            LastLoadError = $"{path} (Win32 error {Marshal.GetLastWin32Error()})";
+                            System.Diagnostics.Debug.WriteLine($"NativeFmod: failed to load '{LastLoadError}'.");
+                        }
                     }
                 }
             }

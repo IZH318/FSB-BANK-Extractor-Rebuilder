@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-12
+ *  - Last Update: 2026-11-13
  */
 
 using System;
@@ -44,6 +44,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// 8-byte compact header carrying only the two length fields.
         /// </summary>
         private const uint LegacyGlobalFlagBasicHeaders = 0x00000002;
+
+        /// <summary>
+        /// Per-sample flag (FSOUND_DUPLICATE) marking a sample that stores no data of its own: it reuses the previous
+        /// sample's payload, so its data window belongs to that other sub-sound.
+        /// </summary>
+        private const uint LEGACY_MODE_DUPLICATE = 0x00008000;
 
         /// <summary>
         /// Field offsets of a legacy sample header, which differ between FSB1 and the FSB2/3/4 family.
@@ -128,8 +134,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     LegacySampleFields target = located.Value;
 
+                    // A sample flagged FSOUND_DUPLICATE stores no data of its own: the window it was parsed with points
+                    // at the previous sample's payload. Writing a replacement there would silently overwrite that
+                    // other sub-sound, so the splice is refused and the caller reports which sub-sound was skipped.
+                    // Compact entries carry no per-sample mode, so they cannot be duplicates.
+                    if (!target.Compact)
+                    {
+                        fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
+                        if ((reader.ReadUInt32() & LEGACY_MODE_DUPLICATE) != 0)
+                        {
+                            reason = "앞 샘플의 데이터를 공유하는 중복(FSOUND_DUPLICATE) 서브사운드라서 교체할 수 없습니다.";
+                            return false;
+                        }
+                    }
+
+                    // The window must lie inside the file. A declared length that runs past the end means the source
+                    // was truncated, and seeking there and writing would extend the container past its recorded size
+                    // and shift every following sample.
+                    long windowStart = baseOffset + info.DataOffset;
+                    long windowEnd = windowStart + info.DataLength;
+                    if (windowStart < 0 || windowEnd > fs.Length)
+                    {
+                        reason = "샘플 데이터 구간이 파일 범위를 벗어나 교체할 수 없습니다.";
+                        return false;
+                    }
+
                     // Payload first, then the untouched remainder of the original window is cleared.
-                    fs.Seek(baseOffset + info.DataOffset, SeekOrigin.Begin);
+                    fs.Seek(windowStart, SeekOrigin.Begin);
                     writer.Write(newPayload);
                     long remaining = (long)info.DataLength - newPayload.Length;
                     if (remaining > 0)
