@@ -108,6 +108,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int Index;
             public bool Verify;
             public string Keyword;
+
+            /// <summary>
+            /// Gets the identity of this job's slot in the queue: one row can hold a pending search and a pending
+            /// check at the same time, so the row index alone would drop the second request.
+            /// </summary>
+            public (int Index, bool Verify) Key
+            {
+                get { return (Index, Verify); }
+            }
+        }
+
+        /// <summary>
+        /// What a row is currently reporting. The visible wording is derived from this, so nothing has to compare
+        /// display strings to decide whether a container already has a working keyword.
+        /// </summary>
+        private enum RowOutcome
+        {
+            /// <summary>Nothing has been reported for the container yet.</summary>
+            None,
+
+            /// <summary>Check was pressed with an empty box.</summary>
+            MissingKeyword,
+
+            /// <summary>The search is running inside the container.</summary>
+            Searching,
+
+            /// <summary>The search moved on to the containing folder.</summary>
+            SearchingFolder,
+
+            /// <summary>No key was found for the container.</summary>
+            NotFound,
+
+            /// <summary>A search produced a working keyword.</summary>
+            Found,
+
+            /// <summary>A keyword is being tested.</summary>
+            Checking,
+
+            /// <summary>The keyword opens the container.</summary>
+            Valid,
+
+            /// <summary>The keyword does not open the container.</summary>
+            Invalid,
+
+            /// <summary>The user's keyword was left alone because the box already held one.</summary>
+            KeywordKept,
+
+            /// <summary>The same request for the same container is already waiting in the queue.</summary>
+            AlreadyQueued,
+
+            /// <summary>The background work threw.</summary>
+            Failed
         }
 
         #endregion
@@ -117,6 +169,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Keyword typed for each container.</summary>
         private readonly string[] _values;
+
+        /// <summary>Current outcome of each container, which decides both its wording and its solved state.</summary>
+        private readonly RowOutcome[] _outcomes;
 
         /// <summary>Search outcome text of each container.</summary>
         private readonly string[] _statusText;
@@ -140,7 +195,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly Queue<Job> _queue = new Queue<Job>();
 
         /// <summary>Rows already queued, so a second click does not duplicate work.</summary>
-        private readonly HashSet<int> _queued = new HashSet<int>();
+        private readonly HashSet<(int Index, bool Verify)> _queued = new HashSet<(int Index, bool Verify)>();
 
         /// <summary>Guards the queue and the queued set.</summary>
         private readonly object _queueLock = new object();
@@ -206,6 +261,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             _paths = new List<string>(paths);
             _values = new string[_paths.Count];
+            _outcomes = new RowOutcome[_paths.Count];
             _statusText = new string[_paths.Count];
             _statusColors = new Color[_paths.Count];
             _solved = new bool[_paths.Count];
@@ -213,6 +269,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             for (int i = 0; i < _paths.Count; i++)
             {
                 _values[i] = string.Empty;
+                _outcomes[i] = RowOutcome.None;
                 _statusText[i] = string.Empty;
                 _statusColors[i] = SystemColors.GrayText;
             }
@@ -355,6 +412,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             AcceptButton = _ok;
             CancelButton = _cancel;
 
+            ApplyAccessibility();
+
             Controls.Add(_rowPanel);
             Controls.Add(_buttonPanel);
             Controls.Add(_summary);
@@ -374,6 +433,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _rowPanel.ClientSizeChanged += (sender, args) => RebuildLayout();
             _buttonPanel.ClientSizeChanged += (sender, args) => LayoutButtons();
+        }
+
+        #endregion
+        #region Accessibility Text
+        /// <summary>
+        /// Gives the dialog and the controls it builds in code the names and descriptions assistive technology reads
+        /// out. Nothing in this form comes from the designer, so every one of them has to be set here.
+        /// </summary>
+        private void ApplyAccessibility()
+        {
+            AccessibleName = "Encrypted files";
+            AccessibleDescription = "One keyword per encrypted container, with a per-row check and search.";
+
+            _summary.AccessibleName = "Progress";
+            _summary.AccessibleDescription = "Number of containers that already have a working keyword.";
+            _rowPanel.AccessibleName = "Container list";
+            _rowPanel.AccessibleDescription = "Scrollable list of encrypted containers and their keyword boxes.";
+
+            _searchAll.AccessibleName = "Search all automatically";
+            _searchAll.AccessibleDescription = "Looks for the game's own key for every row whose keyword box is empty.";
+            _ok.AccessibleName = "OK";
+            _ok.AccessibleDescription = "Accepts the keywords and closes the dialog.";
+            _cancel.AccessibleName = "Cancel";
+            _cancel.AccessibleDescription = "Closes the dialog without accepting any keyword.";
         }
 
         #endregion
@@ -538,8 +621,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return 0;
             }
 
+            // The last row is the highest index the list holds: returning the count itself named a row that does not
+            // exist, and the rebind then hid every pooled row for a frame at the bottom of the list.
             int first = (-top) / RowHeight;
-            return first > _paths.Count ? _paths.Count : first;
+            return Math.Max(0, Math.Min(first, _paths.Count - 1));
         }
 
         #endregion
@@ -587,6 +672,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             };
 
+            // The box is single line, and AcceptButton would otherwise take Enter away from it and close the dialog
+            // while the user was still typing. Ctrl+Enter keeps a keyboard route to OK.
+            row.Box.KeyDown += (sender, args) =>
+            {
+                if (args.KeyCode != System.Windows.Forms.Keys.Enter)
+                {
+                    return;
+                }
+
+                // Swallowed in both cases so the dialog's accept button never sees the key.
+                args.SuppressKeyPress = true;
+
+                if ((args.Modifiers & System.Windows.Forms.Keys.Control) == System.Windows.Forms.Keys.Control)
+                {
+                    Accept();
+                }
+            };
+
+            // The descriptions are fixed; the names follow the container the row currently shows and are assigned
+            // when the row is bound.
+            row.Box.AccessibleDescription = "Keyword for the container named by the labels of the same row.";
+            row.Search.AccessibleName = "Search for the game's key";
+            row.Search.AccessibleDescription = "Looks for the game's own key for this container.";
+            row.Check.AccessibleName = "Check the typed keyword";
+            row.Check.AccessibleDescription = "Tests the keyword typed in this row.";
+
             row.Search.Click += (sender, args) =>
             {
                 if (row.BoundIndex >= 0)
@@ -631,6 +742,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _firstVisible = first;
             int width = _canvas.Width;
 
+            // A pooled box can hold the keyboard focus while the list is scrolled. Rebinding moves that control to
+            // another container, which used to drop the caret into a field belonging to a different file, so the
+            // focus and its selection are taken before the rebind and restored on the slot that shows the same row.
+            int focusedIndex = -1;
+            int selectionStart = 0;
+            int selectionLength = 0;
+            foreach (RowControls pooled in _pool)
+            {
+                if (pooled.Box.Focused)
+                {
+                    focusedIndex = pooled.BoundIndex;
+                    selectionStart = pooled.Box.SelectionStart;
+                    selectionLength = pooled.Box.SelectionLength;
+                    break;
+                }
+            }
+
             // Moving and refilling the pooled rows is one batch: letting each control run its own layout pass would
             // multiply the cost of every scroll step.
             _canvas.SuspendLayout();
@@ -658,6 +786,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 row.Box.Text = _values[index];
                 row.Status.Text = _statusText[index];
 
+                // A pooled box shows a different container over time, so its name has to follow the row it shows.
+                row.Box.AccessibleName = "Keyword for " + row.Name.Text;
+
                 if (row.Status.ForeColor != _statusColors[index])
                 {
                     row.Status.ForeColor = _statusColors[index];
@@ -672,6 +803,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             _canvas.ResumeLayout(false);
+
+            RestoreRowFocus(focusedIndex, selectionStart, selectionLength);
+        }
+
+        /// <summary>
+        /// Returns the keyboard focus to the row that shows a given container after the pool has been rebound.
+        /// </summary>
+        /// <param name="index">Container whose field had the focus, or -1 when none did.</param>
+        /// <param name="selectionStart">Caret position to restore.</param>
+        /// <param name="selectionLength">Selection length to restore.</param>
+        private void RestoreRowFocus(int index, int selectionStart, int selectionLength)
+        {
+            if (index < 0)
+            {
+                return;
+            }
+
+            foreach (RowControls row in _pool)
+            {
+                if (row.BoundIndex != index || !row.Box.Visible)
+                {
+                    continue;
+                }
+
+                row.Box.Focus();
+
+                int start = Math.Max(0, Math.Min(selectionStart, row.Box.TextLength));
+                row.Box.SelectionStart = start;
+                row.Box.SelectionLength = Math.Max(0, Math.Min(selectionLength, row.Box.TextLength - start));
+                return;
+            }
+
+            // The container scrolled out of view. Its keyword is kept in the value array, but the keyboard must not
+            // stay in a field that now belongs to a different container.
+            ActiveControl = null;
         }
 
         /// <summary>
@@ -730,6 +896,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="index">Row to search.</param>
         private void SearchRow(int index)
         {
+            // The automatic pass leaves a filled row alone, because the keyword in it is the user's. A per-row Search
+            // has to behave the same way: overwriting what was typed without asking discarded their input.
+            if (_values[index].Trim().Length > 0)
+            {
+                SetRowOutcome(index, RowOutcome.KeywordKept);
+                return;
+            }
+
             Enqueue(new Job { Index = index });
         }
 
@@ -742,7 +916,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (string.IsNullOrEmpty(keyword))
             {
-                SetRowStatus(index, "enter a keyword", SystemColors.GrayText);
+                SetRowOutcome(index, RowOutcome.MissingKeyword);
                 return;
             }
 
@@ -755,14 +929,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="job">Work to queue.</param>
         private void Enqueue(Job job)
         {
+            bool alreadyQueued;
+
             lock (_queueLock)
             {
-                if (_stopped || !_queued.Add(job.Index))
+                // The row and the kind of work together identify the queue slot: a search and a check for the same
+                // row are two independent requests, and keying on the row alone silently dropped whichever of the
+                // two was clicked second.
+                alreadyQueued = !_queued.Add(job.Key);
+
+                if (alreadyQueued)
                 {
+                    // The request is already waiting, so the click only has an effect if the row says so.
+                }
+                else if (_stopped)
+                {
+                    _queued.Remove(job.Key);
                     return;
                 }
+                else
+                {
+                    _queue.Enqueue(job);
+                }
+            }
 
-                _queue.Enqueue(job);
+            if (alreadyQueued)
+            {
+                SetRowOutcome(job.Index, RowOutcome.AlreadyQueued);
+                return;
             }
 
             StartWorker();
@@ -898,11 +1092,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         RunSearch(job.Index);
                     }
                 }
+                catch (Exception ex)
+                {
+                    // Without this catch an exception escaped the thread pool task and left the worker count raised:
+                    // _workerRunning stayed true, StartWorker returned early on every later click and the dialog
+                    // silently stopped responding to Search and Check for the rest of its life.
+                    SetRowOutcome(job.Index, RowOutcome.Failed, "error: " + ex.Message, Color.Firebrick);
+                }
                 finally
                 {
                     lock (_queueLock)
                     {
-                        _queued.Remove(job.Index);
+                        _queued.Remove(job.Key);
                     }
                 }
             }
@@ -916,7 +1117,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="index">Container to search for.</param>
         private void RunSearch(int index)
         {
-            SetRowStatus(index, "searching...", SystemColors.ControlText);
+            SetRowOutcome(index, RowOutcome.Searching);
 
             string keyword;
             bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
@@ -924,17 +1125,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!found)
             {
                 // File-internal candidates failed. The next stage is the containing folder and its subfolders.
-                SetRowStatus(index, "searching folder...", SystemColors.ControlText);
+                SetRowOutcome(index, RowOutcome.SearchingFolder);
                 found = Utilities.TryFindKeywordWithFolder(_paths[index], out keyword);
             }
 
             if (!found)
             {
-                SetRowStatus(index, "not found", Color.Firebrick);
+                SetRowOutcome(index, RowOutcome.NotFound);
                 return;
             }
 
-            SetRowStatus(index, "found", Color.ForestGreen);
+            SetRowOutcome(index, RowOutcome.Found);
             Post(() =>
             {
                 _values[index] = keyword;
@@ -953,12 +1154,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="job">Verification to run.</param>
         private void RunVerification(Job job)
         {
-            SetRowStatus(job.Index, "checking...", SystemColors.ControlText);
+            SetRowOutcome(job.Index, RowOutcome.Checking);
 
             string decrypted;
             bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, out decrypted);
 
-            SetRowStatus(job.Index, valid ? "valid" : "invalid", valid ? Color.ForestGreen : Color.Firebrick);
+            SetRowOutcome(job.Index, valid ? RowOutcome.Valid : RowOutcome.Invalid);
         }
 
         #endregion
@@ -988,15 +1189,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Stores a row outcome and shows it when that row is on screen.
         /// </summary>
         /// <param name="index">Container index.</param>
+        /// <param name="outcome">Outcome to record.</param>
+        private void SetRowOutcome(int index, RowOutcome outcome)
+        {
+            DescribeOutcome(outcome, out string text, out Color color);
+            SetRowOutcome(index, outcome, text, color);
+        }
+
+        /// <summary>
+        /// Stores a row outcome with wording that depends on more than the outcome alone, such as a failure message.
+        /// </summary>
+        /// <param name="index">Container index.</param>
+        /// <param name="outcome">Outcome to record.</param>
         /// <param name="text">Outcome text.</param>
         /// <param name="color">Outcome colour.</param>
-        private void SetRowStatus(int index, string text, Color color)
+        private void SetRowOutcome(int index, RowOutcome outcome, string text, Color color)
         {
             Post(() =>
             {
+                _outcomes[index] = outcome;
                 _statusText[index] = text;
                 _statusColors[index] = color;
-                _solved[index] = text == "found" || text == "valid";
+
+                // The solved state comes from the outcome, never from the wording: comparing the displayed text made
+                // any later rewording of a message silently change which containers counted as solved.
+                _solved[index] = outcome == RowOutcome.Found || outcome == RowOutcome.Valid;
 
                 RowControls row = FindBoundRow(index);
                 if (row != null)
@@ -1007,6 +1224,67 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 UpdateSummary();
             });
+        }
+
+        /// <summary>
+        /// Returns the wording and colour a row shows for an outcome.
+        /// </summary>
+        /// <param name="outcome">Outcome to describe.</param>
+        /// <param name="text">Receives the outcome text.</param>
+        /// <param name="color">Receives the outcome colour.</param>
+        private static void DescribeOutcome(RowOutcome outcome, out string text, out Color color)
+        {
+            switch (outcome)
+            {
+                case RowOutcome.MissingKeyword:
+                    text = "enter a keyword";
+                    color = SystemColors.GrayText;
+                    break;
+                case RowOutcome.Searching:
+                    text = "searching...";
+                    color = SystemColors.ControlText;
+                    break;
+                case RowOutcome.SearchingFolder:
+                    text = "searching folder...";
+                    color = SystemColors.ControlText;
+                    break;
+                case RowOutcome.NotFound:
+                    text = "not found";
+                    color = Color.Firebrick;
+                    break;
+                case RowOutcome.Found:
+                    text = "found";
+                    color = Color.ForestGreen;
+                    break;
+                case RowOutcome.Checking:
+                    text = "checking...";
+                    color = SystemColors.ControlText;
+                    break;
+                case RowOutcome.Valid:
+                    text = "valid";
+                    color = Color.ForestGreen;
+                    break;
+                case RowOutcome.Invalid:
+                    text = "invalid";
+                    color = Color.Firebrick;
+                    break;
+                case RowOutcome.KeywordKept:
+                    text = "keyword kept";
+                    color = SystemColors.ControlText;
+                    break;
+                case RowOutcome.AlreadyQueued:
+                    text = "already queued";
+                    color = SystemColors.ControlText;
+                    break;
+                case RowOutcome.Failed:
+                    text = "error";
+                    color = Color.Firebrick;
+                    break;
+                default:
+                    text = string.Empty;
+                    color = SystemColors.GrayText;
+                    break;
+            }
         }
 
         #endregion
@@ -1029,6 +1307,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void Accept()
         {
+            // Every non-empty box is handed back, including one the user typed but never checked or that failed its
+            // check. Closing silently would present an unverified keyword as if it had been proven to work.
+            int unverified = 0;
+            for (int i = 0; i < _values.Length; i++)
+            {
+                if (_values[i].Trim().Length > 0 && !_solved[i])
+                {
+                    unverified++;
+                }
+            }
+
+            if (unverified > 0)
+            {
+                string question = unverified + " keyword(s) not verified.\n\n"
+                    + "Those files may fail to open. Accept the keywords anyway?";
+                if (MessageBox.Show(question, "Unverified Keywords", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
+                {
+                    return;
+                }
+            }
+
             StopWorker();
 
             var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1051,10 +1350,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             StopWorker();
 
-            // The bold font belongs to this form alone and no control owns it, so it is released here.
-            _boldFont?.Dispose();
-
             base.OnFormClosing(e);
+        }
+
+        /// <inheritdoc />
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                // The bold font belongs to this form alone and no control owns it. It is released here rather than in
+                // OnFormClosing, which runs while the window still exists: the pooled labels and the summary strip
+                // keep painting with it during the close, and a disposed font drew garbage.
+                _boldFont?.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
         #endregion
     }

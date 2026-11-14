@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -164,8 +164,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Step 5: Compute the data section start and derive the compressed length, then validate boundaries.
                     // The data section begins after the base header, the sample header table and the name table.
-                    uint dataSectionStart = (uint)FsbSpecs.GetFsb5HeaderSize(header.Version)
+                    // Both sizes are header-controlled 32-bit fields, so the sum is computed in long: a 32-bit sum
+                    // could wrap to a small value and let the fs.Length check below pass with the sample window
+                    // pointing back into the header region.
+                    long dataSectionStart = (long)FsbSpecs.GetFsb5HeaderSize(header.Version)
                         + header.SampleHeadersSize + header.NameTableSize;
+
+                    // The section has to start past the header and inside the file before any window is derived
+                    // from it; otherwise the same wrap that the long arithmetic prevents could still land on a
+                    // plausible-looking offset.
+                    if (dataSectionStart < FsbSpecs.GetFsb5HeaderSize(header.Version)
+                        || dataSectionStart > fs.Length - fsbChunkOffset)
+                    {
+                        return (0, 0);
+                    }
 
                     // Convert the 32-byte-unit offsets into byte offsets relative to the data section start. The offset
                     // field is 27 bits wide, so the byte offset overflows 32 bits once the data-section start is added;
@@ -175,7 +187,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         ? header.DataSize
                         : (long)nextSampleOffsetUnits * FSB5_SAMPLE_DATA_OFFSET_UNIT;
 
-                    long dataOffsetInFsb = (long)dataSectionStart + sampleDataOffset;
+                    long dataOffsetInFsb = dataSectionStart + sampleDataOffset;
                     long dataLengthInFsb = sampleDataEnd - sampleDataOffset;
 
                     if (dataLengthInFsb <= 0
@@ -224,13 +236,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="filePath">The path to the file containing the FSB5 container. Must not be <c>null</c>.</param>
         /// <param name="fsbChunkOffset">The starting offset of the FSB5 chunk.</param>
-        /// <returns>An array indexed by sub-sound holding its <see cref="Fsb5LoopInfo"/>, or <c>null</c> on failure.</returns>
+        /// <returns>An array indexed by sub-sound holding its <see cref="Fsb5LoopInfo"/>, or <c>null</c> when the
+        /// container cannot be read at all.</returns>
         /// <remarks>
         /// FMOD reports <c>LOOP_OFF</c> for FSB5 sub-sounds even when they loop, so loop presence cannot be derived
         /// from the sound mode. The authoritative source is the sample-header extra-flag chain: a flag of type 3
         /// (LOOP) carries the loop start and end as two little-endian 32-bit sample counts. This walks the
         /// variable-length chain exactly like <see cref="ParseFsbHeaderAndGetSampleInfo"/> so each entry's flags are
         /// located correctly regardless of how many extra flags a sub-sound holds.
+        /// A single malformed entry no longer rejects the whole container: the walk stops and the loops recovered for
+        /// the preceding sub-sounds are returned, because <c>null</c> is memoised and read by every caller as "this
+        /// bank has no loops at all", which silently dropped the loops of every other sub-sound.
         /// </remarks>
         public static Fsb5LoopInfo[] GetFsb5LoopInfos(string filePath, uint fsbChunkOffset)
         {
@@ -270,17 +286,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var loopInfos = new Fsb5LoopInfo[header.NumSamples];
 
                     // Walk every entry in the sample header table, recording the type-3 loop payload where present.
+                    // A malformed entry stops the walk instead of rejecting the container: the loops recorded for the
+                    // earlier sub-sounds are real, and returning null here would make every caller treat the whole
+                    // bank as loop-free.
                     long entryOffset = sampleHeaderTableStart;
                     for (int i = 0; i < header.NumSamples; i++)
                     {
                         if (entryOffset + FSB5_SAMPLE_MODE_FIELD_SIZE > sampleHeaderTableEnd)
                         {
-                            return null;
+                            System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: sample entry {i} does not fit inside the sample header table; loop flags after it are unknown.");
+                            break;
                         }
 
                         fs.Seek(entryOffset, SeekOrigin.Begin);
                         ulong sampleMode = br.ReadUInt64();
                         entryOffset += FSB5_SAMPLE_MODE_FIELD_SIZE;
+
+                        bool entryHasLoop = false;
+                        uint entryLoopStart = 0;
+                        uint entryLoopEnd = 0;
 
                         if ((sampleMode & FSB5_SAMPLE_MODE_EXTRA_PARAMS_BIT) != 0)
                         {
@@ -289,7 +313,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             {
                                 if (entryOffset + FSB5_EXTRA_FLAG_WORD_SIZE > sampleHeaderTableEnd)
                                 {
-                                    return null;
+                                    System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: the extra-flag word of sample entry {i} does not fit inside the sample header table; loop flags after it are unknown.");
+                                    return loopInfos;
                                 }
 
                                 fs.Seek(entryOffset, SeekOrigin.Begin);
@@ -301,9 +326,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 if (flagType == FSB5_EXTRA_FLAG_TYPE_LOOP && payloadSize >= FSB5_LOOP_PAYLOAD_SIZE)
                                 {
-                                    loopInfos[i].HasLoop = true;
-                                    loopInfos[i].LoopStartSample = br.ReadUInt32();
-                                    loopInfos[i].LoopEndSample = br.ReadUInt32();
+                                    // The 8-byte payload has to fit inside the table before it is read: only the 4-byte
+                                    // flag word was bounds-checked, so a truncated entry threw here and the catch below
+                                    // returned null for the entire container.
+                                    if (entryOffset + FSB5_LOOP_PAYLOAD_SIZE > sampleHeaderTableEnd)
+                                    {
+                                        System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: the loop payload of sample entry {i} does not fit inside the sample header table; loop flags after it are unknown.");
+                                        return loopInfos;
+                                    }
+
+                                    entryHasLoop = true;
+                                    entryLoopStart = br.ReadUInt32();
+                                    entryLoopEnd = br.ReadUInt32();
                                 }
 
                                 entryOffset += payloadSize;
@@ -313,8 +347,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                             if (entryOffset > sampleHeaderTableEnd)
                             {
-                                return null;
+                                System.Diagnostics.Debug.WriteLine($"GetFsb5LoopInfos: sample entry {i} runs past the sample header table; loop flags after it are unknown.");
+                                break;
                             }
+                        }
+
+                        if (entryHasLoop)
+                        {
+                            loopInfos[i].HasLoop = true;
+                            loopInfos[i].LoopStartSample = entryLoopStart;
+                            loopInfos[i].LoopEndSample = entryLoopEnd;
                         }
                     }
 

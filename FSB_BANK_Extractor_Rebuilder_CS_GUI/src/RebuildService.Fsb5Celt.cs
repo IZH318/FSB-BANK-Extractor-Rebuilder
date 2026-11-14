@@ -82,11 +82,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The UI's format selector has no CELT entry, and fsbankcl has no CELT encoder, so the selected target
             // format is deliberately ignored for this container.
-            OnLogReceived?.Invoke("[celt] FSB5 CELT 소스는 같은 코덱(CELT)으로 리빌드합니다.");
+            OnLogReceived?.Invoke("[celt] An FSB5 CELT source is rebuilt with the same codec (CELT).");
 
             if (targetNode.FsbChunkOffset < 0 || targetNode.FsbChunkOffset > uint.MaxValue)
             {
-                return Fsb5CeltFailure("FSB5 청크 오프셋이 지원 범위를 벗어났습니다.");
+                return Fsb5CeltFailure("The FSB5 chunk offset is outside the supported range.");
             }
 
         #endregion
@@ -95,7 +95,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Utilities.ParseFsb5SampleTable(container.SourcePath, targetNode.FsbChunkOffset);
             if (entries == null || entries.Count == 0)
             {
-                return Fsb5CeltFailure("FSB5 CELT 샘플 테이블을 해석하지 못했습니다.");
+                return Fsb5CeltFailure("The FSB5 CELT sample table could not be parsed.");
             }
 
             Utilities.Fsb5LoopInfo[] loopInfos =
@@ -119,7 +119,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (options != null && Utilities.IsCeltLibVersionKnown(options.ForcedCeltLibVersion))
             {
                 celtVersion = options.ForcedCeltLibVersion;
-                OnLogReceived?.Invoke("[celt] 사용자 지정 libcelt 버전을 사용합니다: " +
+                OnLogReceived?.Invoke("[celt] Using the specified libcelt version: " +
                     (celtVersion == 0x80000009 ? "0.6.1" : "0.11.0"));
             }
             else if (hasProbeEntry)
@@ -134,8 +134,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // caller. An inconclusive probe requires an explicit user override; otherwise refuse.
                 if (!detectConclusive)
                 {
-                    return Fsb5CeltFailure("libcelt 0.6.1/0.11.0 버전을 판정하지 못했습니다. " +
-                        "UI에서 0.6.1/0.11.0을 지정하거나 오디오가 있는 표본으로 다시 시도하세요.");
+                    return Fsb5CeltFailure("The libcelt 0.6.1/0.11.0 version could not be determined. " +
+                        "Specify 0.6.1/0.11.0 in the UI, or retry with a sample that contains audio.");
                 }
             }
 
@@ -146,7 +146,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (entries[i].DataOffset < entries[i - 1].DataOffset)
                 {
-                    return Fsb5CeltFailure("FSB5 샘플 테이블의 데이터 오프셋이 단조 증가하지 않습니다.");
+                    return Fsb5CeltFailure("The data offsets in the FSB5 sample table are not monotonically increasing.");
                 }
             }
 
@@ -160,7 +160,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception ex)
             {
                 Utilities.TryDeleteFile(workPath);
-                return Fsb5CeltFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
+                return Fsb5CeltFailure("The output file could not be created: " + ex.Message);
             }
 
             try
@@ -182,7 +182,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (!seenTargets.Add(item.TargetIndex))
                     {
-                        return Fsb5CeltFailure(string.Format("대상 인덱스 {0}이(가) 중복 지정되었습니다.", item.TargetIndex));
+                        return Fsb5CeltFailure(string.Format("The target index {0} was specified more than once.", item.TargetIndex));
                     }
 
                     Utilities.Fsb5SampleEntry entry = default(Utilities.Fsb5SampleEntry);
@@ -199,23 +199,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (!found)
                     {
-                        OnLogReceived?.Invoke(string.Format("[celt] 대상 인덱스 {0}을(를) 찾지 못해 건너뜁니다.", item.TargetIndex));
+                        OnLogReceived?.Invoke(string.Format("[celt] Target index {0} was not found and is skipped.", item.TargetIndex));
                         continue;
                     }
 
                     if (entry.SampleCount <= 0)
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}'의 원본 샘플 수를 읽지 못했습니다.", entry.Name));
+                        return Fsb5CeltFailure(string.Format("The original sample count of '{0}' could not be read.", entry.Name));
                     }
 
                     if (entry.DataLength == 0)
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}'의 CELT 데이터 길이가 0입니다.", entry.Name));
+                        return Fsb5CeltFailure(string.Format("The CELT data length of '{0}' is zero.", entry.Name));
                     }
 
                     if (entry.DataLength > int.MaxValue)
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}'의 CELT 데이터 길이({1} bytes)가 인코더 상한을 넘습니다.",
+                        return Fsb5CeltFailure(string.Format("The CELT data length of '{0}' ({1} bytes) exceeds the encoder limit.",
                             entry.Name, entry.DataLength));
                     }
 
@@ -225,7 +225,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if ((long)entry.SampleCount > maxFrames * 512L)
                     {
                         return Fsb5CeltFailure(string.Format(
-                            "'{0}'의 샘플 수({1})가 데이터 길이({2} bytes)와 맞지 않습니다.",
+                            "The sample count of '{0}' ({1}) does not match the data length ({2} bytes).",
                             entry.Name, entry.SampleCount, entry.DataLength));
                     }
 
@@ -233,7 +233,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (pcmBytes > Fsb5CeltMaxPcmBytes)
                     {
                         return Fsb5CeltFailure(string.Format(
-                            "'{0}'의 PCM 버퍼({1} bytes)가 안전 상한({2} bytes)을 넘습니다.",
+                            "The PCM buffer of '{0}' ({1} bytes) exceeds the safety limit ({2} bytes).",
                             entry.Name, pcmBytes, Fsb5CeltMaxPcmBytes));
                     }
 
@@ -244,16 +244,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (containerRate < 32000 || containerRate > 96000)
                     {
                         return Fsb5CeltFailure(string.Format(
-                            "'{0}'은 {1}Hz CELT라 리빌드할 수 없습니다. 컨테이너 레이트 범위는 32000~96000Hz입니다.",
+                            "'{0}' is {1} Hz CELT and cannot be rebuilt. The container rate range is 32000-96000 Hz.",
                             target.Name, containerRate));
                     }
 
                     progress?.Report(new ProgressReport(
-                        string.Format("인코딩 중: {0} ({1})", target.Name, item.TargetIndex), 50));
+                        string.Format("Encoding: {0} ({1})", target.Name, item.TargetIndex), 50));
 
                     if (!Utilities.CanEncodeLegacyPayload(target, out string supportReason))
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}' 코덱은 이 빌드에서 리빌드할 수 없습니다: {1}",
+                        return Fsb5CeltFailure(string.Format("The codec of '{0}' cannot be rebuilt in this build: {1}",
                             target.Name, supportReason));
                     }
 
@@ -263,51 +263,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!Utilities.TryDecodeReplacementToPcm16(_coreSystem, _coreSystemLock, item.NewFilePath, out pcm,
                             out channels, out frequency, out string decodeReason))
                     {
-                        return Fsb5CeltFailure("대체 오디오를 디코딩하지 못했습니다: " + decodeReason);
+                        return Fsb5CeltFailure("The replacement audio could not be decoded: " + decodeReason);
                     }
 
                     if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared,
                             out int preparedChannels, out string prepareReason))
                     {
-                        return Fsb5CeltFailure("대체 오디오를 컨테이너 규격에 맞추지 못했습니다: " + prepareReason);
+                        return Fsb5CeltFailure("The replacement audio could not be adapted to the container format: " + prepareReason);
                     }
 
                     int sourceFrames = prepared.Length / preparedChannels;
                     if (sourceFrames < entry.SampleCount)
                     {
                         OnLogReceived?.Invoke(string.Format(
-                            "[celt] '{0}' 대체 오디오가 짧아 나머지 {1}샘플을 무음으로 채웁니다.",
+                            "[celt] The replacement audio of '{0}' is short, so the remaining {1} samples are filled with silence.",
                             target.Name, entry.SampleCount - sourceFrames));
                     }
                     else if (sourceFrames > entry.SampleCount)
                     {
                         OnLogReceived?.Invoke(string.Format(
-                            "[celt] '{0}' 대체 오디오가 길어 {1}샘플을 잘라냅니다.",
+                            "[celt] The replacement audio of '{0}' is long, so {1} samples are trimmed.",
                             target.Name, sourceFrames - entry.SampleCount));
                     }
 
                     if (!TryFitPcmToSampleCount(prepared, preparedChannels, entry.SampleCount, out short[] fitted,
                             out string fitReason))
                     {
-                        return Fsb5CeltFailure("대체 오디오 길이를 맞추지 못했습니다: " + fitReason);
+                        return Fsb5CeltFailure("The replacement audio length could not be matched: " + fitReason);
                     }
 
                     if (!Utilities.TryEncodeLegacyPayload(target, fitted, preparedChannels, target.Frequency,
                             (int)entry.DataLength, out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}' 인코딩에 실패했습니다: {1}", target.Name, encodeReason));
+                        return Fsb5CeltFailure(string.Format("The encoding of '{0}' failed: {1}", target.Name, encodeReason));
                     }
 
                     if (encoded.SampleCount < (uint)entry.SampleCount)
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}' 인코딩 샘플 수가 원본보다 적습니다 ({1} < {2}).",
+                        return Fsb5CeltFailure(string.Format("The encoded sample count of '{0}' is lower than the original ({1} < {2}).",
                             target.Name, encoded.SampleCount, entry.SampleCount));
                     }
 
                     if (encoded.SampleCount != (uint)entry.SampleCount)
                     {
                         OnLogReceived?.Invoke(string.Format(
-                            "[celt] '{0}' 헤더 샘플 수 {1}, 인코딩 프레임 디코드 {2}샘플(512 단위 올림).",
+                            "[celt] '{0}': header sample count {1}, encoded frame decode {2} samples (rounded up to 512).",
                             target.Name, entry.SampleCount, encoded.SampleCount));
                     }
 
@@ -323,7 +323,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!TrySpliceFsb5CeltSample(workPath, targetNode.FsbChunkOffset, entry, encoded.Payload,
                             out string spliceReason))
                     {
-                        return Fsb5CeltFailure(string.Format("'{0}' 패치에 실패했습니다: {1}", target.Name, spliceReason));
+                        return Fsb5CeltFailure(string.Format("Patching '{0}' failed: {1}", target.Name, spliceReason));
                     }
 
                     replaced++;
@@ -342,7 +342,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 #region Result Verification, Publishing & Temp Cleanup
                 if (replaced == 0)
                 {
-                    return Fsb5CeltFailure("교체할 서브사운드를 찾지 못했습니다.");
+                    return Fsb5CeltFailure("The sub-sound to replace was not found.");
+                }
+
+                try
+                {
+                    // The splice writes into the original data window, so a mismatch between the encoded payload and
+                    // the declared window leaves a container whose table no longer describes its data. The same
+                    // structural check the fsbankcl path runs rejects it before it can be published.
+                    ValidateRebuiltFsb(workPath, targetNode.FsbChunkOffset);
+                }
+                catch (InvalidDataException ex)
+                {
+                    return Fsb5CeltFailure("Verification of the rebuild result failed: " + ex.Message);
                 }
 
                 try
@@ -351,18 +363,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 catch (Exception ex)
                 {
-                    return Fsb5CeltFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
+                    return Fsb5CeltFailure("The output file could not be created: " + ex.Message);
                 }
 
-                progress?.Report(new ProgressReport("완료", 100));
-                OnLogReceived?.Invoke(string.Format("[celt] {0}: {1}개 서브사운드를 FSB5 CELT(libcelt {2})로 리빌드했습니다.",
+                progress?.Report(new ProgressReport("Completed", 100));
+                OnLogReceived?.Invoke(string.Format("[celt] {0}: rebuilt {1} sub-sounds as FSB5 CELT (libcelt {2}).",
                     Path.GetFileName(finalSavePath), replaced,
                     celtVersion == 0x80000009 ? "0.6.1" : "0.11.0"));
 
                 return new RebuildResult
                 {
                     Status = RebuildStatus.Success,
-                    Message = string.Format("FSB5 CELT 컨테이너를 유지한 채 {0}개 서브사운드를 교체했습니다.", replaced)
+                    Message = string.Format("Replaced {0} sub-sounds while keeping the FSB5 CELT container.", replaced)
                 };
             }
             finally
@@ -413,8 +425,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
             }
 
-            string message = "FSB5 " + codecName + "는 현재 리빌드할 수 없습니다: " +
-                "FMOD가 이 뱅크를 열거하지 못하고 fsbankcl에 해당 인코더/워크스페이스가 없습니다.";
+            string message = "FSB5 " + codecName + " cannot be rebuilt at present: " +
+                "FMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.";
             OnLogReceived?.Invoke("[rebuild] " + message);
             return new RebuildResult { Status = RebuildStatus.Failed, Message = message };
         }
@@ -473,13 +485,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (source == null || channels < 1 || sampleCount < 1)
             {
-                reason = "오디오 또는 샘플 수가 비어 있습니다.";
+                reason = "The audio or the sample count is empty.";
                 return false;
             }
 
             if (sampleCount > int.MaxValue / channels)
             {
-                reason = "샘플 수가 지원 범위를 벗어났습니다.";
+                reason = "The sample count is outside the supported range.";
                 return false;
             }
 
@@ -508,13 +520,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (payload == null || payload.Length == 0)
             {
-                reason = "인코딩된 CELT 페이로드가 비어 있습니다.";
+                reason = "The encoded CELT payload is empty.";
                 return false;
             }
 
             if (entry.DataLength == 0 || payload.Length > entry.DataLength)
             {
-                reason = string.Format("인코딩 결과가 원본 데이터보다 큽니다 ({0} > {1} bytes).",
+                reason = string.Format("The encoded result is larger than the original data ({0} > {1} bytes).",
                     payload.Length, entry.DataLength);
                 return false;
             }
@@ -522,13 +534,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (payload.Length < 4 || payload[0] != 0x17 || payload[1] != 0xC3
                 || payload[2] != 0x0D || payload[3] != 0xF3)
             {
-                reason = "인코딩된 CELT 스트림이 프레임 매직으로 시작하지 않습니다.";
+                reason = "The encoded CELT stream does not start with the frame magic.";
                 return false;
             }
 
             if (fsbOffset < 0 || fsbOffset > long.MaxValue - entry.DataOffset)
             {
-                reason = "FSB5 데이터 오프셋이 지원 범위를 벗어났습니다.";
+                reason = "The FSB5 data offset is outside the supported range.";
                 return false;
             }
 
@@ -539,7 +551,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // and the splice would land in an unrelated region. Refuse it instead.
             if (start > uint.MaxValue || end > uint.MaxValue)
             {
-                reason = "FSB5 데이터 창이 4GiB 지원 범위를 벗어났습니다.";
+                reason = "The FSB5 data window is outside the 4 GiB supported range.";
                 return false;
             }
 
@@ -551,7 +563,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (start < 0 || end > stream.Length)
                     {
-                        reason = "FSB5 데이터 창이 파일 범위를 벗어났습니다.";
+                        reason = "The FSB5 data window lies outside the file.";
                         return false;
                     }
 
@@ -563,7 +575,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (markerRead != marker.Length || marker[0] != 0x17 || marker[1] != 0xC3
                         || marker[2] != 0x0D || marker[3] != 0xF3)
                     {
-                        reason = "원본 데이터 창이 CELT 프레임 매직으로 시작하지 않습니다.";
+                        reason = "The original data window does not start with the CELT frame magic.";
                         return false;
                     }
 

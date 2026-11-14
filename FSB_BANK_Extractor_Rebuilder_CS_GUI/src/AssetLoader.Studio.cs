@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -62,7 +62,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     foreach (var b in loaded)
                     {
                         b.getPath(out string p);
-                        if (Path.GetFileName(p) == Path.GetFileName(path))
+
+                        // The full path is compared case-insensitively. Comparing file names only, ordinally, never
+                        // matched two banks that differ just in case on Windows (their events silently went missing)
+                        // and matched the wrong bank when two folders held the same file name.
+                        if (PathsEqual(p, path))
                         {
                             bank = b;
                             res = RESULT.OK;
@@ -124,5 +128,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+
+        /// <summary>
+        /// Compares two bank paths as the file system does.
+        /// </summary>
+        /// <param name="first">The first path, as reported by the Studio API. Can be <c>null</c>.</param>
+        /// <param name="second">The second path, as supplied to the loader. Can be <c>null</c>.</param>
+        /// <returns><c>true</c> when both names resolve to the same file.</returns>
+        /// <remarks>
+        /// Both sides are expanded to full paths first, so a bank loaded through a relative path still matches the
+        /// absolute path the tree was built from, and the comparison is <see cref="StringComparer.OrdinalIgnoreCase"/>
+        /// because the file system this runs on is case-insensitive.
+        /// </remarks>
+        private static bool PathsEqual(string first, string second)
+        {
+            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(second))
+            {
+                return false;
+            }
+
+            return string.Equals(NormalizePath(first), NormalizePath(second), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Expands a path to its absolute form, falling back to the original text when it cannot be resolved.
+        /// </summary>
+        /// <param name="path">The path to expand. Must not be <c>null</c>.</param>
+        /// <returns>The absolute path, or <paramref name="path"/> unchanged when expansion fails.</returns>
+        private static string NormalizePath(string path)
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch (Exception)
+            {
+                // A path the loader accepted may still be unresolvable here (for example a device path), in which
+                // case the text comparison is the best that can be done.
+                return path;
+            }
+        }
     }
 }

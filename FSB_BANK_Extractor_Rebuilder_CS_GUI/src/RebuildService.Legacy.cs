@@ -15,12 +15,13 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -43,7 +44,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// rewrite it into a format the original game build cannot load.
         /// </remarks>
         private RebuildResult TryRebuildLegacyContainer(AudioDataNode targetNode, List<BatchItem> batchReplacements,
-            string finalSavePath, IProgress<ProgressReport> progress)
+            string finalSavePath, IProgress<ProgressReport> progress,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             if (targetNode == null)
             {
@@ -69,7 +71,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (targetNode.FsbChunkOffset < 0 || targetNode.FsbChunkOffset > uint.MaxValue)
             {
-                return LegacyFailure("FSB 청크 오프셋이 지원 범위를 벗어났습니다.");
+                return LegacyFailure("The FSB chunk offset is outside the supported range.");
             }
 
             var root = new TreeNode(Path.GetFileName(container.SourcePath));
@@ -77,145 +79,155 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             #region Legacy FSB Structure Parsing & Sample Collection
             if (!AssetLoader.ParseLegacyFsb(container.SourcePath, (uint)targetNode.FsbChunkOffset, root, version, (message, percent) => { }))
             {
-                return LegacyFailure("레거시 FSB 구조를 해석하지 못했습니다.");
+                return LegacyFailure("The legacy FSB structure could not be parsed.");
             }
 
             var samples = new List<AudioInfo>();
             CollectLegacySamples(root, samples);
             if (samples.Count == 0)
             {
-                return LegacyFailure("서브사운드를 찾지 못했습니다.");
+                return LegacyFailure("No sub-sound was found.");
             }
 
             #endregion
             #region Work Copy Preparation
             // Work on a temporary copy so a refused codec or a failed splice never leaves a partial
             // container at the destination; the finished file is published only after every replacement.
+            // The copy is removed on every exit path, including an unexpected throw from the decode or splice
+            // helpers, because a full-size leftover next to the user's destination is not a recoverable state.
             string workPath = finalSavePath + ".rebuild-" + Guid.NewGuid().ToString("N");
             try
             {
-                File.Copy(container.SourcePath, workPath, true);
-            }
-            catch (Exception ex)
-            {
-                Utilities.TryDeleteFile(workPath);
-                return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
-            }
+                try
+                {
+                    File.Copy(container.SourcePath, workPath, true);
+                }
+                catch (Exception ex)
+                {
+                    return LegacyFailure("The output file could not be created: " + ex.Message);
+                }
 
             #endregion
-            #region Per-Sample Encode & Splice Loop
-            int replaced = 0;
-            foreach (BatchItem item in batchReplacements)
-            {
-                AudioInfo target = default(AudioInfo);
-                bool found = false;
-                foreach (AudioInfo candidate in samples)
+                #region Per-Sample Encode & Splice Loop
+                int replaced = 0;
+                foreach (BatchItem item in batchReplacements)
                 {
-                    if (candidate.Index == item.TargetIndex)
+                    // The encode of one sub-sound is the long part of this path and cannot be interrupted, but the
+                    // loop must still honour a cancel between items instead of running the whole batch out.
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        target = candidate;
-                        found = true;
-                        break;
+                        return new RebuildResult
+                        {
+                            Status = RebuildStatus.CancelledByUser,
+                            Message = "Rebuild cancelled by user."
+                        };
                     }
+
+                    AudioInfo target = default(AudioInfo);
+                    bool found = false;
+                    foreach (AudioInfo candidate in samples)
+                    {
+                        if (candidate.Index == item.TargetIndex)
+                        {
+                            target = candidate;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        continue;
+                    }
+
+                    progress?.Report(new ProgressReport(
+                        string.Format("Encoding: {0} ({1})", target.Name, item.TargetIndex), 50));
+
+                    if (!Utilities.CanEncodeLegacyPayload(target, out string supportReason))
+                    {
+                        return LegacyFailure(string.Format("The codec of '{0}' cannot be rebuilt in this build: {1}", target.Name, supportReason));
+                    }
+
+                    short[] pcm;
+                    int channels;
+                    int frequency;
+                    if (!Utilities.TryDecodeReplacementToPcm16(_coreSystem, _coreSystemLock, item.NewFilePath, out pcm, out channels,
+                            out frequency, out string decodeReason))
+                    {
+                        return LegacyFailure("The replacement audio could not be decoded: " + decodeReason);
+                    }
+
+                    if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared, out int preparedChannels,
+                            out string prepareReason))
+                    {
+                        return LegacyFailure("The replacement audio could not be adapted to the container format: " + prepareReason);
+                    }
+
+                    if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
+                            out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
+                    {
+                        return LegacyFailure(string.Format("The encoding of '{0}' failed: {1}", target.Name, encodeReason));
+                    }
+
+                    uint loopStart = target.LoopStartSamples;
+                    uint loopEnd = target.LoopEndSamples;
+                    if (encoded.SampleCount > 0 && loopEnd >= encoded.SampleCount)
+                    {
+                        loopEnd = encoded.SampleCount - 1;
+                    }
+
+                    if (loopStart >= loopEnd)
+                    {
+                        loopStart = 0;
+                        loopEnd = 0;
+                    }
+
+                    if (!Utilities.TrySpliceLegacySample(workPath, target, encoded.Payload, encoded.SampleCount,
+                            loopStart, loopEnd, out string spliceReason))
+                    {
+                        return LegacyFailure(string.Format("Patching '{0}' failed: {1}", target.Name, spliceReason));
+                    }
+
+                    replaced++;
                 }
-
-                if (!found)
-                {
-                    continue;
-                }
-
-                progress?.Report(new ProgressReport(
-                    string.Format("인코딩 중: {0} ({1})", target.Name, item.TargetIndex), 50));
-
-                if (!Utilities.CanEncodeLegacyPayload(target, out string supportReason))
-                {
-                    Utilities.TryDeleteFile(workPath);
-                    return LegacyFailure(string.Format("'{0}' 코덱은 이 빌드에서 리빌드할 수 없습니다: {1}", target.Name, supportReason));
-                }
-
-                short[] pcm;
-                int channels;
-                int frequency;
-                if (!Utilities.TryDecodeReplacementToPcm16(_coreSystem, _coreSystemLock, item.NewFilePath, out pcm, out channels,
-                        out frequency, out string decodeReason))
-                {
-                    Utilities.TryDeleteFile(workPath);
-                    return LegacyFailure("대체 오디오를 디코딩하지 못했습니다: " + decodeReason);
-                }
-
-                if (!Utilities.TryPrepareLegacyPcm(target, pcm, channels, frequency, out short[] prepared, out int preparedChannels,
-                        out string prepareReason))
-                {
-                    Utilities.TryDeleteFile(workPath);
-                    return LegacyFailure("대체 오디오를 컨테이너 규격에 맞추지 못했습니다: " + prepareReason);
-                }
-
-                if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
-                        out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
-                {
-                    Utilities.TryDeleteFile(workPath);
-                    return LegacyFailure(string.Format("'{0}' 인코딩에 실패했습니다: {1}", target.Name, encodeReason));
-                }
-
-                uint loopStart = target.LoopStartSamples;
-                uint loopEnd = target.LoopEndSamples;
-                if (encoded.SampleCount > 0 && loopEnd >= encoded.SampleCount)
-                {
-                    loopEnd = encoded.SampleCount - 1;
-                }
-
-                if (loopStart >= loopEnd)
-                {
-                    loopStart = 0;
-                    loopEnd = 0;
-                }
-
-                if (!Utilities.TrySpliceLegacySample(workPath, target, encoded.Payload, encoded.SampleCount,
-                        loopStart, loopEnd, out string spliceReason))
-                {
-                    Utilities.TryDeleteFile(workPath);
-                    return LegacyFailure(string.Format("'{0}' 패치에 실패했습니다: {1}", target.Name, spliceReason));
-                }
-
-                replaced++;
-            }
-
-            #endregion
-            #region Completion Check & Result
-            if (replaced == 0)
-            {
-                Utilities.TryDeleteFile(workPath);
-                return LegacyFailure("교체할 서브사운드를 찾지 못했습니다.");
-            }
-
-            try
-            {
-            #endregion
-                #region Result Publishing & Temp Cleanup
-                // Published like the FSB5 path: an existing output is replaced atomically, so an interrupted copy
-                // never leaves a half-written file where the previous rebuild used to be.
-                ReplaceOutputFile(workPath, finalSavePath);
-            }
-            catch (Exception ex)
-            {
-                Utilities.TryDeleteFile(workPath);
-                return LegacyFailure("출력 파일을 만들지 못했습니다: " + ex.Message);
-            }
-
-            Utilities.TryDeleteFile(workPath);
-
-            progress?.Report(new ProgressReport("완료", 100));
-            OnLogReceived?.Invoke(string.Format("[legacy] {0}: {1}개 서브사운드를 원본 컨테이너(FSB{2})에 반영했습니다.",
-                Path.GetFileName(finalSavePath), replaced, version));
-
-            return new RebuildResult
-            {
-                Status = RebuildStatus.Success,
-                Message = string.Format("FSB{0} 컨테이너를 유지한 채 {1}개 서브사운드를 교체했습니다.", version, replaced)
-            };
-        }
 
                 #endregion
+                #region Completion Check & Result
+                if (replaced == 0)
+                {
+                    return LegacyFailure("The sub-sound to replace was not found.");
+                }
+
+                try
+                {
+                #endregion
+                    #region Result Publishing & Temp Cleanup
+                    // Published like the FSB5 path: an existing output is replaced atomically, so an interrupted copy
+                    // never leaves a half-written file where the previous rebuild used to be.
+                    ReplaceOutputFile(workPath, finalSavePath);
+                }
+                catch (Exception ex)
+                {
+                    return LegacyFailure("The output file could not be created: " + ex.Message);
+                }
+
+                progress?.Report(new ProgressReport("Completed", 100));
+                OnLogReceived?.Invoke(string.Format("[legacy] {0}: applied {1} sub-sounds to the original container (FSB{2}).",
+                    Path.GetFileName(finalSavePath), replaced, version));
+
+                return new RebuildResult
+                {
+                    Status = RebuildStatus.Success,
+                    Message = string.Format("Replaced {0} sub-sounds while keeping the FSB{1} container.", version, replaced)
+                };
+            }
+            finally
+            {
+                Utilities.TryDeleteFile(workPath);
+            }
+        }
+
+                    #endregion
         #region Legacy Failure Result
         /// <summary>
         /// Builds a failed legacy result and logs the reason.
@@ -247,7 +259,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private static RebuildResult LegacyNoChangesResult(string sourcePath, string finalSavePath)
         {
-            const string NoChangesMessage = "교체할 항목이 없어 원본 컨테이너를 그대로 유지했습니다.";
+            const string NoChangesMessage = "There was nothing to replace, so the original container is kept unchanged.";
 
             try
             {
@@ -255,7 +267,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     StringComparison.OrdinalIgnoreCase);
                 if (!samePath)
                 {
-                    File.Copy(sourcePath, finalSavePath, true);
+                    // A no-op rebuild still must not be able to truncate a file the user already has: the copy goes
+                    // to a temporary sibling and is moved into place only once it is complete.
+                    string copyPath = finalSavePath + ".rebuild-" + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        File.Copy(sourcePath, copyPath, true);
+                        ReplaceOutputFile(copyPath, finalSavePath);
+                    }
+                    finally
+                    {
+                        Utilities.TryDeleteFile(copyPath);
+                    }
                 }
             }
             catch (Exception ex)
@@ -263,7 +286,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return new RebuildResult
                 {
                     Status = RebuildStatus.Failed,
-                    Message = $"원본 컨테이너를 복사하지 못했습니다: {ex.Message}"
+                    Message = $"The original container could not be copied: {ex.Message}"
                 };
             }
 

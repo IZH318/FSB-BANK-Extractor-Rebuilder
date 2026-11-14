@@ -14,10 +14,11 @@
  *
  * Block layout (the IMA ADPCM multichannel layout, verified against the real 8-channel
  * bank): one block covers 36 * channels bytes and starts with a header area of 4 * channels
- * bytes -- an int16 predictor per channel, then an index byte plus a pad byte per channel --
- * followed by 32 * channels data bytes arranged as groups of two bytes per channel
- * (data byte i of channel c lives at 4 * channels + ((i / 2) * channels + c) * 2 + (i % 2)). Each block yields
- * exactly 64 PCM frames per channel: the header predictor plus the block's first 63 nibbles.
+ * bytes -- every channel's int16 predictor first, then every channel's step index byte plus a
+ * pad byte -- followed by 32 * channels data bytes interleaved in two-byte groups per
+ * channel (nibble n of channel c lives at 4 * channels + (n / 4) * 2 * channels + c * 2 +
+ * ((n % 4) / 2)). Each block yields exactly 64 PCM frames per channel: the header predictor
+ * plus the block's first 63 nibbles.
  * For a mono stream this reduces to the familiar 4-byte header + 32 data bytes layout, which
  * is why the previous per-channel 36-byte model matched FMOD on mono banks.
  *
@@ -27,7 +28,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -104,11 +105,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// or <c>null</c> when the arguments make a decode impossible (null data, a channel count outside 1..32).
         /// </returns>
         /// <remarks>
-        /// Block layout: <c>36 * channels</c> bytes per block. Header area: a four-byte slot per channel at
-        /// <c>blockBase + c * 4</c> -- an int16 predictor, then the step index byte at <c>blockBase + c * 4 + 2</c>
-        /// and a pad byte. Data area starts at <c>blockBase + 4 * channels</c> and
-        /// interleaves two bytes per channel in each four-nibble group: data byte <c>i</c> of channel <c>c</c> lives
-        /// at <c>dataBase + ((i / 2) * channels + c) * 2 + (i % 2)</c>. Every read is bounded by the actual array
+        /// The block layout is <c>36 * channels</c> bytes: a planar header followed by the data area.
+        /// Header: every channel's int16 predictor at <c>blockBase + c * 2</c>, then every channel's step index
+        /// at <c>blockBase + 2 * channels + c * 2</c>. Data area starts at <c>blockBase + 4 * channels</c> and
+        /// interleaves two bytes per channel in each four-sample group: nibble <c>n</c> of channel <c>c</c> is
+        /// carried by data byte <c>(n / 4) * 2 * channels + c * 2 + ((n % 4) / 2)</c>, low nibble first.
+        /// Both halves match vgmstream's <c>decode_fsb_ima</c>. Every read is bounded by the actual array
         /// length, so a truncated final block cannot index past the end.
         /// </remarks>
         public static byte[] DecodeImaAdpcmToPcm16(byte[] imaData, int channels, int declaredSampleCount)
@@ -216,8 +218,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int channel = 0; channel < channels; channel++)
             {
-                int predictorOffset = blockBase + channel * 4;
-                int indexOffset = blockBase + channel * 4 + 2;
+                // The header is planar, not one 4-byte slot per channel: every channel's int16 predictor comes
+                // first, then every channel's step index. vgmstream's decode_fsb_ima reads it as
+                // hist at 2*c and step at 2*c + 2*channels, and decoding Manhunt 2's 14-channel IMA with the
+                // per-channel slot layout produced noise (RMS ~26,000, click ~7,600) where this layout yields
+                // the real waveform (RMS ~1,081, click ~362).
+                int predictorOffset = blockBase + channel * 2;
+                int indexOffset = blockBase + channel * 2 + 2 * channels;
                 if (indexOffset >= imaData.Length || predictorOffset + 1 >= imaData.Length)
                 {
                     continue;

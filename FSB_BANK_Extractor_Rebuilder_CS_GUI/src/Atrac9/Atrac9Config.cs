@@ -89,6 +89,15 @@ namespace LibAtrac9
 
             FramesPerSuperframe = 1 << SuperframeIndex;
             SuperframeBytes = FrameBytes << SuperframeIndex;
+
+            // ChannelConfigIndex is three bits wide but the table has six entries, so 6 and 7 are values no real
+            // stream can carry. Rejecting them here produces a readable diagnostic instead of an index exception.
+            if (ChannelConfigIndex >= Tables.ChannelConfig.Length)
+            {
+                throw new InvalidDataException(
+                    $"ATRAC9 channel configuration {ChannelConfigIndex} is outside the {Tables.ChannelConfig.Length} defined layouts");
+            }
+
             ChannelConfig = Tables.ChannelConfig[ChannelConfigIndex];
 
             ChannelCount = ChannelConfig.ChannelCount;

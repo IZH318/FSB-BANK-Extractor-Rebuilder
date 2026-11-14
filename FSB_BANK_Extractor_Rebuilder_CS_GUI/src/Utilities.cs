@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -40,6 +40,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public static partial class Utilities
     {
         #region Constants & Magic Numbers
+
+        /// <summary>
+        /// Receives a diagnostic message that explains a fallback or a skipped capability.
+        /// </summary>
+        /// <remarks>
+        /// Most helper paths report a recoverable failure with <c>Debug.WriteLine</c> only, which is a no-op in a
+        /// release build. A caller that owns a log can subscribe here so the reason reaches the user instead of the
+        /// extraction or rebuild failing with no explanation.
+        /// </remarks>
+        public static event Action<string> DiagnosticReported;
+
+        /// <summary>
+        /// Records a diagnostic message for the current operation.
+        /// </summary>
+        /// <param name="message">The message to record. An empty or null message is ignored.</param>
+        public static void RecordDiagnostic(string message)
+        {
+            if (string.IsNullOrEmpty(message))
+            {
+                return;
+            }
+
+            Action<string> handler = DiagnosticReported;
+            if (handler == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handler(message);
+            }
+            catch (Exception)
+            {
+                // A subscriber that throws must not turn a recoverable fallback into a failed operation.
+                System.Diagnostics.Debug.WriteLine($"Diagnostic subscriber failed for: {message}");
+            }
+        }
 
         // Standard RIFF/WAVE header signatures.
         private const string RIFF_SIGNATURE = "RIFF";

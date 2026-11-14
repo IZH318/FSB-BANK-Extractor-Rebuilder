@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -41,27 +41,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// </summary>
             public const int Event = 2;
             /// <summary>
-            /// Icon index for an FMOD Parameter.
-            /// </summary>
-            public const int Param = 3;
-            /// <summary>
-            /// Icon index for an FMOD Bus.
-            /// </summary>
-            public const int Bus = 4;
-            /// <summary>
-            /// Icon index for an FMOD VCA.
-            /// </summary>
-            public const int Vca = 5;
-            /// <summary>
             /// Icon index for a playable audio asset.
             /// </summary>
-            public const int Audio = 6;
+            public const int Audio = 3;
         }
 
         /// <summary>
         /// Defines UI string constants to prevent magic strings in code.
         /// </summary>
-        private static class UiConstants
+        internal static class UiConstants
         {
             // Dialog Titles and Messages
             public const string MsgCriticalError = "Critical Error";
@@ -85,6 +73,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string StatusPlaybackLoading = "[PLAYBACK] Loading audio stream...";
             public const string StatusExtractionCancelled = "[CANCELLED] Extraction cancelled by user.";
             public const string StatusRebuildCancelled = "[CANCELLED] Rebuild cancelled by user.";
+            public const string StatusLoadCancelled = "[CANCELLED] File loading cancelled by user.";
             public const string StatusCancelling = "[CANCELLED] Stopping after the current item finishes...";
 
             // Status Bar Controls
@@ -96,7 +85,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string MenuIndexTools = "Index Tools (Select/Jump)...";
             public const string MenuLoadStrings = "Load Strings Bank (Manual)...";
             public const string MenuRebuildManager = "Rebuild Manager...";
-            public const string MenuRebuildLegacy = "Rebuild Sound with fsbankcl...";
             public const string MenuTools = "Tools";
             public const string MenuAudioAnalyzer = "Audio Analyzer...";
             public const string MenuHelp = "Help";
@@ -187,6 +175,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// A standard separator line used to structure log file headers and sections.
             /// </summary>
             public const string SeparatorLine = ExtractionService.LOG_HEADER_SEPARATOR;
+
+            /// <summary>
+            /// The rule drawn after a single log entry. It is as wide as <see cref="SeparatorLine"/>, so the
+            /// per-entry dividers line up with the section headers around them.
+            /// </summary>
+            public static readonly string ItemSeparatorLine = new string('-', SeparatorLine.Length);
         }
 
         /// <summary>

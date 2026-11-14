@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -230,6 +230,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var entryDataOffsets = new List<int>(numSamples);
                     int cursor = 0;
 
+                    // Whether entries carry the extra 32-bit sample-count word is decided for the whole table before
+                    // any entry is interpreted. Deciding it entry by entry from the next entry's low word misfired
+                    // whenever that word looked like a count, and a single misfire shifted every later entry, so all
+                    // of their data offsets, rates, channel counts and extra flags were read from the wrong bytes
+                    // without any error. Both hypotheses are measured instead and the one whose walk lands on the end
+                    // of the declared table is used; when neither does, the table is rejected.
+                    bool separateSampleCount;
+                    if (!TryDecideFsb5EntryGeometry(table, numSamples, out separateSampleCount))
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"ParseFsb5SampleTable: the {table.Length}-byte sample header table is not consistent with either FSB5 entry layout for {numSamples} samples; rejecting.");
+                        return null;
+                    }
+
                     for (int i = 0; i < numSamples; i++)
                     {
                         if (cursor + 8 > table.Length)
@@ -241,23 +255,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         uint sampleCount = (uint)((mode >> 34) & 0x3FFFFFFF);
                         int entryBase = 8;
 
-                        // Some FSB5 version-1 banks (including FMOD's CELT output) append a separate 32-bit
-                        // sample count and leave the count bits of the mode word zero. Detect that form only when the
-                        // following word is plausibly a sample count and no extra-flag chain is present: with the chain
-                        // bit set that word is a flag word, and reading it as a count shifted every later entry.
-                        //
-                        // The heuristic can still misfire when the next entry's mode word happens to look like a count.
-                        // Tightening it further needs real container samples to verify against, because the same word is
-                        // either "a count" or "the next entry's low half" depending on the writer.
-                        if (sampleCount == 0 && (mode & 0x01) == 0 && cursor + 12 <= table.Length)
+                        if (separateSampleCount)
                         {
-                            uint separate = BitConverter.ToUInt32(table, cursor + 8);
-                            uint candidate = separate >> 2;
-                            if ((separate & 0x03) == 0 && candidate >= 16 && candidate <= 0x3FFFFFF)
-                            {
-                                sampleCount = candidate;
-                                entryBase = 12;
-                            }
+                            // The separate word was validated for every entry when the geometry was decided, so it is
+                            // read here without repeating the plausibility test.
+                            sampleCount = BitConverter.ToUInt32(table, cursor + 8) >> 2;
+                            entryBase = 12;
                         }
 
                         uint flags = (uint)(mode & 0x7F);
@@ -316,25 +319,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     case 0x07: // GC-ADPCM DSP coefficients: 0x2E bytes per channel
                                         {
                                             // Each channel block holds 16 big-endian signed coefficients followed by 14
-                                            // state bytes the decoder does not need.
-                                            int coefficientChannels = Math.Max(1, payloadSize / DspCoefficientBlockSize);
-                                            var coefficients = new short[coefficientChannels * 16];
-                                            for (int channel = 0; channel < coefficientChannels; channel++)
+                                            // state bytes the decoder does not need. The block is bounded by this flag's own
+                                            // payload, not by the table: the bytes after it belong to the next flag or to the
+                                            // next entry, and reading them as coefficients produced quiet corruption instead
+                                            // of an error. A payload that cannot hold whole blocks leaves the sample without
+                                            // coefficients, which the GC-ADPCM decoder reports instead of decoding a
+                                            // zero-filled predictor.
+                                            int payloadEnd = cursor + payloadSize;
+                                            int coefficientChannels = payloadSize / DspCoefficientBlockSize;
+                                            if (coefficientChannels >= 1 && coefficientChannels * DspCoefficientBlockSize == payloadSize
+                                                && payloadEnd <= table.Length)
                                             {
-                                                int blockStart = cursor + channel * DspCoefficientBlockSize;
-                                                if (blockStart + 32 > table.Length)
+                                                var coefficients = new short[coefficientChannels * 16];
+                                                for (int channel = 0; channel < coefficientChannels; channel++)
                                                 {
-                                                    break;
+                                                    int blockStart = cursor + channel * DspCoefficientBlockSize;
+                                                    for (int k = 0; k < 16; k++)
+                                                    {
+                                                        coefficients[channel * 16 + k] =
+                                                            (short)((table[blockStart + k * 2] << 8) | table[blockStart + k * 2 + 1]);
+                                                    }
                                                 }
 
-                                                for (int k = 0; k < 16; k++)
-                                                {
-                                                    coefficients[channel * 16 + k] =
-                                                        (short)((table[blockStart + k * 2] << 8) | table[blockStart + k * 2 + 1]);
-                                                }
+                                                dspCoefficients = coefficients;
                                             }
-
-                                            dspCoefficients = coefficients;
+                                            else
+                                            {
+                                                System.Diagnostics.Debug.WriteLine(
+                                                    $"ParseFsb5SampleTable: sample {i} carries a {payloadSize}-byte GC-ADPCM coefficient block, which is not a whole number of {DspCoefficientBlockSize}-byte channel blocks; the sample keeps no coefficients.");
+                                            }
                                         }
                                         break;
                                     case 0x09: // ATRAC9 configuration
@@ -366,27 +379,53 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             At9ConfigData = at9Config,
                             At9ConfigSize = at9Size,
                             DspCoefficients = dspCoefficients,
-                            Name = ResolveFsb5Name(nameTable, i)
+                            Name = ResolveFsb5Name(nameTable, i, numSamples)
                         });
                     }
 
-                    // Bits 7.. of the mode word hold the data offset; convert every entry once the table has
-                    // been walked so the next entry's offset can bound the current one. The 27-bit field times 32
-                    // bytes already reaches 0xFFFFFFE0, and adding the data-section start passes 32 bits, so the
-                    // arithmetic is done in long and each window is clamped to the declared data section instead
-                    // of wrapping around.
+                    // Bits 7.. of the mode word hold the data offset in 32-byte units, relative to the data section
+                    // start. Every offset is validated before any window is derived from it: the previous code clamped
+                    // an out-of-range or non-monotonic offset to the section end, which produced a zero-length window
+                    // that the parser then silently skipped. Such a table cannot describe its own audio, so it is
+                    // rejected instead of being turned into missing sub-sounds.
                     long dataSectionStart = (long)headerSize + sampleHeadersSize + nameTableSize;
                     long dataSectionEnd = dataSectionStart + dataSize;
                     for (int i = 0; i < entries.Count; i++)
                     {
-                        Fsb5SampleEntry entry = entries[i];
-                        long start = Math.Min(dataSectionStart + (long)entryDataOffsets[i] * 32L, dataSectionEnd);
+                        long start = dataSectionStart + (long)entryDataOffsets[i] * 32L;
                         long end = i + 1 < entries.Count
-                            ? Math.Min(dataSectionStart + (long)entryDataOffsets[i + 1] * 32L, dataSectionEnd)
+                            ? dataSectionStart + (long)entryDataOffsets[i + 1] * 32L
                             : dataSectionEnd;
 
+                        // vgmstream rejects a table whose offsets decrease, and so does every consumer of these
+                        // windows: a decreasing pair makes one entry's window span the previous sample's audio. An
+                        // offset that leaves the declared data section cannot be bounded from this table at all.
+                        if (start < dataSectionStart || start > dataSectionEnd)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                $"ParseFsb5SampleTable: sample {i} has a data offset outside the declared data section ({start} not in [{dataSectionStart}, {dataSectionEnd}]); rejecting.");
+                            return null;
+                        }
+
+                        if (i + 1 < entries.Count && entryDataOffsets[i + 1] < entryDataOffsets[i])
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                $"ParseFsb5SampleTable: the data offsets are not monotonic at sample {i} ({entryDataOffsets[i]} then {entryDataOffsets[i + 1]}); rejecting.");
+                            return null;
+                        }
+
+                        if (end <= start)
+                        {
+                            // Monotonic, in-range offsets that still bound an empty window describe a genuinely
+                            // empty sub-sound (a duplicate of the previous sample or a zero-byte tail), so the entry
+                            // keeps its zero length; nothing was fabricated from a clamped offset.
+                            System.Diagnostics.Debug.WriteLine(
+                                $"ParseFsb5SampleTable: sample {i} declares an empty data window at {start}; the sample carries no payload.");
+                        }
+
+                        Fsb5SampleEntry entry = entries[i];
                         entry.DataOffset = (uint)start;
-                        entry.DataLength = end > start ? (uint)(end - start) : 0;
+                        entry.DataLength = (uint)Math.Max(0L, end - start);
                         entries[i] = entry;
                     }
 
@@ -401,11 +440,154 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Table Geometry Probing
+        /// <summary>
+        /// Decides once per table whether the sample entries carry the extra 32-bit sample-count word.
+        /// </summary>
+        /// <param name="table">The sample header table bytes.</param>
+        /// <param name="numSamples">The number of entries the header declares.</param>
+        /// <param name="separateSampleCount">
+        /// <c>true</c> when every entry is a 12-byte form (mode word, separate count, optional flags); <c>false</c> for
+        /// the standard 8-byte form.
+        /// </param>
+        /// <returns><c>false</c> when neither layout can describe the declared table.</returns>
+        /// <remarks>
+        /// The standard layout is assumed unless the table cannot be walked that way, or every one of its mode words
+        /// carries a zero count, which is exactly the form the separate-count variant exists for. The variant is
+        /// adopted only when every entry of it is structurally valid and the walk lands on the declared table end,
+        /// so a single next-entry word that merely looks like a count can no longer shift the rest of the table.
+        /// </remarks>
+        private static bool TryDecideFsb5EntryGeometry(byte[] table, int numSamples, out bool separateSampleCount)
+        {
+            separateSampleCount = false;
+
+            bool standardDescribes = TryMeasureFsb5Table(table, numSamples, false, out _, out bool standardCountsAllZero);
+            if (standardDescribes && !standardCountsAllZero)
+            {
+                return true;
+            }
+
+            if (TryMeasureFsb5Table(table, numSamples, true, out int variantEnd, out _)
+                && table.Length - variantEnd <= Fsb5TablePaddingSlack)
+            {
+                separateSampleCount = true;
+                return true;
+            }
+
+            return standardDescribes;
+        }
+
+        /// <summary>
+        /// Walks a sample header table with one entry layout and reports where the walk ends.
+        /// </summary>
+        /// <param name="table">The sample header table bytes.</param>
+        /// <param name="numSamples">The number of entries to walk.</param>
+        /// <param name="withSeparateCount">Whether every entry carries the extra 32-bit sample-count word.</param>
+        /// <param name="end">Receives the offset just past the last entry.</param>
+        /// <param name="countsAllZero">Receives whether every mode word carried a zero sample count.</param>
+        /// <returns><c>true</c> when the whole table could be walked without leaving its bounds.</returns>
+        /// <remarks>
+        /// The variant layout additionally requires each entry to look the way that form is written: the mode word
+        /// carries no count of its own and the separate word holds a plausible, 2-bit-aligned count.
+        /// </remarks>
+        private static bool TryMeasureFsb5Table(byte[] table, int numSamples, bool withSeparateCount, out int end,
+            out bool countsAllZero)
+        {
+            end = 0;
+            countsAllZero = true;
+            int cursor = 0;
+
+            for (int i = 0; i < numSamples; i++)
+            {
+                if (cursor + 8 > table.Length)
+                {
+                    return false;
+                }
+
+                ulong mode = BitConverter.ToUInt64(table, cursor);
+                uint sampleCount = (uint)((mode >> 34) & 0x3FFFFFFF);
+                if (sampleCount != 0)
+                {
+                    countsAllZero = false;
+                }
+
+                cursor += 8;
+
+                if (withSeparateCount)
+                {
+                    // The form exists because the count bits of the mode word are left zero, so a non-zero count
+                    // there contradicts it outright.
+                    if (sampleCount != 0 || cursor + 4 > table.Length)
+                    {
+                        return false;
+                    }
+
+                    uint separate = BitConverter.ToUInt32(table, cursor);
+                    uint candidate = separate >> 2;
+                    if ((separate & 0x03) != 0 || candidate == 0 || candidate > 0x3FFFFFF)
+                    {
+                        return false;
+                    }
+
+                    cursor += 4;
+                }
+
+                if ((mode & 0x01) != 0)
+                {
+                    uint flagWord;
+                    do
+                    {
+                        if (cursor + 4 > table.Length)
+                        {
+                            return false;
+                        }
+
+                        flagWord = BitConverter.ToUInt32(table, cursor);
+                        cursor += 4;
+
+                        int payloadSize = (int)((flagWord & 0x00FFFFFF) >> 1);
+                        if (cursor + payloadSize > table.Length)
+                        {
+                            return false;
+                        }
+
+                        cursor += payloadSize;
+                    }
+                    while ((flagWord & 0x01) != 0);
+                }
+            }
+
+            end = cursor;
+            return true;
+        }
+
+        #endregion
+        #region Table Padding Slack Constants
+        /// <summary>
+        /// Bytes a sample header table may carry past its last entry (32-byte alignment padding).
+        /// </summary>
+        private const int Fsb5TablePaddingSlack = 32;
+
+        #endregion
         #region Name Table Layout & Resolution
         /// <summary>
-        /// Resolves one sample's name from the FSB5 name table.
+        /// Bytes per name in the fixed-stride name table layout.
         /// </summary>
-        private static string ResolveFsb5Name(byte[] nameTable, int index)
+        private const int Fsb5FixedNameStride = 0x20;
+
+        /// <summary>
+        /// Resolves one sample's name from the FSB5 name table, verifying the table layout before using it.
+        /// </summary>
+        /// <param name="nameTable">The name table bytes, or <c>null</c>.</param>
+        /// <param name="index">The sample index.</param>
+        /// <param name="numSamples">The number of samples the container declares.</param>
+        /// <returns>The name stored for the sample, or an empty string when the table cannot be verified.</returns>
+        /// <remarks>
+        /// A guessed layout yields near-random text: the previous fallback of <c>index * 0x20</c> byte offsets was
+        /// applied to real offset tables too, so it named samples after whatever bytes happened to sit there. An empty
+        /// name is preferred over a wrong one, and the caller already substitutes a codec-based name for it.
+        /// </remarks>
+        private static string ResolveFsb5Name(byte[] nameTable, int index, int numSamples)
         {
             if (nameTable == null || nameTable.Length == 0)
             {
@@ -413,7 +595,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int nameOffset = -1;
-            if (nameTable.Length >= 4 * (index + 1))
+            if (HasOffsetTableNameLayout(nameTable, numSamples))
             {
                 uint relative = BitConverter.ToUInt32(nameTable, 4 * index);
                 if (relative < nameTable.Length)
@@ -421,12 +603,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     nameOffset = (int)relative;
                 }
             }
-
-            // The synthetic CELT fixture (and a few hand-built banks) store fixed 0x20-byte names without
-            // the usual offset table, so fall back to that layout when the offset is not usable.
-            if (nameOffset < 0 && (index + 1) * 0x20 <= nameTable.Length)
+            else if (HasFixedStrideNameLayout(nameTable, numSamples))
             {
-                nameOffset = index * 0x20;
+                // The synthetic CELT fixture (and a few hand-built banks) store fixed 0x20-byte names without the
+                // usual offset table. The layout is only used when the whole table is exactly that size.
+                nameOffset = index * Fsb5FixedNameStride;
             }
 
             if (nameOffset < 0 || nameOffset >= nameTable.Length)
@@ -441,6 +622,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return DecodeFsbText(nameTable, nameOffset, end - nameOffset);
+        }
+
+        /// <summary>
+        /// Verifies that the name table starts with one 32-bit relative offset per sample, in ascending order.
+        /// </summary>
+        /// <param name="nameTable">The name table bytes.</param>
+        /// <param name="numSamples">The number of samples the container declares.</param>
+        /// <returns><c>true</c> when the offset-table layout is structurally consistent.</returns>
+        private static bool HasOffsetTableNameLayout(byte[] nameTable, int numSamples)
+        {
+            if (numSamples <= 0 || nameTable.Length < 4L * numSamples)
+            {
+                return false;
+            }
+
+            uint previous = 0;
+            for (int i = 0; i < numSamples; i++)
+            {
+                uint relative = BitConverter.ToUInt32(nameTable, 4 * i);
+                if (relative >= nameTable.Length || (i > 0 && relative < previous))
+                {
+                    return false;
+                }
+
+                previous = relative;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Verifies that the name table is exactly the fixed-stride layout: one 0x20-byte slot per sample.
+        /// </summary>
+        /// <param name="nameTable">The name table bytes.</param>
+        /// <param name="numSamples">The number of samples the container declares.</param>
+        /// <returns><c>true</c> when the table holds exactly one slot per sample.</returns>
+        private static bool HasFixedStrideNameLayout(byte[] nameTable, int numSamples)
+        {
+            return numSamples > 0 && (long)numSamples * Fsb5FixedNameStride == nameTable.Length;
         }
 
         #endregion

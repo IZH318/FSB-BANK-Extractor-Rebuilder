@@ -10,6 +10,11 @@ namespace LibAtrac9.Utilities
         public int Position { get; set; }
         private int Remaining => LengthBits - Position;
 
+        /// <summary>
+        /// The number of bits the current buffer holds, so a caller can tell whether a read ran past the end.
+        /// </summary>
+        public int BitLength => LengthBits;
+
         public BitReader(byte[] buffer) => SetBuffer(buffer);
 
         public void SetBuffer(byte[] buffer)

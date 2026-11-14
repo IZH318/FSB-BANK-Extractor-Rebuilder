@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -35,19 +35,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         private void AudioAnalyzerForm_FormClosing(object sender, FormClosingEventArgs e)
         {
-            // Ensure all resources are cleaned up when the form closes.
-            ResetAnalysis();
-
-            // Dispose of GDI+ resources.
-            _fontLabel?.Dispose();
-            _fontValue?.Dispose();
-            _fontTitle?.Dispose();
-            _fontAxis?.Dispose();
-
-            // The objects the spectrogram renders with live for the whole form, so they are released with the rest.
-            _spectrogramGridPen?.Dispose();
-            _spectrogramAxisBrush?.Dispose();
-            _spectrogramAxisFormat?.Dispose();
+            // Ensure all resources are cleaned up when the form closes. The GDI+ objects themselves are released by
+            // Dispose(bool), which always runs after this handler. The reader is drained here because the FMOD systems
+            // are released right after this window closes, and the reader no longer shares the lock that used to
+            // serialise it against that release.
+            ResetAnalysis(drainReader: true);
         }
 
         /// <summary>
@@ -160,7 +152,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void ComboBoxStandards_SelectedIndexChanged(object sender, EventArgs e)
         {
-            _selectedStandard = (LoudnessStandard)comboBoxStandards.SelectedItem;
+            // The combo box can be reset to a null selection while the data source is rebuilt, so the item is read
+            // as a nullable value instead of being unboxed blindly.
+            _selectedStandard = comboBoxStandards.SelectedItem is LoudnessStandard standard
+                ? standard
+                : (_loudnessStandards != null && _loudnessStandards.Count > 0 ? _loudnessStandards[0] : default);
 
             // Reset loudness analysis when the standard changes to start a fresh measurement.
             ResetLoudnessAnalysis();
@@ -183,12 +179,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             this.SuspendLayout();
 
-            // Every fixed pixel distance below except the loudness panel width is converted from logical (96 DPI)
-            // units. PerMonitorV2 keeps the form's
-            // scaling up to date, but a bare "x + 150" is a device-pixel offset and therefore collapsed at 150-200%,
-            // which is what pushed the child controls out of the drawn panel area.
-            int Scale(int logicalPixels) => this.LogicalToDeviceUnits(logicalPixels);
-            int padding = Scale(LayoutConstants.PADDING);
+            // Every fixed pixel distance below is converted from logical (96 DPI) units with the same conversion the
+            // paint code uses, so the controls and the painted rectangles always agree. PerMonitorV2 keeps the form's
+            // scaling up to date, but a bare "x + 150" is a device-pixel offset and therefore collapsed at 150-200%.
+            int padding = ScaleMetrics(LayoutConstants.PADDING);
 
             // Calculate available drawing area dimensions.
             int topOffset = panelSettings.Height;
@@ -205,32 +199,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Rectangle rectStats = new Rectangle(padding, rectAnalysis.Bottom + padding, w - (padding * 2), hStats);
 
             // Position dynamic controls inside the analysis panel's control bar area.
-            int controlBarHeight = Scale(30);
+            int controlBarHeight = ScaleMetrics(30);
             Rectangle rectAnalysisControls = new Rectangle(rectAnalysis.X, panelDrawingSurface.Top + rectAnalysis.Y, rectAnalysis.Width, controlBarHeight);
 
-            cmbView1.Location = new Point(rectAnalysisControls.X + Scale(150), rectAnalysisControls.Y + Scale(5));
-            cmbView2.Location = new Point(rectAnalysisControls.Right - cmbView2.Width - Scale(5), rectAnalysisControls.Y + Scale(5));
+            cmbView1.Location = new Point(rectAnalysisControls.X + ScaleMetrics(150), rectAnalysisControls.Y + ScaleMetrics(5));
+            cmbView2.Location = new Point(rectAnalysisControls.Right - cmbView2.Width - ScaleMetrics(5), rectAnalysisControls.Y + ScaleMetrics(5));
 
-            int labelPadding = Scale(8);
-            lblSplitLeft.Location = new Point(cmbView1.Right + labelPadding, rectAnalysisControls.Y + Scale(7));
+            int labelPadding = ScaleMetrics(8);
+            lblSplitLeft.Location = new Point(cmbView1.Right + labelPadding, rectAnalysisControls.Y + ScaleMetrics(7));
 
             int sliderX = lblSplitLeft.Right + labelPadding;
-            lblSplitRight.Location = new Point(cmbView2.Left - lblSplitRight.Width - labelPadding, rectAnalysisControls.Y + Scale(7));
+            lblSplitRight.Location = new Point(cmbView2.Left - lblSplitRight.Width - labelPadding, rectAnalysisControls.Y + ScaleMetrics(7));
 
             int sliderWidth = lblSplitRight.Left - sliderX - labelPadding;
-            trackViewSplit.Location = new Point(sliderX, rectAnalysisControls.Y + Scale(3));
+            trackViewSplit.Location = new Point(sliderX, rectAnalysisControls.Y + ScaleMetrics(3));
             trackViewSplit.Width = sliderWidth > 0 ? sliderWidth : 1;
 
-            // Position loudness controls inside the stats panel.
-            Rectangle rRight = new Rectangle(rectStats.Right - LayoutConstants.LOUDNESS_PANEL_WIDTH, panelDrawingSurface.Top + rectStats.Y, LayoutConstants.LOUDNESS_PANEL_WIDTH, rectStats.Height);
+            // Position loudness controls inside the stats panel. The column width is the scaled one, so the controls
+            // stay inside the rectangle the loudness panel is painted into.
+            int loudnessPanelWidth = ScaleMetrics(LayoutConstants.LOUDNESS_PANEL_WIDTH);
+            Rectangle rRight = new Rectangle(rectStats.Right - loudnessPanelWidth, panelDrawingSurface.Top + rectStats.Y, loudnessPanelWidth, rectStats.Height);
 
             // Ensure the panel is large enough to contain the controls before positioning them.
-            if (rRight.Width > Scale(20) && rRight.Height > Scale(60))
+            if (rRight.Width > ScaleMetrics(20) && rRight.Height > ScaleMetrics(60))
             {
-                comboBoxStandards.Location = new Point(rRight.X + Scale(10), rRight.Y + Scale(25));
-                comboBoxStandards.Width = rRight.Width - Scale(20);
-                btnResetLoudness.Location = new Point(rRight.X + Scale(10), rRight.Bottom - Scale(30));
-                btnResetLoudness.Width = rRight.Width - Scale(20);
+                comboBoxStandards.Location = new Point(rRight.X + ScaleMetrics(10), rRight.Y + ScaleMetrics(25));
+                comboBoxStandards.Width = rRight.Width - ScaleMetrics(20);
+                btnResetLoudness.Location = new Point(rRight.X + ScaleMetrics(10), rRight.Bottom - ScaleMetrics(30));
+                btnResetLoudness.Width = rRight.Width - ScaleMetrics(20);
             }
 
             this.ResumeLayout(true);

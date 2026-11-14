@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -56,27 +56,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (Directory.Exists(path))
                     {
+                        // The whole tree is walked once and every file is classified by its extension, so the three
+                        // separate AllDirectories calls (one shared string bank and content file each) that had to
+                        // repeat the same traversal are gone.
                         try
                         {
-                            // Recursively find all supported file types in the directory.
-                            allStringsBanks.AddRange(Directory.GetFiles(path, FilePatterns.StringsBankSearchPattern, SearchOption.AllDirectories));
-                            allContentFiles.AddRange(Directory.GetFiles(path, FilePatterns.BankSearchPattern, SearchOption.AllDirectories));
-                            allContentFiles.AddRange(Directory.GetFiles(path, FilePatterns.FsbSearchPattern, SearchOption.AllDirectories));
+                            foreach (string file in EnumerateFilesRecursive(path, failedFiles))
+                            {
+                                if (_isClosing)
+                                {
+                                    break;
+                                }
+
+                                string name = Path.GetFileName(file);
+                                if (name.EndsWith(FilePatterns.StringsBankExtension, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    allStringsBanks.Add(file);
+                                }
+                                else if (name.EndsWith(FilePatterns.BankExtension, StringComparison.OrdinalIgnoreCase)
+                                    || name.EndsWith(FilePatterns.FsbExtension, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    allContentFiles.Add(file);
+                                }
+                            }
                         }
                         catch (Exception ex)
                         {
+                            // The walk reports per-directory failures itself; this covers a root that cannot be
+                            // described at all (an invalid or over-long path) so it costs that root only.
                             failedFiles.Add((path, ex));
                         }
                     }
                     else if (File.Exists(path))
                     {
-                        // Classify the single file path provided.
-                        string name = Path.GetFileName(path).ToLower();
-                        if (name.EndsWith(FilePatterns.StringsBankExtension))
+                        // Classify the single file path provided. An extension is case-insensitive on every platform
+                        // this runs on, so it is compared with OrdinalIgnoreCase rather than after a culture-sensitive
+                        // ToLower (a Turkish culture lower-cases a capital 'I' to the dotless 'ı').
+                        if (path.EndsWith(FilePatterns.StringsBankExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             allStringsBanks.Add(path);
                         }
-                        else if (name.EndsWith(FilePatterns.BankExtension) || name.EndsWith(FilePatterns.FsbExtension))
+                        else if (path.EndsWith(FilePatterns.BankExtension, StringComparison.OrdinalIgnoreCase)
+                            || path.EndsWith(FilePatterns.FsbExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             allContentFiles.Add(path);
                         }
@@ -84,11 +105,130 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             });
 
-            // Return distinct lists, ensuring strings banks are not duplicated in the content list.
-            return (
-                allContentFiles.Where(f => !f.ToLower().EndsWith(FilePatterns.StringsBankExtension)).Distinct().ToList(),
-                allStringsBanks.Distinct().ToList()
-            );
+            // Return distinct lists, ensuring strings banks are not duplicated in the content list. Distinct() compares
+            // ordinally, so two paths that differ only in case (the same file on Windows) were listed twice; the
+            // comparison is therefore explicit and case-insensitive.
+            var contentFiles = new List<string>();
+            var seenContentFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in allContentFiles)
+            {
+                if (file.EndsWith(FilePatterns.StringsBankExtension, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seenContentFiles.Add(file))
+                {
+                    contentFiles.Add(file);
+                }
+            }
+
+            var stringsBanks = new List<string>();
+            var seenStringsBanks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string bank in allStringsBanks)
+            {
+                if (seenStringsBanks.Add(bank))
+                {
+                    stringsBanks.Add(bank);
+                }
+            }
+
+            return (contentFiles, stringsBanks);
+        }
+
+        /// <summary>
+        /// Enumerates every file below a directory, skipping reparse points and surviving directories it may not list.
+        /// </summary>
+        /// <param name="root">The directory to walk. Must exist.</param>
+        /// <param name="failedFiles">Receives one entry per directory whose contents could not be enumerated.</param>
+        /// <returns>The full paths of the files found.</returns>
+        /// <remarks>
+        /// <c>Directory.GetFiles(..., SearchOption.AllDirectories)</c> aborts the entire call when a single directory
+        /// throws <see cref="UnauthorizedAccessException"/>, so one protected folder cost every container below the
+        /// root, and it descends into junctions and symbolic links, which can make the walk unbounded. A manual stack
+        /// keeps the cost of a protected folder to that folder and never enters a reparse point.
+        /// </remarks>
+        private IEnumerable<string> EnumerateFilesRecursive(string root, ConcurrentBag<(string FilePath, Exception ex)> failedFiles)
+        {
+            var pending = new Stack<string>();
+            pending.Push(root);
+
+            while (pending.Count > 0 && !_isClosing)
+            {
+                string directory = pending.Pop();
+
+                string[] files;
+                try
+                {
+                    files = Directory.GetFiles(directory);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException || ex is System.Security.SecurityException)
+                {
+                    // One unreadable directory costs its own contents, not the files of its siblings.
+                    failedFiles.Add((directory, ex));
+                    continue;
+                }
+
+                foreach (string file in files)
+                {
+                    yield return file;
+                }
+
+                string[] directories;
+                try
+                {
+                    directories = Directory.GetDirectories(directory);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException || ex is System.Security.SecurityException)
+                {
+                    failedFiles.Add((directory, ex));
+                    continue;
+                }
+
+                foreach (string child in directories)
+                {
+                    FileAttributes attributes;
+                    try
+                    {
+                        attributes = File.GetAttributes(child);
+                    }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
+                    {
+                        failedFiles.Add((child, ex));
+                        continue;
+                    }
+
+                    // A junction or symbolic link can point at an ancestor (an endless walk) or outside the tree, so
+                    // the subdirectory it names is not entered.
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+
+                    pending.Push(child);
+                }
+            }
+        }
+
+        #endregion
+        #region FSB5 In-House Codec Check
+        /// <summary>
+        /// Tells whether an FSB5 codec identifier is enumerated by the in-house sample-table walk rather than by FMOD.
+        /// </summary>
+        /// <param name="codec">The codec identifier read from the FSB5 main header, or -1 when it could not be read.</param>
+        /// <returns><c>true</c> when <c>ParseFsb5CeltFallback</c> can enumerate the container.</returns>
+        /// <remarks>
+        /// The bundled FMOD build cannot open any of these codecs on Windows, so a chunk using one of them must not be
+        /// discarded just because <c>GetFsbInternalName</c> returned <c>null</c> for it.
+        /// </remarks>
+        private static bool IsInHouseFsb5Codec(int codec)
+        {
+            return codec == Utilities.Fsb5CodecCelt
+                || codec == Utilities.Fsb5CodecAt9
+                || codec == Utilities.Fsb5CodecXma
+                || codec == Utilities.Fsb5CodecImaAdpcm
+                || codec == Utilities.Fsb5CodecGcadpcm
+                || codec == Utilities.Fsb5CodecOpus;
         }
 
         #endregion
@@ -124,6 +264,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     byte[] buffer = new byte[AppConstants.BufferSizeLarge];
                     int bytesRead;
 
+                    // The tail of the previous buffer is re-read at the head of this one, so those bytes must not be
+                    // scanned again: a header there used to be appended to 'fsbOffsets' twice, which produced two
+                    // nodes, two parses and two extracted files (the second renamed with a "_1" suffix). Everything
+                    // whose header check already fitted inside the previous buffer is skipped; the bytes that had no
+                    // lookahead there are scanned here for the first time.
+                    int scanStart = 0;
+
                     // Scan the file linearly to find the "FSB" signature.
                     // An overlap strategy is used to ensure signatures crossing buffer boundaries are not missed.
                     while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
@@ -131,7 +278,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         long bufferStartOffset = fs.Position - bytesRead;
                         int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
 
-                        for (int i = 0; i < scanLimit; i++)
+                        for (int i = scanStart; i < scanLimit; i++)
                         {
                             // Check for 'F', 'S', 'B' sequence.
                             if (buffer[i] == FSB_SIG_CHAR_1 && buffer[i + 1] == FSB_SIG_CHAR_2 && buffer[i + 2] == FSB_SIG_CHAR_3)
@@ -147,6 +294,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (fs.Position < fs.Length)
                         {
                             fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
+
+                            // Resume where the previous pass ran out of lookahead: every position whose whole header
+                            // check fitted inside the previous buffer was scanned there, so only the tail of the
+                            // overlap that had too few following bytes to be validated is scanned here.
+                            scanStart = Math.Max(0, FsbSpecs.ScanOverlapSize - MIN_HEADER_CHECK_SIZE + 1);
                         }
                     }
                 }
@@ -234,15 +386,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Attempt to retrieve the internal name stored within the FSB header. FMOD 2.x cannot
                 // open legacy FSB1-FSB4 containers, so it returns null for them even though the chunk is
-                // valid; only FSB3/FSB4 are therefore parsed without going through FMOD. Every other
-                // version keeps the previous behaviour, where a chunk FMOD cannot open is discarded so
-                // that stray signature matches inside audio data never reach the tree.
+                // valid; those versions are therefore parsed without going through FMOD.
+                //
+                // The same is true of every FSB5 codec the bundled FMOD build lacks (CELT, ATRAC9, XMA, IMA,
+                // GC-ADPCM and Opus): createSound fails for them and returns null for a chunk that is perfectly valid, and
+                // those chunks used to be dropped here even though the in-house sample-table walk
+                // (ParseFsb5CeltFallback) enumerates them correctly. They are therefore let through so the codec
+                // dispatch inside ParseFsbFromSource decides, exactly as it does for a standalone .fsb.
                 string rawName = GetFsbInternalName(path, offset);
                 char fsbVersion = Utilities.GetFsbVersion(path, offset);
                 bool isLegacyContainer = fsbVersion == '3' || fsbVersion == '4';
+                bool isInHouseFsb5 = fsbVersion == FSB_VERSION_5 && IsInHouseFsb5Codec(Utilities.ReadFsb5Codec(path, offset));
 
-                if (rawName == null && !isLegacyContainer)
+                if (rawName == null && !isLegacyContainer && !isInHouseFsb5)
                 {
+                    // Whatever is left is either a stray signature inside audio data or a container this build
+                    // cannot open at all. It is reported instead of being dropped without a trace.
+                    progressReporter($"[WARNING] Skipping FSB{fsbVersion} chunk at 0x{offset:X}: FMOD could not open it and its codec is not parsed in-house.", 100);
                     continue;
                 }
 

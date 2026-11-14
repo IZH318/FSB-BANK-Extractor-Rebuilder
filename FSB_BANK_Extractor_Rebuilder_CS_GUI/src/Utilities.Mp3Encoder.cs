@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -113,13 +113,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (channels < 1 || channels > 2)
             {
-                reason = "MP3는 1~2채널만 지원합니다.";
+                reason = "MP3 supports 1 to 2 channels only.";
                 return false;
             }
 
             if (!EnsureLameModule())
             {
-                reason = "MP3 인코더(libmp3lame)를 찾지 못했습니다. mp3\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
+                reason = "The MP3 encoder (libmp3lame) was not found. Check the mp3\\" + NativeFmod.ArchFolderName + " folder.";
                 return false;
             }
 
@@ -135,7 +135,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (lameInit == null || setBitrate == null || setRate == null || setChannels == null || setMode == null
                 || initParams == null || encode == null || flush == null || close == null)
             {
-                reason = "LAME 심볼을 찾지 못했습니다.";
+                reason = "The LAME symbols were not found.";
                 return false;
             }
 
@@ -147,7 +147,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 IntPtr state = lameInit();
                 if (state == IntPtr.Zero)
                 {
-                    reason = "LAME 초기화에 실패했습니다.";
+                    reason = "The LAME initialisation failed.";
                     return false;
                 }
 
@@ -224,7 +224,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            reason = "MP3 인코딩 결과가 원본 크기(" + maxBytes + " bytes) 안에 들어가지 않습니다.";
+            reason = "The MP3 encoding does not fit in the original size (" + maxBytes + " bytes).";
             return false;
         }
 

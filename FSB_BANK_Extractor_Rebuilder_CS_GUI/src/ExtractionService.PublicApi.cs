@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -108,6 +108,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // Ask the delegated decoder for one conversion per container instead of one per sub-sound.
                 Utilities.ExternalDecodeBatchMode = true;
+
+                // A skipped external decoder or a similar recoverable fallback is reported only through
+                // Debug.WriteLine by the helper layer, which a release build discards. Subscribing here turns the
+                // reason into a visible failure line, so a delegated codec that cannot be decoded says why.
+                _diagnosticHandler = message => failedExtractions.Add(("External decoder", new InvalidOperationException(message)));
+                Utilities.DiagnosticReported += _diagnosticHandler;
 
                 // This entire block is executed on a background thread.
                 await Task.Run(async () =>
@@ -411,6 +417,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 DisposeLoggers();
                 _loggers.Clear();
                 Utilities.ExternalDecodeBatchMode = false;
+
+                if (_diagnosticHandler != null)
+                {
+                    Utilities.DiagnosticReported -= _diagnosticHandler;
+                    _diagnosticHandler = null;
+                }
             }
 
             // One readable line per failure, so the caller can show what actually went wrong instead of only how many

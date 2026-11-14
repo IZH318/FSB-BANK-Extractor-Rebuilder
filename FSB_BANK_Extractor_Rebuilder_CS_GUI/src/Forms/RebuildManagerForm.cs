@@ -98,11 +98,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             "Rebuilding the FSB file is an irreversible action. It is strongly recommended to back up the original file before proceeding.\n\n" +
             "Have you backed up your original files and wish to start the build?";
 
+        private const string MSG_DISCARD_CONFIRM =
+            "The list still holds configured replacements.\n\n" +
+            "Closing now discards them without rebuilding. Do you want to close?";
+
         // Supported audio extensions for auto-matching.
         private static readonly string[] SupportedExtensions = { ".wav", ".ogg", ".mp3", ".flac", ".aif", ".aiff", ".m4a" };
 
         // Regex to identify numbered suffixes (e.g., "_01") for smart matching.
         private const string REGEX_SUFFIX_PATTERN = @"_(\d+)$";
+
+        // Logical width of a warning line before it wraps. A MaximumSize is a device-pixel value that the
+        // font-based auto scaling never touches, so the cap is applied from code at the control's DPI.
+        private const int WARNING_TEXT_MAX_WIDTH = 660;
+
+        // Logical widths of the fixed grid columns, scaled to the current DPI by ApplyColumnWidths.
+        private const int COL_WIDTH_IDX = 40;
+        private const int COL_WIDTH_INTERNAL_NAME = 150;
+        private const int COL_WIDTH_ORIGINAL_INFO = 130;
+        private const int COL_WIDTH_BUTTON = 40;
+        private const int COL_WIDTH_STATE = 60;
 
         // Core Logic Fields
         /// <summary>
@@ -141,6 +156,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private CancellationTokenSource _cts;
 
+        /// <summary>
+        /// Set while a handler owns the form, so a click that arrives while a modal dialog pumps messages does
+        /// not start the same operation a second time.
+        /// </summary>
+        private bool _busy;
+
+        /// <summary>
+        /// Whether the build was started, which makes the close guard skip its discard confirmation.
+        /// </summary>
+        private bool _buildStarted;
+
+        /// <summary>
+        /// Whether the user cancelled the dialog explicitly, which already means "discard the configuration".
+        /// </summary>
+        private bool _cancelRequested;
+
         #endregion
 
         #region 3. Initialization & Cleanup
@@ -172,12 +203,63 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             this.Load += RebuildManagerForm_Load;
 
+            // The Cancel button and the Esc key both close the dialog, and both mean the user has already decided to
+            // throw the configuration away, so the close guard must not ask a second time.
+            btnCancel.Click += BtnCancel_Click;
+
             this.Text = "Rebuild Manager";
             lblTarget.Text = $"Target: {_containerName}";
+            lblStatus.Text = "[LOADING] Loading items...";
+
+            ApplyWarningLabelCaps();
+            ApplyAccessibility();
 
             InitializeGrid();
             PopulateFormatComboBox();
             UpdateWarningPanels();
+        }
+
+        #endregion
+        #region Warning Label Sizing
+        /// <summary>
+        /// Clips the warning lines to a wrap width measured at the control's current DPI instead of the fixed
+        /// device-pixel cap that the font-based auto scaling leaves untouched.
+        /// </summary>
+        private void ApplyWarningLabelCaps()
+        {
+            Size wrapLimit = new Size(this.LogicalToDeviceUnits(WARNING_TEXT_MAX_WIDTH), 0);
+            lblWarningLongText.MaximumSize = wrapLimit;
+            lblWarningShortText.MaximumSize = wrapLimit;
+            lblWarningLoopText.MaximumSize = wrapLimit;
+        }
+
+        #endregion
+        #region Accessibility Metadata
+        /// <summary>
+        /// Gives the main controls the names and descriptions assistive technology reads out.
+        /// </summary>
+        private void ApplyAccessibility()
+        {
+            this.AccessibleName = "Rebuild Manager";
+            this.AccessibleDescription = "Configure audio file replacements and the target encoding format before rebuilding the FSB.";
+
+            dgvItems.AccessibleName = "Replacement list";
+            dgvItems.AccessibleDescription = "One row per sub-sound, showing the internal name, the original format and length, the replacement file and its state.";
+
+            btnAutoMatch.AccessibleName = "Auto-match from folder";
+            btnAutoMatch.AccessibleDescription = "Scans a selected folder and applies matching replacement files to the list.";
+            btnClearAll.AccessibleName = "Clear all replacements";
+            btnClearAll.AccessibleDescription = "Resets every row to the original audio file.";
+            btnStart.AccessibleName = "Start build";
+            btnStart.AccessibleDescription = "Validates the configured replacements and starts the rebuild.";
+            btnCancel.AccessibleName = "Cancel";
+            btnCancel.AccessibleDescription = "Closes the dialog without rebuilding.";
+
+            cmbFormat.AccessibleName = "Target format";
+            cmbFormat.AccessibleDescription = "Encoding format used for the rebuilt FSB.";
+
+            lblStatus.AccessibleName = "Status";
+            lblStatus.AccessibleDescription = "Current operation and its progress.";
         }
 
         #endregion
@@ -189,10 +271,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void RebuildManagerForm_Load(object sender, EventArgs e)
         {
+            // The token source is captured once for the whole handler: the field may be touched by Dispose while a
+            // continuation is pending, so every continuation reads the local instead.
+            CancellationTokenSource cts = _cts;
+            if (cts == null)
+            {
+                return;
+            }
+
             try
             {
                 // Asynchronously populate the grid with audio data when the form loads.
-                await PopulateDataAsync(_cts.Token);
+                await PopulateDataAsync(cts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -208,12 +298,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (disposing)
             {
-                // Signal cancellation to any running asynchronous tasks.
+                // Signal cancellation to any running asynchronous tasks. The source itself is deliberately left
+                // alive: a continuation of an in-flight handler still reads its token, and disposing or nulling it
+                // here turned a clean cancellation into a NullReferenceException out of an async void handler.
+                // Nothing here reads the source's WaitHandle, so no unmanaged handle is ever created and the
+                // instance can be left to the garbage collector once the continuations are gone.
                 if (_cts != null)
                 {
                     _cts.Cancel();
-                    _cts.Dispose();
-                    _cts = null;
                 }
 
                 // Explicitly clear DataGridView resources to prevent memory leaks.
@@ -235,19 +327,77 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Close Guard
+        /// <summary>
+        /// Confirms the discard of a configured replacement list before the dialog closes.
+        /// </summary>
+        /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+
+            if (e.Cancel || _buildStarted || _cancelRequested || _busy)
+            {
+                return;
+            }
+
+            if (!GridHasConfiguredReplacements())
+            {
+                return;
+            }
+
+            if (MessageBox.Show(MSG_DISCARD_CONFIRM, "Discard Replacements", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
+            {
+                e.Cancel = true;
+            }
+        }
+
+        /// <summary>
+        /// Reports whether the grid currently holds a row that is not left at the original audio.
+        /// </summary>
+        /// <returns><c>true</c> when at least one replacement has been configured.</returns>
+        private bool GridHasConfiguredReplacements()
+        {
+            if (dgvItems == null || dgvItems.IsDisposed)
+            {
+                return false;
+            }
+
+            foreach (DataGridViewRow row in dgvItems.Rows)
+            {
+                // A row that has not been populated yet has no state cell value, which is not a configuration.
+                string state = row.Cells[COL_STATE].Value?.ToString();
+                if (!string.IsNullOrEmpty(state) && state != "[ORG]")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        #endregion
         #region Replacement Grid Construction
         /// <summary>
         /// Configures the structure and properties of the DataGridView control.
         /// </summary>
         private void InitializeGrid()
         {
-            dgvItems.Columns.Clear();
+            // Columns declared by the designer belong to the form and are not touched here; only a grid that the
+            // designer left empty is filled with the code-declared columns below.
+            if (dgvItems.Columns.Count > 0)
+            {
+                ApplyColumnWidths();
+                return;
+            }
+
+            int buttonWidth = this.LogicalToDeviceUnits(COL_WIDTH_BUTTON);
 
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = COL_IDX,
                 HeaderText = "IDX",
-                Width = 40,
+                Width = this.LogicalToDeviceUnits(COL_WIDTH_IDX),
                 ReadOnly = true,
                 Frozen = true
             });
@@ -255,7 +405,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 Name = COL_INTERNAL_NAME,
                 HeaderText = "Internal Name",
-                Width = 150,
+                Width = this.LogicalToDeviceUnits(COL_WIDTH_INTERNAL_NAME),
                 ReadOnly = true,
                 Frozen = true
             });
@@ -263,7 +413,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 Name = COL_ORIGINAL_INFO,
                 HeaderText = "Original Info",
-                Width = 130,
+                Width = this.LogicalToDeviceUnits(COL_WIDTH_ORIGINAL_INFO),
                 ReadOnly = true,
                 Frozen = true
             });
@@ -280,13 +430,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 HeaderText = "Edit",
                 Text = "...",
                 UseColumnTextForButtonValue = true,
-                Width = 40
+                Width = buttonWidth
             });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = COL_STATE,
                 HeaderText = "State",
-                Width = 60,
+                Width = this.LogicalToDeviceUnits(COL_WIDTH_STATE),
                 ReadOnly = true,
                 DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter }
             });
@@ -296,9 +446,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 HeaderText = "Reset",
                 Text = "X",
                 UseColumnTextForButtonValue = true,
-                Width = 40,
+                Width = buttonWidth,
                 DefaultCellStyle = { ForeColor = Color.Red }
             });
+        }
+
+        /// <summary>
+        /// Resizes the fixed grid columns for the current DPI.
+        /// </summary>
+        private void ApplyColumnWidths()
+        {
+            // AutoScaleMode.Font scales the controls declared by the designer but never a width assigned in code,
+            // so at 150% the frozen columns stayed at their 96-DPI pixel size and clipped their text.
+            SetColumnWidth(COL_IDX, COL_WIDTH_IDX);
+            SetColumnWidth(COL_INTERNAL_NAME, COL_WIDTH_INTERNAL_NAME);
+            SetColumnWidth(COL_ORIGINAL_INFO, COL_WIDTH_ORIGINAL_INFO);
+            SetColumnWidth(COL_BTN_FIND, COL_WIDTH_BUTTON);
+            SetColumnWidth(COL_STATE, COL_WIDTH_STATE);
+            SetColumnWidth(COL_BTN_RESET, COL_WIDTH_BUTTON);
+        }
+
+        /// <summary>
+        /// Scales one grid column to the DPI of the form, leaving columns the designer did not declare untouched.
+        /// </summary>
+        /// <param name="columnName">Name of the column.</param>
+        /// <param name="logicalWidth">Width in 96-DPI pixels.</param>
+        private void SetColumnWidth(string columnName, int logicalWidth)
+        {
+            if (dgvItems.Columns[columnName] != null)
+            {
+                dgvItems.Columns[columnName].Width = this.LogicalToDeviceUnits(logicalWidth);
+            }
         }
 
         #endregion

@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using FMOD; // Core API
@@ -66,6 +66,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!_currentSession.IsEvent && _currentSession.Channel.hasHandle())
                 {
                     _currentSession.Channel.isPlaying(out playing);
+
+                    // FMOD returns false from Channel::isPlaying for a PAUSED channel, which TogglePause produces
+                    // deliberately. Without this read a paused sound looks exactly like a completed one and the
+                    // finish test below would tear the session down, losing the position the user paused at.
+                    bool paused = false;
+                    _currentSession.Channel.getPaused(out paused);
+                    _currentSession.IsPaused = paused;
+
                     if (playing)
                     {
                         _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
@@ -81,20 +89,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             playing = false;
                         }
                     }
+                    else if (paused)
+                    {
+                        // A paused channel still has a position worth reporting; leaving it at 0 would rewind the
+                        // seek bar on every tick while the user has the playback paused.
+                        _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
+                    }
                 }
                 else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
                 {
                     _currentSession.EventInstance.getPlaybackState(out PLAYBACK_STATE state);
-                    playing = (state == PLAYBACK_STATE.PLAYING || state == PLAYBACK_STATE.STARTING);
-                    if (playing)
+                    _currentSession.EventInstance.getPaused(out bool eventPaused);
+                    _currentSession.IsPaused = eventPaused;
+                    playing = state == PLAYBACK_STATE.PLAYING || state == PLAYBACK_STATE.STARTING;
+                    if (playing || eventPaused)
                     {
                         _currentSession.EventInstance.getTimelinePosition(out int pos);
                         currentPos = (uint)pos;
                     }
                 }
 
-                // If FMOD reports not playing while our state is playing, this treats the session as finished; a paused channel also reports not playing, so the branch cannot tell a pause from completion.
-                if (_isPlaying && !playing)
+                // A paused session is not a finished one: FMOD answers "not playing" for a paused channel and for a
+                // completed one alike, and a channel that ran to its end reports paused=true as well - so the paused
+                // flag does not actually separate the two. This code trusts the paused flag anyway, so a completed
+                // channel that FMOD still reports as paused is treated as a live paused session: the session stays
+                // alive - and keeps the position it was paused at - while the reported playing flag goes false, so
+                // the transport button offers "resume" instead of "pause". Keeping isPlaying true here also keeps
+                // the finish test working once the user resumes and the sound then runs to its end.
+                bool pausedSession = _currentSession.IsPaused;
+                bool sessionAlive = playing || pausedSession;
+
+                // If FMOD reports not playing while our state is playing, the session has finished.
+                if (_isPlaying && !sessionAlive)
                 {
                     _isPlaying = false;
                     _currentTotalLengthMs = 0;
@@ -103,8 +129,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else
                 {
-                    _isPlaying = playing;
-                    return (_isPlaying, currentPos, sessionLengthMs);
+                    _isPlaying = sessionAlive;
+                    return (playing && !pausedSession, currentPos, sessionLengthMs);
                 }
             }
 
@@ -151,29 +177,102 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (_currentSession != null && _currentSession.Channel.hasHandle())
                 {
-                    _currentSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                    ApplyLoopMode(_currentSession.Channel, _currentSession.SourceInfo, isLooping);
                 }
             }
         }
 
         /// <summary>
+        /// Applies a looping change to a channel while preserving every unrelated mode flag.
+        /// </summary>
+        /// <param name="channel">The channel whose mode is changed. Must hold a valid handle.</param>
+        /// <param name="info">The metadata of the item being played, used for its authored loop points. May be <c>null</c>.</param>
+        /// <param name="isLooping">A value indicating whether looping should be enabled.</param>
+        /// <remarks>
+        /// <c>Channel::setMode</c> replaces the whole mode word, so writing just LOOP_NORMAL/LOOP_OFF silently
+        /// dropped every other flag the channel had (<c>_2D</c>, <c>IGNORETAGS</c>, the 3D rolloff settings...).
+        /// The current mode is read first and only the loop bits are masked, which keeps the rest as it was.
+        /// With looping enabled, the authored loop region is applied through <c>setLoopPoints</c>: without it FMOD
+        /// replays the entire item instead of the region the file declares. Metadata without a usable region (no
+        /// loop, or an end that does not follow its start) keeps the full-item behaviour instead of failing.
+        /// </remarks>
+        private static void ApplyLoopMode(Channel channel, AudioInfo? info, bool isLooping)
+        {
+            if (!channel.hasHandle())
+            {
+                return;
+            }
+
+            MODE loopBits = MODE.LOOP_OFF | MODE.LOOP_NORMAL | MODE.LOOP_BIDI;
+            MODE currentMode;
+            if (channel.getMode(out currentMode) != RESULT.OK)
+            {
+                // Without the current word there is nothing to preserve, so only the loop flag is written.
+                currentMode = MODE.LOOP_OFF;
+            }
+
+            MODE newMode = (currentMode & ~loopBits) | (isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+            channel.setMode(newMode);
+
+            if (!isLooping || info == null)
+            {
+                return;
+            }
+
+            uint loopStartMs = info.Value.LoopStart;
+            uint loopEndMs = info.Value.LoopEnd;
+
+            // A file without an authored loop reports 0/0. Seeking to it would loop a zero-length region, so the
+            // whole item keeps looping instead - the behaviour before loop points were applied at all.
+            if (loopEndMs <= loopStartMs)
+            {
+                return;
+            }
+
+            channel.setLoopPoints(loopStartMs, TIMEUNIT.MS, loopEndMs, TIMEUNIT.MS);
+        }
+
+        /// <summary>
         /// Sets the playback position for the current session.
         /// </summary>
-        /// <param name="positionMs">The new position in milliseconds. The value is not range-checked; it is passed to the engine as given when a session with a non-zero total length is active.</param>
+        /// <param name="positionMs">The new position in milliseconds. Values past the end of the session are clamped to its total length.</param>
+        /// <remarks>
+        /// The seek is validated against the <em>session's</em> length, not against the display length of the node the
+        /// user last selected: those two differ as soon as another tree item is selected while playback runs, and the
+        /// old gate could then reject a perfectly valid seek - or wave through one past the end of the sound. Only a
+        /// session that reports no length of its own (an event whose length was not available) falls back to the
+        /// display length, which is still better than accepting any value unchecked.
+        /// </remarks>
         public void SetPosition(uint positionMs)
         {
             lock (SyncLock)
             {
-                if (_currentTotalLengthMs > 0 && _currentSession != null)
+                if (_currentSession == null || !_currentSession.IsValid())
                 {
-                    if (_currentSession.Channel.hasHandle())
-                    {
-                        _currentSession.Channel.setPosition(positionMs, TIMEUNIT.MS);
-                    }
-                    else if (_currentSession.EventInstance.isValid())
-                    {
-                        _currentSession.EventInstance.setTimelinePosition((int)positionMs);
-                    }
+                    return;
+                }
+
+                uint sessionLengthMs = _currentSession.TotalLengthMs;
+                if (sessionLengthMs == 0)
+                {
+                    sessionLengthMs = _currentTotalLengthMs;
+                }
+
+                // A session of unknown length cannot be clamped, so the position is taken as given; a known length
+                // bounds it, and the last millisecond is kept reachable so seeking to the end stays possible.
+                uint targetMs = positionMs;
+                if (sessionLengthMs > 0 && targetMs > sessionLengthMs)
+                {
+                    targetMs = sessionLengthMs;
+                }
+
+                if (_currentSession.Channel.hasHandle())
+                {
+                    _currentSession.Channel.setPosition(targetMs, TIMEUNIT.MS);
+                }
+                else if (_currentSession.EventInstance.isValid())
+                {
+                    _currentSession.EventInstance.setTimelinePosition((int)targetMs);
                 }
             }
         }
@@ -189,8 +288,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// playback - in particular it can never be read as "the playing sound is already longer than its total",
         /// which used to end the playback when a shorter item was selected.
         /// Written under <see cref="SyncLock"/> so it is serialized with the readers of
-        /// <c>_currentTotalLengthMs</c> (<see cref="SetPosition"/>) and with
-        /// the commit step of <see cref="PlaySelectionAsync"/>.
+        /// <c>_currentTotalLengthMs</c> and with the commit step of <see cref="PlaySelectionAsync"/>.
         /// </remarks>
         public void SetCurrentTotalLength(uint length)
         {

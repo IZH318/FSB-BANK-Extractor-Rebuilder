@@ -14,10 +14,11 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
 using FMOD;
@@ -122,30 +123,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
                     {
-                        // Invoke on the UI thread to prevent cross-thread exceptions.
-                        this.BeginInvoke(new Action(() =>
+                        // Invoke on the UI thread to prevent cross-thread exceptions. The callback can run while the
+                        // window is closing, so the guard every Progress<ProgressReport> handler uses applies here
+                        // too, and BeginInvoke itself is wrapped: it throws once the handle is gone, and that would
+                        // escape the async void that started the playback.
+                        try
                         {
-                            if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                            if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
                             {
-                                // Fall back to the 3-argument form when the item identity is unavailable (e.g., events).
-                                if (playbackInfo != null)
-                                {
-                                    _audioAnalyzer.AttachToAudio(
-                                        core,
-                                        channel,
-                                        sound,
-                                        playbackInfo.Value.SourcePath,
-                                        playbackInfo.Value.FileOffset,
-                                        playbackInfo.Value.Index,
-                                        _fmodManager.SyncLock
-                                    );
-                                }
-                                else
-                                {
-                                    _audioAnalyzer.AttachToAudio(core, channel, sound);
-                                }
+                                return;
                             }
-                        }));
+
+                            this.BeginInvoke(new Action(() =>
+                            {
+                                if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed && !_isClosing)
+                                {
+                                    // Fall back to the identity-less form when the item identity is unavailable (e.g., events).
+                                    if (playbackInfo != null)
+                                    {
+                                        _audioAnalyzer.AttachToAudio(
+                                            core,
+                                            channel,
+                                            sound,
+                                            playbackInfo.Value.SourcePath,
+                                            playbackInfo.Value.FileOffset,
+                                            playbackInfo.Value.Index,
+                                            _fmodManager.SyncLock
+                                        );
+                                    }
+                                    else
+                                    {
+                                        _audioAnalyzer.AttachToAudio(core, channel, sound);
+                                    }
+                                }
+                            }));
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // The window handle disappeared between the guard above and the call; nothing is left to
+                            // attach the analyzer to, so the playback itself is unaffected.
+                        }
                     }
                 };
 
@@ -315,6 +332,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             extractContextMenuItem.Enabled = isAudio;
             copyGuidContextMenuItem.Enabled = hasGuid;
 
+            // Only an audio node has a filesystem path to copy; for a container the handler can only produce the
+            // TreeView breadcrumb, which reads like a path but is not one.
+            copyPathContextMenuItem.Enabled = isAudio;
+
             // Dynamically add or find the "Rebuild Manager" menu item.
             var managerItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == UiConstants.MenuRebuildManager);
             if (managerItem == null)
@@ -326,13 +347,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             managerItem.Visible = true;
             managerItem.Enabled = (isContainer || isAudio);
-
-            // Hide the legacy rebuild item.
-            var legacyRebuildItem = treeViewContextMenu.Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == UiConstants.MenuRebuildLegacy);
-            if (legacyRebuildItem != null)
-            {
-                legacyRebuildItem.Visible = false;
-            }
         }
 
         /// <summary>
@@ -342,7 +356,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="TreeViewEventArgs"/> instance containing the event data.</param>
         private void treeViewInfo_AfterSelect(object sender, TreeViewEventArgs e)
         {
-            if (_isClosing)
+            // A queued selection event can still be delivered while shutting down, and a node-less event (raised when
+            // the tree is cleared) carries no tag, so both are ignored here.
+            if (_isClosing || e.Node == null)
             {
                 return;
             }
@@ -380,6 +396,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _currentSelection = node.Tag as NodeData;
                     UpdateDetailsView();
                 }
+            }
+            else
+            {
+                // The list is emptied whenever the query changes, which raises this event with nothing selected. The
+                // previous selection must not survive that: it points at a node the view no longer shows, so the
+                // details panel kept stale data and the auto-play debounce could replay it.
+                _currentSelection = null;
+                UpdateDetailsView();
             }
         }
 
@@ -519,6 +543,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     ToolStripMenuItem copyPath = new ToolStripMenuItem(UiConstants.CtxMenuCopyPath);
                     copyPath.Click += (s, args) => CopyToClipboard(targetNode != null ? targetNode.FullPath : targetItem.SubItems[3].Text);
+
+                    // Only an audio row points at a real file; the FullPath of any other row is a breadcrumb, so the
+                    // item is disabled rather than copying something that looks like a path but is not one.
+                    copyPath.Enabled = data is AudioDataNode;
                     searchMenu.Items.Add(copyPath);
 
                     ToolStripMenuItem copyGuid = new ToolStripMenuItem(UiConstants.CtxMenuCopyGuid);
@@ -640,9 +668,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                // Determine the target state for the TreeView.
+                // Determine the target state for the TreeView over the recursive audio set. Looking at the root nodes
+                // only said "all checked" for a tree whose leaves were partly unchecked, and the decision was then
+                // applied to the whole tree, so Select All unchecked everything.
+                var allAudioNodes = new List<TreeNode>();
+                FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, allAudioNodes, false);
+
                 bool anyUnchecked = false;
-                foreach (TreeNode node in treeViewInfo.Nodes)
+                foreach (TreeNode node in allAudioNodes)
                 {
                     if (!node.Checked)
                     {
@@ -651,15 +684,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Apply the new checked state recursively.
+                // Apply the new checked state recursively. The flag must be cleared even when propagation throws,
+                // otherwise every later check stays silently unpropagated.
                 treeViewInfo.BeginUpdate();
                 _isUpdatingChecks = true;
-                foreach (TreeNode node in treeViewInfo.Nodes)
+                try
                 {
-                    node.Checked = anyUnchecked;
-                    CheckAllChildren(node, anyUnchecked);
+                    foreach (TreeNode node in treeViewInfo.Nodes)
+                    {
+                        node.Checked = anyUnchecked;
+                        CheckAllChildren(node, anyUnchecked);
+                    }
                 }
-                _isUpdatingChecks = false;
+                finally
+                {
+                    _isUpdatingChecks = false;
+                }
                 treeViewInfo.EndUpdate();
             }
         }
@@ -704,12 +744,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 treeViewInfo.Visible = !hasQuery;
 
                 lvSearchResults.EndUpdate();
-
-                // Ensure progress bar shows completion if results were found.
-                if (results.Count > 0)
-                {
-                    progressBar.Value = progressBar.Maximum;
-                }
             }
             finally
             {

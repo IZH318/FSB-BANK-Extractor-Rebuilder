@@ -184,7 +184,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Legacy FSB1/2/3/4 containers must keep their own format to stay loadable by the game's FMOD build, so
                 // they are patched in place instead of going through the FSB5 pipeline below.
-                RebuildResult legacyResult = TryRebuildLegacyContainer(targetNode, batchReplacements, finalSavePath, progress);
+                RebuildResult legacyResult = TryRebuildLegacyContainer(targetNode, batchReplacements, finalSavePath, progress, cancellationToken);
                 if (legacyResult != null)
                 {
                     return legacyResult;
@@ -244,7 +244,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (originalLoops == null
                         && Utilities.ReadFsb5Codec(Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME), 0) >= 0)
                     {
-                        LogAndReport("[WARNING] 원본 컨테이너의 루프 정보를 읽지 못해 루프 복원을 건너뜁니다.", PROGRESS_OFFSET_BUILD);
+                        LogAndReport("[WARNING] The loop information of the original container could not be read, so loop restoration is skipped.", PROGRESS_OFFSET_BUILD);
                     }
 
                     string replaceMsg = string.Format(MSG_REPLACING_FILES_FORMAT, batchReplacements.Count);

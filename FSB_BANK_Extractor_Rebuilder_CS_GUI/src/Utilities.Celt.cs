@@ -561,21 +561,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (info.SourcePath == null || info.DataLength == 0)
             {
-                reason = "CELT 페이로드가 없습니다.";
+                reason = "The CELT payload is empty.";
                 return fallback;
             }
 
             int channels = info.Channels;
             if (channels < 1 || channels > 2)
             {
-                reason = "CELT 채널 수가 감지 범위를 벗어났습니다: " + channels;
+                reason = "The CELT channel count is outside the detectable range: " + channels;
                 return fallback;
             }
 
             int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
             if (rate < 32000 || rate > 96000)
             {
-                reason = "CELT 샘플레이트가 지원 범위를 벗어났습니다: " + rate;
+                reason = "The CELT sample rate is outside the supported range: " + rate;
                 return fallback;
             }
 
@@ -586,13 +586,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                reason = "CELT 페이로드를 읽지 못했습니다: " + ex.Message;
+                reason = "The CELT payload could not be read: " + ex.Message;
                 return fallback;
             }
 
             if (payload == null || payload.Length < 8)
             {
-                reason = "CELT 페이로드를 읽지 못했습니다.";
+                reason = "The CELT payload could not be read.";
                 return fallback;
             }
 
@@ -601,7 +601,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (GetCeltModule(CELT_LIB_VERSION_0_6_1) == IntPtr.Zero
                 || GetCeltModule(CELT_LIB_VERSION_0_11_0) == IntPtr.Zero)
             {
-                reason = "libcelt 0.6.1/0.11.0 DLL 중 하나를 불러오지 못해 버전을 판정하지 못했습니다.";
+                reason = "Neither libcelt 0.6.1 nor 0.11.0 could be loaded, so the version is unknown.";
                 return fallback;
             }
 
@@ -622,7 +622,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else if (!ok61 && !ok11)
             {
-                reason = "0.6.1/0.11.0 프로브가 모두 실패해 기본값 0.11.0을 사용합니다.";
+                reason = "Both the 0.6.1 and 0.11.0 probes failed, so the default 0.11.0 is used.";
                 return fallback;
             }
             else
@@ -678,7 +678,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 stats61.FramesDecoded, stats61.ErrorFrames, stats61.Rms,
                 stats11.FramesDecoded, stats11.ErrorFrames, stats11.Rms,
                 detected == CELT_LIB_VERSION_0_6_1 ? "0.6.1" : "0.11.0")
-                + (conclusive ? "" : " (판정 불가 -> 기본값 0.11.0)");
+                + (conclusive ? "" : " (inconclusive -> default 0.11.0)");
             return detected;
         }
 

@@ -311,6 +311,10 @@
     <Content Include="runtime\vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\vorbis\x86\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\vorbis\x64\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <!-- The x64 libvorbis build imports libogg64.dll by name, while the x86 build imports libogg.dll. Both have to
+         travel with the application: shipping only libogg.dll left the x64 encoder unable to load, and every Ogg
+         Vorbis rebuild then reported a missing encoder. -->
+    <Content Include="runtime\vorbis\x64\libogg64.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\vorbis\x64\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\mp2\x86\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -400,5 +404,38 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+  <!-- Both architectures deliberately share one output folder, so the runtime folders and the license texts are
+       owned by two projects' clean lists. Running Clean for one platform therefore removed the native libraries the
+       other platform's executable loads, and that executable then failed at its first FMOD or codec call. The shared
+       payload is restored right after a clean so a previously built architecture keeps working. -->
+  <Target Name="RestoreSharedOutputAfterClean" AfterTargets="Clean">
+    <!-- CopyLocal reference outputs belong to the same shared payload as the runtime folders: every build copies
+         the reference, but a Clean for one platform deletes it from the shared output folder and the other
+         platform executable needs it at startup. -->
+    <Copy SourceFiles="..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll')" />
+    <Copy SourceFiles="..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.xml"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.xml')" />
+    <ItemGroup>
+      <_SharedRuntimeContent Include="runtime\**\*.*" />
+      <_SharedLicenseContent Include="LICENSES\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SharedRuntimeContent)"
+          DestinationFiles="@(_SharedRuntimeContent->'$(OutputPath)runtime\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'@(_SharedRuntimeContent)' != ''" />
+    <Copy SourceFiles="@(_SharedLicenseContent)"
+          DestinationFiles="@(_SharedLicenseContent->'$(OutputPath)LICENSES\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'@(_SharedLicenseContent)' != ''" />
+    <Copy SourceFiles="..\README.txt"
+          DestinationFiles="$(OutputPath)README.txt"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\README.txt')" />
+  </Target>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

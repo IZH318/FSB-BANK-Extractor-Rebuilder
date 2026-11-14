@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -183,6 +183,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Load in progress, awaited by the close path before the FMOD systems are released.</summary>
         private Task _loadTask;
 
+        /// <summary>
+        /// Counter bumped by every load, so a continuation that resolves after a newer load started can tell that it
+        /// has been superseded and discard its result instead of replacing the newer tree.
+        /// </summary>
+        private int _loadGeneration;
+
+        /// <summary>
+        /// Moves the status-bar progress bar forward to the given percentage.
+        /// </summary>
+        /// <param name="percentage">The completion percentage to show. A negative value means "no percentage".</param>
+        /// <remarks>
+        /// Long operations report from parallel workers, so a report can arrive out of order; the bar only ever moves
+        /// forward inside one operation, and the value is clamped to the bar's own range.
+        /// </remarks>
+        private void ReportProgress(int percentage)
+        {
+            if (percentage < 0)
+            {
+                return;
+            }
+
+            int safeValue = Math.Min(percentage, progressBar.Maximum);
+            if (safeValue > progressBar.Value)
+            {
+                progressBar.Value = safeValue;
+            }
+        }
+
         #endregion
         #region Async Load Orchestration
         /// <summary>
@@ -195,6 +223,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  3) Perform asynchronous asset loading via AssetLoader.
         ///  4) Populate the TreeView with results.
         ///  5) Handle any errors that occurred during the process.
+        /// A run that is cancelled or superseded by a newer one before the splice begins never splices its nodes into
+        /// the TreeView: the generation is snapshotted before the await and compared after it. A cancel that arrives
+        /// once the splice has started is allowed to finish; a close still aborts it through CanTouchUi.
         /// </remarks>
         /// <param name="inputPaths">An enumeration of file or directory paths to load.</param>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
@@ -210,7 +241,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             UpdateDetailsView();
 
             // Clear the search box as well: a left-over query keeps the empty result list in front of the tree, so a
-            // freshly loaded bank looked like it had failed to load.
+            // freshly loaded bank looked like it had failed to load. ClearSearch also drops the debounce the assignment
+            // just started, so the queued tick cannot overwrite the status line written further below.
             txtSearch.Text = string.Empty;
             _searchController.ClearSearch();
 
@@ -237,6 +269,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
             List<TreeNode> loadedNodes = new List<TreeNode>();
+            bool cancelled = false;
+            bool cancellableJobStarted = false;
 
             try
             {
@@ -248,56 +282,82 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _loadCancellation = new CancellationTokenSource();
                 var cts = _loadCancellation;
 
-                // Set up a progress handler to receive updates from the background task.
-                var progressHandler = new Progress<ProgressReport>(report =>
+                // The load is routed through the shared cancel button as well, so a huge folder can be escaped without
+                // killing the process. The button's token is registered onto the load's own source rather than used
+                // directly, so the close path keeps cancelling through the single field it already knows.
+                CancellationToken jobToken = BeginCancellableJob();
+                cancellableJobStarted = true;
+                using (jobToken.Register(() =>
                 {
-                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+                    try
                     {
-                        return;
+                        cts.Cancel();
                     }
-                    if (_currentState != ApplicationState.Loading)
+                    catch (ObjectDisposedException)
                     {
-                        return;
+                        // The load finished between the click and this call; nothing is left to cancel.
                     }
-
-                    lblStatus.Text = report.Status;
-                    if (report.Percentage >= 0)
+                }))
+                {
+                    // Set up a progress handler to receive updates from the background task.
+                    var progressHandler = new Progress<ProgressReport>(report =>
                     {
-                        // The bar counts finished files, so it must never move backwards when parallel workers report
-                        // out of order.
-                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                        if (safeValue > progressBar.Value)
+                        if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
                         {
-                            progressBar.Value = safeValue;
+                            return;
                         }
+                        if (_currentState != ApplicationState.Loading)
+                        {
+                            return;
+                        }
+
+                        lblStatus.Text = report.Status;
+                        ReportProgress(report.Percentage);
+                    });
+
+                    int generation = ++_loadGeneration;
+
+                    // Step 3: Asynchronously load all assets.
+                    // This delegates the heavy lifting of file parsing to the AssetLoader service.
+                    var loadTask = assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
+                    _loadTask = loadTask;
+                    var result = await loadTask;
+
+                    // AssetLoader aborts at a parallel-worker boundary, so a cancelled run still returns - with a node
+                    // list that is only a subset of the input. Neither that subset nor the result of a superseded run
+                    // may be shown, and the bar must not claim a completion that did not happen.
+                    if (cts.IsCancellationRequested || generation != _loadGeneration)
+                    {
+                        cancelled = true;
+                        return;
                     }
-                });
 
-                // Step 3: Asynchronously load all assets.
-                // This delegates the heavy lifting of file parsing to the AssetLoader service.
-                var loadTask = assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
-                _loadTask = loadTask;
-                var result = await loadTask;
+                    loadedNodes = result.Nodes;
+                    foreach (var failure in result.FailedFiles)
+                    {
+                        failedFiles.Add(failure);
+                    }
 
-                loadedNodes = result.Nodes;
-                foreach (var failure in result.FailedFiles)
-                {
-                    failedFiles.Add(failure);
+                    // Step 4: Populate the TreeView with the loaded nodes.
+                    // Batch updates are used to improve performance.
+                    treeViewInfo.BeginUpdate();
+                    treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
+                    foreach (TreeNode n in treeViewInfo.Nodes)
+                    {
+                        _originalNodes.Add(n);
+                    }
+                    _searchController.SetDataSource(_originalNodes);
+                    treeViewInfo.EndUpdate();
+
+                    // Ensure the progress bar reflects completion safely.
+                    progressBar.Value = progressBar.Maximum;
                 }
-
-                // Step 4: Populate the TreeView with the loaded nodes.
-                // Batch updates are used to improve performance.
-                treeViewInfo.BeginUpdate();
-                treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
-                foreach (TreeNode n in treeViewInfo.Nodes)
-                {
-                    _originalNodes.Add(n);
-                }
-                _searchController.SetDataSource(_originalNodes);
-                treeViewInfo.EndUpdate();
-
-                // Ensure the progress bar reflects completion safely.
-                progressBar.Value = progressBar.Maximum;
+            }
+            catch (OperationCanceledException)
+            {
+                // A cancel is the outcome the user asked for, not a failure: filing it under failedFiles raised the
+                // "N errors occurred during the file loading process" dialog for a deliberate action.
+                cancelled = true;
             }
             catch (Exception ex)
             {
@@ -310,10 +370,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
+                // The Cancel button is only meaningful while the load runs, so it is hidden on every exit path.
+                if (cancellableJobStarted)
+                {
+                    EndCancellableJob();
+                }
+
                 if (!_isClosing)
                 {
                     // Step 5: If any errors occurred, log them and notify the user.
-                    if (!failedFiles.IsEmpty)
+                    if (!cancelled && !failedFiles.IsEmpty)
                     {
                         string logFileName = await LogOperationErrorAsync("File Loading", failedFiles);
                         MessageBox.Show(
@@ -329,7 +395,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Reset the application state to Idle.
                     SetApplicationState(ApplicationState.Idle);
-                    lblStatus.Text = $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
+                    lblStatus.Text = cancelled
+                        ? UiConstants.StatusLoadCancelled
+                        : $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
                 }
             }
         }
@@ -361,6 +429,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 treeViewInfo.BeginUpdate();
                                 RefreshNodeNamesRecursive(treeViewInfo.Nodes);
                                 treeViewInfo.EndUpdate();
+
+                                // The search index caches the texts and paths it was built from, so it is rebuilt here
+                                // or a query would keep reporting the pre-refresh names.
+                                _searchController.SetDataSource(_originalNodes);
                                 MessageBox.Show("Strings Bank loaded. Node names have been refreshed.", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             else

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -57,14 +57,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _vectorscopeCts = new CancellationTokenSource();
             CancellationToken token = _vectorscopeCts.Token;
 
-            Task.Run(() => ReadVectorscopeLoop(token));
+            // The task is registered so the close path can drain it before the FMOD systems are released: the reader
+            // now reads under its own lock, so nothing else serialises it against that release. The dispose above does
+            // not signal the old token, so a superseded reader is not cancelled: it only leaves its loop when it
+            // observes _vectorscopeReaderEnabled false, and it may still be inside a native call, so it is kept in the
+            // list as well.
+            //
+            // The list is entered before the task is started and the removal is installed on the task while the entry
+            // is already there: a task that finishes immediately would otherwise be added after its own removal ran,
+            // and the close path would then wait for a loop that has long returned.
+            var completion = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            lock (_vectorscopeReaderTaskLock)
+            {
+                _vectorscopeReaderTasks.Add(completion.Task);
+            }
+            completion.Task.ContinueWith(
+                finished =>
+                {
+                    lock (_vectorscopeReaderTaskLock)
+                    {
+                        _vectorscopeReaderTasks.Remove(finished);
+                    }
+                },
+                System.Threading.CancellationToken.None,
+                System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously,
+                System.Threading.Tasks.TaskScheduler.Default);
+
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    ReadVectorscopeLoop(token);
+                }
+                finally
+                {
+                    completion.TrySetResult(true);
+                }
+            });
         }
 
         /// <summary>
-        /// Cancels the background vectorscope reader; the in-flight read finishes on its own and the UI thread
-        /// never waits for it.
+        /// Cancels the background vectorscope reader.
         /// </summary>
-        private void StopVectorscopeReader()
+        /// <remarks>
+        /// The cancel is issued unconditionally, so the reader leaves at its next token check. Whether the caller then
+        /// waits for it is decided by <paramref name="drain"/>: the item-change path does not wait, the close path
+        /// does.
+        /// </remarks>
+        /// <param name="drain">
+        /// When <c>true</c>, waits a bounded time for the reader loops to leave their native calls. The form close path
+        /// needs this: the reader reads under its own lock instead of the shared one, so it is no longer serialised
+        /// against the FMOD system release that follows. This wait runs on the UI thread and is bounded by
+        /// <see cref="AnalyzerConstants.READER_DRAIN_TIMEOUT_MS"/>. Selecting another item does not drain, because the
+        /// systems stay alive there.
+        /// </param>
+        /// <param name="clearSnapshot">
+        /// When <c>true</c> (the default), the published snapshot is dropped so the next item never draws the previous
+        /// one. A detach passes <c>false</c> to keep the last figure on screen.
+        /// </param>
+        private void StopVectorscopeReader(bool drain = false)
         {
             _vectorscopeReaderEnabled = false;
 
@@ -83,9 +134,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 cts.Dispose();
             }
 
+            if (drain)
+            {
+                // Every loop is drained, not only the newest one: a superseded reader can still be inside a native
+                // read, and the release that follows this close path would free the system under it.
+                System.Threading.Tasks.Task[] pending;
+                lock (_vectorscopeReaderTaskLock)
+                {
+                    pending = _vectorscopeReaderTasks.ToArray();
+                }
+
+                if (pending.Length > 0)
+                {
+                    try
+                    {
+                        // The loops wait in short slices and check the token between them, so they leave promptly in
+                        // the normal case; the bound only covers a read that is stuck on a slow or removed file.
+                        System.Threading.Tasks.Task.WaitAll(pending, AnalyzerConstants.READER_DRAIN_TIMEOUT_MS);
+                    }
+                    catch (AggregateException)
+                    {
+                        // The reader disables itself on failure and never rethrows; an aborted wait changes nothing.
+                    }
+                }
+            }
+
             // Drop the published window so a stale figure is never drawn for the next item.
-            _vectorscopeFrames = 0;
-            _vectorscopeChannels = 0;
+            Interlocked.Exchange(ref _vectorscopeSnapshot, null);
         }
 
         #endregion
@@ -108,6 +183,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void ReadVectorscopeLoop(CancellationToken token)
         {
             FMOD.Sound dedicatedSound = new FMOD.Sound();
+
+            // The shared lock is captured once for the whole reader lifetime. Every call that touches a shared FMOD
+            // object - the core system that opens the stream, the playing channel whose position drives the read and
+            // the mixer latency - uses this local, so a new attach that reassigns the field can never leave the
+            // release below without a lock.
+            object syncLock = _fmodLock ?? _fmodFallbackLock;
+
+            // The calls on the reader's own handle are serialised by the reader's own lock instead. They never order
+            // against playback or the paint path, and keeping them out of the shared lock is what stops a 100 Hz
+            // disk read from blocking the UI thread's tick and every playback start.
+            object readerLock = _vectorscopeReaderLock;
 
             // The frame the next read will return; a negative value means "no position yet, seek once".
             long readerCursor = -1;
@@ -136,7 +222,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     fileoffset = (uint)_containerOffset
                 };
                 RESULT openResult;
-                lock (_fmodLock)
+                lock (syncLock)
                 {
                     openResult = _coreSystem.createSound(_sourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out dedicatedSound);
                 }
@@ -147,17 +233,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Select the sub-sound that actually holds the analysed item.
+                // Select the sub-sound that actually holds the analysed item. Every call below works on a handle this
+                // reader owns, so the reader lock is enough and the UI never waits behind it.
                 FMOD.Sound reader = dedicatedSound;
                 int numSubSounds;
-                lock (_fmodLock)
+                lock (readerLock)
                 {
                     dedicatedSound.getNumSubSounds(out numSubSounds);
                 }
                 if (_subSoundIndex >= 0 && _subSoundIndex < numSubSounds)
                 {
                     FMOD.Sound subSound;
-                    lock (_fmodLock)
+                    lock (readerLock)
                     {
                         dedicatedSound.getSubSound(_subSoundIndex, out subSound);
                     }
@@ -168,12 +255,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 SOUND_FORMAT format;
                 int channels;
                 int bits;
-                lock (_fmodLock)
+                lock (readerLock)
                 {
                     reader.getFormat(out _, out format, out channels, out bits);
                 }
                 uint totalBytes;
-                lock (_fmodLock)
+                lock (readerLock)
                 {
                     reader.getLength(out totalBytes, TIMEUNIT.PCMBYTES);
                 }
@@ -204,9 +291,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     // Skip entirely while the window is hidden, the channel is paused or stopped, or the previous
                     // read is still running; a slow read is never queued behind another.
-                    if (_isFormVisible && !_vectorscopeReadInFlight && IsVectorscopeChannelLive())
+                    if (_isFormVisible && !_vectorscopeReadInFlight && IsVectorscopeChannelLive(syncLock))
                     {
-                        bool appended = ReadVectorscopeWindow(reader, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token);
+                        bool appended = ReadVectorscopeWindow(reader, syncLock, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token);
 
                         // Publish at the display rate only: the read runs every base interval, but a snapshot and a
                         // repaint are throttled to VECTORSCOPE_PUBLISH_INTERVAL_MS, so the UI never floods.
@@ -230,15 +317,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception)
             {
-                // Disable the reader; the vectorscope stays empty for the rest of this item.
+                // Disable the reader and keep the 3.3.1 drawing behaviour.
                 _vectorscopeReaderEnabled = false;
             }
             finally
             {
-                // Release the handle this reader created once; a sub-sound is a borrowed child of it.
+                // Release the handle this reader created once; a sub-sound is a borrowed child of it. This runs under
+                // the shared lock, unlike the reads: it is a single call at the end of the reader's life, and the
+                // release it performs must not overlap the release of the FMOD systems themselves.
                 if (dedicatedSound.hasHandle())
                 {
-                    lock (_fmodLock)
+                    lock (syncLock)
                     {
                         dedicatedSound.release();
                     }
@@ -252,8 +341,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Tells whether the analysed channel is still playing and not paused, so the reader can idle otherwise.
         /// </summary>
+        /// <param name="syncLock">The lock the reader captured for the whole reader lifetime.</param>
         /// <returns>True while the channel is live and worth reading.</returns>
-        private bool IsVectorscopeChannelLive()
+        private bool IsVectorscopeChannelLive(object syncLock)
         {
             if (!_activeChannel.hasHandle())
             {
@@ -261,7 +351,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             bool paused;
-            lock (_fmodLock)
+            lock (syncLock)
             {
                 _activeChannel.getPaused(out paused);
             }
@@ -271,7 +361,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             bool playing;
-            lock (_fmodLock)
+            lock (syncLock)
             {
                 _activeChannel.isPlaying(out playing);
             }
@@ -284,6 +374,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Reads every frame playback advanced since the previous cycle and appends it to the rolling buffer.
         /// </summary>
         /// <param name="reader">The dedicated reader handle, opened once when the loop started.</param>
+        /// <param name="syncLock">The shared lock, used only for the calls that touch shared FMOD objects.</param>
         /// <param name="format">The sample format of the item.</param>
         /// <param name="channels">The number of interleaved channels of the item.</param>
         /// <param name="bytesPerSample">The size of one sample in bytes.</param>
@@ -296,11 +387,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The read only ever walks the stream forward from the cursor; a seek happens only when the target lies
         /// behind the cursor or further ahead than <see cref="AnalysisSettings.VECTORSCOPE_MAX_SKIP_MS"/>, which is
         /// the case when the user jumped. A seek on a compressed stream decodes from a granule and is the expensive
-        /// path, so it is kept rare. Every FMOD call holds the shared lock only for the individual native call, and
-        /// each read stays within <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open
-        /// the handle earlier already disabled the reader, so the vectorscope stays empty instead of drawing a fallback.
+        /// path, so it is kept rare. The playback position and the mixer latency are read under the shared lock
+        /// because they belong to objects playback and the paint path use too; the reads and the seek on the reader's
+        /// own handle take the reader lock, so they never delay the UI. Each read stays within
+        /// <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open the handle earlier
+        /// already disabled the reader, so the vectorscope keeps the 3.3.1 drawing.
         /// </remarks>
-        private bool ReadVectorscopeWindow(FMOD.Sound reader, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token)
+        private bool ReadVectorscopeWindow(FMOD.Sound reader, object syncLock, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token)
         {
             // Never start a read on top of one that is still running.
             _vectorscopeReadInFlight = true;
@@ -315,11 +408,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The newest audible frame: the mixer position minus the output latency, both in PCM frames.
                 // getPosition(TIMEUNIT.PCM), the latency and seekData all work in PCM frames, not bytes.
                 uint positionFrames;
-                lock (_fmodLock)
+                lock (syncLock)
                 {
                     _activeChannel.getPosition(out positionFrames, TIMEUNIT.PCM);
                 }
-                long latencyFrames = GetVectorscopeLatencyFrames();
+                long latencyFrames = GetVectorscopeLatencyFrames(syncLock);
                 long targetFrame = positionFrames - latencyFrames;
                 if (targetFrame < 0)
                 {
@@ -341,7 +434,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 long maxSkipFrames = (long)(_currentSampleRate * (AnalysisSettings.VECTORSCOPE_MAX_SKIP_MS / 1000.0));
                 if (readerCursor < 0 || framesBehind < 0 || framesBehind > maxSkipFrames)
                 {
-                    lock (_fmodLock)
+                    lock (_vectorscopeReaderLock)
                     {
                         reader.seekData((uint)targetFrame);
                     }
@@ -421,7 +514,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The number of bytes actually read, which is smaller than the request only at the end of the sound.</returns>
         /// <remarks>
         /// Each native read fills at most <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes and holds the
-        /// shared lock only for that single call, so one lock hold can never block playback or the UI for long.
+        /// reader lock only for that single call. It runs on the reader's own stream, so it is not serialised against
+        /// playback or the paint path: holding the application-wide lock across a disk read here is what made a
+        /// selection change wait.
         /// </remarks>
         private int ReadVectorscopeBytes(FMOD.Sound reader, byte[] destination, int count, CancellationToken token)
         {
@@ -447,7 +542,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 uint read;
                 RESULT result;
-                lock (_fmodLock)
+                lock (_vectorscopeReaderLock)
                 {
                     result = reader.readData(chunk, out read);
                 }
@@ -476,8 +571,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Returns the output latency in PCM frames, derived once from the system DSP buffer size.
         /// </summary>
+        /// <param name="syncLock">The lock the reader captured for the whole reader lifetime.</param>
         /// <returns>The latency in PCM frames, clamped to a non-negative value.</returns>
-        private long GetVectorscopeLatencyFrames()
+        private long GetVectorscopeLatencyFrames(object syncLock)
         {
             // The buffer size of the mixer never changes, so it is measured once and then cached.
             if (_vectorscopeLatencyFrames >= 0)
@@ -491,7 +587,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 uint bufferLength;
                 int numBuffers;
                 RESULT result;
-                lock (_fmodLock)
+                lock (syncLock)
                 {
                     result = _coreSystem.getDSPBufferSize(out bufferLength, out numBuffers);
                 }
@@ -559,13 +655,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Copies the newest frames of the rolling buffer into the published snapshot and requests one repaint.
+        /// Copies the newest frames of the rolling buffer into the back buffer and publishes it as a snapshot.
         /// </summary>
         /// <remarks>
-        /// The snapshot is stored interleaved (L, R) in a fixed buffer that is reused across snapshots, so the paint
-        /// path never allocates per frame. The newest frames end at the write index, so the copy starts one window
-        /// back from it and wraps at the buffer capacity. The counts are volatile, but the buffer itself is
-        /// overwritten by the next publish while the paint code may still be reading the previous window.
+        /// The frames are copied into a buffer of the triple buffer pool that is neither the one currently published
+        /// nor the one the consumer holds, and the finished buffer is published under the pool lock. The paint side
+        /// therefore always reads an array that is no longer written to, so a Lissajous figure and an oscilloscope
+        /// trace can never be torn by the next read. The pool is allocated once, so the copy never allocates after the
+        /// first snapshot. The newest frames end at the write index, so the copy starts one window back from it and
+        /// wraps at the capacity.
         /// </remarks>
         private void PublishVectorscopeSnapshot()
         {
@@ -576,15 +674,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            float[] pcm = _vectorscopePcm;
-            if (pcm == null || pcm.Length < framesToPublish * 2)
+            int requiredLength = AnalysisSettings.VECTORSCOPE_WINDOW_FRAMES * 2;
+            float[] pcm = _vectorscopePcmBack;
+            if (pcm == null || pcm.Length < requiredLength)
             {
-                // The snapshot size is bounded, so this allocation happens once per item at most.
-                pcm = new float[AnalysisSettings.VECTORSCOPE_WINDOW_FRAMES * 2];
-                _vectorscopePcm = pcm;
+                // The snapshot size is bounded and the two buffers then alternate, so this happens twice per item at most.
+                pcm = new float[requiredLength];
             }
 
             float[] roll = _vectorscopeRollBuffer;
+            if (roll == null)
+            {
+                return;
+            }
 
             // The newest frame ends at the write index; walk one window back from it and wrap at the capacity.
             int source = _vectorscopeRollWrite - framesToPublish;
@@ -607,9 +709,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Publish the channel count first and the frame count last, so the pair is always consistent.
-            _vectorscopeChannels = 2;
-            _vectorscopeFrames = framesToPublish;
+            // The buffer that was published until now becomes the back buffer of the next cycle: the paint side may
+            // still hold the previous snapshot, so the next publish can overwrite the array it is reading.
+            VectorscopeSnapshot previous = Interlocked.Exchange(ref _vectorscopeSnapshot, new VectorscopeSnapshot(pcm, framesToPublish, 2));
+            _vectorscopePcmBack = previous?.Pcm;
 
             RequestVectorscopeRepaint();
         }
@@ -650,7 +753,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Issues a single repaint of the drawing surface after a window has been published.
+        /// Issues a repaint of the regions that draw a published window after one has been published.
         /// </summary>
         private void RequestVectorscopeRepaint()
         {
@@ -663,7 +766,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 try
                 {
-                    this.BeginInvoke(new Action(() => panelDrawingSurface.Invalidate()));
+                    this.BeginInvoke(new Action(InvalidateVectorscopeRegions));
                 }
                 catch (Exception)
                 {
@@ -672,7 +775,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                panelDrawingSurface.Invalidate();
+                InvalidateVectorscopeRegions();
             }
         }
 

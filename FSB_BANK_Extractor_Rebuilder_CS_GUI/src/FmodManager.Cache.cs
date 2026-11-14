@@ -12,10 +12,12 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
+using System;
 using System.Collections.Generic;
+using System.IO;
 using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -24,6 +26,60 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 5. Container Caching Logic
 
+        #region Cache Entry Types
+        /// <summary>
+        /// A cached container handle together with the pin count that keeps it alive while a session borrows it.
+        /// </summary>
+        /// <remarks>
+        /// Every member is guarded by <see cref="SyncLock"/>. A playback session never owns a cached container, so
+        /// the cache cannot decide on its own that an entry is free to be released: an entry with an outstanding pin
+        /// is retired (removed from the dictionary but kept alive in <c>_retiredContainers</c>) and released by the
+        /// session that drops the last pin.
+        /// </remarks>
+        private sealed class CachedContainer
+        {
+            /// <summary>
+            /// Initializes a new instance of the <see cref="CachedContainer"/> class.
+            /// </summary>
+            /// <param name="lookupKey">The caller-visible key, "FilePath|Offset".</param>
+            /// <param name="key">The stat-qualified key, "FilePath|Offset|Length|LastWriteUtcTicks".</param>
+            /// <param name="sound">The open container handle the cache now owns.</param>
+            public CachedContainer(string lookupKey, string key, Sound sound)
+            {
+                LookupKey = lookupKey;
+                Key = key;
+                Sound = sound;
+            }
+
+            /// <summary>
+            /// Gets the caller-visible key, "FilePath|Offset", that identifies the container regardless of the state
+            /// of the file it was opened from.
+            /// </summary>
+            public string LookupKey { get; }
+
+            /// <summary>
+            /// Gets the stat-qualified key, "FilePath|Offset|Length|LastWriteUtcTicks".
+            /// </summary>
+            public string Key { get; }
+
+            /// <summary>
+            /// Gets or sets the open container handle. Cleared when the cache releases it.
+            /// </summary>
+            public Sound Sound { get; set; }
+
+            /// <summary>
+            /// Gets or sets the number of playback sessions currently decoding from this container.
+            /// </summary>
+            public int PinCount { get; set; }
+
+            /// <summary>
+            /// Gets or sets a value indicating whether the entry already left the dictionary, so the last unpin
+            /// releases it instead of the eviction path.
+            /// </summary>
+            public bool Retired { get; set; }
+        }
+
+        #endregion
         #region Register & Lookup
         /// <summary>
         /// Registers an open FMOD Sound container into the cache for reuse.
@@ -36,52 +92,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The file offset, used as part of the cache key.</param>
         /// <param name="sound">The open FMOD Sound handle to cache. Must be a valid handle.</param>
         /// <returns>
-        /// <c>true</c> when the cache took ownership of <paramref name="sound"/>; <c>false</c> when an entry for the
-        /// same key already exists, in which case the caller still owns the handle and must release it.
+        /// <c>true</c> when the cache took ownership of <paramref name="sound"/>; <c>false</c> when the cache cannot
+        /// take it (invalid handle, no initialized system, or this exact file state is already cached), in which
+        /// case the caller still owns the handle and must release it.
         /// </returns>
         public bool RegisterContainer(string path, long offset, Sound sound)
         {
-            if (!sound.hasHandle())
+            if (!sound.hasHandle() || !_isInitialized)
             {
                 return false;
             }
 
-            string key = $"{path}|{offset}";
+            string lookupKey = BuildContainerLookupKey(path, offset);
+            string key = BuildContainerKey(lookupKey);
 
-            // A handle that loses the race never enters the cache, so nothing else would ever release it. Reporting
-            // the loss lets the caller release it once its sub-sound walk is done.
-            bool added = _containerCache.TryAdd(key, sound);
-            if (!added)
-            {
-                return false;
-            }
-
-            // Track the registration order and evict the oldest entries once the bound is reached. Both the queue and
-            // the release run under SyncLock, but the dictionary lookup path is lock-free, so a reader can still observe
-            // a handle that an eviction is removing and releasing.
+            // The whole registration runs under SyncLock: it decides whether the entry already held for this offset
+            // has to be dropped, which must not interleave with an eviction, a clear or a pinning lookup.
             lock (SyncLock)
             {
-                _containerCacheOrder.Enqueue(key);
-
-                // Eviction is only safe while no playback session is alive: a session borrows a cached container
-                // without owning it (OwnsSoundAsset = false), so releasing that entry would free the handle the
-                // session is decoding from. Loads stop playback before analysing, which is when registrations happen,
-                // so the bound is still enforced in practice; a registration made during playback leaves the cache
-                // above the cap until a later registration runs the eviction loop.
-                if (_currentSession != null)
+                if (_containerCache.ContainsKey(key))
                 {
-                    return true;
+                    // A handle that loses the race never enters the cache, so nothing else would ever release it.
+                    // Reporting the loss lets the caller release it once its sub-sound walk is done.
+                    return false;
                 }
 
-                while (_containerCacheOrder.Count > MaxCachedContainers)
-                {
-                    string oldest = _containerCacheOrder.Dequeue();
-                    if (_containerCache.TryRemove(oldest, out Sound evicted))
-                    {
-                        Sound toRelease = evicted;
-                        Utilities.SafeRelease(ref toRelease);
-                    }
-                }
+                // A rebuilt or replaced file opens again from its new bytes, so any entry still holding the previous
+                // version of the same offset is stale: its stream replays audio the file no longer contains and its
+                // file handle is what fights the rebuild's own replace/delete step. That entry is dropped here (or
+                // retired, when a session is still reading from it) instead of being left to the eviction bound.
+                RetirePreviousVersion(lookupKey, key);
+
+                // The same instance goes into the dictionary and the registration order, so the trim can tell a
+                // current entry from a slot that is already stale when it reaches the front of the queue.
+                var entry = new CachedContainer(lookupKey, key, sound);
+                _containerCache[key] = entry;
+                _containerCacheOrder.Enqueue(entry);
+                TrimContainerCache();
             }
 
             return true;
@@ -94,10 +141,119 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The file offset of the container.</param>
         /// <param name="sound">When this method returns, contains the cached sound if found; otherwise, an invalid handle. This parameter is passed uninitialized.</param>
         /// <returns><c>true</c> if a cached handle was found; otherwise, <c>false</c>.</returns>
+        /// <remarks>
+        /// A plain lookup that does not pin the entry, so the handle it hands out may be released by an eviction or
+        /// by <see cref="ClearCache"/> at any moment. Playback must not use it, because it decodes from the handle
+        /// across several native calls; the load path pins the entry for as long as its session lives instead.
+        /// </remarks>
         public bool TryGetCachedContainer(string path, long offset, out Sound sound)
         {
-            string key = $"{path}|{offset}";
-            return _containerCache.TryGetValue(key, out sound);
+            lock (SyncLock)
+            {
+                CachedContainer entry = FindCurrentEntry(path, offset);
+                if (entry != null)
+                {
+                    sound = entry.Sound;
+                    return true;
+                }
+            }
+
+            sound = new Sound();
+            return false;
+        }
+
+        /// <summary>
+        /// Looks up a cached container and pins it for the caller.
+        /// </summary>
+        /// <param name="path">The source file path of the container. Must not be null.</param>
+        /// <param name="offset">The file offset of the container.</param>
+        /// <param name="sound">When this method returns <c>true</c>, the cached handle to borrow; otherwise, an invalid handle.</param>
+        /// <param name="pinnedEntry">When this method returns <c>true</c>, the pinned entry the caller must unpin through <see cref="UnpinCachedContainer"/> once it no longer decodes from the handle.</param>
+        /// <returns><c>true</c> if a pinned handle was handed out; otherwise, <c>false</c>.</returns>
+        /// <remarks>
+        /// A pinned entry is never evicted and never released by <see cref="ClearCache"/>, which closes the window
+        /// between the lookup and the commit of the playback session: a load that starts while a session is being
+        /// prepared can no longer free the stream that session is about to play. Callers must hold
+        /// <see cref="SyncLock"/>, so no eviction can slip in between the lookup and the pin.
+        /// </remarks>
+        private bool TryPinCachedContainer(string path, long offset, out Sound sound, out CachedContainer pinnedEntry)
+        {
+            CachedContainer entry = FindCurrentEntry(path, offset);
+            if (entry != null)
+            {
+                entry.PinCount++;
+                sound = entry.Sound;
+                pinnedEntry = entry;
+                return true;
+            }
+
+            sound = new Sound();
+            pinnedEntry = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Finds the entry whose stream was opened from the file as it is now.
+        /// </summary>
+        /// <param name="path">The source file path of the container.</param>
+        /// <param name="offset">The file offset of the container.</param>
+        /// <returns>The matching entry, or <c>null</c> when the cache holds nothing usable for this container.</returns>
+        /// <remarks>
+        /// Callers must hold <see cref="SyncLock"/>. The cached key carries the file's length and write time, so a
+        /// rebuilt or replaced bank misses here instead of replaying the audio decoded from its old bytes; the entry
+        /// that still holds those old bytes is dropped in the same breath, which releases its file handle rather than
+        /// leaving it to the eviction bound.
+        /// </remarks>
+        private CachedContainer FindCurrentEntry(string path, long offset)
+        {
+            string lookupKey = BuildContainerLookupKey(path, offset);
+            string key = BuildContainerKey(lookupKey);
+
+            if (_containerCache.TryGetValue(key, out CachedContainer entry))
+            {
+                return entry;
+            }
+
+            if (_containerKeysByLookup.TryGetValue(lookupKey, out string previousKey) &&
+                !string.Equals(previousKey, key, StringComparison.Ordinal) &&
+                _containerCache.TryRemove(previousKey, out CachedContainer stale))
+            {
+                DropEntry(stale);
+            }
+
+            return null;
+        }
+
+        #endregion
+        #region Cache Unpin
+        /// <summary>
+        /// Drops one pin from a cached container and releases the entry when it was already retired.
+        /// </summary>
+        /// <param name="entry">The entry returned by the pinning lookup. Ignored when <c>null</c>.</param>
+        /// <remarks>
+        /// Takes <see cref="SyncLock"/> itself, and <c>Monitor</c> is re-entrant for the calling thread, so this is
+        /// safe both from the session tear-down that already holds the lock and from a session discarded outside it.
+        /// </remarks>
+        private void UnpinCachedContainer(CachedContainer entry)
+        {
+            if (entry == null)
+            {
+                return;
+            }
+
+            lock (SyncLock)
+            {
+                if (entry.PinCount > 0)
+                {
+                    entry.PinCount--;
+                }
+
+                if (entry.PinCount == 0 && entry.Retired)
+                {
+                    _retiredContainers.Remove(entry);
+                    ReleaseCachedSound(entry);
+                }
+            }
         }
 
         #endregion
@@ -107,13 +263,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// The cache owns every container registered through <see cref="RegisterContainer"/> and is the only code
-        /// that releases them. Playback sessions borrow these handles without owning them, so the active session
-        /// must be stopped first (as <see cref="Dispose"/> and the asset-loading flow do) to avoid releasing a
-        /// container that a live session still references. The whole operation runs under <see cref="SyncLock"/>
-        /// so it cannot interleave with the FMOD calls of a running playback or update: the entries are
-        /// snapshotted, the dictionary is emptied, and only then are the snapshotted handles released. The
-        /// releases are a short, bounded operation and are performed inside the lock; TryGetCachedContainer
-        /// is lock-free, though, so a lookup can still observe a handle while or after it is released.
+        /// that releases them. Entries a playback session is still decoding from are retired instead of released:
+        /// the session drops its pin while it disposes and that last unpin frees the handle, so clearing the cache
+        /// for a new load cannot pull the stream out from under playback. The whole operation runs under
+        /// <see cref="SyncLock"/> so it cannot interleave with the FMOD calls of a running playback or update: the
+        /// entries are snapshotted, the dictionary is emptied, and only then are the snapshotted handles released.
         /// </remarks>
         public void ClearCache()
         {
@@ -122,16 +276,203 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Snapshot the entries and empty the dictionary before releasing anything, so the cache is
                 // guaranteed to be empty even if a release throws, and a concurrent registration cannot race
                 // the releases.
-                var cached = new List<Sound>(_containerCache.Values);
+                var cached = new List<CachedContainer>(_containerCache.Values);
                 _containerCache.Clear();
                 _containerCacheOrder.Clear();
+                _containerKeysByLookup.Clear();
 
-                foreach (Sound entry in cached)
+                foreach (CachedContainer entry in cached)
                 {
-                    Sound s = entry;
-                    Utilities.SafeRelease(ref s);
+                    DropEntry(entry);
+                }
+
+                // Retired entries whose borrower is gone have no owner left but this list, so the clear releases
+                // them too. The ones still pinned stay until their session disposes.
+                for (int i = _retiredContainers.Count - 1; i >= 0; i--)
+                {
+                    CachedContainer retired = _retiredContainers[i];
+                    if (retired.PinCount == 0)
+                    {
+                        _retiredContainers.RemoveAt(i);
+                        ReleaseCachedSound(retired);
+                    }
                 }
             }
+        }
+
+        #endregion
+        #region Trim & Eviction
+        /// <summary>
+        /// Enforces <see cref="MaxCachedContainers"/> on the registration order queue.
+        /// </summary>
+        /// <remarks>
+        /// The lock is taken here rather than required from the caller, so the trim can also run after a session
+        /// teardown outside the critical section that disposes it. <c>Monitor</c> is re-entrant, so the call from
+        /// <see cref="RegisterContainer"/> - which already holds it - keeps working unchanged. Pinned entries are
+        /// retired instead of skipped, so the bound holds even while a session plays: the entry leaves the dictionary
+        /// at once and its native stream is released when the session drops the last pin. It runs from
+        /// <see cref="RegisterContainer"/> and again from the session tear-down, so a cache that grew while playback
+        /// was active is trimmed as soon as that playback ends instead of staying above the cap for the rest of the
+        /// session.
+        /// </remarks>
+        private void TrimContainerCache()
+        {
+            lock (SyncLock)
+            {
+                // Both the queue and the dictionary are bounded, because a registration whose file changed drops the
+                // previous entry but leaves its queue slot behind: driving the loop on the queue alone would let those
+                // slots accumulate, and driving it on the dictionary alone would let the queue grow instead.
+                while (_containerCacheOrder.Count > MaxCachedContainers || _containerCache.Count > MaxCachedContainers)
+                {
+                    if (_containerCacheOrder.Count == 0)
+                    {
+                        return;
+                    }
+
+                    CachedContainer candidate = _containerCacheOrder.Dequeue();
+                    if (candidate == null)
+                    {
+                        continue;
+                    }
+
+                    if (_containerCache.TryGetValue(candidate.Key, out CachedContainer current) &&
+                        ReferenceEquals(current, candidate))
+                    {
+                        _containerCache.TryRemove(candidate.Key, out _);
+                        DropEntry(candidate);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes the cache entry that holds an older version of the same file offset.
+        /// </summary>
+        /// <param name="lookupKey">The caller-visible key of the container that was just registered.</param>
+        /// <param name="currentKey">The stat-qualified key of the container that was just registered.</param>
+        /// <remarks>
+        /// Callers must hold <see cref="SyncLock"/>. Only the entry recorded for the same "FilePath|Offset" is a
+        /// candidate, so several containers opened from one file at different offsets never evict each other.
+        /// </remarks>
+        private void RetirePreviousVersion(string lookupKey, string currentKey)
+        {
+            if (_containerKeysByLookup.TryGetValue(lookupKey, out string previousKey) &&
+                !string.Equals(previousKey, currentKey, StringComparison.Ordinal) &&
+                _containerCache.TryRemove(previousKey, out CachedContainer stale))
+            {
+                DropEntry(stale);
+            }
+
+            _containerKeysByLookup[lookupKey] = currentKey;
+        }
+
+        /// <summary>
+        /// Removes an entry from the cache bookkeeping and releases or retires its handle.
+        /// </summary>
+        /// <param name="entry">The entry to drop.</param>
+        /// <remarks>
+        /// Callers must hold <see cref="SyncLock"/>. A pinned entry cannot be released yet - a session is decoding
+        /// from it - so it is flagged as retired and kept alive until its pin count drops to zero.
+        /// </remarks>
+        private void DropEntry(CachedContainer entry)
+        {
+            if (entry == null)
+            {
+                return;
+            }
+
+            if (_containerKeysByLookup.TryGetValue(entry.LookupKey, out string currentKey) &&
+                string.Equals(currentKey, entry.Key, StringComparison.Ordinal))
+            {
+                _containerKeysByLookup.Remove(entry.LookupKey);
+            }
+
+            if (entry.PinCount > 0)
+            {
+                if (!entry.Retired)
+                {
+                    entry.Retired = true;
+                    _retiredContainers.Add(entry);
+                }
+                return;
+            }
+
+            ReleaseCachedSound(entry);
+        }
+
+        /// <summary>
+        /// Releases the native stream of a cache entry.
+        /// </summary>
+        /// <param name="entry">The entry whose handle is no longer needed by anyone.</param>
+        /// <remarks>
+        /// Callers must hold <see cref="SyncLock"/>. The wrapper handle is dropped even when the native release is
+        /// skipped: once the FMOD systems are gone, calling <c>Sound.release</c> on a handle taken from them is an
+        /// access violation, while clearing the wrapper only forgets a value the shutdown is abandoning anyway.
+        /// </remarks>
+        private void ReleaseCachedSound(CachedContainer entry)
+        {
+            Sound sound = entry.Sound;
+            entry.Sound = new Sound();
+
+            if (_systemsReleased)
+            {
+                sound.clearHandle();
+                return;
+            }
+
+            Utilities.SafeRelease(ref sound);
+        }
+
+        #endregion
+        #region Cache Keys & File Identity
+        /// <summary>
+        /// Builds the part of a cache key that is stable for a file offset.
+        /// </summary>
+        /// <param name="path">The source file path of the container.</param>
+        /// <param name="offset">The file offset of the container.</param>
+        /// <returns>The key without the file's state, "FilePath|Offset".</returns>
+        private static string BuildContainerLookupKey(string path, long offset)
+        {
+            return $"{path}|{offset}";
+        }
+
+        /// <summary>
+        /// Builds the full cache key, including the state of the file the container is opened from.
+        /// </summary>
+        /// <param name="lookupKey">The stable key, "FilePath|Offset".</param>
+        /// <returns>The stat-qualified key, "FilePath|Offset|Length|LastWriteUtcTicks".</returns>
+        /// <remarks>
+        /// A rebuilt bank is overwritten in place and nothing calls <see cref="ClearCache"/> afterwards, so a key
+        /// made of the path and the offset alone kept replaying the audio decoded from the old bytes. Adding the
+        /// length and the last write time makes a modified file miss the cache naturally, while an unchanged file
+        /// keeps the very same key and therefore still hits. The stat is one directory entry lookup - far cheaper
+        /// than the container header parse it saves - and a file that cannot be interrogated degrades to the stable
+        /// 0/0 pair instead of throwing, so a cache lookup never becomes a reason for playback to fail.
+        /// </remarks>
+        private static string BuildContainerKey(string lookupKey)
+        {
+            long length = 0;
+            long writeTicks = 0;
+
+            try
+            {
+                int separator = lookupKey.LastIndexOf('|');
+                if (separator > 0)
+                {
+                    var file = new FileInfo(lookupKey.Substring(0, separator));
+                    if (file.Exists)
+                    {
+                        length = file.Length;
+                        writeTicks = file.LastWriteTimeUtc.Ticks;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // An inaccessible or vanished file cannot carry state; the 0/0 pair keeps the key stable.
+            }
+
+            return $"{lookupKey}|{length}|{writeTicks}";
         }
 
         #endregion

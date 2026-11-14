@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -54,6 +54,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string defaultName = string.Format(FileConstants.NameFormatCsvExport, DateTime.Now);
                 using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterCsv, FileName = defaultName })
                 {
+                    // Start next to the loaded bank instead of the folder the last dialog happened to use.
+                    sfd.InitialDirectory = GetInitialSaveDirectory();
+
                     if (sfd.ShowDialog() == DialogResult.OK)
                     {
                         // Delegate the export task to the ExtractionService.
@@ -172,8 +175,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Determines the base extraction path based on the user's selected mode.
         /// </summary>
-        /// <returns>A task that represents the asynchronous operation. The task result contains the selected base path, a special marker for "Same as Source", or null if the operation was cancelled.</returns>
-        private async Task<string> GetBasePathForExtractionAsync()
+        /// <returns>The selected base path, a special marker for "Same as Source", or null if the operation was cancelled.</returns>
+        /// <remarks>
+        /// Synchronous on purpose: the only work is showing a folder dialog, which runs its own modal message loop and
+        /// has to happen on the UI thread anyway, so an asynchronous wrapper around it could not yield anything.
+        /// </remarks>
+        private string GetBasePathForExtraction()
         {
             var selectedMode = (ExtractLocationMode)cmbExtractLocation.SelectedIndex;
             string basePath = null;
@@ -248,139 +255,140 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that completes when the run finished, so the close path can wait for it.</returns>
         private async Task PerformExtractionAsync(bool onlyChecked)
         {
-            // Step 1: Collect the list of nodes to be extracted.
-            // This filters the selection by checkbox state only: the unchecked branch walks the whole loaded
-            // set, the checked branch walks the TreeView nodes, so which view is visible plays no part.
-            List<TreeNode> extractList = new List<TreeNode>();
-            if (onlyChecked == false)
+            // The whole body sits inside the try: it runs from an async void handler, so anything thrown before the
+            // job started - collecting the nodes, resolving the destination folder - would otherwise reach the
+            // application-level handler instead of the report shown below.
+            try
             {
-                FindCheckedAudioNodesRecursive(_originalNodes, extractList, false);
-            }
-            else
-            {
-                // Collect from a single source of truth: the search results ListView now writes its
-                // check state back to the backing TreeNodes, so both views agree and the nodes can
-                // be used regardless of which view is currently visible.
-                if (treeViewInfo.Nodes.Count == 0)
+                // Step 1: Collect the list of nodes to be extracted.
+                // This filters the selection by checkbox state; checked extraction reads the backing
+                // TreeNodes regardless of which view is currently visible.
+                List<TreeNode> extractList = new List<TreeNode>();
+                if (onlyChecked == false)
                 {
-                    return;
-                }
-                FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, extractList, true);
-            }
-
-            if (extractList.Count == 0)
-            {
-                MessageBox.Show("No audio items selected for extraction.", UiConstants.MsgInfo, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            // Step 2: Get the user-defined output path.
-            // Abort early if the user cancels the directory selection dialog.
-            string userSelectedPath = await GetBasePathForExtractionAsync();
-            if (userSelectedPath == null)
-            {
-                return;
-            }
-
-            // Determine the root path for the final report message.
-            string reportRootPath = userSelectedPath;
-            if (reportRootPath == FileConstants.PathMarkerSameAsSource)
-            {
-                if (extractList.Count > 0 && extractList[0].Tag is AudioDataNode firstData)
-                {
-                    reportRootPath = Path.GetDirectoryName(firstData.CachedAudio.SourcePath);
+                    FindCheckedAudioNodesRecursive(_originalNodes, extractList, false);
                 }
                 else
                 {
-                    reportRootPath = Directory.GetCurrentDirectory();
+                    // Collect from a single source of truth: the search results ListView now writes its
+                    // check state back to the backing TreeNodes, so both views agree and the nodes can
+                    // be used regardless of which view is currently visible.
+                    if (treeViewInfo.Nodes.Count == 0)
+                    {
+                        return;
+                    }
+                    FindCheckedAudioNodesRecursive(treeViewInfo.Nodes, extractList, true);
                 }
-            }
 
-            // Step 3: Stop playback and prepare UI for extraction.
-            _fmodManager.Stop();
-            SetApplicationState(ApplicationState.Extracting);
-            _extractionService.SetTotalFilesForSession(extractList.Count);
-
-            // The status-bar Cancel button stops the run at the next item boundary.
-            CancellationToken cancellationToken = BeginCancellableJob();
-
-            try
-            {
-                // Set up a progress handler for UI updates.
-                var progressHandler = new Progress<ProgressReport>(report =>
+                if (extractList.Count == 0)
                 {
-                    if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
-                    {
-                        return;
-                    }
-                    if (_currentState != ApplicationState.Extracting)
-                    {
-                        return;
-                    }
+                    MessageBox.Show("No audio items selected for extraction.", UiConstants.MsgInfo, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
 
-                    lblStatus.Text = report.Status;
-                    if (report.Percentage >= 0)
+                // Step 2: Get the user-defined output path.
+                // Abort early if the user cancels the directory selection dialog.
+                string userSelectedPath = GetBasePathForExtraction();
+                if (userSelectedPath == null)
+                {
+                    return;
+                }
+
+                // Determine the root path for the final report message.
+                string reportRootPath = userSelectedPath;
+                if (reportRootPath == FileConstants.PathMarkerSameAsSource)
+                {
+                    if (extractList.Count > 0 && extractList[0].Tag is AudioDataNode firstData)
                     {
-                        // The service reports overall progress, so it climbs; the bar is still guarded against a
-                        // report that arrives out of order, which would otherwise drag it backwards.
-                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                        if (safeValue > progressBar.Value)
+                        reportRootPath = Path.GetDirectoryName(firstData.CachedAudio.SourcePath);
+                    }
+                    else
+                    {
+                        reportRootPath = Directory.GetCurrentDirectory();
+                    }
+                }
+
+                // Step 3: Stop playback and prepare UI for extraction.
+                _fmodManager.Stop();
+                SetApplicationState(ApplicationState.Extracting);
+                _extractionService.SetTotalFilesForSession(extractList.Count);
+
+                // The status-bar Cancel button stops the run at the next item boundary.
+                CancellationToken cancellationToken = BeginCancellableJob();
+
+                try
+                {
+                    // Set up a progress handler for UI updates.
+                    var progressHandler = new Progress<ProgressReport>(report =>
+                    {
+                        if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
                         {
-                            progressBar.Value = safeValue;
+                            return;
+                        }
+                        if (_currentState != ApplicationState.Extracting)
+                        {
+                            return;
+                        }
+
+                        lblStatus.Text = report.Status;
+                        ReportProgress(report.Percentage);
+                    });
+
+                    // Step 4: Delegate the extraction task to the ExtractionService.
+                    var (successCount, failCount, totalBytes, failures) = await _extractionService.ExtractAsync(
+                        extractList,
+                        userSelectedPath,
+                        chkVerboseLog.Checked,
+                        progressHandler,
+                        cancellationToken
+                    );
+
+                    // Step 5: Finalize process and report results.
+                    progressBar.Value = progressBar.Maximum;
+                    SetApplicationState(ApplicationState.Idle);
+
+                    // A cancelled run reports how much of it completed rather than pretending the whole set ran.
+                    bool cancelled = cancellationToken.IsCancellationRequested;
+                    lblStatus.Text = cancelled
+                        ? $"{UiConstants.StatusExtractionCancelled} Success: {successCount}, Failed: {failCount}"
+                        : $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
+
+                    // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
+                    string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
+                        ? $"{totalBytes / AppConstants.BytesToGigabytes:F2} GB"
+                        : $"{totalBytes / AppConstants.BytesToMegabytes:F2} MB";
+
+                    string reportMessage = (cancelled ? "Extraction Cancelled.\n\n" : "Process Complete!\n\n") +
+                                           $"Total Processed: {extractList.Count}\n" +
+                                           $"Success: {successCount}\n" +
+                                           $"Failed: {failCount}\n\n" +
+                                           $"Extracted Size: {extractedSizeText}\n" +
+                                           $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
+                                           $"Output Location:\n{reportRootPath}";
+
+                    // List the causes so a failure can be acted on; the full list is capped so the dialog stays readable.
+                    if (failures != null && failures.Count > 0)
+                    {
+                        const int MaxListedFailures = 10;
+                        reportMessage += "\n\nFailed items:";
+                        for (int i = 0; i < failures.Count && i < MaxListedFailures; i++)
+                        {
+                            reportMessage += $"\n  - {failures[i]}";
+                        }
+
+                        if (failures.Count > MaxListedFailures)
+                        {
+                            reportMessage += $"\n  ... and {failures.Count - MaxListedFailures} more (see the extraction log).";
                         }
                     }
-                });
 
-                // Step 4: Delegate the extraction task to the ExtractionService.
-                var (successCount, failCount, totalBytes, failures) = await _extractionService.ExtractAsync(
-                    extractList,
-                    userSelectedPath,
-                    chkVerboseLog.Checked,
-                    progressHandler,
-                    cancellationToken
-                );
-
-                // Step 5: Finalize process and report results.
-                progressBar.Value = progressBar.Maximum;
-                SetApplicationState(ApplicationState.Idle);
-
-                // A cancelled run reports how much of it completed rather than pretending the whole set ran.
-                bool cancelled = cancellationToken.IsCancellationRequested;
-                lblStatus.Text = cancelled
-                    ? $"{UiConstants.StatusExtractionCancelled} Success: {successCount}, Failed: {failCount}"
-                    : $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
-
-                // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
-                string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
-                    ? $"{totalBytes / AppConstants.BytesToGigabytes:F2} GB"
-                    : $"{totalBytes / AppConstants.BytesToMegabytes:F2} MB";
-
-                string reportMessage = (cancelled ? "Extraction Cancelled.\n\n" : "Process Complete!\n\n") +
-                                       $"Total Processed: {extractList.Count}\n" +
-                                       $"Success: {successCount}\n" +
-                                       $"Failed: {failCount}\n\n" +
-                                       $"Extracted Size: {extractedSizeText}\n" +
-                                       $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
-                                       $"Output Location:\n{reportRootPath}";
-
-                // List the causes so a failure can be acted on; the full list is capped so the dialog stays readable.
-                if (failures != null && failures.Count > 0)
-                {
-                    const int MaxListedFailures = 10;
-                    reportMessage += "\n\nFailed items:";
-                    for (int i = 0; i < failures.Count && i < MaxListedFailures; i++)
-                    {
-                        reportMessage += $"\n  - {failures[i]}";
-                    }
-
-                    if (failures.Count > MaxListedFailures)
-                    {
-                        reportMessage += $"\n  ... and {failures.Count - MaxListedFailures} more (see the extraction log).";
-                    }
+                    MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
+                    MessageBox.Show(this, reportMessage, UiConstants.TitleExtractionReport, MessageBoxButtons.OK, icon);
                 }
-
-                MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
-                MessageBox.Show(this, reportMessage, UiConstants.TitleExtractionReport, MessageBoxButtons.OK, icon);
+                finally
+                {
+                    EndCancellableJob();
+                }
             }
             catch (Exception ex)
             {
@@ -390,10 +398,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}",
                     UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
-            }
-            finally
-            {
-                EndCancellableJob();
             }
         }
 

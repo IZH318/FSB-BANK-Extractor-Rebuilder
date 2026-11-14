@@ -44,10 +44,62 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The path is computed without touching the disk so a caller can report (and delete) the workspace even when
         /// building it fails halfway, which otherwise left gigabytes of extracted WAVs in the temp folder.
         /// </remarks>
-        private static string GetWorkspacePath(string sourcePath, long fsbOffset)
+        private string GetWorkspacePath(string sourcePath, long fsbOffset)
         {
-            string workspaceName = Utilities.SanitizeFileName($"{Path.GetFileName(sourcePath)}_{fsbOffset}_workspace");
+            // The name has to separate two containers that share a file name but live in different folders: the
+            // path is the only thing that tells them apart, and a shared workspace let one rebuild assemble its
+            // bank from the other one's extracted WAVs. The per-instance suffix keeps a second service instance
+            // (another window, a test host) out of the first one's folder.
+            string sourceKey = ComputeStablePathKey(sourcePath);
+            string workspaceName = Utilities.SanitizeFileName(
+                $"{Path.GetFileName(sourcePath)}_{sourceKey}_{fsbOffset}_{_workspaceInstanceKey}_workspace");
             return Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
+        }
+
+        /// <summary>
+        /// Identifies the workspace folders this service instance created.
+        /// </summary>
+        /// <remarks>
+        /// A rebuild of the same container from two service instances (two windows) would otherwise share one
+        /// workspace, and the second run deletes the first run's extracted WAVs before building. A value that is
+        /// fixed per instance keeps every run of one instance reusable by its own failure path, while a second
+        /// instance gets its own folder. It is created once so the name stays identical for the lifetime of the
+        /// service and the cleanup path can always recompute it.
+        /// </remarks>
+        private readonly string _workspaceInstanceKey = Guid.NewGuid().ToString("N").Substring(0, 8);
+
+        /// <summary>
+        /// Builds a short, stable key that identifies a full source path.
+        /// </summary>
+        /// <param name="sourcePath">The container path. Can be null or empty.</param>
+        /// <returns>An eight-character hexadecimal key.</returns>
+        /// <remarks>
+        /// A hash is used instead of the directory name because the sanitised name has a length budget and the
+        /// folder part is what has to be distinguished. It is stable for a given path so the failure path can
+        /// recompute the same workspace and clean it up.
+        /// </remarks>
+        private static string ComputeStablePathKey(string sourcePath)
+        {
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                return "00000000";
+            }
+
+            string normalized;
+            try
+            {
+                normalized = Path.GetFullPath(sourcePath).ToUpperInvariant();
+            }
+            catch (Exception)
+            {
+                normalized = sourcePath.ToUpperInvariant();
+            }
+
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(normalized));
+                return BitConverter.ToString(digest, 0, 4).Replace("-", string.Empty);
+            }
         }
 
         #endregion
@@ -71,8 +123,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string sourcePath = audioInfo.SourcePath;
             long fsbOffset = targetNode.FsbChunkOffset;
 
-            // Name the workspace after the sanitized file name and offset; the directory is not part of the name,
-            // so containers with the same file name in different folders map to the same workspace folder.
+            // Generate a workspace name from the full source path and offset, so two containers that share a file
+            // name in different folders never share an extracted-audio folder.
             string workspacePath = GetWorkspacePath(sourcePath, fsbOffset);
 
             // Step 1: Initialize the workspace directory.
@@ -454,7 +506,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             loopStartSample = (uint)(loopStartSample * rateRatio);
                             loopEndSample = (uint)(loopEndSample * rateRatio);
                             OnLogReceived?.Invoke(string.Format(
-                                "[WARNING] '{0}' 대체 파일의 샘플레이트({1} Hz)가 원본({2} Hz)과 달라 루프 포인트를 비율에 맞춰 조정했습니다.",
+                                "[WARNING] The sample rate of the replacement file for '{0}' ({1} Hz) differs from the original ({2} Hz), so the loop points were scaled accordingly.",
                                 targetSubSound.Name, tempInfo.Frequency, originalRate));
                         }
 
@@ -462,7 +514,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (originalChannels > 0 && tempInfo.Channels > 0 && tempInfo.Channels != originalChannels)
                         {
                             OnLogReceived?.Invoke(string.Format(
-                                "[WARNING] '{0}' 대체 파일의 채널 수({1})가 원본({2})과 다릅니다.",
+                                "[WARNING] The channel count of the replacement file for '{0}' ({1}) differs from the original ({2}).",
                                 targetSubSound.Name, tempInfo.Channels, originalChannels));
                         }
                     }
@@ -929,6 +981,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
             // target and the reported size stay exact.
             long finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
+
+            // The fit decision above was taken on the trial's own size, and the loop restore then adds bytes to the
+            // container. A build that fitted by less than that overhead is oversized now, so the confirmation the
+            // fixed-format path performs has to run here too instead of delivering a bank that no longer fits.
+            if (finalSize > targetSize && !forceOversize)
+            {
+                progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
+                return new RebuildResult
+                {
+                    Status = RebuildStatus.OversizedConfirmationNeeded,
+                    OriginalFsbSize = targetSize,
+                    NewFsbSize = finalSize,
+                    TemporaryFsbPath = outputPath
+                };
+            }
+
             if (finalSize < targetSize)
             {
                 progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98));
@@ -1045,23 +1113,86 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Verifies that a rebuilt file starts with a structurally valid FSB5 header.
+        /// Verifies that a rebuilt file is a structurally sound FSB5 container.
         /// </summary>
         /// <param name="path">The path to the rebuilt FSB file. Must not be null.</param>
-        /// <exception cref="InvalidDataException">Thrown when the file does not contain a valid FSB5 header.</exception>
-        private static void ValidateRebuiltFsb(string path)
+        /// <param name="fsbOffset">Offset of the FSB5 chunk inside the container, or 0 for a standalone bank.</param>
+        /// <exception cref="InvalidDataException">Thrown when the file is not a self-consistent FSB5 container.</exception>
+        /// <remarks>
+        /// The header probe alone accepted a bank whose sample table had shifted offsets or whose last sample was
+        /// truncated, because it only compared the declared chunk length against the file length. This walks the
+        /// sample table and checks that every entry stays inside the declared data section, that the offsets are
+        /// monotonic, and that the header plus its tables plus the data section account for the chunk the container
+        /// declares. A failure here means the tool produced something the game cannot load, so the caller discards it
+        /// instead of publishing it.
+        /// </remarks>
+        private static void ValidateRebuiltFsb(string path, long fsbOffset = 0)
         {
             byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
+            long chunkLength;
 
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                int read = fs.Read(header, 0, header.Length);
-                long declaredLength = GetDeclaredFsb5Length(header, 0, read);
+                if (fsbOffset < 0 || fsbOffset + header.Length > fs.Length)
+                {
+                    throw new InvalidDataException("The rebuilt file is too short to hold an FSB5 header.");
+                }
 
-                if (declaredLength <= 0 || declaredLength > fs.Length)
+                fs.Seek(fsbOffset, SeekOrigin.Begin);
+                int read = fs.Read(header, 0, header.Length);
+                chunkLength = GetDeclaredFsb5Length(header, 0, read);
+
+                if (chunkLength <= 0 || fsbOffset + chunkLength > fs.Length)
                 {
                     throw new InvalidDataException("The rebuilt file does not contain a valid FSB5 header.");
                 }
+            }
+
+            uint version = BitConverter.ToUInt32(header, 0x04);
+            uint numSamples = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x08);
+            uint sampleHeadersSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C);
+            uint nameTableSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x10);
+            uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
+
+            long headerSize = FsbSpecs.GetFsb5HeaderSize(version);
+            long expectedLength = headerSize + sampleHeadersSize + nameTableSize + dataSize;
+            if (expectedLength != chunkLength)
+            {
+                throw new InvalidDataException(
+                    $"The rebuilt FSB declares {chunkLength} bytes but its sections add up to {expectedLength}; the data section was not written completely.");
+            }
+
+            // The sample table is walked through the same reader the loader uses, so a container that would fail to
+            // open in this application is rejected here rather than being published.
+            List<Utilities.Fsb5SampleEntry> entries = Utilities.ParseFsb5SampleTable(path, fsbOffset);
+            if (entries == null || entries.Count != (int)numSamples)
+            {
+                throw new InvalidDataException(
+                    $"The rebuilt FSB sample table could not be read ({entries?.Count ?? 0} entries for {numSamples} declared).");
+            }
+
+            long dataSectionStart = headerSize + sampleHeadersSize + nameTableSize;
+            long dataSectionEnd = dataSectionStart + dataSize;
+            long previousEnd = dataSectionStart;
+
+            foreach (Utilities.Fsb5SampleEntry entry in entries)
+            {
+                long start = entry.DataOffset;
+                long end = start + entry.DataLength;
+
+                if (entry.DataLength == 0 || start < dataSectionStart || end > dataSectionEnd)
+                {
+                    throw new InvalidDataException(
+                        $"The rebuilt FSB sub-sound {entry.Index} points outside the data section (offset {start}, length {entry.DataLength}).");
+                }
+
+                if (start < previousEnd)
+                {
+                    throw new InvalidDataException(
+                        $"The rebuilt FSB sub-sound {entry.Index} overlaps the previous one (offset {start} < {previousEnd}).");
+                }
+
+                previousEnd = end;
             }
         }
 

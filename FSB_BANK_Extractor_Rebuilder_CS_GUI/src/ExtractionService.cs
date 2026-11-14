@@ -29,7 +29,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -147,6 +147,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// sub-sounds sharing a name never overwrite each other's Waveform Audio file.
         /// </summary>
         private readonly HashSet<string> _reservedOutputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The handler subscribed to <see cref="Utilities.DiagnosticReported"/> for the current extraction session, or
+        /// <c>null</c> when no session is running.
+        /// </summary>
+        /// <remarks>
+        /// Kept so the subscription is removed on every exit path; the event is static, so a lost handler would keep
+        /// this service alive and would report into a session that has already finished.
+        /// </remarks>
+        private Action<string> _diagnosticHandler;
 
         #endregion
 

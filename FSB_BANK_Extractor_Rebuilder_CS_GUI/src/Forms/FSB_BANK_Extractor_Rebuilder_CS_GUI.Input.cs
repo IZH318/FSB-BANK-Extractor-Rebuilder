@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -89,8 +89,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     progressBar.Style = ProgressBarStyle.Blocks;
                     progressBar.Value = 0;
 
-                    // Reset the progress bar scale to ensure standard percentage updates (0-100). No operation alters
-                    // the maximum any more, so a value carried over from another step cannot exceed it.
+                    // Reset the progress bar scale to ensure standard percentage updates (0-100). Every writer of the
+                    // bar - including the search, which no longer touches it - uses that scale.
                     progressBar.Maximum = 100;
 
                     _scanStopwatch.Restart();

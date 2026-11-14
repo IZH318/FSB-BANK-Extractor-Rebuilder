@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -41,18 +41,95 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  5) Configure the playback channel (volume, loop) and start the sound.
         ///  6) For events, create and start the event instance.
         ///  7) Update the active session state to reflect the new playback.
+        /// The returned task is the body that <see cref="Dispose"/> drains before it releases the FMOD systems. The
+        /// body's reservation is counted in <c>_activePlaybackBodies</c> under <see cref="SyncLock"/> before it
+        /// starts, and the wrapper below releases that count in a <c>finally</c>, so the drain covers every native
+        /// call the body can make.
         /// </remarks>
         /// <param name="selection">The <see cref="NodeData"/> to play. Must not be null.</param>
         /// <param name="volume">The initial volume for playback, clamped between 0.0 and 1.0.</param>
         /// <param name="isLooping">Indicates whether the sound should loop continuously.</param>
         /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts. Can be null.</param>
-        public async Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
+        /// <exception cref="InvalidOperationException">The manager was not initialized, so there is no engine to play on.</exception>
+        public Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
             if (selection == null)
             {
-                return;
+                return Task.CompletedTask;
             }
 
+            // Failing fast here keeps the "no engine" case where the caller can report it: without a system every
+            // Core call below would fail at an unrelated place with an "ERR_INVALID_HANDLE" nobody can act on.
+            if (!IsInitialized)
+            {
+                throw new InvalidOperationException("FMOD is not initialized; playback is unavailable.");
+            }
+
+            // The count and this attempt's token are taken under the same lock, so a shutdown either sees this attempt
+            // in the count - and waits for it - or sets _disposed first, in which case the reservation below is
+            // refused and no body is started at all. This is what makes Dispose's wait cover every native call the
+            // body can make, including one made before the returned task is even observed.
+            lock (SyncLock)
+            {
+                if (_disposed)
+                {
+                    return Task.CompletedTask;
+                }
+
+                _activePlaybackBodies++;
+                _playbackDrained.Reset();
+            }
+
+            return AwaitPlaybackBodyAsync(RunPlaybackBodyAsync(selection, volume, isLooping, onPlaybackStart));
+        }
+
+        #endregion
+        #region Playback Body Drain Gate
+        /// <summary>
+        /// Awaits one playback body and releases its reservation in the drain count.
+        /// </summary>
+        /// <param name="body">The body returned by <see cref="RunPlaybackBodyAsync"/>.</param>
+        /// <returns>The task the caller of <see cref="PlaySelectionAsync"/> awaits.</returns>
+        /// <remarks>
+        /// The reservation is released in a <c>finally</c>, so a body that throws, is cancelled or returns early still
+        /// lets <see cref="Dispose"/> proceed. The continuation runs on the pool (<c>ConfigureAwait(false)</c>), which
+        /// is what keeps a shutdown waiting on the UI thread from being blocked by the body's own continuations.
+        /// </remarks>
+        private async Task AwaitPlaybackBodyAsync(Task body)
+        {
+            try
+            {
+                await body.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (SyncLock)
+                {
+                    if (_activePlaybackBodies > 0)
+                    {
+                        _activePlaybackBodies--;
+                    }
+
+                    if (_activePlaybackBodies == 0)
+                    {
+                        _playbackDrained.Set();
+                    }
+                }
+            }
+        }
+
+        #endregion
+        #region Playback Attempt Body
+        /// <summary>
+        /// Runs the load/start sequence of one playback attempt.
+        /// </summary>
+        /// <param name="selection">The <see cref="NodeData"/> to play. Never null.</param>
+        /// <param name="volume">The initial volume for playback.</param>
+        /// <param name="isLooping">Indicates whether the sound should loop continuously.</param>
+        /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts. Can be null.</param>
+        /// <returns>A task that completes once the attempt installed its session, was superseded, or failed.</returns>
+        private async Task RunPlaybackBodyAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
+        {
             // Step 1: Cancel any existing playback tasks and stop current audio.
             // Stop() cancels the previous attempt's token, so work already in flight observes the stop
             // request and can no longer publish a session, and disposes the previous session under SyncLock.
@@ -88,11 +165,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             CancellationToken token = cts.Token;
 
-            // Add a small delay to allow FMOD streams to fully release their resources.
-            // This prevents "ERR_NOTREADY" when switching between sub-sounds of the same container rapidly.
+            // Give FMOD a moment to finish releasing the stream the Stop above just tore down. Opening the next
+            // sub-sound of the same container immediately afterwards failed with ERR_NOTREADY, which left the
+            // selection silent until the user stopped and started again; the wait is not about the new handle's open
+            // state - WaitForSoundReady covers that - but about the previous stream's asynchronous release, which the
+            // open state of a different handle cannot report. The 3.3.1 upstream code had exactly this wait.
             try
             {
-                await Task.Delay(PLAYBACK_RESET_DELAY_MS, token);
+                await Task.Delay(PlaybackResetDelayMs, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -114,7 +194,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Execute the sound loading and playback on a background thread.
                     await Task.Run(() =>
                     {
-                        if (token.IsCancellationRequested)
+                        if (token.IsCancellationRequested || _disposed)
                         {
                             return;
                         }
@@ -126,16 +206,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         bool isStandaloneWav = false;
                         RESULT res = RESULT.ERR_FORMAT;
 
-                        // Step 4: Load the sound data using the determined method. The cached container is looked up
-                        // under SyncLock, but it is used again under a later lock, so a load or shutdown can release it in between.
+                        // Step 4: Load the sound data using the determined method. The cached container is pinned
+                        // inside the same lock that looks it up, so the pin is held from the lookup until the session
+                        // that borrows it is disposed - a load that clears the cache in between retires the entry
+                        // instead of freeing the stream this attempt is about to play.
                         if (!useInMemoryFallback)
                         {
                             lock (SyncLock)
                             {
-                                if (TryGetCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound))
+                                if (_disposed)
+                                {
+                                    return;
+                                }
+
+                                if (TryPinCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound, out CachedContainer pinnedContainer))
                                 {
                                     newSession.LoadedSound = cachedSound;
                                     newSession.OwnsSoundAsset = false;
+                                    newSession.ReleaseBorrowedContainer = () => UnpinCachedContainer(pinnedContainer);
                                     res = RESULT.OK;
                                 }
                                 else
@@ -158,13 +246,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // For legacy or problematic formats, decode to an in-memory WAV buffer as a fallback.
-                        if ((res != RESULT.OK || useInMemoryFallback) && !token.IsCancellationRequested)
+                        if ((res != RESULT.OK || useInMemoryFallback) && !token.IsCancellationRequested && !_disposed)
                         {
                             byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, SyncLock, info);
-                            if (wavData != null && wavData.Length > 0 && !token.IsCancellationRequested)
+                            if (wavData != null && wavData.Length > 0 && !token.IsCancellationRequested && !_disposed)
                             {
                                 lock (SyncLock)
                                 {
+                                    if (_disposed)
+                                    {
+                                        return;
+                                    }
+
                                     CREATESOUNDEXINFO memEx = new CREATESOUNDEXINFO
                                     {
                                         cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
@@ -189,13 +282,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
 
+                        // A freshly opened stream is not playable yet, and handing it to playSound anyway is what
+                        // produced "ERR_NOTREADY" when sounds were switched quickly. The sound's own open state says
+                        // when it is ready, so this waits for it instead of sleeping for a fixed guess.
+                        WaitForSoundReady(newSession.LoadedSound, token);
+
                         // Step 5: Configure the channel and start playback if the sound was loaded successfully.
-                        if (!token.IsCancellationRequested && res == RESULT.OK && newSession.LoadedSound.hasHandle())
+                        if (!token.IsCancellationRequested && !_disposed && res == RESULT.OK && newSession.LoadedSound.hasHandle())
                         {
                             Sound soundToPlay = newSession.LoadedSound;
 
                             lock (SyncLock)
                             {
+                                // Re-checked under the lock and immediately before the native calls below: a
+                                // shutdown that ran while this body was decoding has released both systems by now,
+                                // and getSubSound/playSound on a released system is an access violation with no
+                                // managed stack to explain it.
+                                if (_disposed)
+                                {
+                                    return;
+                                }
+
                                 newSession.LoadedSound.getNumSubSounds(out int numSub);
 
                                 if (!isStandaloneWav && numSub > 0 && info.Index < numSub)
@@ -210,7 +317,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (newSession.Channel.hasHandle())
                                 {
                                     newSession.Channel.setVolume(volume);
-                                    newSession.Channel.setMode(isLooping ? MODE.LOOP_NORMAL : MODE.LOOP_OFF);
+                                    ApplyLoopMode(newSession.Channel, newSession.SourceInfo, isLooping);
                                 }
                             }
 
@@ -220,7 +327,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
                             }
                         }
-                    }, token);
+                    }, token).ConfigureAwait(false);
                 }
                 // Step 6: Initialize and start the Event Instance if the selection is an event.
                 else if (selection is EventNode eventNode)
@@ -233,11 +340,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // No await or user callback happens inside this lock.
                         lock (SyncLock)
                         {
-                            evt.getLength(out int len);
-                            newSession.TotalLengthMs = (uint)len;
-                            evt.createInstance(out newSession.EventInstance);
-                            newSession.EventInstance.setVolume(volume);
-                            newSession.EventInstance.start();
+                            if (!_disposed)
+                            {
+                                evt.getLength(out int len);
+                                newSession.TotalLengthMs = (uint)len;
+                                evt.createInstance(out newSession.EventInstance);
+                                newSession.EventInstance.setVolume(volume);
+                                newSession.EventInstance.start();
+                            }
                         }
                     }
                 }
@@ -266,24 +376,100 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (!installed)
                     {
-                        newSession.Dispose();
+                        DiscardSession(newSession);
                     }
                 }
                 else
                 {
-                    newSession?.Dispose();
+                    DiscardSession(newSession);
                 }
             }
             catch (OperationCanceledException)
             {
-                newSession?.Dispose();
+                DiscardSession(newSession);
             }
             catch (Exception)
             {
-                newSession?.Dispose();
+                DiscardSession(newSession);
                 Stop();
                 // We do not re-throw here to avoid crashing the application on a playback error.
                 // Errors are handled by stopping playback and resetting state.
+            }
+        }
+
+        #endregion
+        #region Session Cleanup & Readiness Helpers
+        /// <summary>
+        /// Releases a session that never became (or no longer is) the active one.
+        /// </summary>
+        /// <param name="session">The session to discard. Ignored when <c>null</c>.</param>
+        /// <remarks>
+        /// A session discarded after <see cref="Dispose"/> already set <c>_disposed</c> must not call into FMOD:
+        /// its <c>stop</c> and <c>release</c> would run against a released system. It is abandoned instead, which
+        /// only drops the wrapper handles.
+        /// </remarks>
+        private void DiscardSession(PlaybackSession session)
+        {
+            if (session == null)
+            {
+                return;
+            }
+
+            if (_disposed)
+            {
+                session.Abandon();
+                return;
+            }
+
+            session.Dispose();
+        }
+
+        /// <summary>
+        /// Waits, with a short bound, until FMOD reports a stream ready to be played.
+        /// </summary>
+        /// <param name="sound">The sound that was just opened.</param>
+        /// <param name="token">The token of the playback attempt, so a superseded attempt stops waiting at once.</param>
+        /// <remarks>
+        /// Replaces the blind fixed delay that every selection used to pay: a cached container is already open and
+        /// returns at once, while a stream that is genuinely still loading is waited for and not handed to
+        /// <c>playSound</c> too early. Every read runs under <see cref="SyncLock"/>, and the sleep between two reads
+        /// runs outside it so the UI tick is never blocked.
+        /// </remarks>
+        private void WaitForSoundReady(Sound sound, CancellationToken token)
+        {
+            for (int waited = 0; waited <= PLAYBACK_READY_TIMEOUT_MS; waited += PLAYBACK_READY_POLL_STEP_MS)
+            {
+                if (token.IsCancellationRequested || _disposed || !sound.hasHandle())
+                {
+                    return;
+                }
+
+                OPENSTATE state;
+                lock (SyncLock)
+                {
+                    if (_disposed || !sound.hasHandle())
+                    {
+                        return;
+                    }
+
+                    // A refused query tells us nothing about readiness, so the caller's own result handling decides.
+                    if (sound.getOpenState(out state, out uint percentBuffered, out bool starving, out bool diskBusy) != RESULT.OK)
+                    {
+                        return;
+                    }
+                }
+
+                if (state != OPENSTATE.LOADING && state != OPENSTATE.CONNECTING && state != OPENSTATE.BUFFERING)
+                {
+                    return;
+                }
+
+                if (waited >= PLAYBACK_READY_TIMEOUT_MS)
+                {
+                    return;
+                }
+
+                System.Threading.Thread.Sleep(PLAYBACK_READY_POLL_STEP_MS);
             }
         }
 
@@ -311,8 +497,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Snapshot this attempt's identity and cancel its token before touching SyncLock. The _playCts
             // reference read is atomic, and combined with the generation check below a stale snapshot is
             // harmless: a superseded attempt's session is disposed by the Stop of the attempt that superseded
-            // it. A source is disposed in Dispose() or by the newer attempt that replaced it, and Stop catches the
-            // ObjectDisposedException that a racing dispose can produce.
+            // it. A source is disposed in Dispose() or by the newer attempt that replaced it, so the guard below
+            // covers the race where that dispose lands between the read and this call.
             CancellationTokenSource cts = _playCts;
             long observedGeneration = Interlocked.Read(ref _playGeneration);
             try
@@ -326,16 +512,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The attempt finished and its source was released; there is nothing left to cancel.
             }
 
+            bool toreDown = false;
             lock (SyncLock)
             {
                 // Tear down only the session that belongs to the attempt observed above. If a newer attempt
                 // started while this Stop waited for the lock, its session must survive.
                 if (_playGeneration == observedGeneration)
                 {
+                    // Disposing the session stops the channel and frees the sound, and clears the handles, so the
+                    // session - and its Channel/Sound wrappers handed out by CurrentChannel/CurrentSound - becomes
+                    // invalid before this lock is released. A reader that validated the handle under this same lock
+                    // can therefore never observe a handle this teardown just freed.
                     _currentSession?.Dispose();
                     _currentSession = null;
                     _isPlaying = false;
+                    toreDown = true;
                 }
+            }
+
+            // The trim runs outside the lock, but only for the attempt this Stop actually tore down. Doing it for a
+            // superseded attempt would retire the entry a newer playback just pinned, and keeping it inside the lock
+            // made every playback start wait for the eviction work of the previous one before it could begin.
+            if (toreDown)
+            {
+                TrimContainerCache();
             }
         }
 
@@ -344,12 +544,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Toggles the pause state of the currently playing audio.
         /// </summary>
+        /// <remarks>
+        /// The paused state is tracked on the session, because FMOD reports a paused channel as not playing; the
+        /// finish test of <see cref="GetPlaybackStatus"/> relies on that flag to tell a pause from a completion.
+        /// </remarks>
         /// <returns><c>true</c> if the pause state was successfully toggled; otherwise, <c>false</c> if no valid session is active.</returns>
         public bool TogglePause()
         {
             lock (SyncLock)
             {
-                if (_currentSession == null)
+                if (_currentSession == null || !_currentSession.IsValid())
                 {
                     return false;
                 }
@@ -369,20 +573,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _currentSession.EventInstance.getPaused(out paused);
                 }
 
-                // Toggle the paused state based on the current state.
-                if (playing && !paused)
-                {
-                    if (_currentSession.Channel.hasHandle())
-                    {
-                        _currentSession.Channel.setPaused(true);
-                    }
-                    if (_currentSession.EventInstance.isValid())
-                    {
-                        _currentSession.EventInstance.setPaused(true);
-                    }
-                    return true;
-                }
-                else if (paused)
+                // Toggle the paused state based on the current state. A paused channel reports "not playing", so the
+                // resume branch has to be reachable from the paused flag alone and not from the playing flag.
+                if (paused)
                 {
                     if (_currentSession.Channel.hasHandle())
                     {
@@ -392,6 +585,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         _currentSession.EventInstance.setPaused(false);
                     }
+                    _currentSession.IsPaused = false;
+                    return true;
+                }
+
+                if (playing)
+                {
+                    if (_currentSession.Channel.hasHandle())
+                    {
+                        _currentSession.Channel.setPaused(true);
+                    }
+                    if (_currentSession.EventInstance.isValid())
+                    {
+                        _currentSession.EventInstance.setPaused(true);
+                    }
+                    _currentSession.IsPaused = true;
                     return true;
                 }
 

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -33,6 +33,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region Panel Layout & Form Paint
         /// <summary>
+        /// The rectangles of the three stacked sections of the drawing surface, in the coordinates of the panel.
+        /// </summary>
+        private struct PanelLayout
+        {
+            /// <summary>The timeline and vectorscope section.</summary>
+            public Rectangle Waveform;
+
+            /// <summary>The analysis tools section.</summary>
+            public Rectangle Analysis;
+
+            /// <summary>The meters, statistics and loudness section.</summary>
+            public Rectangle Stats;
+        }
+
+        /// <summary>
         /// Handles the Paint event of the form.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
@@ -41,6 +56,89 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // All drawing logic is handled by panelDrawingSurface_Paint to leverage
             // double buffering and prevent rendering on the main form surface.
+        }
+
+        /// <summary>
+        /// Converts a logical (96 DPI) pixel distance to device pixels, so the painted geometry and the laid out
+        /// controls are derived from the same metrics at every display scale factor.
+        /// </summary>
+        /// <param name="logicalPixels">The distance in logical pixels.</param>
+        /// <returns>The distance in device pixels.</returns>
+        private int ScaleMetrics(int logicalPixels)
+        {
+            return this.LogicalToDeviceUnits(logicalPixels);
+        }
+
+        /// <summary>
+        /// Calculates the rectangles of the three sections the drawing surface is split into.
+        /// </summary>
+        /// <param name="width">The width of the drawing surface.</param>
+        /// <param name="height">The height of the drawing surface.</param>
+        /// <returns>The layout of the three sections, in the coordinates of the drawing surface.</returns>
+        private PanelLayout CalculatePanelLayout(int width, int height)
+        {
+            int padding = ScaleMetrics(LayoutConstants.PADDING);
+            int availH = height - (padding * 4);
+            int hWave = (int)(availH * LayoutConstants.RATIO_WAVEFORM);
+            int hAnalysis = (int)(availH * LayoutConstants.RATIO_ANALYSIS);
+            int hStats = availH - hWave - hAnalysis;
+
+            PanelLayout layout;
+            layout.Waveform = new Rectangle(padding, padding, width - (padding * 2), hWave);
+            layout.Analysis = new Rectangle(padding, layout.Waveform.Bottom + padding, width - (padding * 2), hAnalysis);
+            layout.Stats = new Rectangle(padding, layout.Analysis.Bottom + padding, width - (padding * 2), hStats);
+            return layout;
+        }
+
+        /// <summary>
+        /// Calculates the rectangle of the vectorscope panel inside the timeline section.
+        /// </summary>
+        /// <param name="waveformBounds">The rectangle of the timeline section.</param>
+        /// <returns>The rectangle of the vectorscope panel.</returns>
+        private Rectangle CalculateVectorscopePanel(Rectangle waveformBounds)
+        {
+            return new Rectangle(waveformBounds.Right - waveformBounds.Height, waveformBounds.Y, waveformBounds.Height, waveformBounds.Height);
+        }
+
+        /// <summary>
+        /// Calculates the rectangle the static waveform of the timeline is drawn into.
+        /// </summary>
+        /// <param name="timelinePanel">The rectangle of the timeline panel.</param>
+        /// <returns>The rectangle of the waveform image.</returns>
+        private Rectangle CalculateTimelineWaveArea(Rectangle timelinePanel)
+        {
+            int padding = ScaleMetrics(LayoutConstants.PADDING);
+            int titleHeight = ScaleMetrics(20);
+            return new Rectangle(
+                timelinePanel.X + padding,
+                timelinePanel.Y + titleHeight,
+                timelinePanel.Width - (padding * 2),
+                timelinePanel.Height - titleHeight - padding);
+        }
+
+        /// <summary>
+        /// Maps a playback position to the x coordinate of the playhead.
+        /// </summary>
+        /// <param name="waveArea">The rectangle of the waveform image.</param>
+        /// <param name="positionMs">The playback position in milliseconds.</param>
+        /// <returns>The x coordinate of the playhead.</returns>
+        private int CalculatePlayheadX(Rectangle waveArea, uint positionMs)
+        {
+            if (_totalLengthMs == 0 || waveArea.Width <= 0)
+            {
+                return waveArea.X;
+            }
+
+            float progress = (float)positionMs / _totalLengthMs;
+            if (progress < 0.0f)
+            {
+                progress = 0.0f;
+            }
+            if (progress > 1.0f)
+            {
+                progress = 1.0f;
+            }
+            return waveArea.X + (int)(waveArea.Width * progress);
         }
 
         /// <summary>
@@ -66,19 +164,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Calculate the rectangles for each major UI section.
-            int availH = h - (LayoutConstants.PADDING * 4);
-            int hWave = (int)(availH * LayoutConstants.RATIO_WAVEFORM);
-            int hAnalysis = (int)(availH * LayoutConstants.RATIO_ANALYSIS);
-            int hStats = availH - hWave - hAnalysis;
-
-            Rectangle rectWave = new Rectangle(LayoutConstants.PADDING, LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hWave);
-            Rectangle rectAnalysis = new Rectangle(LayoutConstants.PADDING, rectWave.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hAnalysis);
-            Rectangle rectStats = new Rectangle(LayoutConstants.PADDING, rectAnalysis.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hStats);
+            PanelLayout layout = CalculatePanelLayout(w, h);
 
             // Call the dedicated rendering methods for each section.
-            DrawTimelineAndVectorscope(g, rectWave);
-            DrawAnalysisPanel(g, rectAnalysis);
-            DrawDetailedStats(g, rectStats);
+            DrawTimelineAndVectorscope(g, layout.Waveform);
+            DrawAnalysisPanel(g, layout.Analysis);
+            DrawDetailedStats(g, layout.Stats);
         }
 
         #endregion
@@ -91,25 +182,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void DrawTimelineAndVectorscope(Graphics g, Rectangle bounds)
         {
             // Calculate panel rectangles for timeline and vectorscope.
-            int vectorscopePanelSize = bounds.Height;
-            Rectangle rectVectorscopePanel = new Rectangle(bounds.Right - vectorscopePanelSize, bounds.Y, vectorscopePanelSize, bounds.Height);
-            Rectangle rectTimelinePanel = new Rectangle(bounds.X, bounds.Y, bounds.Width - vectorscopePanelSize - LayoutConstants.PADDING, bounds.Height);
+            Rectangle rectVectorscopePanel = CalculateVectorscopePanel(bounds);
+            int vectorscopePanelSize = rectVectorscopePanel.Width;
+            Rectangle rectTimelinePanel = new Rectangle(bounds.X, bounds.Y, bounds.Width - vectorscopePanelSize - ScaleMetrics(LayoutConstants.PADDING), bounds.Height);
 
             // Draw the Timeline Panel.
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
+            using (new ClipScope(g, rectTimelinePanel))
             {
-                g.FillRectangle(panelBrush, rectTimelinePanel);
-                g.DrawRectangle(borderPen, rectTimelinePanel);
-                Region prev = g.Clip;
-                g.SetClip(rectTimelinePanel);
+                g.FillRectangle(_palette.PanelBackground, rectTimelinePanel);
+                g.DrawRectangle(_palette.Border, rectTimelinePanel);
 
-                // Draw the pre-rendered static waveform.
-                Rectangle waveArea = new Rectangle(rectTimelinePanel.X + LayoutConstants.PADDING, rectTimelinePanel.Y + 20, rectTimelinePanel.Width - LayoutConstants.PADDING * 2, rectTimelinePanel.Height - 20 - LayoutConstants.PADDING);
+                // Draw the pre-rendered static waveform. It is resampled one to one so its columns stay sharp.
+                Rectangle waveArea = CalculateTimelineWaveArea(rectTimelinePanel);
                 if (_staticWaveformBitmap != null)
                 {
+                    InterpolationMode previousInterpolation = g.InterpolationMode;
+                    PixelOffsetMode previousPixelOffset = g.PixelOffsetMode;
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
                     g.DrawImage(_staticWaveformBitmap, waveArea);
+                    g.InterpolationMode = previousInterpolation;
+                    g.PixelOffsetMode = previousPixelOffset;
                 }
 
                 // Draw the playhead and time information if audio is playing.
@@ -121,29 +214,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         _activeChannel.getPosition(out positionMs, TIMEUNIT.MS);
                     }
-                    float progress = (float)positionMs / _totalLengthMs;
-                    int xPos = waveArea.X + (int)(waveArea.Width * progress);
+                    int xPos = CalculatePlayheadX(waveArea, positionMs);
 
                     // Draw the vertical red playhead line.
-                    using (Pen playheadPen = new Pen(AppTheme.PLAYHEAD, 1))
-                    {
-                        g.DrawLine(playheadPen, xPos, rectTimelinePanel.Top, xPos, rectTimelinePanel.Bottom);
-                    }
+                    g.DrawLine(_palette.Playhead, xPos, rectTimelinePanel.Top, xPos, rectTimelinePanel.Bottom);
 
                     // Draw time and format information.
                     g.DrawString($"TIMELINE: {TimeSpan.FromMilliseconds(positionMs):mm\\:ss\\.fff} / {TimeSpan.FromMilliseconds(_totalLengthMs):mm\\:ss\\.fff}",
-                        _fontTitle, titleBrush, rectTimelinePanel.X + 5, rectTimelinePanel.Y + 2);
+                        _fontTitle, _palette.AxisText, rectTimelinePanel.X + 5, rectTimelinePanel.Y + 2);
 
                     if (!string.IsNullOrEmpty(_audioInfoString))
                     {
-                        using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far })
-                        {
-                            g.DrawString(_audioInfoString, _fontTitle, titleBrush, rectTimelinePanel.Right - 5, rectTimelinePanel.Y + 2, sfRight);
-                        }
+                        g.DrawString(_audioInfoString, _fontTitle, _palette.AxisText, rectTimelinePanel.Right - 5, rectTimelinePanel.Y + 2, _palette.Far);
                     }
                 }
-                g.Clip = prev;
-                prev.Dispose();
             }
 
             // Draw the Vectorscope panel.
@@ -157,20 +241,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the panel will be drawn.</param>
         private void DrawAnalysisPanel(Graphics g, Rectangle bounds)
         {
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
+            using (new ClipScope(g, bounds))
             {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip;
-                g.SetClip(bounds);
+                g.FillRectangle(_palette.PanelBackground, bounds);
+                g.DrawRectangle(_palette.Border, bounds);
 
-                // Define the area below the control bar for rendering the tools.
-                int controlBarHeight = 30;
+                // Define the area below the control bar for rendering the tools. The bar height is the same
+                // scaled metric the controls are positioned with, so the combo boxes stay inside their rectangle.
+                int controlBarHeight = ScaleMetrics(30);
                 Rectangle rectRender = new Rectangle(bounds.X, bounds.Y + controlBarHeight, bounds.Width, bounds.Height - controlBarHeight);
 
-                g.DrawString("ANALYSIS TOOLS", _fontTitle, titleBrush, bounds.X + 5, bounds.Y + 7);
+                g.DrawString("ANALYSIS TOOLS", _fontTitle, _palette.AxisText, bounds.X + 5, bounds.Y + 7);
 
                 int splitPoint = rectRender.X + (int)(rectRender.Width * _splitRatio);
 
@@ -203,14 +284,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Draw a separator line between the two tool views if split is active.
                 if (_splitRatio > 0.01f && _splitRatio < 0.99f)
                 {
-                    using (Pen separatorPen = new Pen(AppTheme.GRID))
-                    {
-                        g.DrawLine(separatorPen, splitPoint, rectRender.Top, splitPoint, rectRender.Bottom);
-                    }
+                    g.DrawLine(_palette.Border, splitPoint, rectRender.Top, splitPoint, rectRender.Bottom);
                 }
-
-                g.Clip = prev;
-                prev.Dispose();
             }
         }
 
@@ -245,32 +320,112 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the statistics will be drawn.</param>
         private void DrawDetailedStats(Graphics g, Rectangle bounds)
         {
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Pen separatorPen = new Pen(AppTheme.GRID))
+            using (new ClipScope(g, bounds))
             {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip;
-                g.SetClip(bounds);
+                g.FillRectangle(_palette.PanelBackground, bounds);
+                g.DrawRectangle(_palette.Border, bounds);
 
-                // Calculate the rectangles for the three sub-panels: meters, stats, and loudness.
+                // Calculate the rectangles for the three sub-panels: meters, stats, and loudness. The loudness
+                // column uses the same scaled width the controls are laid out with.
+                int loudnessPanelWidth = ScaleMetrics(LayoutConstants.LOUDNESS_PANEL_WIDTH);
                 int metersPanelWidth = CalculateMetersPanelWidth(_lastChannelCount);
                 Rectangle rMeters = new Rectangle(bounds.X, bounds.Y, metersPanelWidth, bounds.Height);
-                Rectangle rRight = new Rectangle(bounds.Right - LayoutConstants.LOUDNESS_PANEL_WIDTH, bounds.Y, LayoutConstants.LOUDNESS_PANEL_WIDTH, bounds.Height);
+                Rectangle rRight = new Rectangle(bounds.Right - loudnessPanelWidth, bounds.Y, loudnessPanelWidth, bounds.Height);
                 Rectangle rStats = new Rectangle(rMeters.Right, bounds.Y, rRight.Left - rMeters.Right, bounds.Height);
 
                 // Draw vertical separators between the sub-panels.
-                g.DrawLine(separatorPen, rMeters.Right, bounds.Top + 10, rMeters.Right, bounds.Bottom - 10);
-                g.DrawLine(separatorPen, rStats.Right, bounds.Top + 10, rStats.Right, bounds.Bottom - 10);
+                g.DrawLine(_palette.Border, rMeters.Right, bounds.Top + 10, rMeters.Right, bounds.Bottom - 10);
+                g.DrawLine(_palette.Border, rStats.Right, bounds.Top + 10, rStats.Right, bounds.Bottom - 10);
 
                 // Call the dedicated rendering methods for each sub-panel.
                 DrawVerticalMeters(g, rMeters, _lastChannelCount);
                 DrawStatsTable(g, rStats);
                 DrawLoudnessPanel(g, rRight);
+            }
+        }
 
-                g.Clip = prev;
-                prev.Dispose();
+        #endregion
+        #region Live Region Invalidation
+        /// <summary>
+        /// Invalidates the sections that change with the audio data of one render tick, so a repaint does not have to
+        /// blit the whole surface again. The timeline section is repainted in full even though only its playhead
+        /// moves; see the note in the body.
+        /// </summary>
+        private void InvalidateLiveRegions()
+        {
+            if (this.IsDisposed || !panelDrawingSurface.IsHandleCreated)
+            {
+                return;
+            }
+
+            PanelLayout layout = CalculatePanelLayout(panelDrawingSurface.ClientSize.Width, panelDrawingSurface.ClientSize.Height);
+
+            // A surface too small for the three sections falls back to the whole client area.
+            if (layout.Analysis.Width <= 0 || layout.Analysis.Height <= 0 || layout.Stats.Width <= 0 || layout.Stats.Height <= 0)
+            {
+                panelDrawingSurface.Invalidate();
+                return;
+            }
+
+            panelDrawingSurface.Invalidate(layout.Analysis);
+            panelDrawingSurface.Invalidate(layout.Stats);
+
+            // The timeline section is repainted in full. The playhead is a single column, but the position is read
+            // while the paint runs and playback keeps advancing between the invalidation and the repaint, so a strip
+            // computed here covers a column that the paint no longer draws. Every such disagreement left the older
+            // column unrepainted over content that still held the line, which showed up as a trail of red lines.
+            // Repainting the section removes the dependence on the two positions matching.
+            panelDrawingSurface.Invalidate(layout.Waveform);
+        }
+
+        /// <summary>
+        /// Invalidates the whole timeline section, which is what a newly finished static waveform needs.
+        /// </summary>
+        private void InvalidateTimeline()
+        {
+            if (this.IsDisposed || !panelDrawingSurface.IsHandleCreated)
+            {
+                return;
+            }
+
+            PanelLayout layout = CalculatePanelLayout(panelDrawingSurface.ClientSize.Width, panelDrawingSurface.ClientSize.Height);
+            if (layout.Waveform.Width <= 0 || layout.Waveform.Height <= 0)
+            {
+                panelDrawingSurface.Invalidate();
+                return;
+            }
+
+            panelDrawingSurface.Invalidate(layout.Waveform);
+        }
+
+        /// <summary>
+        /// Invalidates the vectorscope strip and the analysis tools section, which are the only parts that draw
+        /// published PCM frames.
+        /// </summary>
+        private void InvalidateVectorscopeRegions()
+        {
+            if (this.IsDisposed || !panelDrawingSurface.IsHandleCreated)
+            {
+                return;
+            }
+
+            PanelLayout layout = CalculatePanelLayout(panelDrawingSurface.ClientSize.Width, panelDrawingSurface.ClientSize.Height);
+
+            // The oscilloscope in either tool panel reads the same published frames, so the analysis section is
+            // invalidated with the vectorscope strip. Everything else keeps the pixels it already has.
+            if (layout.Analysis.Width > 0 && layout.Analysis.Height > 0)
+            {
+                panelDrawingSurface.Invalidate(layout.Analysis);
+            }
+
+            Rectangle scopeBounds = CalculateVectorscopePanel(layout.Waveform);
+            if (scopeBounds.Width > 0 && scopeBounds.Height > 0)
+            {
+                panelDrawingSurface.Invalidate(scopeBounds);
+            }
+            else
+            {
+                panelDrawingSurface.Invalidate(layout.Waveform);
             }
         }
 
@@ -287,36 +442,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the spectrum will be drawn.</param>
         private void DrawSpectrum(Graphics g, Rectangle bounds)
         {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions, accounting for axes and padding.
-            int yAxisWidth = 35;
-            int xAxisHeight = 20;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
+            // The logarithmic frequency mapping below divides by the sample rate. A sound that reported no rate
+            // would turn the bin index into NaN, which casts to int.MinValue and indexes outside the spectrum.
+            if (_currentSampleRate <= 0)
             {
-                g.Clip = prev;
-                prev.Dispose();
                 return;
             }
 
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
+            using (new ClipScope(g, bounds))
             {
-                g.FillRectangle(bgBrush, graphRect);
-            }
+                // Define graph dimensions, accounting for axes and padding.
+                int yAxisWidth = ScaleMetrics(35);
+                int xAxisHeight = ScaleMetrics(20);
+                int topPadding = ScaleMetrics(10);
+                int hPadding = ScaleMetrics(5);
+                Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
 
-            // Draw the axis grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
-            {
-                // Draw Y-Axis (dB) with standard audio level markers.
+                if (graphRect.Width <= 0 || graphRect.Height <= 0)
+                {
+                    return;
+                }
+
+                // Draw the graph background.
+                g.FillRectangle(_palette.GraphBackground, graphRect);
+
+                // Draw the axis grid and labels.
                 float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
                 float[] dbMarkers = { 0, -6, -12, -24, -36, -48, -60 };
                 foreach (float db in dbMarkers)
@@ -327,8 +477,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     int y = graphRect.Top + (int)((AnalysisSettings.SPECTRUM_MAX_DB - db) / dbRange * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, y, graphRect.Right, y);
-                    g.DrawString($"{db:F0}dB", _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
+                    g.DrawLine(_palette.GridDotted, graphRect.Left, y, graphRect.Right, y);
+                    g.DrawString($"{db:F0}dB", _fontAxis, _palette.AxisText, graphRect.Left - 4, y, _palette.RightMiddle);
                 }
 
                 // Draw X-Axis (Frequency) on a logarithmic scale.
@@ -343,17 +493,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     float xRatio = (float)(Math.Log10(freq / 20.0) / Math.Log10(nyquist / 20.0));
                     int xPos = graphRect.Left + (int)(graphRect.Width * xRatio);
-                    g.DrawLine(gridPen, xPos, graphRect.Top, xPos, graphRect.Bottom);
+                    g.DrawLine(_palette.GridDotted, xPos, graphRect.Top, xPos, graphRect.Bottom);
                     string label = (freq >= 1000) ? $"{freq / 1000}k" : $"{freq}";
-                    g.DrawString(label, _fontAxis, axisBrush, xPos, graphRect.Bottom + 2, sfCenter);
+                    g.DrawString(label, _fontAxis, _palette.AxisText, xPos, graphRect.Bottom + 2, _palette.Center);
                 }
-            }
 
-            // Draw the spectrum bars using the latest FFT data.
-            if (_spectrumHistory.Count > 0)
-            {
-                float[] spectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                int numBins = spectrum.Length / 2;
+                // Draw the spectrum bars using the newest FFT snapshot.
+                float[] spectrum = _spectrumSnapshot;
+                int numBins = _spectrumSnapshotLength;
+                if (spectrum == null || numBins <= 0 || numBins > spectrum.Length)
+                {
+                    return;
+                }
 
                 // One gradient brush spans the whole graph height and every bar is filled with it; the previous code
                 // created a separate LinearGradientBrush per pixel column, which is thousands of native GDI+ objects
@@ -369,17 +520,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // Map the pixel's x-coordinate to a logarithmic frequency.
                         float xRatio = (float)x / graphRect.Width;
-                        float freq = 20.0f * (float)Math.Pow(_currentSampleRate / 2.0 / 20.0, xRatio);
-                        int bin = (int)(freq * spectrum.Length / _currentSampleRate);
+                        float freq = 20.0f * (float)Math.Pow(nyquist / 20.0, xRatio);
+                        int bin = (int)(freq * numBins / _currentSampleRate);
 
-                        if (bin >= numBins)
+                        if (bin < 0 || bin >= numBins)
                         {
                             continue;
                         }
 
-                        // Convert the magnitude from the FFT bin to decibels.
-                        float db = 20 * (float)Math.Log10(spectrum[bin] + 1e-9);
-                        float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
+                        // Convert the magnitude from the FFT bin to decibels, compensating the gain the window removed.
+                        float magnitude = spectrum[bin] / AnalysisSettings.FFT_WINDOW_COHERENT_GAIN;
+                        float db = 20 * (float)Math.Log10(magnitude + 1e-9);
                         float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
                         if (yRatio < 0)
                         {
@@ -396,8 +547,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
-            g.Clip = prev;
-            prev.Dispose();
         }
 
         #endregion
@@ -410,129 +559,204 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="nyquist">The Nyquist frequency of the audio.</param>
         private void DrawSpectrogram(Graphics g, Rectangle bounds, float nyquist)
         {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions.
-            int yAxisWidth = 35;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - topPadding * 2);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
+            // Every row of the spectrogram is a frequency derived from the sample rate; without a valid rate there
+            // is no row to draw and the bin index would be undefined.
+            if (_currentSampleRate <= 0 || nyquist <= 0)
             {
-                g.Clip = prev;
-                prev.Dispose();
                 return;
             }
 
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
+            using (new ClipScope(g, bounds))
             {
-                g.FillRectangle(bgBrush, graphRect);
-            }
+                // Define graph dimensions.
+                int yAxisWidth = ScaleMetrics(35);
+                int topPadding = ScaleMetrics(10);
+                int hPadding = ScaleMetrics(5);
+                Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - topPadding * 2);
 
-            // Recreate the bitmap if the size has changed.
-            if (_spectrogramBitmap == null || _spectrogramBitmap.Width != graphRect.Width || _spectrogramBitmap.Height != graphRect.Height)
-            {
-                _spectrogramBitmap?.Dispose();
-                _spectrogramBitmap = new Bitmap(graphRect.Width, graphRect.Height);
-            }
-
-            // Shift the existing spectrogram image one pixel to the left and draw the newest column. Both operations
-            // run on the raw pixel buffer: Bitmap.SetPixel per sample and a self-DrawImage shift were the two slowest
-            // GDI+ paths available. This method still advances the image exactly one column per call, so the time axis
-            // follows how often it runs rather than elapsed time.
-            BitmapData bitmapData = _spectrogramBitmap.LockBits(
-                new Rectangle(0, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height),
-                ImageLockMode.ReadWrite,
-                PixelFormat.Format32bppArgb);
-
-            try
-            {
-                int stride = bitmapData.Stride;
-                int width = _spectrogramBitmap.Width;
-                int height = _spectrogramBitmap.Height;
-                int rowBytes = width * 4;
-
-                if (_spectrogramPixels == null || _spectrogramPixels.Length != stride * height)
+                if (graphRect.Width <= 0 || graphRect.Height <= 0)
                 {
-                    _spectrogramPixels = new byte[stride * height];
-                    // A fresh 32bpp bitmap is transparent black, which would render as a clear strip against the
-                    // dark graph background; fill the scratch buffer with opaque black once.
-                    for (int i = 3; i < _spectrogramPixels.Length; i += 4)
-                    {
-                        _spectrogramPixels[i] = 0xFF;
-                    }
-                    Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                    return;
                 }
 
-                Marshal.Copy(bitmapData.Scan0, _spectrogramPixels, 0, _spectrogramPixels.Length);
+                // Draw the graph background.
+                g.FillRectangle(_palette.GraphBackground, graphRect);
 
-                // Scroll left by one pixel: each row moves its own bytes, and the last column is overwritten below.
-                for (int y = 0; y < height; y++)
+                // Recreate the bitmap if the size has changed.
+                if (_spectrogramBitmap == null || _spectrogramBitmap.Width != graphRect.Width || _spectrogramBitmap.Height != graphRect.Height)
                 {
-                    int rowStart = y * stride;
-                    Buffer.BlockCopy(_spectrogramPixels, rowStart + 4, _spectrogramPixels, rowStart, rowBytes - 4);
+                    _spectrogramBitmap?.Dispose();
+                    _spectrogramBitmap = new Bitmap(graphRect.Width, graphRect.Height);
                 }
 
-                // Draw the newest spectrum data on the far right column.
-                if (_spectrumHistory.Count > 0)
+                // Scroll the existing spectrogram image to the left and draw the newest column. Both operations run
+                // on the raw pixel buffer: Bitmap.SetPixel per sample and a self-DrawImage shift were the two slowest
+                // GDI+ paths available.
+                BitmapData bitmapData = _spectrogramBitmap.LockBits(
+                    new Rectangle(0, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height),
+                    ImageLockMode.ReadWrite,
+                    PixelFormat.Format32bppArgb);
+
+                try
                 {
-                    float[] latestSpectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                    int numBins = latestSpectrum.Length / 2;
-                    int columnOffset = width - 1;
+                    int stride = bitmapData.Stride;
+                    int width = _spectrogramBitmap.Width;
+                    int height = _spectrogramBitmap.Height;
+                    int rowBytes = width * 4;
 
-                    // Iterate through each vertical pixel of the new column.
-                    for (int y = 0; y < height; y++)
+                    if (_spectrogramPixels == null || _spectrogramPixels.Length != stride * height)
                     {
-                        // Map the y-coordinate to a logarithmic frequency.
-                        double logY = 1.0 - (double)y / height;
-                        double freq = 20 * Math.Pow(nyquist / 20, logY);
-                        int binIndex = (int)(freq * _fftData.length / _currentSampleRate);
-
-                        // Set the pixel color based on the magnitude at that frequency.
-                        if (binIndex >= 0 && binIndex < numBins)
+                        _spectrogramPixels = new byte[stride * height];
+                        // A fresh 32bpp bitmap is transparent black, which would render as a clear strip against the
+                        // dark graph background; fill the scratch buffer with opaque black once.
+                        for (int i = 3; i < _spectrogramPixels.Length; i += 4)
                         {
-                            Color color = GetColorForMagnitude(latestSpectrum[binIndex]);
-                            int pixel = y * stride + columnOffset * 4;
+                            _spectrogramPixels[i] = 0xFF;
+                        }
+                        Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                    }
 
-                            // 32bppArgb is stored as B, G, R, A.
-                            _spectrogramPixels[pixel] = color.B;
-                            _spectrogramPixels[pixel + 1] = color.G;
-                            _spectrogramPixels[pixel + 2] = color.R;
-                            _spectrogramPixels[pixel + 3] = 0xFF;
+                    Marshal.Copy(bitmapData.Scan0, _spectrogramPixels, 0, _spectrogramPixels.Length);
+
+                    // Advance the display by the columns the wall clock produced since the previous snapshot was
+                    // consumed, so a resize, a split drag or an uncovered window never scrolls the history and a
+                    // dropped frame scrolls several columns instead of losing the time it stood for.
+                    int columns = ConsumeSpectrogramColumns(width);
+
+                    if (columns > 0)
+                    {
+                        // Scroll left: each row moves its own bytes and the newest columns are overwritten below.
+                        int shiftBytes = columns * 4;
+                        for (int y = 0; y < height; y++)
+                        {
+                            int rowStart = y * stride;
+                            Buffer.BlockCopy(_spectrogramPixels, rowStart + shiftBytes, _spectrogramPixels, rowStart, rowBytes - shiftBytes);
+                        }
+
+                        // Every column the display advanced stands for the snapshot that just arrived, so the whole
+                        // advanced span is written with it instead of leaving a stale copy beside the newest column.
+                        for (int column = width - columns; column < width; column++)
+                        {
+                            WriteSpectrogramColumn(_spectrogramPixels, stride, columnOffset: column, height: height, nyquist: nyquist);
                         }
                     }
+
+                    Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                }
+                finally
+                {
+                    _spectrogramBitmap.UnlockBits(bitmapData);
                 }
 
-                Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                // The bitmap is one pixel per column, so it is blitted without resampling.
+                InterpolationMode previousInterpolation = g.InterpolationMode;
+                PixelOffsetMode previousPixelOffset = g.PixelOffsetMode;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(_spectrogramBitmap, graphRect);
+                g.InterpolationMode = previousInterpolation;
+                g.PixelOffsetMode = previousPixelOffset;
+
+                // Draw the Y-Axis (Frequency) grid and labels. The pen, brush and label format are shared by every
+                // frame: allocating them on each render tick was part of what the UI thread paid per frame.
+                float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
+                foreach (float freq in freqMarkers)
+                {
+                    if (freq > nyquist || freq < 20.0f)
+                    {
+                        continue;
+                    }
+
+                    double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
+                    int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
+                    g.DrawLine(_palette.GridDotted, graphRect.Left, yPos, graphRect.Right, yPos);
+                    string label = (freq >= 1000) ? $"{freq / 1000}kHz" : $"{freq}Hz";
+                    g.DrawString(label, _fontAxis, _palette.AxisText, graphRect.Left - 4, yPos, _palette.Far);
+                }
             }
-            finally
+        }
+
+        #endregion
+        #region Spectrogram Column Scroll & Paint
+        /// <summary>
+        /// Returns the number of spectrogram columns the wall clock has advanced since the previous snapshot was
+        /// consumed, and consumes the current snapshot version.
+        /// </summary>
+        /// <param name="width">The width of the spectrogram bitmap, which bounds one advance.</param>
+        /// <returns>The number of columns to scroll, or zero when no new data arrived or no time has passed.</returns>
+        private int ConsumeSpectrogramColumns(int width)
+        {
+            lock (_spectrogramClockLock)
             {
-                _spectrogramBitmap.UnlockBits(bitmapData);
+                // Only a genuinely new snapshot may advance the display.
+                int version = _spectrumSnapshotVersion;
+                if (version == _spectrogramConsumedVersion)
+                {
+                    return 0;
+                }
+                _spectrogramConsumedVersion = version;
+
+                long ticksPerColumn = AnalysisSettings.SPECTRUM_COLUMN_INTERVAL_MS * TimeSpan.TicksPerMillisecond;
+                long now = _spectrogramClock.Elapsed.Ticks;
+                long elapsedColumns = (now - _spectrogramLastColumnTicks) / ticksPerColumn;
+                if (elapsedColumns <= 0)
+                {
+                    return 0;
+                }
+
+                int columns = (int)Math.Min(elapsedColumns, width);
+
+                // After a stall the display jumps by at most one screen and the time base restarts from now instead
+                // of scrolling through every column that was missed.
+                _spectrogramLastColumnTicks = (elapsedColumns > width)
+                    ? now
+                    : _spectrogramLastColumnTicks + (elapsedColumns * ticksPerColumn);
+
+                return columns;
+            }
+        }
+
+        /// <summary>
+        /// Writes the newest FFT snapshot into one column of the spectrogram pixel buffer.
+        /// </summary>
+        /// <param name="pixels">The unlocked scratch buffer of the spectrogram bitmap.</param>
+        /// <param name="stride">The stride of the bitmap in bytes.</param>
+        /// <param name="columnOffset">The column to write, in pixels.</param>
+        /// <param name="height">The height of the bitmap in pixels.</param>
+        /// <param name="nyquist">The Nyquist frequency of the audio.</param>
+        private void WriteSpectrogramColumn(byte[] pixels, int stride, int columnOffset, int height, float nyquist)
+        {
+            float[] spectrum = _spectrumSnapshot;
+            int numBins = _spectrumSnapshotLength;
+            if (spectrum == null || numBins <= 0 || numBins > spectrum.Length)
+            {
+                return;
             }
 
-            g.DrawImage(_spectrogramBitmap, graphRect);
-
-            // Draw the Y-Axis (Frequency) grid and labels. The pen, brush and label format are reused across frames:
-            // allocating them on every render tick was part of what the UI thread paid for each spectrogram frame.
-            float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
-            foreach (float freq in freqMarkers)
+            // Iterate through each vertical pixel of the new column.
+            for (int y = 0; y < height; y++)
             {
-                if (freq > nyquist || freq < 20.0f)
+                // Map the y-coordinate to a logarithmic frequency.
+                double logY = 1.0 - (double)y / height;
+                double freq = 20 * Math.Pow(nyquist / 20, logY);
+
+                // The snapshot carries its own bin count, which bounds the read for this column.
+                int binIndex = (int)(freq * numBins / _currentSampleRate);
+                if (binIndex < 0 || binIndex >= numBins)
                 {
                     continue;
                 }
 
-                double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
-                int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
-                g.DrawLine(_spectrogramGridPen, graphRect.Left, yPos, graphRect.Right, yPos);
-                string label = (freq >= 1000) ? $"{freq / 1000}kHz" : $"{freq}Hz";
-                g.DrawString(label, _fontAxis, _spectrogramAxisBrush, graphRect.Left - 4, yPos, _spectrogramAxisFormat);
+                // Set the pixel color based on the magnitude at that frequency.
+                Color color = GetColorForMagnitude(spectrum[binIndex] / AnalysisSettings.FFT_WINDOW_COHERENT_GAIN);
+                int pixel = y * stride + columnOffset * 4;
+
+                // 32bppArgb is stored as B, G, R, A.
+                pixels[pixel] = color.B;
+                pixels[pixel + 1] = color.G;
+                pixels[pixel + 2] = color.R;
+                pixels[pixel + 3] = 0xFF;
             }
-            g.Clip = prev;
-            prev.Dispose();
         }
 
         #endregion
@@ -544,106 +768,99 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the oscilloscope will be drawn.</param>
         private void DrawRealtimeOscilloscope(Graphics g, Rectangle bounds)
         {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions.
-            int yAxisWidth = 35;
-            int xAxisHeight = 20;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
+            using (new ClipScope(g, bounds))
             {
-                g.Clip = prev;
-                prev.Dispose();
-                return;
-            }
+                // Define graph dimensions.
+                int yAxisWidth = ScaleMetrics(35);
+                int xAxisHeight = ScaleMetrics(20);
+                int topPadding = ScaleMetrics(10);
+                int hPadding = ScaleMetrics(5);
+                Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
 
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
+                if (graphRect.Width <= 0 || graphRect.Height <= 0)
+                {
+                    return;
+                }
 
-            // Draw the axis grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
-            {
-                // Draw Y-Axis (Amplitude) from -1.0 to 1.0.
+                // Draw the graph background.
+                g.FillRectangle(_palette.GraphBackground, graphRect);
+
+                // Draw the axis grid and labels.
                 float[] ampLevels = { 1.0f, 0.5f, 0, -0.5f, -1.0f };
                 foreach (float amp in ampLevels)
                 {
                     int y = graphRect.Top + (int)((-amp + 1.0f) / 2.0f * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, y, graphRect.Right, y);
-                    g.DrawString(amp.ToString("F1"), _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
+                    g.DrawLine(_palette.GridDotted, graphRect.Left, y, graphRect.Right, y);
+                    g.DrawString(amp.ToString("F1"), _fontAxis, _palette.AxisText, graphRect.Left - 4, y, _palette.RightMiddle);
                 }
                 // Draw X-Axis Label.
-                g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, sfCenter);
-            }
+                g.DrawString("Samples", _fontAxis, _palette.AxisText, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, _palette.Center);
 
-            // Draw the waveform from the real PCM window that the dedicated reader publishes. The FFT DSP block
-            // holds frequency magnitudes only, so it cannot supply a time-domain trace.
-            int samplesPerChannel = 0;
-            int sourceChannels = 0;
-            float[] sourceSamples = null;
-            if (_vectorscopeReaderEnabled)
-            {
-                // The frame count is read here, but the buffer is overwritten in place by the next publish, so the snapshot can still be torn.
-                sourceChannels = _vectorscopeChannels;
-                samplesPerChannel = _vectorscopeFrames;
-                sourceSamples = _vectorscopePcm;
-            }
-
-            if (sourceSamples != null && sourceChannels >= 1 && samplesPerChannel >= 1)
-            {
-                // Bound the readable frames by the buffer so a torn snapshot can never read out of range.
-                samplesPerChannel = Math.Min(samplesPerChannel, sourceSamples.Length / sourceChannels);
-            }
-
-            if (samplesPerChannel >= 2)
-            {
-                int pointsToDraw = Math.Min(graphRect.Width, samplesPerChannel);
-                if (pointsToDraw < 2)
+                // Draw the waveform from the real PCM window that the dedicated reader publishes. The FFT DSP block
+                // holds frequency magnitudes only, so it cannot supply a time-domain trace.
+                VectorscopeSnapshot snapshot = _vectorscopeReaderEnabled ? _vectorscopeSnapshot : null;
+                if (snapshot == null || snapshot.Channels < 1 || snapshot.Frames < 2 || snapshot.Pcm == null)
                 {
-                    g.Clip = prev;
-                prev.Dispose();
                     return;
                 }
 
-                PointF[] points = new PointF[pointsToDraw];
+                // Bound the readable frames by the buffer, which the snapshot carries with its frame count.
+                float[] samples = snapshot.Pcm;
+                int sourceChannels = snapshot.Channels;
+                int samplesPerChannel = Math.Min(snapshot.Frames, samples.Length / sourceChannels);
+
+                // One pixel column stands for the whole stride of frames it covers, so the trace represents the
+                // entire window instead of the first few milliseconds of it.
+                int stride = Math.Max(1, samplesPerChannel / graphRect.Width);
                 float yCenter = graphRect.Top + graphRect.Height / 2.0f;
                 float yScale = graphRect.Height / 2.0f;
 
-                // Create an array of points to draw the waveform lines.
-                for (int i = 0; i < pointsToDraw; i++)
+                for (int x = 0; x < graphRect.Width; x++)
                 {
-                    // Map the sample index to the horizontal pixel coordinate.
-                    float x = graphRect.Left + ((float)i / (pointsToDraw - 1)) * (graphRect.Width - 1);
+                    int startFrame = x * stride;
+                    if (startFrame >= samplesPerChannel)
+                    {
+                        break;
+                    }
 
-                    // Read the sample value from the interleaved window (L, R, L, R...).
-                    // We only visualize the first channel for simplicity.
-                    int sampleIndex = i * sourceChannels;
-                    float sampleValue = (sampleIndex < sourceSamples.Length) ? sourceSamples[sampleIndex] : 0.0f;
+                    int endFrame = Math.Min(startFrame + stride, samplesPerChannel);
+
+                    // The minimum and maximum of the column are drawn as one vertical line, which keeps a dense
+                    // trace visible without stroking a thousand segment polyline per frame.
+                    float min = float.MaxValue;
+                    float max = float.MinValue;
+                    for (int frame = startFrame; frame < endFrame; frame++)
+                    {
+                        // Read the sample value from the interleaved window (L, R, L, R...).
+                        // We only visualize the first channel for simplicity.
+                        float sample = samples[frame * sourceChannels];
+                        if (sample < min)
+                        {
+                            min = sample;
+                        }
+                        if (sample > max)
+                        {
+                            max = sample;
+                        }
+                    }
+
+                    if (min > max)
+                    {
+                        continue;
+                    }
 
                     // Invert Y-axis for screen coordinates (0,0 is top-left).
-                    float y = yCenter - (sampleValue * yScale);
-                    points[i] = new PointF(x, y);
-                }
+                    int yTop = (int)(yCenter - (max * yScale));
+                    int yBottom = (int)(yCenter - (min * yScale));
+                    if (yTop == yBottom)
+                    {
+                        // A single sample still has to leave one visible pixel.
+                        yBottom = yTop + 1;
+                    }
 
-                // Draw the lines connecting the points.
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen wavePen = new Pen(AppTheme.OSCILLOSCOPE, 1.5f))
-                {
-                    g.DrawLines(wavePen, points);
+                    g.DrawLine(_palette.Oscilloscope, graphRect.Left + x, yTop, graphRect.Left + x, yBottom);
                 }
-                g.SmoothingMode = SmoothingMode.Default;
             }
-            g.Clip = prev;
-            prev.Dispose();
         }
 
         /// <summary>
@@ -654,143 +871,117 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void DrawVectorscope(Graphics g, Rectangle bounds)
         {
             // Draw the panel's main background and border.
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
+            g.FillRectangle(_palette.PanelBackground, bounds);
+            g.DrawRectangle(_palette.Border, bounds);
+
+            using (new ClipScope(g, bounds))
             {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-            }
+                // Define the inner black rectangle for the graph content.
+                Rectangle graphRect = new Rectangle(bounds.X + 1, bounds.Y + 1, bounds.Width - 2, bounds.Height - 2);
+                if (graphRect.Width <= 0 || graphRect.Height <= 0)
+                {
+                    return;
+                }
 
-            Region prev = g.Clip;
-            g.SetClip(bounds);
+                // Fill the graph area with a black background.
+                g.FillRectangle(_palette.GraphBackground, graphRect);
 
-            // Define the inner black rectangle for the graph content.
-            Rectangle graphRect = new Rectangle(bounds.X + 1, bounds.Y + 1, bounds.Width - 2, bounds.Height - 2);
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
-            {
-                g.Clip = prev;
-                prev.Dispose();
-                return;
-            }
+                // Calculate geometry based on the inner graph rectangle.
+                PointF center = new PointF(graphRect.X + graphRect.Width / 2.0f, graphRect.Top + graphRect.Height / 2.0f);
+                float radius = Math.Min(graphRect.Width, graphRect.Height) / 2.0f;
 
-            // Fill the graph area with a black background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
-
-            // Calculate geometry based on the inner graph rectangle.
-            PointF center = new PointF(graphRect.X + graphRect.Width / 2.0f, graphRect.Top + graphRect.Height / 2.0f);
-            float radius = Math.Min(graphRect.Width, graphRect.Height) / 2.0f;
-
-            // Draw the grid lines (circle and diagonal lines) first for proper layering.
-            using (Pen gridPen = new Pen(AppTheme.GRID))
-            {
-                g.DrawEllipse(gridPen, center.X - radius, center.Y - radius, radius * 2, radius * 2);
+                // Draw the grid lines (circle and diagonal lines) first for proper layering.
+                g.DrawEllipse(_palette.Border, center.X - radius, center.Y - radius, radius * 2, radius * 2);
 
                 // Vertical (Mid)
-                g.DrawLine(gridPen, center.X, graphRect.Top, center.X, graphRect.Bottom);
+                g.DrawLine(_palette.Border, center.X, graphRect.Top, center.X, graphRect.Bottom);
 
                 // Horizontal (Side)
-                g.DrawLine(gridPen, graphRect.Left, center.Y, graphRect.Right, center.Y);
+                g.DrawLine(_palette.Border, graphRect.Left, center.Y, graphRect.Right, center.Y);
 
                 // Left Channel Diagonal
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Top, graphRect.Right, graphRect.Bottom);
+                g.DrawLine(_palette.Border, graphRect.Left, graphRect.Top, graphRect.Right, graphRect.Bottom);
 
                 // Right Channel Diagonal
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Bottom, graphRect.Right, graphRect.Top);
-            }
+                g.DrawLine(_palette.Border, graphRect.Left, graphRect.Bottom, graphRect.Right, graphRect.Top);
 
-            // Draw the title string on top of the grid.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
-            }
+                // Draw the title string on top of the grid.
+                g.DrawString("VECTORSCOPE", _fontTitle, _palette.AxisText, bounds.X + 5, bounds.Y);
 
-            // Choose the L/R source for the Lissajous figure. Only the dedicated vectorscope reader supplies real
-            // time-domain L/R pairs, so the figure stays empty while the reader is disabled (for example on a
-            // legacy FSB3/4 container that FMOD cannot open).
-            float[] scopeSamples = null;
-            int scopeChannels = 0;
-            int scopeFrames = 0;
+                // Choose the L/R source for the Lissajous figure. Only the dedicated vectorscope reader supplies real
+                // time-domain L/R pairs, so the figure stays empty while the reader is disabled (for example on a
+                // legacy FSB3/4 container that FMOD cannot open).
+                VectorscopeSnapshot snapshot = _vectorscopeReaderEnabled ? _vectorscopeSnapshot : null;
 
-            if (_vectorscopeReaderEnabled)
-            {
-                // The volatile counts are read here, but the buffer is overwritten in place by the next publish, so the snapshot can still be torn.
-                scopeFrames = _vectorscopeFrames;
-                scopeChannels = _vectorscopeChannels;
-                scopeSamples = _vectorscopePcm;
-            }
-
-            if (scopeSamples != null && scopeChannels >= 2 && scopeFrames >= 1)
-            {
-                // Bound the readable frames by the buffer so a torn snapshot can never read out of range.
-                int availableFrames = Math.Min(scopeFrames, scopeSamples.Length / scopeChannels);
-                int pointsToDraw = Math.Min(512, availableFrames); // Limit points for performance.
-
-                // Reuse one point buffer so the paint path does not allocate per frame.
-                if (_vectorscopePoints == null || _vectorscopePoints.Length != pointsToDraw)
+                if (snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
                 {
-                    _vectorscopePoints = new PointF[pointsToDraw];
-                }
-                PointF[] points = _vectorscopePoints;
+                    // The snapshot carries its frame count, so the readable frames are bounded without a torn read.
+                    float[] scopeSamples = snapshot.Pcm;
+                    int scopeChannels = snapshot.Channels;
+                    int availableFrames = Math.Min(snapshot.Frames, scopeSamples.Length / scopeChannels);
+                    int pointsToDraw = Math.Min(512, availableFrames); // Limit points for performance.
 
-                // Scale the figure to the panel radius so the trace fills the circle.
-                // This amplifies the signal to ensure it's visible even at low volumes.
-                float scale = radius * 2.0f;
-
-                // Create points for the vectorscope plot.
-                for (int i = 0; i < pointsToDraw; i++)
-                {
-                    // Get left and right samples from the interleaved buffer.
-                    int leftIndex = i * scopeChannels;
-                    int rightIndex = leftIndex + 1;
-
-                    float l = scopeSamples[leftIndex];
-                    float r = scopeSamples[rightIndex];
-
-                    // Standard goniometer calculation to map L/R to X/Y.
-                    // Side channel (L-R)
-                    float x_raw = (l - r) * 0.7071f;
-
-                    // Mid channel (L+R)
-                    float y_raw = (l + r) * 0.7071f;
-
-                    // Apply scale.
-                    float x_scaled = x_raw * scale;
-                    float y_scaled = y_raw * scale;
-
-                    // Clamp the values to the radius to prevent drawing outside the circle.
-                    float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
-                    if (magnitude > radius)
+                    // Reuse one point buffer so the paint path does not allocate per frame.
+                    if (_vectorscopePoints == null || _vectorscopePoints.Length != pointsToDraw)
                     {
-                        x_scaled = (x_scaled / magnitude) * radius;
-                        y_scaled = (y_scaled / magnitude) * radius;
+                        _vectorscopePoints = new PointF[pointsToDraw];
+                    }
+                    PointF[] points = _vectorscopePoints;
+
+                    // Scale the figure to the panel radius so the trace fills the circle.
+                    // This amplifies the signal to ensure it's visible even at low volumes.
+                    float scale = radius * 2.0f;
+
+                    // Create points for the vectorscope plot.
+                    for (int i = 0; i < pointsToDraw; i++)
+                    {
+                        // Get left and right samples from the interleaved buffer.
+                        int leftIndex = i * scopeChannels;
+                        int rightIndex = leftIndex + 1;
+
+                        float l = scopeSamples[leftIndex];
+                        float r = scopeSamples[rightIndex];
+
+                        // Standard goniometer calculation to map L/R to X/Y.
+                        // Side channel (L-R)
+                        float x_raw = (l - r) * 0.7071f;
+
+                        // Mid channel (L+R)
+                        float y_raw = (l + r) * 0.7071f;
+
+                        // Apply scale.
+                        float x_scaled = x_raw * scale;
+                        float y_scaled = y_raw * scale;
+
+                        // Clamp the values to the radius to prevent drawing outside the circle.
+                        float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
+                        if (magnitude > radius)
+                        {
+                            x_scaled = (x_scaled / magnitude) * radius;
+                            y_scaled = (y_scaled / magnitude) * radius;
+                        }
+
+                        // Y is inverted for screen coordinates.
+                        points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled);
                     }
 
-                    // Y is inverted for screen coordinates.
-                    points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled);
+                    // Draw the resulting shape.
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.DrawLines(_palette.Vectorscope, points);
+                    g.SmoothingMode = SmoothingMode.Default;
                 }
-
-                // Draw the resulting shape.
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen scopePen = new Pen(AppTheme.VECTORSCOPE, 1.0f))
+                else if (_vectorscopeReaderEnabled && _lastChannelCount >= 2)
                 {
-                    g.DrawLines(scopePen, points);
+                    // The reader is armed but has published no frames yet (a paused or rewound stream), so the
+                    // figure is empty rather than missing: say so instead of drawing nothing at all.
+                    g.DrawString("No Signal", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
                 }
-                g.SmoothingMode = SmoothingMode.Default;
-            }
-            else if (_lastChannelCount < 2)
-            {
-                // Display a message if the audio is not stereo.
-                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                using (Brush infoBrush = new SolidBrush(AppTheme.LABEL))
+                else if (_lastChannelCount < 2)
                 {
-                    g.DrawString("Stereo Required", _fontAxis, infoBrush, graphRect, sf);
+                    // Display a message if the audio is not stereo.
+                    g.DrawString("Stereo Required", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
                 }
             }
-            g.Clip = prev;
-            prev.Dispose();
         }
 
         #endregion

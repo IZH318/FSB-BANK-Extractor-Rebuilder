@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -70,7 +70,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.txtSearch = new System.Windows.Forms.TextBox();
             this.groupBoxDetails = new System.Windows.Forms.GroupBox();
             this.listViewDetails = new System.Windows.Forms.ListView();
-            this.colCategory = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colProperty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colValue = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.panelPlayback = new System.Windows.Forms.Panel();
@@ -441,13 +440,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // listViewDetails
             // 
             this.listViewDetails.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
-            this.colCategory,
             this.colProperty,
             this.colValue});
             this.listViewDetails.Dock = System.Windows.Forms.DockStyle.Fill;
             this.listViewDetails.Font = new System.Drawing.Font("Segoe UI", 9.75F);
             this.listViewDetails.FullRowSelect = true;
-            this.listViewDetails.GridLines = true;
+            this.listViewDetails.GridLines = false;
             this.listViewDetails.HideSelection = false;
             this.listViewDetails.Location = new System.Drawing.Point(3, 17);
             this.listViewDetails.Name = "listViewDetails";
@@ -455,11 +453,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.listViewDetails.TabIndex = 0;
             this.listViewDetails.UseCompatibleStateImageBehavior = false;
             this.listViewDetails.View = System.Windows.Forms.View.Details;
-            // 
-            // colCategory
-            // 
-            this.colCategory.Text = "Category";
-            this.colCategory.Width = 120;
             // 
             // colProperty
             // 
@@ -552,7 +545,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.lblTime.AutoSize = true;
-            this.lblTime.Font = new System.Drawing.Font("Segoe UI", 9.75F);
+            this.lblTime.Font = new System.Drawing.Font("굴림", 9.75F);
             this.lblTime.Location = new System.Drawing.Point(440, 17);
             this.lblTime.Name = "lblTime";
             this.lblTime.Size = new System.Drawing.Size(135, 13);
@@ -621,7 +614,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.labelOptions.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.labelOptions.AutoSize = true;
-            this.labelOptions.Font = new System.Drawing.Font("Segoe UI", 9F);
+            this.labelOptions.Font = new System.Drawing.Font("굴림", 9F);
             this.labelOptions.Location = new System.Drawing.Point(13, 54);
             this.labelOptions.Name = "labelOptions";
             this.labelOptions.Size = new System.Drawing.Size(52, 12);
@@ -690,7 +683,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.ColumnHeader colPath;
         private System.Windows.Forms.GroupBox groupBoxDetails;
         private System.Windows.Forms.ListView listViewDetails;
-        private System.Windows.Forms.ColumnHeader colCategory;
         private System.Windows.Forms.ColumnHeader colProperty;
         private System.Windows.Forms.ColumnHeader colValue;
         private System.Windows.Forms.ImageList imageList1;

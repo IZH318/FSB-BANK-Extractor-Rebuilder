@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -102,9 +102,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             this.Cursor = isWorking ? Cursors.WaitCursor : Cursors.Default;
-            dgvItems.Enabled = !isWorking;
-            pnlBottom.Enabled = !isWorking;
-            pnlTop.Enabled = !isWorking; // Also disable top panel during operations.
+
+            // The status line is where the caller's message reaches the user: the window title is hidden behind other
+            // windows, so the text used to be lost entirely.
+            if (!string.IsNullOrEmpty(status))
+            {
+                lblStatus.Text = status;
+            }
+
+            // Only the controls that change the configuration are locked. The grid itself stays enabled, because
+            // greying it out just made the running scan look like a failure; the Edit and Reset buttons in its rows
+            // are refused by the IsFormWorking guard at the top of dgvItems_CellContentClick instead.
+            btnAutoMatch.Enabled = !isWorking;
+            btnClearAll.Enabled = !isWorking;
+            btnStart.Enabled = !isWorking;
+            cmbFormat.Enabled = !isWorking && !_isFsb5CeltSource;
+
+            // Cancel is how the user interrupts the running operation, so it must stay reachable while working.
+            btnCancel.Enabled = true;
         }
 
         #endregion

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using LibAtrac9.Utilities;
 
 namespace LibAtrac9
@@ -78,6 +79,15 @@ namespace LibAtrac9
                 DecodeFrame(Reader, Frame);
                 PcmFloatToShort(pcmOut, i * Config.FrameSamples);
                 Reader.AlignPosition(8);
+            }
+
+            // Reading past the end returns zeros instead of failing, so a truncated superframe would decode to
+            // near-silence and the stream would carry on. Reporting it here lets the caller skip the superframe
+            // instead of silently emitting the silence.
+            if (Reader.Position > Reader.BitLength)
+            {
+                throw new InvalidDataException(
+                    $"ATRAC9 superframe needs {Reader.Position} bits but only {Reader.BitLength} are available");
             }
         }
 

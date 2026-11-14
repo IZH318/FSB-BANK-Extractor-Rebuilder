@@ -90,7 +90,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // XMA and ATRAC9 have no public encoder, so a legacy rebuild cannot keep their codec.
             if (info.Type == FMOD.SOUND_TYPE.XMA || info.Type == FMOD.SOUND_TYPE.AT9)
             {
-                reason = "인코더 없음: " + info.Type + "는 디코딩만 지원합니다.";
+                reason = "No encoder: " + info.Type + " is decode-only.";
                 return false;
             }
 
@@ -110,7 +110,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (!IsMp3EncoderAvailable())
                     {
-                        reason = "MP3 인코더(LAME)를 찾지 못했습니다. runtime\\mp3\\" + NativeFmod.ArchFolderName + "\\libmp3lame.dll 을 확인하세요.";
+                        reason = "The MP3 encoder (LAME) was not found. Check runtime\\mp3\\" + NativeFmod.ArchFolderName + "\\libmp3lame.dll.";
                         return false;
                     }
 
@@ -119,7 +119,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         && info.Frequency != 16000 && info.Frequency != 22050 && info.Frequency != 24000
                         && info.Frequency != 32000 && info.Frequency != 44100 && info.Frequency != 48000)
                     {
-                        reason = "MP3로 인코딩할 수 없는 샘플레이트입니다 (" + info.Frequency + " Hz).";
+                        reason = "The sample rate cannot be encoded as MP3 (" + info.Frequency + " Hz).";
                         return false;
                     }
 
@@ -128,7 +128,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!IsTwoLameAvailable())
                 {
-                    reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다. runtime\\mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll 을 확인하세요.";
+                    reason = "The MP2 encoder (TwoLAME) was not found. Check runtime\\mp2\\" + NativeFmod.ArchFolderName + "\\twolame.dll.";
                     return false;
                 }
 
@@ -138,7 +138,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (info.Frequency != 16000 && info.Frequency != 22050 && info.Frequency != 24000
                     && info.Frequency != 32000 && info.Frequency != 44100 && info.Frequency != 48000)
                 {
-                    reason = "MP2로 인코딩할 수 없는 샘플레이트입니다 (" + info.Frequency + " Hz).";
+                    reason = "The sample rate cannot be encoded as MP2 (" + info.Frequency + " Hz).";
                     return false;
                 }
 
@@ -149,7 +149,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (info.DspCoefficients == null || info.DspCoefficients.Length < info.Channels * 16)
                 {
-                    reason = "GC-ADPCM 계수 테이블이 없어 인코딩할 수 없습니다.";
+                    reason = "The GC-ADPCM coefficient table is missing, so it cannot be encoded.";
                     return false;
                 }
 
@@ -173,7 +173,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (!IsVorbisEncoderAvailable())
                     {
-                        reason = "Ogg Vorbis 인코더(libvorbis/libogg)를 찾지 못했습니다. vorbis\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
+                        reason = "The Ogg Vorbis encoder (libvorbis/libogg) was not found. Check the vorbis\\" + NativeFmod.ArchFolderName + " folder.";
                         return false;
                     }
 
@@ -182,7 +182,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!IsCeltEncoderAvailable(info.CeltLibVersion))
                 {
-                    reason = "libcelt 인코더를 찾지 못했습니다. celt\\" + NativeFmod.ArchFolderName + " 폴더를 확인하세요.";
+                    reason = "The libcelt encoder was not found. Check the celt\\" + NativeFmod.ArchFolderName + " folder.";
                     return false;
                 }
 
@@ -196,7 +196,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return true;
             }
 
-            reason = "이 코덱(" + info.Format + ")의 레거시 인코더가 없습니다.";
+            reason = "There is no legacy encoder for this codec (" + info.Format + ").";
             return false;
         }
 
@@ -221,19 +221,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (pcm == null || pcm.Length == 0 || channels < 1)
             {
-                reason = "대체 오디오가 비어 있거나 채널 수가 지원 범위를 벗어났습니다.";
+                reason = "The replacement audio is empty or its channel count is out of range.";
                 return false;
             }
 
             if (info.Channels != channels)
             {
-                reason = string.Format("원본과 채널 수가 다릅니다 (원본 {0}, 대체 {1}).", info.Channels, channels);
+                reason = string.Format("The channel count differs from the original (original {0}, replacement {1}).", info.Channels, channels);
                 return false;
             }
 
             if (info.Type == FMOD.SOUND_TYPE.XMA || info.Type == FMOD.SOUND_TYPE.AT9)
             {
-                reason = "인코더 없음: " + info.Type + "는 디코딩만 지원합니다.";
+                reason = "No encoder: " + info.Type + " is decode-only.";
                 return false;
             }
 
@@ -334,7 +334,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (channels > 2)
                 {
-                    reason = "CELT/Ogg Vorbis는 1~2채널만 지원합니다.";
+                    reason = "CELT/Ogg Vorbis supports 1 to 2 channels only.";
                     return false;
                 }
 
@@ -350,7 +350,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (channels > 2)
                 {
-                    reason = "MPEG는 1~2채널만 지원합니다.";
+                    reason = "MPEG supports 1 to 2 channels only.";
                     return false;
                 }
 
@@ -364,13 +364,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                reason = "이 코덱(" + info.Format + ")의 레거시 인코더가 없습니다.";
+                reason = "There is no legacy encoder for this codec (" + info.Format + ").";
                 return false;
             }
 
             if (payload.Length > maxBytes)
             {
-                reason = string.Format("인코딩 결과가 원본보다 큽니다 ({0} > {1} bytes).", payload.Length, maxBytes);
+                reason = string.Format("The encoded result is larger than the original ({0} > {1} bytes).", payload.Length, maxBytes);
                 return false;
             }
 
@@ -403,8 +403,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 for (int channel = 0; channel < channels; channel++)
                 {
                     int blockBase = planar ? channel * (blocks * 36) + block * 36 : block * 36 * channels;
-                    int predictorOffset = planar ? blockBase : blockBase + channel * 4;
-                    int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 4 + 2;
+                    // The interleaved (multi-channel) form keeps the same planar header as the planar form:
+                    // every channel's predictor first, then every channel's step index. The decoder reads it that
+                    // way (see Utilities.Ima.DecodeImaBlock), so an encoder that wrote one 4-byte slot per channel
+                    // produced a stream no decoder could read back.
+                    int predictorOffset = planar ? blockBase : blockBase + channel * 2;
+                    int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 2 + 2 * channels;
                     int dataBase = blockBase + (planar ? 4 : 4 * channels);
 
                     // Slots the encoder does not write (the unused trailing nibble of each channel) keep the source
@@ -920,7 +924,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool useOldApi = info.CeltLibVersion == CELT_LIB_VERSION_0_6_1;
             if (!useOldApi && info.CeltLibVersion != CELT_LIB_VERSION_0_11_0)
             {
-                reason = "알 수 없는 CELT 라이브러리 버전입니다.";
+                reason = "The CELT library version is unknown.";
                 return false;
             }
 
@@ -932,7 +936,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             IntPtr module = GetCeltModule(info.CeltLibVersion);
             if (module == IntPtr.Zero)
             {
-                reason = "libcelt 인코더 모듈을 찾지 못했습니다.";
+                reason = "The libcelt encoder module was not found.";
                 return false;
             }
 
@@ -951,14 +955,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 encodeOld = ResolveCeltExport<CeltEncodeOld>(module, "celt_encode", suffix);
                 if (modeCreateOld == null || encoderCreateOld == null || encodeOld == null)
                 {
-                    reason = "libcelt 0.6.1 인코더 심볼을 찾지 못했습니다.";
+                    reason = "The libcelt 0.6.1 encoder symbols were not found.";
                     return false;
                 }
 
                 mode = modeCreateOld(sampleRate, channels, frameSamples, out modeError);
                 if (mode == IntPtr.Zero)
                 {
-                    reason = "libcelt 0.6.1 모드를 만들지 못했습니다.";
+                    reason = "The libcelt 0.6.1 mode could not be created.";
                     return false;
                 }
 
@@ -972,14 +976,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 encode = ResolveCeltExport<CeltEncode>(module, "celt_encode", suffix);
                 if (modeCreate == null || encoderCreate == null || encode == null)
                 {
-                    reason = "libcelt 인코더 심볼을 찾지 못했습니다 (0.11.0).";
+                    reason = "The libcelt encoder symbols were not found (0.11.0).";
                     return false;
                 }
 
                 mode = modeCreate(sampleRate, frameSamples, out modeError);
                 if (mode == IntPtr.Zero)
                 {
-                    reason = "libcelt 모드를 만들지 못했습니다 (0.11.0).";
+                    reason = "The libcelt mode could not be created (0.11.0).";
                     return false;
                 }
 
@@ -994,7 +998,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     destroyModeOnFailure(mode);
                 }
 
-                reason = "libcelt 인코더를 만들지 못했습니다.";
+                reason = "The libcelt encoder could not be created.";
                 return false;
             }
 
@@ -1040,7 +1044,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         : encode(encoder, framePcm, frameSamples, frameBytes, frameBytes.Length);
                     if (written <= 0)
                     {
-                        reason = "libcelt 인코딩이 실패했습니다 (frame " + frame + ").";
+                        reason = "The libcelt encoding failed (frame " + frame + ").";
                         return false;
                     }
 
@@ -1261,7 +1265,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     RESULT result = system.createSound(path, MODE.CREATESAMPLE | MODE.IGNORETAGS, ref createInfo, out sound);
                     if (result != RESULT.OK)
                     {
-                        reason = "대체 오디오를 열지 못했습니다: " + result;
+                        reason = "The replacement audio could not be opened: " + result;
                         return false;
                     }
 
@@ -1271,7 +1275,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     result = sound.getFormat(out type, out format, out channels, out bits);
                     if (result != RESULT.OK || channels < 1 || channels > 8)
                     {
-                        reason = "대체 오디오의 채널 정보를 읽지 못했습니다.";
+                        reason = "The channel information of the replacement audio could not be read.";
                         return false;
                     }
 
@@ -1284,7 +1288,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     result = sound.getLength(out length, TIMEUNIT.PCMBYTES);
                     if (result != RESULT.OK || length == 0)
                     {
-                        reason = "대체 오디오의 길이를 읽지 못했습니다.";
+                        reason = "The length of the replacement audio could not be read.";
                         return false;
                     }
 
@@ -1293,7 +1297,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     result = sound.@lock(0, length, out part1, out part2, out part1Length, out part2Length);
                     if (result != RESULT.OK)
                     {
-                        reason = "대체 오디오를 잠그지 못했습니다: " + result;
+                        reason = "The replacement audio could not be locked: " + result;
                         return false;
                     }
 
@@ -1350,7 +1354,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else
                         {
-                            reason = "지원하지 않는 대체 오디오 형식입니다: " + format;
+                            reason = "Unsupported replacement audio format: " + format;
                             pcm = null;
                             return false;
                         }
@@ -1400,13 +1404,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (source == null || source.Length == 0)
             {
-                reason = "대체 오디오가 비어 있습니다.";
+                reason = "The replacement audio is empty.";
                 return false;
             }
 
             if (channels < 1 || sourceChannels < 1)
             {
-                reason = "채널 정보를 해석할 수 없습니다.";
+                reason = "The channel information could not be interpreted.";
                 return false;
             }
 
@@ -1437,7 +1441,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                reason = string.Format("채널 수를 변환할 수 없습니다 (원본 {0}, 대체 {1}).", channels, sourceChannels);
+                reason = string.Format("The channel count cannot be converted (original {0}, replacement {1}).", channels, sourceChannels);
                 return false;
             }
 
@@ -1607,7 +1611,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             IntPtr module = GetTwoLameModule();
             if (module == IntPtr.Zero)
             {
-                reason = "MP2 인코더(TwoLAME)를 찾지 못했습니다.";
+                reason = "The MP2 encoder (TwoLAME) was not found.";
                 return false;
             }
 
@@ -1623,7 +1627,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             IntPtr closePtr = GetProcAddress(module, "twolame_close");
             if (initPtr == IntPtr.Zero || initParamsPtr == IntPtr.Zero || encodePtr == IntPtr.Zero || closePtr == IntPtr.Zero)
             {
-                reason = "TwoLAME 심볼을 찾지 못했습니다.";
+                reason = "The TwoLAME symbols were not found.";
                 return false;
             }
 
@@ -1653,7 +1657,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 IntPtr options = init();
                 if (options == IntPtr.Zero)
                 {
-                    reason = "TwoLAME 초기화에 실패했습니다.";
+                    reason = "The TwoLAME initialisation failed.";
                     return false;
                 }
 
@@ -1729,7 +1733,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            reason = "MP2 인코딩 결과가 원본 크기(" + maxBytes + " bytes) 안에 들어가지 않습니다.";
+            reason = "The MP2 encoding does not fit in the original size (" + maxBytes + " bytes).";
             return false;
         }
 

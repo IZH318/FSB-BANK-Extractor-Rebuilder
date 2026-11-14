@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -158,6 +158,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Save Dialog Start Directory
+        /// <summary>
+        /// Resolves the folder a save dialog should open in, taken from the loaded container.
+        /// </summary>
+        /// <param name="nodeData">The node the dialog is about, or <c>null</c> to use the first loaded container.</param>
+        /// <returns>The directory of the source .bank/.fsb file, or an empty string when none is known.</returns>
+        /// <remarks>
+        /// Without this the dialog opens wherever the previous save happened to be, which is rarely next to the bank
+        /// the user is working on.
+        /// </remarks>
+        private string GetInitialSaveDirectory(NodeData nodeData = null)
+        {
+            string sourcePath = (nodeData as AudioDataNode)?.CachedAudio.SourcePath;
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                // Fall back to the first audio node found anywhere in the loaded set: the walk below starts at
+                // every loaded root, so the node it picks may belong to a different .bank/.fsb than the item this
+                // dialog is about.
+                var audioNodes = new List<TreeNode>();
+                FindCheckedAudioNodesRecursive(_originalNodes, audioNodes, false);
+                if (audioNodes.Count > 0 && audioNodes[0].Tag is AudioDataNode firstAudio)
+                {
+                    sourcePath = firstAudio.CachedAudio.SourcePath;
+                }
+            }
+
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                return string.Empty;
+            }
+
+            string directory = Path.GetDirectoryName(sourcePath);
+            return string.IsNullOrEmpty(directory) || !Directory.Exists(directory) ? string.Empty : directory;
+        }
+
+        #endregion
         #region Help & About Dialogs
         /// <summary>
         /// Displays the Help form as a modal dialog.
@@ -226,7 +262,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     sb.AppendLine($"Message   : {ex.Message}");
                     sb.AppendLine("Stack Trace :");
                     sb.AppendLine(ex.StackTrace ?? "No stack trace available.");
-                    sb.AppendLine("----------------------------------------------------------------");
+                    sb.AppendLine(LogConstants.ItemSeparatorLine);
                     sb.AppendLine("");
                 }
 
@@ -387,6 +423,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Populates the ImageList with system icons for the TreeView and ListView.
         /// </summary>
+        /// <remarks>
+        /// The images are added in the order of <see cref="ImageIndex"/>, which is the only thing that ties an index to
+        /// an icon: a slot without a matching constant is never selected, so only the four used kinds are seeded.
+        /// </remarks>
         private void SetupIcons()
         {
             // This check prevents re-adding icons if the method is called multiple times.
@@ -396,9 +436,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 imageList1.Images.Add("file", SystemIcons.WinLogo);
                 imageList1.Images.Add("folder", SystemIcons.Shield);
                 imageList1.Images.Add("event", SystemIcons.Exclamation);
-                imageList1.Images.Add("param", SystemIcons.Question);
-                imageList1.Images.Add("bus", SystemIcons.Application);
-                imageList1.Images.Add("vca", SystemIcons.Hand);
                 imageList1.Images.Add("audio", SystemIcons.Information);
             }
         }

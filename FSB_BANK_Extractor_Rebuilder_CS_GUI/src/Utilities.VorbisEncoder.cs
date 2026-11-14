@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -174,9 +174,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (string folder in folders)
             {
-                string oggPath = Path.Combine(folder, "libogg.dll");
+                // The x64 libvorbis build imports libogg64.dll while the x86 one imports libogg.dll, so the module
+                // that is loaded has to be the one libvorbis itself resolves. Loading only libogg.dll left the x64
+                // encoder unable to find its dependency, which surfaced as "encoder not found" on every rebuild.
+                string oggPath = ResolveOggModulePath(folder);
                 string vorbisPath = Path.Combine(folder, "libvorbis.dll");
-                if (!File.Exists(oggPath) || !File.Exists(vorbisPath))
+                if (oggPath == null || !File.Exists(vorbisPath))
                 {
                     continue;
                 }
@@ -196,6 +199,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return _vorbisModule != IntPtr.Zero && _oggModule != IntPtr.Zero;
+        }
+
+        /// <summary>
+        /// Finds the libogg module that the libvorbis build in a folder imports.
+        /// </summary>
+        /// <param name="folder">Folder that holds the Vorbis build. Must not be null.</param>
+        /// <returns>The module path to load, or <c>null</c> when the folder holds no usable libogg.</returns>
+        /// <remarks>
+        /// The 32-bit libvorbis was linked against <c>libogg.dll</c> and the 64-bit one against <c>libogg64.dll</c>.
+        /// A 64-bit process therefore prefers <c>libogg64.dll</c> and falls back to <c>libogg.dll</c> for a build
+        /// linked the other way round; a 32-bit process looks only for <c>libogg.dll</c>, so a folder that carries
+        /// only <c>libogg64.dll</c> yields no usable module for it.
+        /// </remarks>
+        private static string ResolveOggModulePath(string folder)
+        {
+            string archPath = Path.Combine(folder, "libogg64.dll");
+            if (Environment.Is64BitProcess && File.Exists(archPath))
+            {
+                return archPath;
+            }
+
+            string plainPath = Path.Combine(folder, "libogg.dll");
+            if (File.Exists(plainPath))
+            {
+                return plainPath;
+            }
+
+            return Environment.Is64BitProcess && File.Exists(archPath) ? archPath : null;
         }
 
         /// <summary>
@@ -229,13 +260,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (channels < 1 || channels > 2)
             {
-                reason = "Ogg Vorbis는 1~2채널만 지원합니다.";
+                reason = "Ogg Vorbis supports 1 to 2 channels only.";
                 return false;
             }
 
             if (!EnsureVorbisModules())
             {
-                reason = "libvorbis/libogg 인코더를 찾지 못했습니다 (vorbis\\" + NativeFmod.ArchFolderName + ").";
+                reason = "The libvorbis/libogg encoder was not found (vorbis\\" + NativeFmod.ArchFolderName + ").";
                 return false;
             }
 
@@ -256,7 +287,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            reason = "Ogg Vorbis 인코딩 결과가 원본 크기(" + maxBytes + " bytes) 안에 들어가지 않습니다.";
+            reason = "The Ogg Vorbis encoding does not fit in the original size (" + maxBytes + " bytes).";
             return false;
         }
 
@@ -310,7 +341,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     || blockOut == null || analysis == null || addBlock == null || flushPacket == null
                     || streamInit == null || packetIn == null || pageOut == null || streamFlush == null)
                 {
-                    reason = "libvorbis/libogg 인코더 심볼을 찾지 못했습니다.";
+                    reason = "The libvorbis/libogg encoder symbols were not found.";
                     return null;
                 }
 
@@ -336,7 +367,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int result = encodeInit(infoPtr, channels, sampleRate, quality);
                 if (result != 0)
                 {
-                    reason = "vorbis_encode_init_vbr 실패 (code " + result + ").";
+                    reason = "vorbis_encode_init_vbr failed (code " + result + ").";
                     return null;
                 }
 
@@ -344,28 +375,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 result = analysisInit(dspPtr, infoPtr);
                 if (result != 0)
                 {
-                    reason = "vorbis_analysis_init 실패 (code " + result + ").";
+                    reason = "vorbis_analysis_init failed (code " + result + ").";
                     return null;
                 }
 
                 result = blockInit(dspPtr, blockPtr);
                 if (result != 0)
                 {
-                    reason = "vorbis_block_init 실패 (code " + result + ").";
+                    reason = "vorbis_block_init failed (code " + result + ").";
                     return null;
                 }
 
                 result = streamInit(streamPtr, 0x4F6767);
                 if (result != 0)
                 {
-                    reason = "ogg_stream_init 실패 (code " + result + ").";
+                    reason = "ogg_stream_init failed (code " + result + ").";
                     return null;
                 }
 
                 result = headerOut(dspPtr, commentPtr, headerPackets[0], headerPackets[1], headerPackets[2]);
                 if (result != 0)
                 {
-                    reason = "vorbis_analysis_headerout 실패 (code " + result + ").";
+                    reason = "vorbis_analysis_headerout failed (code " + result + ").";
                     return null;
                 }
 
@@ -388,7 +419,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     IntPtr channelsPtr = analysisBuffer(dspPtr, block);
                     if (channelsPtr == IntPtr.Zero)
                     {
-                        reason = "vorbis_analysis_buffer 실패.";
+                        reason = "vorbis_analysis_buffer failed.";
                         return null;
                     }
 

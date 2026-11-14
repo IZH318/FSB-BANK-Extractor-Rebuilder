@@ -25,6 +25,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -74,6 +75,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static readonly byte[] EmptyPasswordKey = new byte[1];
 
         /// <summary>
+        /// Code page the keyword is converted with before it is used as the key bytes.
+        /// </summary>
+        /// <remarks>
+        /// FMOD password-protects a bank with the raw bytes of the keyword, and the Windows tooling that wrote those
+        /// banks used the Western ANSI code page (Windows-1252) for them, which is also what fsbext reads back from
+        /// its command line. The conversion is pinned to that code page instead of the machine default: the same
+        /// keyword then produces the same key bytes on every machine, while pure ASCII keywords - where Windows-1252,
+        /// UTF-8 and every other ASCII-compatible code page agree - stay byte for byte what they were.
+        /// </remarks>
+        private static readonly Encoding FsbKeyEncoding = Encoding.GetEncoding(1252);
+
+        /// <summary>
         /// Builds the 256 entry permutation table.
         /// </summary>
         /// <returns>The table.</returns>
@@ -97,18 +110,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="password">Password; an empty password still applies the permutation.</param>
         /// <param name="algorithm">0 = permute after XOR, 1 = permute before XOR.</param>
         /// <param name="keyPosition">Running position inside the password, carried across buffers.</param>
+        /// <exception cref="ArgumentOutOfRangeException">
+        /// <paramref name="offset"/> or <paramref name="count"/> is negative, the range they describe does not lie
+        /// inside <paramref name="data"/>, or <paramref name="keyPosition"/> is negative.
+        /// </exception>
+        /// <remarks>
+        /// There is no matching encryption helper: this is the decryption direction only, and it is not its own
+        /// inverse once a key is set. While both the byte permutation and keystream XOR are involutions, they do not
+        /// commute, so running this twice does not restore the input.
+        /// </remarks>
         public static void CryptFsbBuffer(byte[] data, int offset, int count, string password, int algorithm, ref int keyPosition)
         {
-            if (data == null || count <= 0)
+            if (data == null)
+            {
+                return;
+            }
+
+            if (offset < 0 || offset > data.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset), offset,
+                    $"The offset has to lie between 0 and the buffer length ({data.Length}).");
+            }
+
+            if (count < 0 || count > data.Length - offset)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count), count,
+                    $"The count has to describe a range inside the buffer ({data.Length - offset} bytes available).");
+            }
+
+            if (count == 0)
             {
                 return;
             }
 
             // The password is used as raw key bytes, so it must be encoded exactly as the bank was written. The
-            // machine's ANSI code page is what this code uses; FMOD's Windows tooling wrote the key with the Western
-            // ANSI code page (Windows-1252), so the two agree only on a Western system. ASCII replaced every non-ASCII
-            // character with '?', which made a correct password fail for any non-ASCII key.
-            byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : Encoding.Default.GetBytes(password);
+            // conversion is pinned to the Western ANSI code page the FMOD tooling used; the machine default made a
+            // correct password fail on a machine with another code page. Pure ASCII keywords are unaffected.
+            byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : FsbKeyEncoding.GetBytes(password);
             byte[] table = FsbBytePermutation;
             int keyLength = key.Length;
             int position = keyPosition % keyLength;
@@ -199,8 +237,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Largest sample-header or name table size this validation accepts.</summary>
         private const int MaxFsbHeaderTableSize = 64 * 1024 * 1024;
 
-        /// <summary>Highest FSB5 codec id this validation accepts.</summary>
-        private const int MaxFsb5CodecId = 20;
+        /// <summary>Highest FSB5 header sub-version this validation accepts.</summary>
+        private const int MaxFsb5HeaderVersion = 1;
 
         /// <summary>FSB1 main header size: signature, sample count, data size, unused field.</summary>
         private const int Fsb1HeaderSize = 16;
@@ -248,6 +286,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when the header fields are consistent.</returns>
         private static bool LooksLikeFsbContainer(byte[] data, int offset, bool requireWholeContainer)
         {
+            return LooksLikeFsbContainer(data, offset, requireWholeContainer, data == null ? 0 : data.Length);
+        }
+
+        /// <summary>
+        /// Reports whether the buffer at the offset holds a plausible FSB container rather than just the four
+        /// signature bytes.
+        /// </summary>
+        /// <param name="data">Buffer to inspect.</param>
+        /// <param name="offset">Offset of the candidate signature.</param>
+        /// <param name="requireWholeContainer">Whether the buffer must also hold everything the header declares.</param>
+        /// <param name="containerEnd">
+        /// End of the container inside <paramref name="data"/>; the whole-container test is bounded by it instead of by
+        /// the buffer length, because the same buffer may go on with other signatures or trailing data.
+        /// </param>
+        /// <returns><c>true</c> when the header fields are consistent.</returns>
+        private static bool LooksLikeFsbContainer(byte[] data, int offset, bool requireWholeContainer, long containerEnd)
+        {
             if (!HasFsbSignature(data, offset))
             {
                 return false;
@@ -262,9 +317,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (version == 5)
             {
                 // FSB5 main header: header version, sample count, sample header size, name table size, data size, codec.
-                const int Fsb5HeaderSize = 0x3C;
-                int required = requireWholeContainer ? Fsb5HeaderSize : 0x1C;
-                if (data.Length < offset + required)
+                // Only the fields read below are required here; the base header size depends on the sub-version and is
+                // applied once that field has been read.
+                if (data.Length < offset + 0x1C)
                 {
                     return false;
                 }
@@ -275,18 +330,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int nameTableSize = BitConverter.ToInt32(data, offset + 0x10);
                 int dataSize = BitConverter.ToInt32(data, offset + 0x14);
                 int codec = BitConverter.ToInt32(data, offset + 0x18);
-                if (headerVersion < 0 || headerVersion > 5
+                if (headerVersion < 0 || headerVersion > MaxFsb5HeaderVersion
                     || numSamples < 1 || numSamples > 0x100000
                     || sampleHeadersSize < 0 || sampleHeadersSize > MaxFsbHeaderTableSize
                     || nameTableSize < 0 || nameTableSize > MaxFsbHeaderTableSize
                     || dataSize <= 0
-                    || codec < 0 || codec > MaxFsb5CodecId)
+                    || codec < 0 || codec > Fsb5CodecOpus)
                 {
                     return false;
                 }
 
-                long dataStart = (long)offset + Fsb5HeaderSize + sampleHeadersSize + nameTableSize;
-                return !requireWholeContainer || dataStart <= data.Length;
+                // The base header is not one size: a version 0 container carries four more bytes than a version 1
+                // one, and the parser splits the two the same way.
+                int baseHeaderSize = FsbSpecs.GetFsb5HeaderSize((uint)headerVersion);
+                if (requireWholeContainer && data.Length < offset + baseHeaderSize)
+                {
+                    return false;
+                }
+
+                long dataStart = (long)offset + baseHeaderSize + sampleHeadersSize + nameTableSize;
+                return !requireWholeContainer || dataStart <= containerEnd;
             }
 
             // Legacy FSB1..FSB4: sample count at 0x04 and, from FSB2, the sample header table size at 0x08.
@@ -320,7 +383,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 long tableBytes = (long)legacySamples * Fsb1SampleHeaderSize;
                 long tableEnd = tableOffset + tableBytes;
 
-                if (data.Length >= tableEnd)
+                if (containerEnd >= tableEnd)
                 {
                     if (requireWholeContainer && legacySamples > MaxFsb1ScanSamples)
                     {
@@ -636,33 +699,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Container Offset Probing
-        /// <summary>
-        /// Finds the first offset that holds a plausible FSB container.
-        /// </summary>
-        /// <param name="data">Buffer to scan.</param>
-        /// <returns>The offset, or -1 when none is found.</returns>
-        private static int FindFsbContainerOffset(byte[] data)
-        {
-            if (data == null)
-            {
-                return -1;
-            }
-
-            for (int i = 0; i + FSB_SIGNATURE_SIZE <= data.Length; i++)
-            {
-                if (data[i] == (byte)'F' && data[i + 1] == (byte)'S' && data[i + 2] == (byte)'B'
-                    && data[i + 3] >= (byte)'1' && data[i + 3] <= (byte)'5'
-                    && LooksLikeFsbContainer(data, i))
-                {
-                    return i;
-                }
-            }
-
-            return -1;
-        }
-
-        #endregion
         #region FSB File Decrypt Entry Points (TryDecryptFsbFile)
         /// <summary>
         /// Decrypts an encrypted container into a temporary file so the normal parser can read it.
@@ -672,13 +708,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="decryptedPath">Receives the decrypted copy path when the call succeeds.</param>
         /// <returns><c>true</c> when the file decrypted into a valid FSB container.</returns>
         /// <remarks>
-        /// The leading bytes select the algorithm for a whole-file FSB; if it fails the other one is not tried. The temporary copy is
-        /// removed when the process exits, and each (source file, password) pair is decrypted only once per session while its copy is cached.
+        /// The algorithm the leading bytes point at is a hint rather than a decision: when the decrypted copy fails
+        /// its structural check the other algorithm is tried before the keyword is rejected, because a header that
+        /// does not survive the probe does not prove the keyword wrong. A copy is filed under a key made of the
+        /// source path and a digest of the keyword, so the same container and keyword pair is answered from the cache
+        /// while the copy still exists, and every other keyword decrypts the container again. Cached copies are
+        /// removed by ResetEncryptedSession and by the process-exit hook for whatever is left.
         /// </remarks>
         public static bool TryDecryptFsbFile(string sourcePath, string password, out string decryptedPath)
         {
+            return TryDecryptFsbFile(sourcePath, password, CancellationToken.None, out decryptedPath);
+        }
+
+        /// <summary>
+        /// Decrypts an encrypted container into a temporary file so the normal parser can read it.
+        /// </summary>
+        /// <param name="sourcePath">Encrypted container path.</param>
+        /// <param name="password">Password to try.</param>
+        /// <param name="token">Cancellation token; cancelling abandons the attempt and removes its temporary copy.</param>
+        /// <param name="decryptedPath">Receives the decrypted copy path when the call succeeds.</param>
+        /// <returns><c>true</c> when the file decrypted into a valid FSB container.</returns>
+        public static bool TryDecryptFsbFile(string sourcePath, string password, CancellationToken token, out string decryptedPath)
+        {
             decryptedPath = null;
-            if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+            if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath) || token.IsCancellationRequested)
             {
                 return false;
             }
@@ -700,8 +753,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // The leading bytes say which algorithm applies, so the container is decrypted once instead of once
-            // per algorithm. Only the header is read for that decision; the body is streamed below.
+            // The leading bytes suggest which algorithm applies, so the happy path decrypts the container once. Only
+            // the header is read for that decision; the body is streamed below.
             int chosen;
             try
             {
@@ -717,55 +770,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (chosen >= 0)
             {
-                // The container is decrypted chunk by chunk straight into the temporary file. Reading the whole
-                // container into memory used to hold up to three copies of it (ciphertext, decrypted buffer, and the
-                // re-read after writing) and failed with OutOfMemoryException on large banks under the 32-bit build,
-                // which was then reported as a wrong keyword.
-                decryptedFile = CreateDecryptedTempPath();
-                if (decryptedFile == null)
-                {
-                    return false;
-                }
+                decryptedFile = TryDecryptWholeFile(sourcePath, password, chosen, token);
 
-                try
+                // The probe reads the header only, so it can disagree with the real parser, and a keyword that is
+                // right for a header the probe dislikes used to be rejected outright. The other algorithm is
+                // therefore tried before giving up; this second pass only runs after a failure.
+                if (decryptedFile == null && !token.IsCancellationRequested)
                 {
-                    if (!DecryptFileToPath(sourcePath, password, chosen, decryptedFile))
-                    {
-                        TryDeleteFile(decryptedFile);
-                        return false;
-                    }
+                    System.Diagnostics.Debug.WriteLine(
+                        $"TryDecryptFsbFile: algorithm {chosen} did not validate '{sourcePath}', trying {1 - chosen}.");
+                    decryptedFile = TryDecryptWholeFile(sourcePath, password, 1 - chosen, token);
                 }
-                catch (OutOfMemoryException ex)
-                {
-                    // Log the out-of-memory failure separately; it still returns the same null/false result as a wrong keyword, so the caller cannot tell them apart here.
-                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: out of memory decrypting '{sourcePath}': {ex.Message}");
-                    TryDeleteFile(decryptedFile);
-                    return false;
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot decrypt '{sourcePath}': {ex.Message}");
-                    TryDeleteFile(decryptedFile);
-                    return false;
-                }
-
-                if (!LooksLikeFsbContainerAtFileStart(decryptedFile))
-                {
-                    TryDeleteFile(decryptedFile);
-                    return false;
-                }
-
-                // The header alone is far too weak a test: the keystream repeats with the key length, so a key
-                // that is longer than the real one still decodes the main header while corrupting everything
-                // after it. Walking the sample table proves the header came out whole.
-                if (!IsConsistentContainer(decryptedFile, 0))
-                {
-                    TryDeleteFile(decryptedFile);
-                    return false;
-                }
-
-                System.Diagnostics.Debug.WriteLine(
-                    $"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {chosen}.");
             }
             else
             {
@@ -791,29 +806,105 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 byte[] bankPayload;
-                if (!TryDecryptBankPayload(original, password, out bankPayload))
+                int payloadStart;
+                if (!TryDecryptBankPayload(original, password, token, out bankPayload, out payloadStart))
                 {
                     return false;
                 }
 
-                decryptedFile = WriteDecryptedCopy(bankPayload);
-                if (decryptedFile == null)
+                string bankFile = WriteDecryptedCopy(bankPayload);
+                if (bankFile == null)
                 {
                     return false;
                 }
 
-                int payloadOffset = FindFsbContainerOffset(bankPayload);
-                if (payloadOffset < 0 || !IsConsistentContainer(decryptedFile, payloadOffset))
+                // The offset the payload was validated at is carried through, instead of searching the decrypted
+                // audio for a signature again: the sample data can hold those four bytes by chance, and validating
+                // such a coincidence would both accept the wrong keyword and misplace the container.
+                if (!IsConsistentContainer(bankFile, payloadStart))
                 {
-                    TryDeleteFile(decryptedFile);
+                    TryDeleteFile(bankFile);
                     return false;
                 }
 
                 System.Diagnostics.Debug.WriteLine(
                     $"TryDecryptFsbFile: decrypted the bank payload of '{sourcePath}'.");
+                decryptedFile = bankFile;
+            }
+
+            if (decryptedFile == null)
+            {
+                return false;
             }
 
             return PublishDecrypted(cacheKey, decryptedFile, out decryptedPath);
+        }
+
+        #endregion
+        #region Whole-File Decryption Flow
+        /// <summary>
+        /// Decrypts a whole container with one algorithm into a temporary file and validates the copy.
+        /// </summary>
+        /// <param name="sourcePath">Encrypted container. Must not be null.</param>
+        /// <param name="password">Password to apply.</param>
+        /// <param name="algorithm">Algorithm to decrypt with.</param>
+        /// <param name="token">Cancellation token for the copy loop.</param>
+        /// <returns>The temporary path, or <c>null</c> when the copy is not a valid container.</returns>
+        /// <remarks>
+        /// The copy is deleted on every failing branch, so a rejected attempt never leaves plain-text audio behind.
+        /// </remarks>
+        private static string TryDecryptWholeFile(string sourcePath, string password, int algorithm, CancellationToken token)
+        {
+            // The container is decrypted chunk by chunk straight into the temporary file. Reading the whole
+            // container into memory used to hold up to three copies of it (ciphertext, decrypted buffer, and the
+            // re-read after writing) and failed with OutOfMemoryException on large banks under the 32-bit build,
+            // which was then reported as a wrong keyword.
+            string decryptedFile = CreateDecryptedTempPath();
+            if (decryptedFile == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (!DecryptFileToPath(sourcePath, password, algorithm, decryptedFile, token))
+                {
+                    TryDeleteFile(decryptedFile);
+                    return null;
+                }
+            }
+            catch (OutOfMemoryException ex)
+            {
+                // Log the out-of-memory failure separately; it still returns the same null/false result as a wrong keyword, so the caller cannot tell them apart here.
+                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: out of memory decrypting '{sourcePath}': {ex.Message}");
+                TryDeleteFile(decryptedFile);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot decrypt '{sourcePath}': {ex.Message}");
+                TryDeleteFile(decryptedFile);
+                return null;
+            }
+
+            if (!LooksLikeFsbContainerAtFileStart(decryptedFile))
+            {
+                TryDeleteFile(decryptedFile);
+                return null;
+            }
+
+            // The header alone is far too weak a test: the keystream repeats with the key length, so a key
+            // that is longer than the real one still decodes the main header while corrupting everything
+            // after it. Walking the sample table proves the header came out whole.
+            if (!IsConsistentContainer(decryptedFile, 0))
+            {
+                TryDeleteFile(decryptedFile);
+                return null;
+            }
+
+            System.Diagnostics.Debug.WriteLine(
+                $"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {algorithm}.");
+            return decryptedFile;
         }
 
         #endregion
@@ -904,12 +995,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="password">Password to apply.</param>
         /// <param name="algorithm">Algorithm chosen for this container.</param>
         /// <param name="destinationPath">Where the plaintext is written.</param>
+        /// <param name="token">Cancellation token; checked once per chunk.</param>
         /// <returns><c>true</c> when the whole container was written.</returns>
         /// <remarks>
         /// The running key position is carried across chunks, so the keystream stays aligned with the file exactly as
         /// it would be for a single-buffer decrypt. Peak memory is one chunk regardless of container size.
         /// </remarks>
-        private static bool DecryptFileToPath(string sourcePath, string password, int algorithm, string destinationPath)
+        private static bool DecryptFileToPath(string sourcePath, string password, int algorithm, string destinationPath,
+            CancellationToken token)
         {
             const int ChunkSize = 1024 * 1024;
             byte[] buffer = new byte[ChunkSize];
@@ -921,6 +1014,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int read;
                 while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    if (token.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+
                     CryptFsbBuffer(buffer, 0, read, password, algorithm, ref keyPosition);
                     destination.Write(buffer, 0, read);
                 }
@@ -1030,16 +1128,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="original">Container contents.</param>
         /// <param name="password">Password to try.</param>
+        /// <param name="token">Cancellation token; cancelling abandons the attempt.</param>
         /// <param name="decrypted">Receives the container with its payload decrypted.</param>
+        /// <param name="dataStart">Receives the offset the decrypted payload was validated at.</param>
         /// <returns><c>true</c> when the payload decrypted into a valid FSB container.</returns>
         /// <remarks>
         /// The container header stays readable ("RIFF" / "FEV FMT "), and only the "SND " chunk data is encrypted,
         /// which is why the whole-file pass cannot succeed for this layout. Leading zero padding before the payload
-        /// is skipped, and the region is re-encrypted from its own key position.
+        /// is skipped, and the region is re-encrypted from its own key position. The offset that was validated is
+        /// reported back so the caller validates exactly this container instead of searching the result again.
         /// </remarks>
-        private static bool TryDecryptBankPayload(byte[] original, string password, out byte[] decrypted)
+        private static bool TryDecryptBankPayload(byte[] original, string password, CancellationToken token,
+            out byte[] decrypted, out int dataStart)
         {
             decrypted = null;
+            dataStart = 0;
             if (original == null || original.Length < 20
                 || original[0] != (byte)'R' || original[1] != (byte)'I'
                 || original[2] != (byte)'F' || original[3] != (byte)'F')
@@ -1059,21 +1162,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (original[offset] == (byte)'S' && original[offset + 1] == (byte)'N'
                     && original[offset + 2] == (byte)'D' && original[offset + 3] == (byte)' ')
                 {
-                    int dataStart = offset + 8;
-                    int dataEnd = offset + 8 + size;
-                    while (dataStart < dataEnd && original[dataStart] == 0)
+                    int payloadStart = offset + 8;
+                    int payloadEnd = offset + 8 + size;
+                    while (payloadStart < payloadEnd && original[payloadStart] == 0)
                     {
-                        dataStart++;
+                        payloadStart++;
                     }
 
                     for (int algorithm = 0; algorithm < 2; algorithm++)
                     {
+                        if (token.IsCancellationRequested)
+                        {
+                            return false;
+                        }
+
                         byte[] candidate = (byte[])original.Clone();
                         int keyPosition = 0;
-                        CryptFsbBuffer(candidate, dataStart, dataEnd - dataStart, password, algorithm, ref keyPosition);
-                        if (LooksLikeFsbContainer(candidate, dataStart))
+                        CryptFsbBuffer(candidate, payloadStart, payloadEnd - payloadStart, password, algorithm, ref keyPosition);
+
+                        // The whole-container bound is the end of the chunk: the bank continues after it, and the
+                        // declared container is only as long as the payload region, not as long as the file.
+                        if (LooksLikeFsbContainer(candidate, payloadStart, true, payloadEnd))
                         {
                             decrypted = candidate;
+                            dataStart = payloadStart;
                             return true;
                         }
                     }
@@ -1166,19 +1278,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Serialises keyword acquisition so parallel file analysis cannot open several dialogs.</summary>
         private static readonly object PasswordLock = new object();
 
-        /// <summary>Key candidates already searched for, per folder.</summary>
-        private static readonly Dictionary<string, List<string>> DiscoveryCache =
-            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
         /// <summary>Whether the current <see cref="FsbPassword"/> actually opened a container already.</summary>
         private static bool _passwordConfirmed;
 
         /// <summary>Whether the encrypted-file dialog was already answered in this session.</summary>
         private static bool _batchDone;
 
+        /// <summary>
+        /// Whether the last collection stopped at <see cref="MaxBatchFiles"/> and left containers unasked. The batch
+        /// is left open for the next trigger instead of being treated as answered.
+        /// </summary>
+        private static bool _batchTruncated;
+
         /// <summary>Keyword the dialog produced for each container.</summary>
         private static readonly Dictionary<string, string> BatchKeys =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Containers that were already listed in a keyword dialog. They are not listed a second time, which is what
+        /// keeps a cancelled batch from asking about the same rows again.
+        /// </summary>
+        private static readonly HashSet<string> BatchAttempted =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Most containers listed in one dialog.</summary>
         private const int MaxBatchFiles = 200;
@@ -1220,8 +1341,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lock (PasswordLock)
             {
                 _batchDone = false;
+                _batchTruncated = false;
                 _passwordConfirmed = false;
                 BatchKeys.Clear();
+                BatchAttempted.Clear();
                 FsbPassword = null;
             }
 
@@ -1241,6 +1364,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 TryDeleteFile(path);
             }
+
+            // The cached folder scans belong to the file set that just went away, and the folder contents may have
+            // been edited between the two loads.
+            ResetFolderCandidateCache();
+        }
+
+        #endregion
+        #region Folder Candidate Cache Reset
+        /// <summary>
+        /// Drops every cached folder scan.
+        /// </summary>
+        private static void ResetFolderCandidateCache()
+        {
+            lock (FolderCacheLock)
+            {
+                FolderCandidateCache.Clear();
+                _cacheStamp = 0;
+            }
+
+            FolderBuildLocks.Clear();
         }
 
         #endregion
@@ -1256,13 +1399,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             lock (PasswordLock)
             {
-                if (_batchDone)
+                // The batch stays open when the previous one stopped at the file cap: the containers beyond it were
+                // never listed, and treating the cap as an answer left them unopened for the whole session.
+                if (_batchDone && !_batchTruncated)
                 {
                     return;
                 }
 
-                _batchDone = true;
                 candidates = CollectEncryptedCandidates(loadedPaths);
+                if (candidates.Count < MaxBatchFiles)
+                {
+                    _batchDone = true;
+                    _batchTruncated = false;
+                }
             }
 
             // The dialog (and the headless automatic search) runs outside PasswordLock on purpose. AskEncryptionBatch
@@ -1285,7 +1434,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when a candidate decrypted the container.</returns>
         public static bool TryFindKeyword(string path, out string keyword)
         {
-            return TryFindKeywordCore(path, out keyword, false);
+            return TryFindKeywordCore(path, out keyword, false, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Runs the automatic search for one container and returns the first candidate that opens it.
+        /// </summary>
+        /// <param name="path">Container to open.</param>
+        /// <param name="keyword">Receives the working keyword.</param>
+        /// <param name="token">Cancellation token; checked per candidate and passed on to the decryption.</param>
+        /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        public static bool TryFindKeyword(string path, CancellationToken token, out string keyword)
+        {
+            return TryFindKeywordCore(path, out keyword, false, token);
         }
 
         /// <summary>
@@ -1301,7 +1462,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static bool TryFindKeywordWithFolder(string path, out string keyword)
         {
-            return TryFindKeywordCore(path, out keyword, true);
+            return TryFindKeywordCore(path, out keyword, true, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Searches the container's own bytes first, then falls back to its folder and every subfolder.
+        /// </summary>
+        /// <param name="path">Container to open.</param>
+        /// <param name="keyword">Receives the working keyword.</param>
+        /// <param name="token">Cancellation token; checked per candidate and passed on to the decryption.</param>
+        /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        public static bool TryFindKeywordWithFolder(string path, CancellationToken token, out string keyword)
+        {
+            return TryFindKeywordCore(path, out keyword, true, token);
         }
 
         #endregion
@@ -1312,27 +1485,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">Container to open.</param>
         /// <param name="keyword">Receives the working keyword.</param>
         /// <param name="includeFolder">Whether folder and subfolder candidates are added after the file's own.</param>
+        /// <param name="token">Cancellation token; checked per candidate and passed on to the decryption.</param>
         /// <returns><c>true</c> when a candidate decrypted the container.</returns>
-        private static bool TryFindKeywordCore(string path, out string keyword, bool includeFolder)
+        private static bool TryFindKeywordCore(string path, out string keyword, bool includeFolder, CancellationToken token)
         {
             keyword = null;
 
             byte[] probe;
-            if (!TryReadKeyProbe(path, out probe))
+            bool inconclusive;
+            if (!TryReadKeyProbe(path, out probe, out inconclusive))
             {
                 return false;
             }
 
-            foreach (string candidate in DiscoverEncryptionKeys(path, probe, includeFolder))
+            foreach (string candidate in DiscoverEncryptionKeys(path, probe, includeFolder, token))
             {
+                if (token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
                 // A full attempt decrypts the whole container and walks its sample table, which is far too much work
-                // for a candidate list this size; the payload's leading bytes decide first.
-                if (!MatchesKeyProbe(probe, candidate))
+                // for a candidate list this size; the payload's leading bytes decide first. When the payload is
+                // blank for the whole probe window the leading bytes cannot decide anything, so every candidate is
+                // handed to the structural validators instead of the search being abandoned.
+                if (!inconclusive && !MatchesKeyProbe(probe, candidate))
                 {
                     continue;
                 }
 
-                if (TryDecryptFsbFile(path, candidate, out _))
+                if (TryDecryptFsbFile(path, candidate, token, out _))
                 {
                     keyword = candidate;
                     return true;
@@ -1380,8 +1562,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // An unknown signature means encryption unless a plain FSB signature shows up in the first block.
+                    // An unknown signature means the container is encrypted unless a plain FSB signature shows up
+                    // anywhere in its first block. The window is read from offset 0: the four bytes already consumed
+                    // above are part of the block and can hold the "FSB" of a container whose signature is split
+                    // there.
                     int probe = (int)Math.Min(info.Length, 65536);
+                    fs.Seek(0, SeekOrigin.Begin);
                     byte[] buffer = reader.ReadBytes(probe);
                     for (int i = 0; i + 4 <= buffer.Length; i++)
                     {
@@ -1395,8 +1581,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return true;
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // An unreadable file is not evidence of encryption: reporting it as encrypted used to put a row in
+                // the keyword dialog that no password could ever satisfy.
+                System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot inspect '{path}': {ex.Message}");
                 return false;
             }
         }
@@ -1406,6 +1595,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="loadedPaths">Containers discovered for this load.</param>
         /// <returns>The candidate paths.</returns>
+        /// <remarks>
+        /// The caller holds <see cref="PasswordLock"/>. Containers that already went through a dialog are skipped, so a
+        /// later trigger collects what is left instead of repeating the same rows, and a list longer than
+        /// <see cref="MaxBatchFiles"/> leaves the batch open for the containers beyond the cap.
+        /// </remarks>
         private static List<string> CollectEncryptedCandidates(IEnumerable<string> loadedPaths)
         {
             var candidates = new List<string>();
@@ -1415,16 +1609,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool skippedByCap = false;
             foreach (string file in loadedPaths)
             {
-                if (candidates.Count >= MaxBatchFiles)
-                {
-                    break;
-                }
-
-                if (string.IsNullOrEmpty(file) || !seen.Add(file))
+                if (string.IsNullOrEmpty(file) || !seen.Add(file) || BatchAttempted.Contains(file))
                 {
                     continue;
+                }
+
+                if (candidates.Count >= MaxBatchFiles)
+                {
+                    skippedByCap = true;
+                    break;
                 }
 
                 if (LooksLikeEncryptedContainer(file))
@@ -1433,6 +1629,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
+            _batchTruncated = skippedByCap;
             return candidates;
         }
 
@@ -1526,11 +1723,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             List<string> pending = candidates;
             List<string> rejected = new List<string>();
 
+            // Every container that is about to be listed is remembered, so the same row is never asked about twice
+            // while the batch state is open.
+            lock (PasswordLock)
+            {
+                foreach (string file in candidates)
+                {
+                    BatchAttempted.Add(file);
+                }
+            }
+
             for (int pass = 0; pass < MaxPasses && pending.Count > 0; pass++)
             {
                 Dictionary<string, string> answers = AskEncryptionBatch(pending, rejected);
                 if (answers == null)
                 {
+                    // The dialog was cancelled. The batch is reopened so a container discovered later in this load can
+                    // still be asked about; the rows already listed stay in BatchAttempted, which keeps this one
+                    // question from being repeated.
+                    lock (PasswordLock)
+                    {
+                        _batchDone = false;
+                    }
+
                     return;
                 }
 
@@ -1677,30 +1892,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Marker the FMOD Unity integration serialises into the game's Unity asset file.</summary>
         private const string FmodSettingsMarker = "FMODStudioSettings";
 
-        /// <summary>Shortest key this search accepts.</summary>
-        private const int MinDiscoveredKeyLength = 6;
-
-        /// <summary>Longest key this search accepts.</summary>
-        private const int MaxDiscoveredKeyLength = 64;
-
         /// <summary>Largest asset file the key search reads.</summary>
         private const long MaxAssetScanBytes = 256L * 1024 * 1024;
 
-        /// <summary>
-        /// Tries to recover the bank key from the container itself.
-        /// </summary>
-        /// <param name="sourcePath">Container being opened.</param>
-        /// <returns>The candidate key, or <c>null</c> when none is found.</returns>
-        /// <remarks>
-        /// Folder files, parent folders and asset metadata are outside the search scope.
-        /// </remarks>
-        private static string TryDiscoverEncryptionKey(string sourcePath)
-        {
-            byte[] probe;
-            TryReadKeyProbe(sourcePath, out probe);
-            List<string> keys = DiscoverEncryptionKeys(sourcePath, probe, false);
-            return keys.Count > 0 ? keys[0] : null;
-        }
+        /// <summary>Bytes kept on each side of the settings marker when its key tokens are read.</summary>
+        private const int FmodSettingsWindowBefore = 64;
+        private const int FmodSettingsWindowAfter = 512;
 
         /// <summary>
         /// Collects the keyword candidates from the container and, when requested, its folder tree.
@@ -1708,24 +1905,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="sourcePath">Container being opened.</param>
         /// <param name="probe">Leading bytes of the encrypted payload, used for the header reconstruction.</param>
         /// <param name="includeFolder">Whether folder and subfolder candidates are added.</param>
+        /// <param name="token">Cancellation token; checked between the collection stages.</param>
         /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> DiscoverEncryptionKeys(string sourcePath, byte[] probe, bool includeFolder)
+        private static List<string> DiscoverEncryptionKeys(string sourcePath, byte[] probe, bool includeFolder,
+            CancellationToken token)
         {
             var keys = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
 
-            // Step one: read the keyword off the container's own ciphertext. The password repeats, and the zero
-            // bytes of the sample table leave it visible, so this needs no other file at all.
+            // The FMOD Unity settings marker comes first: the bank key is written beside it in plain text, which
+            // makes it the one reliable source. Every other step is a guess, and the list handed to the container is
+            // capped, so the marker tokens must be spent before the guesses fill it.
+            AddCandidates(keys, seen, CollectSettingsMarkerCandidates(sourcePath, token));
+
+            if (token.IsCancellationRequested)
+            {
+                return keys;
+            }
+
+            // Next, read the keyword off the container's own ciphertext. The password repeats, and the zero bytes of
+            // the sample table leave it visible, so this needs no other file at all.
             AddCandidates(keys, seen, RecoverKeysFromRepeats(probe));
 
+            if (token.IsCancellationRequested)
+            {
+                return keys;
+            }
+
             // Then whatever the container itself holds. The file name is deliberately excluded.
-            AddCandidates(keys, seen, CollectContainerCandidates(sourcePath));
+            AddCandidates(keys, seen, CollectContainerCandidates(sourcePath, token));
 
             // Folder candidates are a fallback only: they are considered after every candidate from the container
             // itself has been tried.
-            if (includeFolder)
+            if (includeFolder && !token.IsCancellationRequested)
             {
-                AddCandidates(keys, seen, CollectFolderCandidates(sourcePath));
+                AddCandidates(keys, seen, CollectFolderCandidates(sourcePath, token));
             }
 
             return keys;
@@ -1749,108 +1963,90 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Folder Candidate Caching
-        /// <summary>Serialises folder wide candidate collection so parallel searches do not repeat the same scan.</summary>
-        private static readonly object FolderComputeLock = new object();
-
+        #region Settings Marker Scanning
         /// <summary>
-        /// Returns the folder wide candidates, computing them once per folder.
+        /// Returns the bank keys written into the Unity asset files beside the container.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
+        /// <param name="token">Cancellation token; checked per asset file.</param>
         /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> GetFolderCandidates(string sourcePath)
+        /// <remarks>
+        /// The FMOD Unity integration stores the encryption key of its banks as a plain string in the
+        /// <c>FMODStudioSettings</c> object of the game's serialised assets, so it can be read without guessing. The
+        /// scan is bounded to the container's own directory: parent folders are not searched, and the result is
+        /// reused for the whole folder through the same cache the folder scan uses.
+        /// </remarks>
+        private static List<string> CollectSettingsMarkerCandidates(string sourcePath, CancellationToken token)
         {
-            lock (FolderComputeLock)
-            {
-                return ComputeFolderCandidates(sourcePath);
-            }
-        }
+            var keys = new List<string>();
 
-        /// <summary>
-        /// Computes the folder wide candidates; the caller holds <see cref="FolderComputeLock"/>.
-        /// </summary>
-        /// <param name="sourcePath">Container being opened.</param>
-        /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> ComputeFolderCandidates(string sourcePath)
-        {
-            string directory = null;
+            string directory;
             try
             {
                 directory = Path.GetDirectoryName(sourcePath);
             }
             catch (Exception)
             {
+                return keys;
             }
 
-            if (!string.IsNullOrEmpty(directory))
+            if (string.IsNullOrEmpty(directory))
             {
-                lock (DiscoveryCache)
+                return keys;
+            }
+
+            // The marker scan and the folder scan answer different questions, so they are cached under different
+            // keys; the write time of the directory invalidates both.
+            string cacheKey = directory + "|" + FmodSettingsMarker;
+            long writeTicks = ReadFolderWriteTicks(directory);
+            List<string> cached = TryGetCachedFolderCandidates(cacheKey, writeTicks);
+            if (cached != null)
+            {
+                return cached;
+            }
+
+            object gate = FolderBuildLocks.GetOrAdd(cacheKey, key => new object());
+            lock (gate)
+            {
+                cached = TryGetCachedFolderCandidates(cacheKey, writeTicks);
+                if (cached != null)
                 {
-                    List<string> cached;
-                    if (DiscoveryCache.TryGetValue(directory, out cached))
-                    {
-                        return cached;
-                    }
+                    return cached;
                 }
-            }
 
-            var keys = new List<string>();
-            try
-            {
-                // The FMOD Unity integration stores the bank key beside its settings marker in the same folder.
-                // Parent folders are deliberately not searched: key discovery is limited to the container and
-                // the files in its own directory.
-                if (!string.IsNullOrEmpty(directory))
+                string[] assets;
+                try
                 {
-                    string[] assets;
-                    try
+                    assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot list the assets of '{directory}': {ex.Message}");
+                    assets = new string[0];
+                }
+
+                foreach (string assetPath in assets)
+                {
+                    if (token.IsCancellationRequested)
                     {
-                        assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
-                    }
-                    catch (Exception)
-                    {
-                        assets = new string[0];
+                        break;
                     }
 
-                    foreach (string assetPath in assets)
+                    foreach (string key in FindKeysInAsset(assetPath))
                     {
-                        foreach (string key in FindKeysInAsset(assetPath))
+                        if (!keys.Contains(key))
                         {
-                            if (!keys.Contains(key))
-                            {
-                                keys.Add(key);
-                            }
+                            keys.Add(key);
                         }
                     }
                 }
-            }
-            catch (Exception)
-            {
-            }
 
-            // The marker candidates stay in front: they are the ones most likely to be the answer, and the folder
-            // list is tried before the per-container guesses.
-            foreach (string candidate in CollectFolderCandidates(sourcePath))
-            {
-                if (!keys.Contains(candidate))
-                {
-                    keys.Add(candidate);
-                }
-            }
-
-            if (!string.IsNullOrEmpty(directory))
-            {
-                lock (DiscoveryCache)
-                {
-                    DiscoveryCache[directory] = keys;
-                }
+                StoreFolderCandidates(cacheKey, writeTicks, keys);
             }
 
             return keys;
         }
 
-        #endregion
-        #region Settings Marker Scanning
         /// <summary>
         /// Finds the FMOD settings marker in one asset file and returns every key-like token beside it.
         /// </summary>
@@ -1874,8 +2070,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return keys;
                 }
 
-                int start = Math.Max(0, index - 64);
-                int end = Math.Min(data.Length, index + 512);
+                int start = Math.Max(0, index - FmodSettingsWindowBefore);
+                int end = Math.Min(data.Length, index + FmodSettingsWindowAfter);
                 return FindKeyTokens(data, start, end);
             }
             catch (Exception ex)
@@ -1919,7 +2115,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 int length = i - runStart;
-                if (length >= MinDiscoveredKeyLength && length <= MaxDiscoveredKeyLength)
+                if (length >= MinTokenLength && length <= MaxTokenLength)
                 {
                     string token = Encoding.ASCII.GetString(data, runStart, length);
                     if (token != FmodSettingsMarker && IsKeyLike(token) && !tokens.Contains(token))
@@ -2133,7 +2329,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Reports whether a container holds a decryptable payload chunk.
         /// </summary>
         /// <param name="path">Container to inspect.</param>
-        /// <returns><c>true</c> for a RIFF bank with a "SND " chunk, or for any non-RIFF file.</returns>
+        /// <returns>
+        /// <c>true</c> for a RIFF bank whose "SND " chunk is encrypted, or for a file whose leading bytes are
+        /// neither a RIFF header nor a plain FSB signature.
+        /// </returns>
+        /// <remarks>
+        /// The "SND " chunk is probed for an FSB signature before the bank is reported as encrypted: an ordinary
+        /// plaintext bank has the same RIFF shape, and listing it asked the user for a password that cannot exist.
+        /// A chunk whose payload is blank for the whole probe window decides nothing: the scan moves on to the
+        /// next chunk, so a bank whose chunks all stay blank is reported as carrying no encrypted payload.
+        /// </remarks>
         private static bool HasEncryptedPayload(string path)
         {
             try
@@ -2151,7 +2356,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         && head[2] == (byte)'F' && head[3] == (byte)'F';
                     if (!riff)
                     {
-                        return true;
+                        return !HasPlainFsbSignature(fs, reader);
                     }
 
                     long offset = 12;
@@ -2173,7 +2378,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (chunk[0] == (byte)'S' && chunk[1] == (byte)'N'
                             && chunk[2] == (byte)'D' && chunk[3] == (byte)' ')
                         {
-                            return true;
+                            // The chunk is read in probe-sized windows, because leading zero padding may precede
+                            // the payload. A plaintext payload answers with its own signature; a blank window
+                            // decides nothing and the next one is read.
+                            long payloadStart = offset + 8;
+                            long chunkEnd = offset + 8 + size;
+                            while (payloadStart < chunkEnd)
+                            {
+                                fs.Seek(payloadStart, SeekOrigin.Begin);
+                                byte[] probe = reader.ReadBytes(KeyProbeBytes);
+                                if (probe.Length == 0)
+                                {
+                                    return false;
+                                }
+
+                                int zeroes = 0;
+                                while (zeroes < probe.Length && probe[zeroes] == 0)
+                                {
+                                    zeroes++;
+                                }
+
+                                if (zeroes < probe.Length)
+                                {
+                                    // A plaintext payload states its container straight away, so nothing has to be
+                                    // decrypted and no keyword is needed for this bank. Anything else is encrypted.
+                                    return !LooksLikeFsbContainer(probe, zeroes, false);
+                                }
+
+                                payloadStart += probe.Length;
+                            }
+
+                            return false;
                         }
 
                         offset += 8 + size + (size & 1);
@@ -2182,10 +2417,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
             }
-            catch (Exception)
+            catch (IOException ex)
             {
-                return true;
+                // A file that cannot be read is not evidence of encryption: reporting it as one put a row in the
+                // keyword dialog that no password could ever satisfy.
+                System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot inspect the payload of '{path}': {ex.Message}");
+                return false;
             }
+            catch (UnauthorizedAccessException ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot open '{path}': {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Reports whether a file carries a plain FSB container that is already readable.
+        /// </summary>
+        /// <param name="fs">Stream of the file, opened for reading.</param>
+        /// <param name="reader">Reader over the same stream.</param>
+        /// <returns><c>true</c> when the file already starts with a plain, consistent container.</returns>
+        private static bool HasPlainFsbSignature(FileStream fs, BinaryReader reader)
+        {
+            long length = Math.Min(fs.Length, 65536);
+            fs.Seek(0, SeekOrigin.Begin);
+            byte[] buffer = reader.ReadBytes((int)length);
+            for (int i = 0; i + FSB_SIGNATURE_SIZE <= buffer.Length; i++)
+            {
+                if (HasFsbSignature(buffer, i) && LooksLikeFsbContainer(buffer, i, false))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         #endregion

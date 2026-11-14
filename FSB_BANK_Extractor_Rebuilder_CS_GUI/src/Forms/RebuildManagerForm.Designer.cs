@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -55,6 +55,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.btnClearAll = new System.Windows.Forms.Button();
             this.btnAutoMatch = new System.Windows.Forms.Button();
             this.dgvItems = new System.Windows.Forms.DataGridView();
+            this.lblStatus = new System.Windows.Forms.Label();
             this.pnlTop.SuspendLayout();
             this.tblWarningPanel.SuspendLayout();
             this.grpWarningLong.SuspendLayout();
@@ -70,6 +71,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.pnlTop.AutoSize = true;
             this.pnlTop.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
+            this.pnlTop.Controls.Add(this.lblStatus);
             this.pnlTop.Controls.Add(this.tblWarningPanel);
             this.pnlTop.Controls.Add(this.lblTarget);
             this.pnlTop.Dock = System.Windows.Forms.DockStyle.Top;
@@ -78,6 +80,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.pnlTop.Padding = new System.Windows.Forms.Padding(10, 10, 10, 5);
             this.pnlTop.Size = new System.Drawing.Size(704, 144);
             this.pnlTop.TabIndex = 0;
+            // 
+            // lblStatus
+            // 
+            this.lblStatus.AutoSize = true;
+            this.lblStatus.Dock = System.Windows.Forms.DockStyle.Top;
+            this.lblStatus.Location = new System.Drawing.Point(10, 139);
+            this.lblStatus.Name = "lblStatus";
+            this.lblStatus.Padding = new System.Windows.Forms.Padding(0, 4, 0, 0);
+            this.lblStatus.Size = new System.Drawing.Size(39, 16);
+            this.lblStatus.TabIndex = 4;
+            this.lblStatus.Text = "[READY]";
             // 
             // tblWarningPanel
             // 
@@ -118,7 +131,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lblWarningLongText.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lblWarningLongText.ForeColor = System.Drawing.SystemColors.ControlText;
             this.lblWarningLongText.Location = new System.Drawing.Point(8, 17);
-            this.lblWarningLongText.MaximumSize = new System.Drawing.Size(660, 0);
             this.lblWarningLongText.Name = "lblWarningLongText";
             this.lblWarningLongText.Padding = new System.Windows.Forms.Padding(0, 0, 0, 2);
             this.lblWarningLongText.Size = new System.Drawing.Size(17, 14);
@@ -146,7 +158,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lblWarningShortText.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lblWarningShortText.ForeColor = System.Drawing.SystemColors.ControlText;
             this.lblWarningShortText.Location = new System.Drawing.Point(8, 17);
-            this.lblWarningShortText.MaximumSize = new System.Drawing.Size(660, 0);
             this.lblWarningShortText.Name = "lblWarningShortText";
             this.lblWarningShortText.Padding = new System.Windows.Forms.Padding(0, 0, 0, 2);
             this.lblWarningShortText.Size = new System.Drawing.Size(17, 14);
@@ -174,7 +185,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lblWarningLoopText.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lblWarningLoopText.ForeColor = System.Drawing.SystemColors.ControlText;
             this.lblWarningLoopText.Location = new System.Drawing.Point(8, 17);
-            this.lblWarningLoopText.MaximumSize = new System.Drawing.Size(660, 0);
             this.lblWarningLoopText.Name = "lblWarningLoopText";
             this.lblWarningLoopText.Padding = new System.Windows.Forms.Padding(0, 0, 0, 2);
             this.lblWarningLoopText.Size = new System.Drawing.Size(17, 14);
@@ -375,5 +385,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.Label lblWarningShortText;
         private System.Windows.Forms.Label lblWarningLoopText;
         private System.Windows.Forms.TableLayoutPanel tblWarningPanel;
+        private System.Windows.Forms.Label lblStatus;
     }
 }

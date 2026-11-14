@@ -48,6 +48,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // The token source is read once into a local so the null check and the cancellation check below test the
+            // same instance. Dispose only cancels the source and leaves the field pointing at it, so the instance is
+            // never torn down and the null check cannot fire.
+            CancellationTokenSource cts = _cts;
+            if (cts == null || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
             try
             {
                 string colName = dgvItems.Columns[e.ColumnIndex].Name;
@@ -78,6 +87,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         UpdateWarningPanels();
                     }
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                // The form closed while the row was being updated; there is nothing left to report.
             }
             catch (Exception ex)
             {
@@ -119,139 +132,203 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private async void btnAutoMatch_Click(object sender, EventArgs e)
         {
-            // Step 1: Confirm the scan intent with the user.
-            // This prevents accidental starts of the potentially long-running scan process.
-            if (MessageBox.Show(MSG_AUTO_MATCH_CONFIRM, "Confirm Auto-Match", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.No)
+            // The confirmation and the folder picker pump messages, so a second click could reach this handler while
+            // the first one is still sitting in its dialog. The flag is taken before anything modal is shown.
+            if (_busy)
             {
                 return;
             }
 
-            // Step 2: Select the source directory via a FolderBrowserDialog.
-            using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
+            _busy = true;
+            try
             {
-                if (fbd.ShowDialog() != DialogResult.OK)
+                // Step 1: Confirm the scan intent with the user.
+                // This prevents accidental starts of the potentially long-running scan process.
+                if (MessageBox.Show(MSG_AUTO_MATCH_CONFIRM, "Confirm Auto-Match", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.No)
                 {
                     return;
                 }
 
-                string originalTitle = this.Text;
-                SetWorkingState(true, "[SCANNING] Searching for matching files...");
-
-                try
+                // Step 2: Select the source directory via a FolderBrowserDialog.
+                using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
                 {
-                    // Step 3: Scan the folder asynchronously for exact and smart matches.
-                    // Progress is reported to the window title to keep the UI responsive.
-                    var progress = new Progress<int>(percent =>
+                    if (fbd.ShowDialog() != DialogResult.OK)
                     {
-                        this.Text = $"{originalTitle} - [SCANNING] {percent}%";
-                    });
-
-                    // Snapshot the grid on the UI thread: the scan runs on a worker and must not touch
-                    // controls. The matches are mapped back to rows once the await returns.
-                    var rowSnapshot = new List<(int Index, string InternalName)>(dgvItems.Rows.Count);
-                    for (int i = 0; i < dgvItems.Rows.Count; i++)
-                    {
-                        rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value.ToString()));
-                    }
-
-                    var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(fbd.SelectedPath, rowSnapshot, progress, _cts.Token);
-
-                    var exactMatches = new List<(DataGridViewRow Row, string Path)>();
-                    foreach (var match in exactMatchesRaw)
-                    {
-                        if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
-                        {
-                            exactMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
-                        }
-                    }
-
-                    var smartMatches = new List<(DataGridViewRow Row, string Path)>();
-                    foreach (var match in smartMatchesRaw)
-                    {
-                        if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
-                        {
-                            smartMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
-                        }
-                    }
-
-                    // Step 4: Present the results and determine the application strategy.
-                    // If no matches are found, inform the user and exit early.
-                    if (exactMatches.Count == 0 && smartMatches.Count == 0)
-                    {
-                        MessageBox.Show("No matching files found in the selected folder.", "Result", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     }
 
-                    var finalApplyList = new List<(DataGridViewRow Row, string Path)>();
-                    StringBuilder msg = new StringBuilder("Scan Complete.\n\n");
-                    msg.AppendLine($"• Exact Matches Found: {exactMatches.Count}");
-                    msg.AppendLine($"• Smart Matches Found: {smartMatches.Count} (Suffix Ignored)\n");
-
-                    DialogResult result;
-
-                    // Differentiate between simple exact matches and mixed matches requiring user decision.
-                    if (smartMatches.Count > 0)
+                    // Dispose cancels the source, so it is read once here and every continuation below uses the local.
+                    CancellationTokenSource cts = _cts;
+                    if (cts == null)
                     {
-                        msg.AppendLine("Smart Match allows using a single file (e.g., 'Sound.wav') for multiple variations (e.g., 'Sound_1', 'Sound_2').\n");
-                        msg.AppendLine("Do you want to apply ALL matches (including Smart Matches)?");
-                        msg.AppendLine("- Yes: Apply Exact + Smart Matches");
-                        msg.AppendLine("- No: Apply Exact Matches Only");
-                        msg.AppendLine("- Cancel: Do nothing");
-                        result = MessageBox.Show(msg.ToString(), "Select Match Strategy", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                        return;
+                    }
 
-                        if (result == DialogResult.Cancel)
+                    string originalTitle = this.Text;
+                    SetWorkingState(true, "[SCANNING] Searching for matching files...");
+
+                    try
+                    {
+                        // Step 3: Scan the folder asynchronously for exact and smart matches.
+                        // Progress is reported to the visible status line, and to the window title for a foreground window.
+                        var progress = new Progress<int>(percent =>
                         {
+                            lblStatus.Text = $"[SCANNING] Searching for matching files... {percent}%";
+                            this.Text = $"{originalTitle} - [SCANNING] {percent}%";
+                        });
+
+                        // Snapshot the grid on the UI thread: the scan runs on a worker and must not touch
+                        // controls. The matches are mapped back to rows once the await returns.
+                        var rowSnapshot = new List<(int Index, string InternalName)>(dgvItems.Rows.Count);
+                        for (int i = 0; i < dgvItems.Rows.Count; i++)
+                        {
+                            rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value.ToString()));
+                        }
+
+                        var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(fbd.SelectedPath, rowSnapshot, progress, cts.Token);
+
+                        var exactMatches = new List<(DataGridViewRow Row, string Path)>();
+                        foreach (var match in exactMatchesRaw)
+                        {
+                            if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
+                            {
+                                exactMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
+                            }
+                        }
+
+                        var smartMatches = new List<(DataGridViewRow Row, string Path)>();
+                        foreach (var match in smartMatchesRaw)
+                        {
+                            if (match.RowIndex >= 0 && match.RowIndex < dgvItems.Rows.Count)
+                            {
+                                smartMatches.Add((dgvItems.Rows[match.RowIndex], match.Path));
+                            }
+                        }
+
+                        // Step 4: Present the results and determine the application strategy.
+                        // If no matches are found, inform the user and exit early.
+                        if (exactMatches.Count == 0 && smartMatches.Count == 0)
+                        {
+                            MessageBox.Show("No matching files found in the selected folder.", "Result", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
 
-                        finalApplyList.AddRange(exactMatches);
-                        if (result == DialogResult.Yes)
+                        var finalApplyList = new List<(DataGridViewRow Row, string Path)>();
+                        StringBuilder msg = new StringBuilder("Scan Complete.\n\n");
+                        msg.AppendLine($"• Exact Matches Found: {exactMatches.Count}");
+                        msg.AppendLine($"• Smart Matches Found: {smartMatches.Count} (Suffix Ignored)\n");
+
+                        DialogResult result;
+
+                        // Differentiate between simple exact matches and mixed matches requiring user decision.
+                        if (smartMatches.Count > 0)
                         {
-                            finalApplyList.AddRange(smartMatches);
+                            msg.AppendLine("Smart Match allows using a single file (e.g., 'Sound.wav') for multiple variations (e.g., 'Sound_1', 'Sound_2').\n");
+                            msg.AppendLine("Do you want to apply ALL matches (including Smart Matches)?");
+                            msg.AppendLine("- Yes: Apply Exact + Smart Matches");
+                            msg.AppendLine("- No: Apply Exact Matches Only");
+                            msg.AppendLine("- Cancel: Do nothing");
+                            result = MessageBox.Show(msg.ToString(), "Select Match Strategy", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+
+                            if (result == DialogResult.Cancel)
+                            {
+                                return;
+                            }
+
+                            finalApplyList.AddRange(exactMatches);
+                            if (result == DialogResult.Yes)
+                            {
+                                finalApplyList.AddRange(smartMatches);
+                            }
+                        }
+                        else
+                        {
+                            msg.AppendLine("Do you want to apply these exact matches?");
+                            result = MessageBox.Show(msg.ToString(), "Confirm Match", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+
+                            if (result == DialogResult.No)
+                            {
+                                return;
+                            }
+                            finalApplyList.AddRange(exactMatches);
+                        }
+
+                        // Step 5: Apply the selected matches to the grid items.
+                        if (finalApplyList.Count > 0)
+                        {
+                            SetWorkingState(true, $"[APPLYING] Updating {finalApplyList.Count} items...");
+
+                            for (int i = 0; i < finalApplyList.Count; i++)
+                            {
+                                cts.Token.ThrowIfCancellationRequested();
+                                var item = finalApplyList[i];
+                                this.Text = $"{originalTitle} - [APPLYING] {(int)((float)(i + 1) / finalApplyList.Count * 100)}%";
+                                lblStatus.Text = $"[APPLYING] Updating {i + 1} / {finalApplyList.Count}...";
+                                await SetRowStateAsync(item.Row, item.Path);
+                            }
+
+                            UpdateWarningPanels();
+
+                            // A matched file is only a suggestion until it has been analysed: a replacement that is
+                            // missing or cannot be opened is marked [ERR] by SetRowStateAsync, so the count of the
+                            // applied matches alone would claim success for rows the build will later reject.
+                            int errorCount = 0;
+                            int longCount = 0;
+                            foreach (var item in finalApplyList)
+                            {
+                                string state = item.Row.Cells[COL_STATE].Value?.ToString();
+                                if (state == "[ERR]")
+                                {
+                                    errorCount++;
+                                }
+                                else if (state == "[LONG]")
+                                {
+                                    longCount++;
+                                }
+                            }
+
+                            if (errorCount > 0 || longCount > 0)
+                            {
+                                StringBuilder report = new StringBuilder(
+                                    $"Applied {finalApplyList.Count - errorCount} of {finalApplyList.Count} replacements.");
+                                if (errorCount > 0)
+                                {
+                                    report.Append($"\n\n{errorCount} file(s) could not be used and are marked [ERR]. Fix them before starting the build.");
+                                }
+
+                                if (longCount > 0)
+                                {
+                                    report.Append($"\n\n{longCount} file(s) are longer than the original. {MSG_LONG_BODY}");
+                                }
+
+                                MessageBox.Show(report.ToString(), "Result", MessageBoxButtons.OK,
+                                    errorCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                            }
+                            else
+                            {
+                                MessageBox.Show($"Successfully applied {finalApplyList.Count} replacements.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
                         }
                     }
-                    else
+                    catch (OperationCanceledException)
                     {
-                        msg.AppendLine("Do you want to apply these exact matches?");
-                        result = MessageBox.Show(msg.ToString(), "Confirm Match", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-
-                        if (result == DialogResult.No)
-                        {
-                            return;
-                        }
-                        finalApplyList.AddRange(exactMatches);
+                        // This exception is expected if the form is closed during the operation. Silently exit.
                     }
-
-                    // Step 5: Apply the selected matches to the grid items.
-                    if (finalApplyList.Count > 0)
+                    catch (Exception ex)
                     {
-                        SetWorkingState(true, $"[APPLYING] Updating {finalApplyList.Count} items...");
-
-                        for (int i = 0; i < finalApplyList.Count; i++)
-                        {
-                            _cts.Token.ThrowIfCancellationRequested();
-                            var item = finalApplyList[i];
-                            this.Text = $"{originalTitle} - [APPLYING] {(int)((float)(i + 1) / finalApplyList.Count * 100)}%";
-                            await SetRowStateAsync(item.Row, item.Path);
-                        }
-
-                        UpdateWarningPanels();
-                        MessageBox.Show($"Successfully applied {finalApplyList.Count} replacements.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        SetWorkingState(false, "[ERROR] " + ex.Message);
+                        MessageBox.Show($"An error occurred during auto-match: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    finally
+                    {
+                        SetWorkingState(false, "[READY] Waiting for user input.");
+                        this.Text = originalTitle;
                     }
                 }
-                catch (OperationCanceledException)
-                {
-                    // This exception is expected if the form is closed during the operation. Silently exit.
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"An error occurred during auto-match: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-                finally
-                {
-                    SetWorkingState(false, "[READY] Waiting for user input.");
-                    this.Text = originalTitle;
-                }
+            }
+            finally
+            {
+                _busy = false;
             }
         }
 
@@ -274,6 +351,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var smartMatches = new List<(int RowIndex, string Path)>();
                 Regex suffixRegex = new Regex(REGEX_SUFFIX_PATTERN, RegexOptions.Compiled);
 
+                // The folder is listed once and matched in memory. Probing every candidate with File.Exists cost seven
+                // round trips per row and, worse, reported a present file as missing as soon as the combined path ran
+                // past MAX_PATH. A name that differs only in case is the same file on Windows, so the lookup is
+                // case-insensitive.
+                var folderIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string file in Directory.EnumerateFiles(folder))
+                {
+                    token.ThrowIfCancellationRequested();
+
+                    string fileName = Path.GetFileName(file);
+                    if (!folderIndex.ContainsKey(fileName))
+                    {
+                        folderIndex[fileName] = file;
+                    }
+                }
+
                 for (int i = 0; i < rows.Count; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -289,11 +382,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         progress.Report(percent);
                     }
 
-                    // Check for an exact name match (e.g., "Sound_01.wav").
+                    // Check for an exact name match (e.g., "Sound_01.wav"). The internal name is sanitised first: an
+                    // FSB may carry characters that are illegal in a file name, which made Path.Combine throw.
+                    string safeName = Utilities.SanitizeFileName(internalName);
                     foreach (var ext in SupportedExtensions)
                     {
-                        string candidate = Path.Combine(folder, internalName + ext);
-                        if (File.Exists(candidate))
+                        if (folderIndex.TryGetValue(safeName + ext, out string candidate))
                         {
                             exactMatches.Add((rowIndex, candidate));
                             exactFound = true;
@@ -302,13 +396,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // If no exact match, check for a smart match (e.g., "Sound_01" matches "Sound.wav").
-                    if (!exactFound && suffixRegex.IsMatch(internalName))
+                    if (!exactFound && suffixRegex.IsMatch(safeName))
                     {
-                        string baseName = suffixRegex.Replace(internalName, "");
+                        string baseName = suffixRegex.Replace(safeName, "");
                         foreach (var ext in SupportedExtensions)
                         {
-                            string baseCandidate = Path.Combine(folder, baseName + ext);
-                            if (File.Exists(baseCandidate))
+                            if (folderIndex.TryGetValue(baseName + ext, out string baseCandidate))
                             {
                                 smartMatches.Add((rowIndex, baseCandidate));
                                 break;
@@ -330,21 +423,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void btnClearAll_Click(object sender, EventArgs e)
         {
-            // Confirm the reset action with the user.
-            if (MessageBox.Show("Are you sure you want to reset all replacements?", "Confirm Reset", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            // The confirmation pumps messages, so a second click would re-enter this handler and run a nested reset.
+            if (_busy)
             {
+                return;
+            }
+
+            _busy = true;
+            try
+            {
+                // Confirm the reset action with the user.
+                if (MessageBox.Show("Are you sure you want to reset all replacements?", "Confirm Reset", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                // Read once: Dispose cancels the source while a continuation below may still be pending.
+                CancellationTokenSource cts = _cts;
+                if (cts == null)
+                {
+                    return;
+                }
+
                 SetWorkingState(true, "[RESETTING] Clearing all replacements...");
                 foreach (DataGridViewRow row in dgvItems.Rows)
                 {
-                    if (_cts.IsCancellationRequested)
+                    if (cts.IsCancellationRequested)
                     {
                         break;
                     }
                     await SetRowStateAsync(row, null);
                 }
-                SetWorkingState(false, "[READY] Waiting for user input.");
+
+                if (!cts.IsCancellationRequested)
+                {
+                    SetWorkingState(false, "[READY] Waiting for user input.");
+                }
                 UpdateWarningPanels();
             }
+            catch (OperationCanceledException)
+            {
+                // The form closed during the reset; the row loop already stopped and nothing is left to report.
+            }
+            finally
+            {
+                _busy = false;
+            }
+        }
+
+        #endregion
+        #region Cancel Action
+        /// <summary>
+        /// Handles the Click event of the btnCancel control.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        private void BtnCancel_Click(object sender, EventArgs e)
+        {
+            // Cancel and Esc are the answer to "discard the configuration?", so the close guard must stay silent.
+            _cancelRequested = true;
         }
 
         #endregion
@@ -383,25 +520,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Collect all modified items from the grid and perform validation.
             foreach (DataGridViewRow row in dgvItems.Rows)
             {
-                string state = row.Cells[COL_STATE].Value.ToString();
-                if (state != "[ORG]")
-                {
-                    if (state == "[LONG]")
-                    {
-                        longWarningCount++;
-                    }
+                // PopulateDataAsync yields every 256 rows, so a row the population has not reached yet has no state
+                // value at all. Pressing Enter (the accept button) while the grid was still filling threw a
+                // NullReferenceException out of this handler.
+                string state = row.Cells[COL_STATE].Value?.ToString();
 
-                    if (state == "[ERR]")
-                    {
-                        errorCount++;
-                    }
-                    // Add the item to the batch list if it has been modified.
-                    ResultBatchItems.Add(new BatchItem
-                    {
-                        TargetIndex = ((AudioInfo)row.Tag).Index,
-                        NewFilePath = row.Cells[COL_REPLACEMENT_PATH].Value.ToString()
-                    });
+                // A row without a state carries no replacement either, so it is skipped instead of being treated as one.
+                if (string.IsNullOrEmpty(state) || state == "[ORG]")
+                {
+                    continue;
                 }
+
+                if (state == "[LONG]")
+                {
+                    longWarningCount++;
+                }
+
+                if (state == "[ERR]")
+                {
+                    errorCount++;
+                }
+
+                // Add the item to the batch list if it has been modified.
+                ResultBatchItems.Add(new BatchItem
+                {
+                    TargetIndex = ((AudioInfo)row.Tag).Index,
+                    NewFilePath = row.Cells[COL_REPLACEMENT_PATH].Value?.ToString() ?? string.Empty
+                });
             }
 
             // Prevent the build from starting if there are validation errors.
@@ -441,6 +586,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 this.DialogResult = DialogResult.None;
                 return;
             }
+
+            // Every check passed, so the dialog is closing to build: the configuration is being consumed, not discarded.
+            _buildStarted = true;
         }
 
         #endregion

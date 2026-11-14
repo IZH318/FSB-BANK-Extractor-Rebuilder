@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-09
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -40,9 +40,59 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int VAG_FLAG_END_NO_DECODE = 0x07;
 
         /// <summary>
+        /// Flag value <c>0x06</c>, the SPU loop start and loop repeat bits. <see cref="IsVagEndMarker"/> treats it
+        /// as an end marker, so its block decodes to silence even though the flag marks a block that still carries
+        /// 28 samples of audio.
+        /// </summary>
+        private const int VAG_FLAG_LOOP_START_END_NO_REPEAT = 0x06;
+
+        /// <summary>
+        /// Flag value <c>0x03</c>, the SPU loop end and loop repeat bits. <see cref="IsVagEndMarker"/> also treats
+        /// it as an end marker, so its block decodes to silence even though the flag marks a block that still
+        /// carries 28 samples of audio.
+        /// </summary>
+        private const int VAG_FLAG_LOOP_START_END = 0x03;
+
+        /// <summary>
+        /// Returns whether a block's SPU flag marks it as an end marker rather than audio.
+        /// </summary>
+        /// <param name="flag">The low nibble of the block's flag byte.</param>
+        /// <returns><c>true</c> when the block terminates the run and carries no audio.</returns>
+        /// <remarks>
+        /// The SPU flag bits are bit 0 loop end, bit 1 loop repeat and bit 2 loop start, so only <c>0x07</c> is
+        /// the end-of-stream combination. This method also returns <c>true</c> for <c>0x03</c> (loop end and
+        /// repeat) and <c>0x06</c> (loop start and repeat), so the 28 audio samples those flagged blocks carry are
+        /// decoded as silence.
+        /// </remarks>
+        private static bool IsVagEndMarker(int flag)
+        {
+            return flag == VAG_FLAG_END_NO_DECODE || flag == VAG_FLAG_LOOP_START_END_NO_REPEAT
+                || flag == VAG_FLAG_LOOP_START_END;
+        }
+
+        /// <summary>
         /// Samples stored in one ADPCM block.
         /// </summary>
         private const int VAG_SAMPLES_PER_BLOCK = 28;
+
+        /// <summary>
+        /// Bounds the per-sample predictor history. A valid block keeps the history inside roughly 2^20, so 2^24
+        /// leaves every valid stream untouched while keeping the value well away from the int range limit.
+        /// </summary>
+        private const int VAG_HISTORY_LIMIT = 1 << 24;
+
+        /// <summary>
+        /// Converts the scaled float prediction sum into an int without invoking the unspecified float-to-int
+        /// conversion for out-of-range values.
+        /// </summary>
+        /// <param name="prediction">The prediction sum scaled by 256.</param>
+        /// <returns>The sum clamped to the int range.</returns>
+        private static int ClampVagPrediction(float prediction)
+        {
+            if (prediction >= int.MaxValue) return int.MaxValue;
+            if (prediction <= int.MinValue) return int.MinValue;
+            return (int)prediction;
+        }
 
         /// <summary>
         /// Predictor coefficient pairs as exact fractions of 64, matching the specification. The reference decoders
@@ -96,6 +146,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (totalFrames <= 0)
             {
+                return null;
+            }
+
+            if (totalFrames > int.MaxValue / (channels * 2L))
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"VAG: '{info.Name}' declares {totalFrames} PCM frames, which exceeds the supported output size.");
                 return null;
             }
 
@@ -166,10 +223,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            // Byte 1 is the SPU flag, not audio. The end-marker flag means the block decodes to silence, and a shift
+            // Byte 1 is the SPU flag, not audio. The end-marker flags mean the block decodes to silence, and a shift
             // above 12 is not encodable, so it is replaced by 9 (not clamped to 12) the way the reference decoders do.
             int flag = data[offset + 1] & 0x0F;
-            bool decodeSamples = flag != VAG_FLAG_END_NO_DECODE;
+            bool decodeSamples = !IsVagEndMarker(flag);
             if (shift > 12)
             {
                 shift = 9;
@@ -199,7 +256,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The reference decoders scale the nibble into a 20-bit range and mix the prediction at
                         // 1/256 precision, which reproduces the hardware's fixed-point arithmetic.
                         sample = nibble << shiftFactor;
-                        sample += (int)((coefficient1 * history1 + coefficient2 * history2) * 256.0f);
+                        sample += ClampVagPrediction((coefficient1 * history1 + coefficient2 * history2) * 256.0f);
                         sample >>= 8;
                     }
 
@@ -213,9 +270,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         clamped = short.MinValue;
                     }
 
-                    // The history keeps the unclamped value, as the reference decoders do.
+                    // The history keeps the unclamped value, as the reference decoders do, bounded to the envelope a
+                    // real stream can reach so a corrupt block cannot latch a bogus value for the rest of the channel.
                     history2 = history1;
-                    history1 = sample;
+                    history1 = sample > VAG_HISTORY_LIMIT ? VAG_HISTORY_LIMIT
+                        : sample < -VAG_HISTORY_LIMIT ? -VAG_HISTORY_LIMIT
+                        : sample;
 
                     if (frame < frameCount)
                     {

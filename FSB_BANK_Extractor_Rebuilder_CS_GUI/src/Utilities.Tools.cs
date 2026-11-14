@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -197,8 +197,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string toolPath = GetVgmstreamToolPath();
             if (!File.Exists(toolPath) || !File.Exists(info.SourcePath))
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"vgmstream delegation skipped for '{info.Name}': tool present={File.Exists(toolPath)}, source present={File.Exists(info.SourcePath)}. Expected {VGMSTREAM_EXPECTED_VERSION} at {toolPath}.");
+                // The tool is not shipped with this application, so this is the normal state of a build without it.
+                // The reason is recorded through the shared diagnostic channel as well, because Debug.WriteLine is a
+                // no-op in a release build and the extraction would otherwise fail with no explanation at all.
+                string reason = !File.Exists(toolPath)
+                    ? $"The vgmstream external decoder is missing ({toolPath}). This codec cannot be extracted without vgmstream\\{VGMSTREAM_EXE_NAME}."
+                    : $"The source file could not be found: {info.SourcePath}";
+                Utilities.RecordDiagnostic(reason);
+                System.Diagnostics.Debug.WriteLine($"vgmstream delegation skipped for '{info.Name}': {reason}");
                 return null;
             }
 

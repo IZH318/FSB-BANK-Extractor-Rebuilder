@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -229,7 +229,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 try
                 {
                     process.StartInfo.FileName = fsBankToolPath;
-                    process.StartInfo.Arguments = $"-o \"{outputPath}\" -format {formatArg} {qualityArg} \"{sourceAudioPath}\"";
+                    process.StartInfo.Arguments =
+                        $"-o {QuoteArgument(outputPath)} -format {formatArg} {qualityArg} {QuoteArgument(sourceAudioPath)}";
                     process.StartInfo.RedirectStandardOutput = true;
                     process.StartInfo.RedirectStandardError = true;
                     process.StartInfo.UseShellExecute = false;
@@ -328,6 +329,56 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return process.HasExited;
+        }
+
+        /// <summary>
+        /// Quotes one argument for the Windows command-line parser the tool's C runtime uses.
+        /// </summary>
+        /// <param name="argument">The argument to quote. Can be null or empty.</param>
+        /// <returns>The argument wrapped in quotes, with the escapes that parser requires.</returns>
+        /// <remarks>
+        /// Wrapping a path in quotes is not enough: a backslash that sits directly before the closing quote is read as
+        /// an escaped quote, so the argument would continue into the next one. Every run of backslashes that ends where
+        /// a quote is emitted is doubled, and an embedded quote is escaped, which is the rule documented for the
+        /// Microsoft C runtime argument parser.
+        /// </remarks>
+        private static string QuoteArgument(string argument)
+        {
+            if (string.IsNullOrEmpty(argument))
+            {
+                return "\"\"";
+            }
+
+            var sb = new StringBuilder(argument.Length + 8);
+            sb.Append('"');
+
+            int backslashes = 0;
+            foreach (char c in argument)
+            {
+                if (c == '\\')
+                {
+                    backslashes++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    // The quote itself needs one backslash, plus two for each pending backslash.
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                    continue;
+                }
+
+                sb.Append('\\', backslashes);
+                backslashes = 0;
+                sb.Append(c);
+            }
+
+            // Backslashes before the closing quote must be doubled so none of them escapes it.
+            sb.Append('\\', backslashes * 2);
+            sb.Append('"');
+            return sb.ToString();
         }
 
         #endregion

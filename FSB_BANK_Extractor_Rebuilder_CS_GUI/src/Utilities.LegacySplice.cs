@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -87,13 +87,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             reason = null;
             if (string.IsNullOrEmpty(path) || newPayload == null || newPayload.Length == 0)
             {
-                reason = "인수나 대체 페이로드가 비어 있습니다.";
+                reason = "The arguments or the replacement payload are empty.";
                 return false;
             }
 
             if (newPayload.Length > info.DataLength)
             {
-                reason = string.Format("대체 페이로드가 원본보다 큽니다 ({0} > {1} bytes).", newPayload.Length, info.DataLength);
+                reason = string.Format("The replacement payload is larger than the original ({0} > {1} bytes).", newPayload.Length, info.DataLength);
                 return false;
             }
 
@@ -113,7 +113,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     bool hasBasicHeaders;
                     if (!ReadLegacyTableHeader(fs, reader, baseOffset, out version, out numSamples, out sampleHeadersSize, out alignSampleDataTo32, out hasBasicHeaders))
                     {
-                        reason = "레거시 FSB 헤더를 읽지 못했습니다.";
+                        reason = "The legacy FSB header could not be read.";
                         return false;
                     }
 
@@ -121,14 +121,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long tableEnd = tableStart + sampleHeadersSize;
                     if (tableStart <= baseOffset || tableEnd > fs.Length)
                     {
-                        reason = "컨테이너 경계를 벗어났습니다.";
+                        reason = "The table lies outside the container bounds.";
                         return false;
                     }
 
                     LegacySampleFields? located = LocateSample(fs, reader, version, baseOffset, tableStart, tableEnd, numSamples, alignSampleDataTo32, hasBasicHeaders, info.Index);
                     if (located == null)
                     {
-                        reason = "해당 서브사운드의 샘플 헤더를 찾지 못했습니다.";
+                        reason = "The sample header of the target sub-sound was not found.";
                         return false;
                     }
 
@@ -143,7 +143,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
                         if ((reader.ReadUInt32() & LEGACY_MODE_DUPLICATE) != 0)
                         {
-                            reason = "앞 샘플의 데이터를 공유하는 중복(FSOUND_DUPLICATE) 서브사운드라서 교체할 수 없습니다.";
+                            reason = "The sub-sound is a duplicate (FSOUND_DUPLICATE) that shares the previous sample's data, so it cannot be replaced.";
                             return false;
                         }
                     }
@@ -155,7 +155,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long windowEnd = windowStart + info.DataLength;
                     if (windowStart < 0 || windowEnd > fs.Length)
                     {
-                        reason = "샘플 데이터 구간이 파일 범위를 벗어나 교체할 수 없습니다.";
+                        reason = "The sample data window lies outside the file, so it cannot be replaced.";
                         return false;
                     }
 

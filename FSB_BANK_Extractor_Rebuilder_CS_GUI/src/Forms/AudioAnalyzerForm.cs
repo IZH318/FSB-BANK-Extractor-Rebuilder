@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -69,9 +69,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const float METER_MIN_DB = -60.0f;
 
             /// <summary>
-            /// The number of historical spectrum snapshots to keep for rendering the spectrogram.
+            /// The wall clock length in milliseconds of one spectrogram column. It matches the render timer
+            /// interval, but a column does not stand for one FFT snapshot: when a new snapshot is consumed the
+            /// display advances by every interval that elapsed, so one snapshot fills several columns after a
+            /// dropped frame and the time axis follows the wall clock rather than the snapshot count.
             /// </summary>
-            public const int SPECTRUM_HISTORY_COUNT = 512;
+            public const int SPECTRUM_COLUMN_INTERVAL_MS = 16;
+
+            /// <summary>
+            /// The coherent gain of the analysis window (Hanning: the window averages 0.5). The FFT DSP reports
+            /// windowed magnitudes, so they are divided by this gain before the decibel conversion.
+            /// </summary>
+            public const float FFT_WINDOW_COHERENT_GAIN = 0.5f;
+
+            /// <summary>
+            /// The number of consecutive DSP read failures after which the render timer is stopped. A single
+            /// transient failure is recovered from; only a persistent one ends the display.
+            /// </summary>
+            public const int MAX_CONSECUTIVE_READ_FAILURES = 25;
 
             /// <summary>
             /// The minimum decibel value for the spectrum analyzer's Y-axis.
@@ -144,11 +159,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const float RATIO_ANALYSIS = 0.35f;
 
             /// <summary>
-            /// The proportional height of the statistics panel.
-            /// </summary>
-            public const float RATIO_STATS = 0.45f;
-
-            /// <summary>
             /// The padding used between UI elements.
             /// </summary>
             public const int PADDING = 8;
@@ -157,6 +167,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// The fixed width of the loudness information panel.
             /// </summary>
             public const int LOUDNESS_PANEL_WIDTH = 200;
+        }
+
+        /// <summary>
+        /// Contains the bounds the form uses when it has to wait for another party during teardown.
+        /// </summary>
+        private static class AnalyzerConstants
+        {
+            /// <summary>
+            /// Upper bound, in milliseconds, for the close path to wait until the vectorscope reader left its native
+            /// calls. The reader checks its token between short waits and between bounded reads, so it normally returns
+            /// far inside this bound.
+            /// </summary>
+            /// <remarks>
+            /// The wait does not guarantee that a reader stuck in a native call is gone: after this bound the close
+            /// path proceeds and the FMOD systems are released anyway. A read still in flight at that point relies on
+            /// FMOD returning an error for a released handle rather than crashing, which is why the bound is kept
+            /// short and the reader's reads are size-limited.
+            /// </remarks>
+            public const int READER_DRAIN_TIMEOUT_MS = 1000;
         }
 
         #endregion
@@ -239,6 +268,163 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Render Palette
+        /// <summary>
+        /// Holds the GDI+ objects every repaint draws with. The previous code allocated the same brushes, pens and
+        /// string formats dozens of times per frame; they now live for the whole form and are released by
+        /// <see cref="Dispose(bool)"/>.
+        /// </summary>
+        private sealed class RenderPalette : IDisposable
+        {
+            /// <summary>The background brush of every panel.</summary>
+            public readonly SolidBrush PanelBackground = new SolidBrush(AppTheme.PANEL_BG);
+
+            /// <summary>The background brush of the graph areas.</summary>
+            public readonly SolidBrush GraphBackground = new SolidBrush(AppTheme.GRAPH_BG);
+
+            /// <summary>The text brush of the axis labels, the panel titles and the timeline header.</summary>
+            public readonly SolidBrush AxisText = new SolidBrush(AppTheme.AXIS_TEXT);
+
+            /// <summary>The text brush of the secondary labels.</summary>
+            public readonly SolidBrush Label = new SolidBrush(AppTheme.LABEL);
+
+            /// <summary>The text brush of a value that is not flagged.</summary>
+            public readonly SolidBrush ValueNormal = new SolidBrush(AppTheme.VAL_NORMAL);
+
+            /// <summary>The text brush of a value that exceeds a limit.</summary>
+            public readonly SolidBrush ValueDanger = new SolidBrush(AppTheme.VAL_DANGER);
+
+            /// <summary>The text brush of a value that deserves attention without being over a limit.</summary>
+            public readonly SolidBrush ValueWarning = new SolidBrush(AppTheme.VAL_WARNING);
+
+            /// <summary>The text brush of a value that satisfies its target.</summary>
+            public readonly SolidBrush ValueOk = new SolidBrush(AppTheme.VAL_OK);
+
+            /// <summary>The fill brush of a blinking clip indicator.</summary>
+            public readonly SolidBrush ClipOn = new SolidBrush(AppTheme.CLIP_ON);
+
+            /// <summary>The fill brush of an inactive clip indicator.</summary>
+            public readonly SolidBrush ClipOff = new SolidBrush(AppTheme.CLIP_OFF);
+
+            /// <summary>The fill brush of a meter bar below the warning range.</summary>
+            public readonly SolidBrush MeterLow = new SolidBrush(AppTheme.METER_LOW);
+
+            /// <summary>The background brush of a meter slot.</summary>
+            public readonly SolidBrush MeterBackground = new SolidBrush(AppTheme.METER_BG);
+
+            /// <summary>The fill brush of a meter bar in the warning range.</summary>
+            public readonly SolidBrush MeterMid = new SolidBrush(AppTheme.METER_MID);
+
+            /// <summary>The fill brush of a meter bar at or above 0 dBFS.</summary>
+            public readonly SolidBrush MeterHigh = new SolidBrush(AppTheme.METER_HIGH);
+
+            /// <summary>The solid pen of the panel frames, the separators and the vectorscope grid.</summary>
+            public readonly Pen Border = new Pen(AppTheme.GRID);
+
+            /// <summary>The dotted pen of the graph grids.</summary>
+            public readonly Pen GridDotted = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot };
+
+            /// <summary>The pen of the playback position line.</summary>
+            public readonly Pen Playhead = new Pen(AppTheme.PLAYHEAD, 1);
+
+            /// <summary>The pen of the oscilloscope trace.</summary>
+            public readonly Pen Oscilloscope = new Pen(AppTheme.OSCILLOSCOPE, 1.5f);
+
+            /// <summary>The pen of the Lissajous figure.</summary>
+            public readonly Pen Vectorscope = new Pen(AppTheme.VECTORSCOPE, 1.0f);
+
+            /// <summary>The pen of the per-channel peak marker.</summary>
+            public readonly Pen PeakMarker = new Pen(AppTheme.VAL_NORMAL);
+
+            /// <summary>The centred single-line label format.</summary>
+            public readonly StringFormat Center = new StringFormat { Alignment = StringAlignment.Center };
+
+            /// <summary>The centred label format that also centres vertically.</summary>
+            public readonly StringFormat CenterMiddle = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+            /// <summary>The right-aligned, vertically centred label format of the metric axes.</summary>
+            public readonly StringFormat RightMiddle = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
+
+            /// <summary>The right-aligned label format of the timeline header and the spectrogram axis.</summary>
+            public readonly StringFormat Far = new StringFormat { Alignment = StringAlignment.Far };
+
+            /// <summary>
+            /// Releases every cached GDI+ object. A second call disposes already released objects again, which
+            /// GDI+ tolerates.
+            /// </summary>
+            public void Dispose()
+            {
+                PanelBackground.Dispose();
+                GraphBackground.Dispose();
+                AxisText.Dispose();
+                Label.Dispose();
+                ValueNormal.Dispose();
+                ValueDanger.Dispose();
+                ValueWarning.Dispose();
+                ValueOk.Dispose();
+                ClipOn.Dispose();
+                ClipOff.Dispose();
+                MeterLow.Dispose();
+                MeterBackground.Dispose();
+                MeterMid.Dispose();
+                MeterHigh.Dispose();
+                Border.Dispose();
+                GridDotted.Dispose();
+                Playhead.Dispose();
+                Oscilloscope.Dispose();
+                Vectorscope.Dispose();
+                PeakMarker.Dispose();
+                Center.Dispose();
+                CenterMiddle.Dispose();
+                RightMiddle.Dispose();
+                Far.Dispose();
+            }
+        }
+
+        #endregion
+        #region Clip Scope Helper
+        /// <summary>
+        /// Restricts the drawing of a Graphics object to one rectangle for the lifetime of the scope and restores
+        /// the previous clip region when it ends, so no early return can leave the clip narrowed or leak the saved
+        /// region.
+        /// </summary>
+        private struct ClipScope : IDisposable
+        {
+            /// <summary>The Graphics object whose clip is narrowed.</summary>
+            private readonly Graphics _graphics;
+
+            /// <summary>The clip that was active before the scope started; null once it has been restored.</summary>
+            private Region _previous;
+
+            /// <summary>
+            /// Saves the current clip of <paramref name="graphics"/> and restricts it to <paramref name="bounds"/>.
+            /// </summary>
+            /// <param name="graphics">The Graphics object to narrow.</param>
+            /// <param name="bounds">The rectangle the drawing is limited to until the scope ends.</param>
+            public ClipScope(Graphics graphics, Rectangle bounds)
+            {
+                _graphics = graphics;
+                _previous = graphics.Clip;
+                graphics.SetClip(bounds);
+            }
+
+            /// <summary>
+            /// Restores the saved clip and releases the region it was copied from. Calling it twice is harmless.
+            /// </summary>
+            public void Dispose()
+            {
+                if (_previous == null)
+                {
+                    return;
+                }
+
+                _graphics.Clip = _previous;
+                _previous.Dispose();
+                _previous = null;
+            }
+        }
+
+        #endregion
         #endregion
 
         #region 3. Fields & State
@@ -250,18 +436,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private Font _fontTitle;
         private Font _fontAxis;
 
-        /// <summary>Grid pen shared by every spectrogram frame; it used to be allocated on each render tick.</summary>
-        private readonly Pen _spectrogramGridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot };
-
-        /// <summary>Axis text brush shared by every spectrogram frame.</summary>
-        private readonly Brush _spectrogramAxisBrush = new SolidBrush(AppTheme.AXIS_TEXT);
-
-        /// <summary>Right-aligned axis label format shared by every spectrogram frame.</summary>
-        private readonly StringFormat _spectrogramAxisFormat = new StringFormat
-        {
-            Alignment = StringAlignment.Far,
-            LineAlignment = StringAlignment.Center
-        };
+        /// <summary>
+        /// The brushes, pens and string formats every frame paints with. They live for the whole form, so a
+        /// repaint never allocates one; <see cref="Dispose(bool)"/> releases them.
+        /// </summary>
+        private readonly RenderPalette _palette = new RenderPalette();
 
         // State variables for the dynamic analysis view.
         private AnalysisTool _panel1Tool = AnalysisTool.Spectrum;
@@ -307,7 +486,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// per bitmap size and reused for every frame.
         /// </summary>
         private byte[] _spectrogramPixels;
-        private List<float[]> _spectrumHistory;
+
+        /// <summary>
+        /// The magnitude spectrum of the newest FFT snapshot, in the units the FFT DSP reports. One buffer is
+        /// reused for every snapshot, so no tick allocates; the paint path only ever needs this newest one.
+        /// </summary>
+        private float[] _spectrumSnapshot;
+
+        /// <summary>
+        /// How many entries of <see cref="_spectrumSnapshot"/> hold valid data. Zero while no snapshot is available.
+        /// </summary>
+        private volatile int _spectrumSnapshotLength;
+
+        /// <summary>
+        /// Incremented for every published snapshot, so the paint path can tell whether the columns it draws
+        /// stand for data that has already been scrolled in.
+        /// </summary>
+        private int _spectrumSnapshotVersion;
+
+        /// <summary>
+        /// The version of the snapshot the spectrogram has already scrolled in. Measured against
+        /// <see cref="_spectrumSnapshotVersion"/> while holding <see cref="_spectrogramClockLock"/>.
+        /// </summary>
+        private int _spectrogramConsumedVersion;
+
+        /// <summary>
+        /// Stopwatch that drives the spectrogram time axis; the display scrolls by elapsed wall time, never by
+        /// how often the paint handler happened to run.
+        /// </summary>
+        private readonly System.Diagnostics.Stopwatch _spectrogramClock = System.Diagnostics.Stopwatch.StartNew();
+
+        /// <summary>
+        /// The wall clock time in <see cref="_spectrogramClock"/> ticks of the last scrolled spectrogram column.
+        /// </summary>
+        private long _spectrogramLastColumnTicks;
+
+        /// <summary>
+        /// Guards the spectrogram column bookkeeping, which the paint path reads and the reset path rewinds.
+        /// </summary>
+        private readonly object _spectrogramClockLock = new object();
+
         #endregion
         #region Audio Info & Session State
         private bool _isInitialized = false;
@@ -324,6 +542,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private long[] _clipResetTime;
         private float _smoothingFactor = 0.7f;
         private int _peakHoldTimeMs = 2000;
+
+        /// <summary>
+        /// The peak marker level held per channel. A new maximum takes over immediately; once
+        /// <see cref="_peakHoldExpiry"/> has passed, the value follows the current peak again.
+        /// </summary>
+        private float[] _heldPeak;
+
+        /// <summary>
+        /// The time in milliseconds of the monotonic <see cref="_spectrogramClock"/> at which the peak marker of each
+        /// channel stops holding the captured maximum.
+        /// </summary>
+        private long[] _peakHoldExpiry;
+
+        /// <summary>
+        /// The number of consecutive DSP read failures, so one transient FMOD hiccup does not stop the display.
+        /// </summary>
+        private int _consecutiveReadFailures;
 
         // Accumulators for tracking session statistics.
         private float[] _statMaxPeak;
@@ -396,21 +631,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private volatile bool _isFormVisible;
 
+        #endregion
+        #region Vectorscope Snapshot Type
         /// <summary>
-        /// The interleaved L/R window published to the paint code. A fixed buffer reused across windows, so the
-        /// paint path never allocates per frame.
+        /// One published window of interleaved L/R frames. The object is immutable once it is published, so the
+        /// paint side always reads a stable array together with the number of frames that belong to it.
         /// </summary>
-        private float[] _vectorscopePcm;
+        private sealed class VectorscopeSnapshot
+        {
+            /// <summary>
+            /// Creates a snapshot over a buffer the publisher no longer writes to until its next cycle.
+            /// </summary>
+            /// <param name="pcm">The interleaved frames.</param>
+            /// <param name="frames">The number of valid frames in <paramref name="pcm"/>.</param>
+            /// <param name="channels">The number of interleaved channels per frame.</param>
+            /// <param name="bufferIndex">The index of the triple-buffer slot that holds <paramref name="pcm"/>, or <c>-1</c> when the buffer does not come from that pool.</param>
+            public VectorscopeSnapshot(float[] pcm, int frames, int channels)
+            {
+                Pcm = pcm;
+                Frames = frames;
+                Channels = channels;
+            }
+
+            /// <summary>Gets the interleaved frames.</summary>
+            public float[] Pcm { get; }
+
+            /// <summary>Gets the number of valid frames.</summary>
+            public int Frames { get; }
+
+            /// <summary>Gets the number of interleaved channels per frame.</summary>
+            public int Channels { get; }
+        }
+
+        #endregion
+        #region Vectorscope Snapshot & Buffer Pool
+        /// <summary>
+        /// The interleaved L/R window published to the paint code. The reader fills the back buffer and publishes it
+        /// with <see cref="Interlocked.Exchange{T}(ref T, T)"/>, so the paint path always reads an array that is not
+        /// being written and never sees a half updated window.
+        /// </summary>
+        private VectorscopeSnapshot _vectorscopeSnapshot;
 
         /// <summary>
-        /// The number of valid frames in <see cref="_vectorscopePcm"/>; zero while no window is available.
+        /// The buffer the reader fills before publishing it; it is never the buffer the published snapshot holds.
         /// </summary>
-        private volatile int _vectorscopeFrames;
-
-        /// <summary>
-        /// The number of interleaved channels in <see cref="_vectorscopePcm"/>, clamped to two for display.
-        /// </summary>
-        private volatile int _vectorscopeChannels;
+        private float[] _vectorscopePcmBack;
 
         #endregion
         #region Vectorscope Roll Buffers & Reader Runtime State
@@ -451,6 +716,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// flight; a slow read is skipped instead of queued.
         /// </summary>
         private volatile bool _vectorscopeReadInFlight;
+
+        /// <summary>
+        /// Serialises the FMOD calls the vectorscope reader makes on the handle it opened for itself.
+        /// </summary>
+        /// <remarks>
+        /// The reader decodes from its own stream, never from the playing channel, so these calls need no ordering
+        /// against playback or the paint path. Making them take the application-wide lock put a 100 Hz disk read in
+        /// the same critical section the UI thread uses for the tick, the playhead position and every playback
+        /// start, which made selection feel unresponsive. Only the calls that touch a shared object - opening the
+        /// stream on the core system, the playback position query and the mixer latency - still take that lock.
+        /// </remarks>
+        private readonly object _vectorscopeReaderLock = new object();
+
+        /// <summary>
+        /// The running reader loops, so the close path can drain every one of them before the FMOD systems are
+        /// released. A superseded reader is cancelled by the next attach but may still be inside a native call when
+        /// that happens, so tracking only the newest one would leave the older ones running into the release.
+        /// Guarded by <see cref="_vectorscopeReaderTaskLock"/>: the UI thread registers an entry, the reader's
+        /// completion continuation removes it on the thread pool, and the close path snapshots the list to drain.
+        /// </summary>
+        private readonly System.Collections.Generic.List<System.Threading.Tasks.Task> _vectorscopeReaderTasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
+
+        /// <summary>
+        /// Guards <see cref="_vectorscopeReaderTasks"/>.
+        /// </summary>
+        private readonly object _vectorscopeReaderTaskLock = new object();
 
         /// <summary>
         /// Output latency in frames derived once from the DSP buffer size. A negative value means "not computed yet".
@@ -518,8 +809,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _fontLabel = new Font("Segoe UI", 8f, FontStyle.Regular);
             _fontValue = new Font("Consolas", 9f, FontStyle.Bold);
             _fontAxis = new Font("Segoe UI", 7f, FontStyle.Regular);
-
-            _spectrumHistory = new List<float[]>();
 
             // Enable double buffering to reduce flicker during high-speed rendering.
             this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.DoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -609,11 +898,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _activeChannel.getVolume(out _lastKnownVolume);
             }
 
-            // Retrieve sample rate to configure analysis parameters.
+            // Retrieve sample rate to configure analysis parameters. A sound that reports no rate would make every
+            // bin calculation below a division by zero, so the value is clamped to a rate that is still valid for
+            // the frequency mapping.
             lock (_fmodLock ?? _fmodFallbackLock)
             {
                 sound.getDefaults(out _currentSampleRate, out _);
             }
+            _currentSampleRate = Math.Max(_currentSampleRate, 8000.0f);
 
             // The DSP units are created and attached, and the sound format is queried, under the shared
             // lock. Each hold only covers these short native calls: no drawing or allocation happens here.
@@ -635,8 +927,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
                 if (_fftDsp.hasHandle())
                 {
+                    // A Hanning window keeps the leakage of a tone into neighbouring bins about two orders of
+                    // magnitude below a rectangular one; the paint path divides the reported magnitudes by the
+                    // window's coherent gain before converting them to decibels.
                     _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
-                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.RECT);
+                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.HANNING);
                     _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
                     _fftDsp.setActive(true);
                 }
@@ -678,6 +973,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _smoothedRMS = new float[safeChannels];
             _smoothedPeak = new float[safeChannels];
             _clipResetTime = new long[safeChannels];
+            _heldPeak = new float[safeChannels];
+            _peakHoldExpiry = new long[safeChannels];
 
             // Clear arrays to ensure a clean state.
             Array.Clear(_statMinRMS, 0, safeChannels);
@@ -714,10 +1011,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Resets the analyzer state and releases FMOD DSP resources.
         /// </summary>
-        private void ResetAnalysis()
+        /// <param name="drainReader">
+        /// When <c>true</c>, waits a bounded time for the vectorscope reader to leave its native calls before they are
+        /// returned. Only the close path passes <c>true</c>: an item change keeps the FMOD systems alive and waiting
+        /// there would stall the selection for no reason, while the close path is followed by the release of those
+        /// systems and a reader still inside a call would touch freed objects.
+        /// </param>
+        private void ResetAnalysis(bool drainReader = false)
         {
             // Cancel the dedicated vectorscope reader so it never reads for a stale item.
-            StopVectorscopeReader();
+            StopVectorscopeReader(drainReader);
 
             // Stop updates and reset state flags.
             renderTimer.Stop();
@@ -778,7 +1081,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _spectrogramBitmap?.Dispose();
             _spectrogramBitmap = null;
 
-            _spectrumHistory?.Clear();
+            // The scratch buffer still holds the columns of the previous item, so it is dropped with the bitmap.
+            _spectrogramPixels = null;
+
+            // Drop the published spectrum so the next item never paints the magnitudes of the previous one, and
+            // rewind the spectrogram time base with it.
+            lock (_spectrogramClockLock)
+            {
+                _spectrumSnapshotLength = 0;
+                _spectrumSnapshotVersion = 0;
+                _spectrogramConsumedVersion = 0;
+                _spectrogramLastColumnTicks = _spectrogramClock.Elapsed.Ticks;
+            }
+
+            // Reset the session maxima with the buffers. Without this, the panels of the next item would report
+            // the largest momentary, short term, true peak and DC values of the item analysed before it.
+            ClearLoudnessAccumulators();
+
+            // The volume baseline belongs to the item as well: a stale value would trigger one spurious
+            // "volume changed" reset on the first tick of the next item.
+            _lastKnownVolume = -1.0f;
+
+            // The DSP read failure budget is per item; a new attach gets a fresh one.
+            _consecutiveReadFailures = 0;
+        }
+
+        /// <summary>
+        /// Resets the tracked loudness accumulators to the values a fresh measurement session starts from.
+        /// </summary>
+        private void ClearLoudnessAccumulators()
+        {
+            _statMaxMomentaryLUFS = -100.0f;
+            _statMaxShortTermLUFS = -100.0f;
+            _statMaxTruePeak = -100.0f;
+            _statDcOffset = 0.0f;
         }
 
         /// <summary>
@@ -796,9 +1132,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Reset tracked maximum loudness statistics.
-            _statMaxMomentaryLUFS = -100.0f;
-            _statMaxShortTermLUFS = -100.0f;
-            _statMaxTruePeak = -100.0f;
+            ClearLoudnessAccumulators();
 
             // Force a repaint to reflect the reset values.
             panelDrawingSurface.Invalidate();

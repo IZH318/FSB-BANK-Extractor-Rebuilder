@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -152,6 +152,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             var selectedNode = treeViewInfo.SelectedNode;
             string finalFilePath = string.Empty;
             LogWriter localLogger = null;
+            bool cancellableJobStarted = false;
 
             try
             {
@@ -166,6 +167,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sfd.Filter = FileConstants.FilterWav;
                         sfd.FileName = Utilities.SanitizeFileName(selectedNode.Text) + FileConstants.ExtWav;
 
+                        // Open next to the container the sound came from rather than the OS's last-used folder.
+                        sfd.InitialDirectory = GetInitialSaveDirectory(data);
+
                         // If the user confirms the save path.
                         if (sfd.ShowDialog() == DialogResult.OK)
                         {
@@ -176,6 +180,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Step 3: Transition the application to the Extracting state and initialize logging.
                             _fmodManager.Stop();
                             SetApplicationState(ApplicationState.Extracting);
+
+                            // A single decode can still take minutes on a large stream, so it is routed through the same
+                            // cancellable-job pair the batch runs use: the status bar gains its Cancel button and the
+                            // click is honoured below.
+                            CancellationToken cancellationToken = BeginCancellableJob();
+                            cancellableJobStarted = true;
 
                             // Initialize the detailed session logger if enabled.
                             if (chkVerboseLog.Checked)
@@ -214,20 +224,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 lblStatus.Text = detailedStatus;
 
                                 // Synchronize the progress bar value with the report, safely clamping to Maximum.
-                                if (report.Percentage >= 0)
-                                {
-                                    int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                                    progressBar.Value = safeValue;
-                                }
+                                ReportProgress(report.Percentage);
                             });
 
                             // Step 4: Start the extraction process asynchronously on a background thread.
+                            // ExtractSingleWavAsync decodes one stream without a token parameter, so the request is
+                            // observed at the boundaries around it: before the decode starts, and again on its result.
+                            if (cancellationToken.IsCancellationRequested)
+                            {
+                                lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                                return;
+                            }
+
                             Stopwatch sw = Stopwatch.StartNew();
                             long bytesWritten = await _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath, progressHandler);
                             sw.Stop();
 
                             // Step 5: Process the result and provide final feedback to the user.
-                            if (bytesWritten >= 0)
+                            if (cancellationToken.IsCancellationRequested)
+                            {
+                                // The decode finished before the click was seen; the file is complete, so it is kept,
+                                // but the run is reported as cancelled instead of claiming success.
+                                lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                            }
+                            else if (bytesWritten >= 0)
                             {
                                 // Log technical metadata if verbose logging is active.
                                 if (localLogger != null)
@@ -292,6 +312,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
+                // The Cancel button is only meaningful while the job runs, so it is hidden on every exit path.
+                if (cancellableJobStarted)
+                {
+                    EndCancellableJob();
+                }
+
                 // Reset the application to an Idle state and clean up the logger.
                 SetApplicationState(ApplicationState.Idle);
                 localLogger?.Dispose();
@@ -413,6 +439,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Prompt for save location and execute the rebuild process.
                     using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterFmodFiles, FileName = bankName })
                     {
+                        // Start next to the source container instead of the OS's last-used folder.
+                        sfd.InitialDirectory = GetInitialSaveDirectory(refNodeData);
+
                         string selectedPath = null;
 
                         // Keep asking until the user picks a destination that is not the loaded source container.
@@ -530,7 +559,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool success = false;
             RebuildResult result = null;
 
-            // The status-bar Cancel button stops the search between quality trials; the trial in flight finishes.
+            // The status-bar Cancel button cancels the job token and also calls ForceKillChildProcess, so a build
+            // already running is terminated instead of finishing; the search additionally stops between trials.
             CancellationToken cancellationToken = BeginCancellableJob();
 
             try
@@ -550,16 +580,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     lblStatus.Text = report.Status;
-                    if (report.Percentage >= 0)
-                    {
-                        // The rebuild reports its progress per quality trial, so a retried trial starts lower than the
-                        // one before it. The bar only moves forward inside one operation.
-                        int safeValue = Math.Min(report.Percentage, progressBar.Maximum);
-                        if (safeValue > progressBar.Value)
-                        {
-                            progressBar.Value = safeValue;
-                        }
-                    }
+                    ReportProgress(report.Percentage);
                 });
 
                 result = await _rebuildService.RebuildAsync(
@@ -714,6 +735,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // If an audio node is selected, use its parent container.
             if (targetNode.Tag is AudioDataNode)
             {
+                // A root-level audio node has no parent, so the index tools have no container to work on.
+                if (targetNode.Parent == null)
+                {
+                    MessageBox.Show("Please select a file/folder that directly contains audio files.\n(e.g., an FSB node or a Bank node with audio)",
+                        UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 targetNode = targetNode.Parent;
             }
 

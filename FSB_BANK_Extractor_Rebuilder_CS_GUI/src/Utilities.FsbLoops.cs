@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-07
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -40,12 +40,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="fsbPath">The rebuilt container to patch in place. Must not be <c>null</c>.</param>
         /// <param name="loops">The per-sub-sound loop state, indexed by sub-sound. Can be <c>null</c>.</param>
-        /// <returns>The number of sub-sounds whose loop state was updated.</returns>
+        /// <returns>The number of sub-sounds whose loop state was updated, or 0 when nothing was written.</returns>
         /// <remarks>
         /// A loop end that reaches past the sample count is clamped to the last sample, and a loop whose start is not
         /// before its end is dropped, so the container never carries a loop outside its own audio. The declared
         /// sample-header stride is honoured for every entry, which keeps the walk correct for both 0x40 (FSB2/3.0)
-        /// and 0x50 (FSB3.1/4) layouts.
+        /// and 0x50 (FSB3.1/4) layouts, and a container built with <see cref="FsbSpecs.FlagBasicHeaders"/> is walked
+        /// with its one full header followed by 8-byte compact entries.
+        /// The patch is built on a temporary copy and only moved into place once it is complete, mirroring
+        /// <see cref="InjectLoopFlags"/>: the previous in-place writes under a shared read lock could leave a
+        /// half-patched container behind when the write failed part way through.
         /// </remarks>
         public static int InjectLegacyLoops(string fsbPath, Fsb5LoopInfo[] loops)
         {
@@ -54,10 +58,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return 0;
             }
 
+            // Patch a copy so a failure can never leave the container the caller is about to deliver half updated.
+            string tempPath = fsbPath + INJECT_TEMP_SUFFIX;
             int patched = 0;
             try
             {
-                using (FileStream fs = new FileStream(fsbPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+                try
+                {
+                    File.Copy(fsbPath, tempPath, true);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"InjectLegacyLoops: could not copy '{fsbPath}' for patching: {ex.Message}");
+                    return 0;
+                }
+
+                using (FileStream fs = new FileStream(tempPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 using (BinaryReader reader = new BinaryReader(fs, Encoding.ASCII, true))
                 using (BinaryWriter writer = new BinaryWriter(fs, Encoding.ASCII, true))
                 {
@@ -86,6 +102,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return 0;
                     }
 
+                    // The container-wide mode word decides whether the samples after the first use the 8-byte compact
+                    // header. A compact entry stores only the two length fields, so it carries no loop of its own: the
+                    // loop state it reports is inherited from the first sample, which is the entry patched below.
+                    fs.Seek(version == '3' ? FsbSpecs.Offset_FSB3_Mode : FsbSpecs.Offset_FSB4_Mode, SeekOrigin.Begin);
+                    uint globalMode = reader.ReadUInt32();
+                    bool hasBasicHeaders = (globalMode & FsbSpecs.FlagBasicHeaders) != 0;
+
                     long tableStart = baseHeaderSize;
                     long tableEnd = tableStart + sampleHeadersSize;
                     if (tableEnd > fs.Length)
@@ -96,19 +119,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long entry = tableStart;
                     for (int i = 0; i < numSamples; i++)
                     {
-                        if (entry + 0x40 > tableEnd)
+                        long entrySize;
+                        if (hasBasicHeaders && i > 0)
                         {
-                            break;
+                            if (entry + FsbSpecs.CompactSampleHeaderSize > tableEnd)
+                            {
+                                break;
+                            }
+
+                            entrySize = FsbSpecs.CompactSampleHeaderSize;
+                        }
+                        else
+                        {
+                            if (entry + 0x40 > tableEnd)
+                            {
+                                break;
+                            }
+
+                            fs.Seek(entry, SeekOrigin.Begin);
+                            ushort stride = reader.ReadUInt16();
+                            if (stride < 0x40 || entry + stride > tableEnd)
+                            {
+                                break;
+                            }
+
+                            entrySize = stride;
                         }
 
-                        fs.Seek(entry, SeekOrigin.Begin);
-                        ushort stride = reader.ReadUInt16();
-                        if (stride < 0x40 || entry + stride > tableEnd)
-                        {
-                            break;
-                        }
-
-                        if (i < loops.Length && loops[i].HasLoop)
+                        if ((!hasBasicHeaders || i == 0) && i < loops.Length && loops[i].HasLoop)
                         {
                             fs.Seek(entry + 0x20, SeekOrigin.Begin);
                             uint lengthSamples = reader.ReadUInt32();
@@ -132,22 +170,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 mode &= ~LEGACY_MODE_LOOP_OFF;
                                 fs.Seek(entry + 0x30, SeekOrigin.Begin);
                                 writer.Write(mode);
-                                writer.Flush();
                                 patched++;
                             }
                         }
 
-                        entry += stride;
+                        entry += entrySize;
                     }
+
+                    writer.Flush();
                 }
+
+                if (patched <= 0)
+                {
+                    return 0;
+                }
+
+                // Replace atomically: the copy is complete before it touches the delivered container.
+                ReplaceFileAtomic(tempPath, fsbPath);
+                return patched;
             }
             catch (Exception ex)
             {
+                // The original container was never written to, so a failure here loses the loops but not the file,
+                // and reporting the partial count would claim a patch that is not on disk.
                 System.Diagnostics.Debug.WriteLine($"InjectLegacyLoops: failed to patch '{fsbPath}': {ex.Message}");
-                return patched;
+                patched = 0;
+                return 0;
             }
-
-            return patched;
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
         }
 
         #endregion

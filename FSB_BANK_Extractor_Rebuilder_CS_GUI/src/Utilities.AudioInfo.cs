@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -171,10 +171,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // the length FMOD reported for the raw payload is kept only for a container that is not FSB5, because
             // an FSB5 window the table cannot describe marks the offset invalid and clears the length.
             var (dataOffset, dataLength) = GetSampleWindow(path, fsbChunkOffset, index);
-            info.DataOffset = dataOffset;
             if (dataLength > 0)
             {
+                // The offset is only meaningful together with the length it was derived from, so both come from the
+                // walk or neither does. ParseFsbHeaderAndGetSampleInfo returns (0, 0) on any failure, and assigning
+                // that offset unconditionally left an FSB5 node pointing at the container header while its length
+                // stayed at the RAWBYTES value FMOD reported, so extraction copied header bytes as audio.
+                info.DataOffset = dataOffset;
                 info.DataLength = dataLength;
+            }
+            else if (_sampleWindowCacheVersion == FSB5_VERSION_CHAR)
+            {
+                // Inside an FSB5 container an unresolvable window is a parse failure, so the offset is marked invalid
+                // and the payload length cleared: every consumer validates the window against the file and takes its
+                // existing out-of-range failure path. Anything that is not an FSB5 container (a standalone stream fed
+                // to the API for probing) keeps the whole-file window FMOD reported.
+                info.DataOffset = INVALID_DATA_OFFSET;
+                info.DataLength = 0;
             }
 
             return info;
@@ -259,6 +272,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
 
         #region FSB5 Sample Window Memo
+
+        /// <summary>
+        /// Value stored in <see cref="AudioInfo.DataOffset"/> when the sample table could not describe the sub-sound's
+        /// data window, so no payload was located for it.
+        /// </summary>
+        /// <remarks>
+        /// Every consumer adds the offset to the chunk offset and validates the result against the file length, so a
+        /// deliberately out-of-range value takes them all down their existing "window lies outside the file" path
+        /// instead of reading whatever happens to sit at offset 0 of the container.
+        /// </remarks>
+        internal const uint INVALID_DATA_OFFSET = uint.MaxValue;
 
         // ParseFsbHeaderAndGetSampleInfo re-reads and re-walks the whole sample-header table, and GetAudioInfo calls
         // it once per sub-sound. For a container with n sub-sounds that is n full walks (O(n^2) reads) of the same

@@ -30,7 +30,7 @@
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -185,8 +185,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!_fmodManager.Initialize())
             {
                 string detail = string.IsNullOrEmpty(NativeFmod.LastLoadError)
-                    ? $"FMOD 초기화에 실패했습니다. runtime\\fmod\\native\\{NativeFmod.ArchFolderName} 폴더의 fmod.dll과 fmodstudio.dll을 확인하세요."
-                    : $"FMOD 초기화에 실패했습니다. 네이티브 모듈을 불러오지 못했습니다: {NativeFmod.LastLoadError}";
+                    ? $"FMOD initialisation failed. Check fmod.dll and fmodstudio.dll in the runtime\\fmod\\native\\{NativeFmod.ArchFolderName} folder."
+                    : $"FMOD initialisation failed. The native modules could not be loaded: {NativeFmod.LastLoadError}";
 
                 MessageBox.Show(this, detail, UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 lblStatus.Text = "[ERROR] FMOD initialization failed.";
@@ -196,17 +196,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _rebuildService = new RebuildService(_fmodManager.CoreSystem, _fmodManager.SyncLock, _extractionService);
 
             // Configure search controller events for MVVM-style interaction.
+            // The search reports through the status label only: it used to drive the main progress bar as well, which
+            // forced that bar's Maximum to a result count and made the next operation's percentage wrong.
             _searchController.OnResultsUpdated += UpdateSearchResultsUI;
             _searchController.OnStatusChanged += (msg) => lblStatus.Text = msg;
-            _searchController.OnProgressChanged += (isMarquee, value) =>
-            {
-                // The bar keeps the percentage scale every other operation uses; the search only switches between the
-                // marquee it shows while scanning and the block style used elsewhere. The value it carries is a result
-                // count, and making it the bar's Maximum left the next operation reporting percentages against a
-                // count - which is what made the bar jump backwards.
-                progressBar.Style = isMarquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Blocks;
-                progressBar.Value = progressBar.Minimum;
-            };
 
             // Bind UI events to the search controller.
             txtSearch.TextChanged += (s, e) => _searchController.UpdateSearchText(txtSearch.Text);
@@ -442,12 +435,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Status Bar Cancel Button
         /// <summary>
-        /// Adds the status-bar Cancel button that stops a running extraction or rebuild.
+        /// Adds the status-bar Cancel button that stops a running load, extraction or rebuild.
         /// </summary>
         /// <remarks>
         /// Every long operation disables the whole menu and playback panel, so before this button there was no way to
-        /// stop a mis-started batch except killing the process - which is exactly the path that leaves partial output
-        /// behind. The button is placed before the progress bar and stays hidden while nothing cancellable runs.
+        /// stop a mis-started batch - or a scan of an enormous folder - except killing the process, which is exactly
+        /// the path that leaves partial output behind. The button is placed before the progress bar and stays hidden
+        /// while nothing cancellable runs.
         /// </remarks>
         private void SetupCancelButton()
         {
@@ -531,6 +525,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The job finished between the click and this call; there is nothing left to cancel.
             }
 
+            // A rebuild can stop a running fsbankcl.exe: the token is bound to the child before it starts, so
+            // its registration kills it, and WaitForExitAsync kills it again when it sees the cancel. The
+            // tracked child is killed here as well so the Cancel button does not wait for that poll; the
+            // kill is a no-op when no build is running.
+            if (_currentState == ApplicationState.Rebuilding)
+            {
+                _rebuildService.ForceKillChildProcess();
+            }
+
             lblStatus.Text = UiConstants.StatusCancelling;
         }
 
@@ -577,10 +580,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             ToolStripMenuItem manualLoadItem = new ToolStripMenuItem(UiConstants.MenuLoadStrings);
             manualLoadItem.Click += (s, e) => LoadStringsBankManually();
 
-            // Insert the item into the "File" menu.
+            // Insert the item into the "File" menu. The position is derived from a real item instead of a fixed
+            // index, so adding or reordering designer entries cannot silently move it somewhere unrelated.
             if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
             {
-                fileMenu.DropDownItems.Insert(2, manualLoadItem);
+                int anchorIndex = fileMenu.DropDownItems.IndexOf(toolStripSeparator2);
+                if (anchorIndex != -1)
+                {
+                    fileMenu.DropDownItems.Insert(anchorIndex, manualLoadItem);
+                }
+                else
+                {
+                    fileMenu.DropDownItems.Add(manualLoadItem);
+                }
             }
         }
 

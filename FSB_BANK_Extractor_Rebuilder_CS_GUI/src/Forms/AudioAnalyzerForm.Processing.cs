@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -41,7 +41,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (_isInitialized && !this.IsDisposed)
             {
                 UpdateAnalysisData();
-                panelDrawingSurface.Invalidate(); // Trigger a repaint.
+
+                // The sections that draw the audio data are repainted, and so is the timeline section - in full,
+                // because its playhead moves with the audio.
+                InvalidateLiveRegions();
             }
         }
 
@@ -139,12 +142,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (rawPeak >= 1.0f)
                         {
                             _statClipCount[i]++;
-                            _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * 10000);
+                            _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * TimeSpan.TicksPerMillisecond);
+                        }
+
+                        // Hold the peak marker: a new maximum takes the marker over immediately, and once the
+                        // configured hold time has passed without a higher peak the marker follows the signal again.
+                        long nowTicks = DateTime.Now.Ticks;
+                        if (rawPeak >= _heldPeak[i] || nowTicks >= _peakHoldExpiry[i])
+                        {
+                            _heldPeak[i] = rawPeak;
+                            _peakHoldExpiry[i] = nowTicks + (_peakHoldTimeMs * TimeSpan.TicksPerMillisecond);
                         }
                     }
                 }
 
-                // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
+                // Retrieve FFT spectrum data and publish the newest snapshot for the spectrum and spectrogram.
                 if (_fftDsp.hasHandle())
                 {
                     IntPtr dataPtr;
@@ -159,18 +171,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (_fftData.numchannels > 0 && _fftData.length > 0)
                         {
                             // --- Frequency Data for Spectrum & Spectrogram ---
-                            float[] currentSpectrum = new float[_fftData.length];
+                            // One buffer is reused for every snapshot: the two consumers only ever read the newest
+                            // one, so a history of 512 arrays per second of playback served no purpose.
+                            int binCount = _fftData.length;
+                            if (_spectrumSnapshot == null || _spectrumSnapshot.Length != binCount)
+                            {
+                                _spectrumSnapshot = new float[binCount];
+                            }
+                            float[] currentSpectrum = _spectrumSnapshot;
                             _fftData.getSpectrum(0, ref currentSpectrum);
 
-                            // Add the latest spectrum data to the history for the spectrogram.
-                            _spectrumHistory.Add(currentSpectrum);
-                            if (_spectrumHistory.Count > AnalysisSettings.SPECTRUM_HISTORY_COUNT)
-                            {
-                                _spectrumHistory.RemoveAt(0);
-                            }
+                            // Publish the bin count first and the version last, so the paint path never reads a
+                            // version that does not belong to the data it sees.
+                            _spectrumSnapshotLength = Math.Min(binCount, currentSpectrum.Length);
+                            _spectrumSnapshotVersion++;
 
-                            // The DC (index 0) bin of the FFT spectrum is an unnormalised magnitude, not a signed DC offset.
-                            _statDcOffset = currentSpectrum[0];
+                            // The true signed mean of the PCM window. The DC bin of the FFT is an unnormalised
+                            // magnitude, so it could never tell a negative offset from a positive one.
+                            _statDcOffset = CalculateDcOffset();
 
                             // The FFT structure carries only per-channel frequency magnitudes (its spectrum
                             // pointer array is a private, size-bounded field), so it is never a time-domain
@@ -208,15 +226,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
                 }
+
+                // A read cycle that reached this point recovered, so the failure budget starts over.
+                _consecutiveReadFailures = 0;
             }
             catch (Exception ex)
             {
-                // Stop the render timer if an error occurs (e.g., channel released by main thread).
-                // This prevents further exceptions and ensures application stability. Debug.WriteLine reports the reason
-                // only in debug builds; in Release the timer stops silently and looks like an analyzer that stopped receiving audio.
-                System.Diagnostics.Debug.WriteLine($"Audio analyzer render stopped: {ex.Message}");
-                renderTimer.Stop();
+                // A transient FMOD failure (a channel released by the main thread, one failed read) must not stop
+                // the display for good, so the timer is only stopped after the failures become persistent.
+                _consecutiveReadFailures++;
+                System.Diagnostics.Debug.WriteLine($"Audio analyzer read failure {_consecutiveReadFailures}: {ex.Message}");
+                if (_consecutiveReadFailures >= AnalysisSettings.MAX_CONSECUTIVE_READ_FAILURES)
+                {
+                    System.Diagnostics.Debug.WriteLine("Audio analyzer render stopped: too many consecutive failures.");
+                    renderTimer.Stop();
+                }
             }
+        }
+
+        #endregion
+        #region DC Offset Measurement
+        /// <summary>
+        /// Calculates the signed mean of the PCM window the vectorscope reader published.
+        /// </summary>
+        /// <returns>The mean sample value in the range -1.0 to 1.0, or zero while no PCM window is available.</returns>
+        private float CalculateDcOffset()
+        {
+            VectorscopeSnapshot snapshot = _vectorscopeSnapshot;
+            if (snapshot == null || snapshot.Pcm == null || snapshot.Frames < 1 || snapshot.Channels < 1)
+            {
+                return 0.0f;
+            }
+
+            float[] samples = snapshot.Pcm;
+            int channels = snapshot.Channels;
+            int frames = Math.Min(snapshot.Frames, samples.Length / channels);
+            if (frames < 1)
+            {
+                return 0.0f;
+            }
+
+            // Averaged over every channel and frame of the window, so a single channel offset is still visible.
+            double sum = 0.0;
+            for (int frame = 0; frame < frames; frame++)
+            {
+                int baseIndex = frame * channels;
+                for (int channel = 0; channel < channels; channel++)
+                {
+                    sum += samples[baseIndex + channel];
+                }
+            }
+
+            return (float)(sum / ((double)frames * channels));
         }
 
         #endregion
@@ -301,7 +362,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _staticWaveformBitmap?.Dispose();
             _staticWaveformBitmap = bmp;
 
-            panelDrawingSurface.Invalidate();
+            InvalidateTimeline();
         }
 
         #endregion

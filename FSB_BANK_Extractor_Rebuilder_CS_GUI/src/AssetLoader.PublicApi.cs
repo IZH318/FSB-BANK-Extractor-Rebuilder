@@ -172,13 +172,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             singleFileProgress("Initializing analysis...", 0);
 
                             TreeNode rootNode = new TreeNode(fileName, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.File);
-                            string ext = Path.GetExtension(filePath).ToLower();
 
-                            if (ext == FilePatterns.BankExtension)
+                            // The extension is compared with OrdinalIgnoreCase: ToLower() is culture-sensitive,
+                            // so under a Turkish locale a capital 'I' lower-cases to the dotless 'ı'.
+                            string ext = Path.GetExtension(filePath);
+
+                            if (ext.Equals(FilePatterns.BankExtension, StringComparison.OrdinalIgnoreCase))
                             {
                                 AnalyzeBankFile(filePath, rootNode, singleFileProgress);
                             }
-                            else if (ext == FilePatterns.FsbExtension)
+                            else if (ext.Equals(FilePatterns.FsbExtension, StringComparison.OrdinalIgnoreCase))
                             {
                                 AnalyzeFsbFile(filePath, rootNode, singleFileProgress);
                             }

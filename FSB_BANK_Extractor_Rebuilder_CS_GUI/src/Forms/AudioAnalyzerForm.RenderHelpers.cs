@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -52,12 +52,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private int CalculateMetersPanelWidth(int channels)
         {
             int channelsToCalc = Math.Max(2, channels);
-            const int RULER_AREA_WIDTH = 35;
-            const int METER_WIDTH = 20;
-            const int METER_SPACING = 15;
-            const int PANEL_HORIZONTAL_PADDING = 25;
-            int totalMetersWidth = (channelsToCalc * METER_WIDTH) + Math.Max(0, channelsToCalc - 1) * METER_SPACING;
-            return RULER_AREA_WIDTH + totalMetersWidth + PANEL_HORIZONTAL_PADDING;
+
+            // The ruler, meter, spacing and padding distances are logical units, so they are converted like the rest
+            // of the painted and laid out metrics.
+            int rulerAreaWidth = ScaleMetrics(35);
+            int meterWidth = ScaleMetrics(20);
+            int meterSpacing = ScaleMetrics(15);
+            int panelHorizontalPadding = ScaleMetrics(25);
+            int totalMetersWidth = (channelsToCalc * meterWidth) + Math.Max(0, channelsToCalc - 1) * meterSpacing;
+            return rulerAreaWidth + totalMetersWidth + panelHorizontalPadding;
         }
 
         #endregion
@@ -71,10 +74,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void DrawVerticalMeters(Graphics g, Rectangle bounds, int channels)
         {
             // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("METERS", _fontTitle, titleBrush, bounds.X + 5, bounds.Y + 5);
-            }
+            g.DrawString("METERS", _fontTitle, _palette.AxisText, bounds.X + 5, bounds.Y + 5);
 
             if (channels == 0)
             {
@@ -92,17 +92,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Draw the decibel ruler and grid lines.
             float[] dbTicks = { 0, -6, -12, -24, -36, -48, -60 };
             int rulerX = startX - 25;
-            using (Pen gridPen = new Pen(AppTheme.GRID))
-            using (Brush textBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+            foreach (float db in dbTicks)
             {
-                foreach (float db in dbTicks)
-                {
-                    float ratio = Math.Max(0, Math.Min(1, (db - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
-                    int yPos = meterAreaY + meterAreaH - (int)(ratio * meterAreaH);
-                    g.DrawString($"{db}", _fontAxis, textBrush, rulerX + 20, yPos, sfRight);
-                    g.DrawLine(gridPen, rulerX + 22, yPos, startX + totalMeterW, yPos);
-                }
+                float ratio = Math.Max(0, Math.Min(1, (db - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
+                int yPos = meterAreaY + meterAreaH - (int)(ratio * meterAreaH);
+                g.DrawString($"{db}", _fontAxis, _palette.AxisText, rulerX + 20, yPos, _palette.RightMiddle);
+                g.DrawLine(_palette.Border, rulerX + 22, yPos, startX + totalMeterW, yPos);
             }
 
             // Draw each channel's meter.
@@ -112,14 +107,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Rectangle meterRect = new Rectangle(xPos, meterAreaY, meterW, meterAreaH);
 
                 // Draw meter background.
-                using (Brush meterBgBrush = new SolidBrush(AppTheme.METER_BG))
-                {
-                    g.FillRectangle(meterBgBrush, meterRect);
-                }
+                g.FillRectangle(_palette.MeterBackground, meterRect);
 
-                // Get smoothed RMS and Peak values.
+                // Get smoothed RMS and the held peak value.
                 float rms = (_smoothedRMS != null && i < _smoothedRMS.Length) ? _smoothedRMS[i] : 0;
-                float peak = (_smoothedPeak != null && i < _smoothedPeak.Length) ? _smoothedPeak[i] : 0;
+                float peak = (_heldPeak != null && i < _heldPeak.Length) ? _heldPeak[i] : 0;
 
                 // Convert linear values to decibels and then to a height ratio.
                 float rmsDb = 20.0f * (float)Math.Log10(rms + 1e-5);
@@ -130,46 +122,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int rmsY = meterAreaY + meterAreaH - rmsH;
 
                 // Determine the color of the RMS bar based on its level.
-                Color barColor = AppTheme.METER_LOW;
+                Brush barBrush = _palette.MeterLow;
                 if (rmsDb > -6)
                 {
-                    barColor = AppTheme.METER_MID;
+                    barBrush = _palette.MeterMid;
                 }
                 if (rmsDb > 0)
                 {
-                    barColor = AppTheme.METER_HIGH;
+                    barBrush = _palette.MeterHigh;
                 }
 
                 // Draw the RMS bar.
-                using (Brush barBrush = new SolidBrush(barColor))
+                if (rmsH > 0)
                 {
-                    if (rmsH > 0)
-                    {
-                        g.FillRectangle(barBrush, xPos, rmsY, meterW, rmsH);
-                    }
+                    g.FillRectangle(barBrush, xPos, rmsY, meterW, rmsH);
                 }
 
-                // Draw the peak level indicator line.
+                // Draw the peak level indicator line, which holds for the configured peak hold time.
                 int peakY = meterAreaY + meterAreaH - (int)(peakRatio * meterAreaH);
-                using (Pen peakPen = new Pen(AppTheme.VAL_NORMAL))
-                {
-                    g.DrawLine(peakPen, xPos, peakY, xPos + meterW, peakY);
-                }
+                g.DrawLine(_palette.PeakMarker, xPos, peakY, xPos + meterW, peakY);
 
                 // Draw the clip indicator box.
                 int clipH = 4;
                 Rectangle clipBox = new Rectangle(xPos, meterAreaY - clipH - 2, meterW, clipH);
                 bool showClip = (_clipResetTime != null && i < _clipResetTime.Length && DateTime.Now.Ticks < _clipResetTime[i]);
-                using (Brush clipBrush = new SolidBrush(showClip ? AppTheme.CLIP_ON : AppTheme.CLIP_OFF))
-                {
-                    g.FillRectangle(clipBrush, clipBox);
-                }
+                g.FillRectangle(showClip ? _palette.ClipOn : _palette.ClipOff, clipBox);
 
                 // Draw the channel label below the meter.
-                using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-                {
-                    g.DrawString($"Ch{i + 1}", _fontAxis, labelBrush, xPos, meterAreaY + meterAreaH + 2);
-                }
+                g.DrawString($"Ch{i + 1}", _fontAxis, _palette.Label, xPos, meterAreaY + meterAreaH + 2);
             }
         }
 
@@ -188,10 +168,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("CHANNEL STATISTICS", _fontTitle, titleBrush, bounds.X + 10, bounds.Y + 5);
-            }
+            g.DrawString("CHANNEL STATISTICS", _fontTitle, _palette.AxisText, bounds.X + 10, bounds.Y + 5);
 
             int startY = bounds.Y + 45;
             int rowH = 18;
@@ -223,12 +200,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 clipVals[i] = (_statClipCount != null && i < _statClipCount.Length) ? _statClipCount[i].ToString() : "0";
             }
 
-            // Draw each data row.
-            DrawStatDataRow(g, startX, startY + (rowH * 0), totalW, "Sample Peak Max", peakVals, checkPeak: true);
+            // Draw each data row. The rows that colour their value are given the numeric source, so no formatted
+            // string is parsed back to decide a colour.
+            DrawStatDataRow(g, startX, startY + (rowH * 0), totalW, "Sample Peak Max", peakVals, _statMaxPeak);
             DrawStatDataRow(g, startX, startY + (rowH * 1), totalW, "Max RMS", maxRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 2), totalW, "Min RMS", minRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 3), totalW, "Current RMS", currentRmsVals);
-            DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clipped Samples", clipVals, checkClip: true);
+            DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clipped Samples", clipVals, clipCounts: _statClipCount);
             DrawStatRowDynamic(g, y: startY + (rowH * 5),
                 cols: new[] { startX, startX + (int)(totalW * 0.45f) },
                 vals: new[] { "DC Offset", $"{_statDcOffset * 100:F4}%" });
@@ -251,16 +229,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             int valueWidth = (width - metricWidth) / numChannels;
 
-            using (Brush headerBrush = new SolidBrush(AppTheme.VAL_NORMAL))
-            {
-                g.DrawString("METRIC", _fontTitle, headerBrush, x, y);
+            g.DrawString("METRIC", _fontTitle, _palette.ValueNormal, x, y);
 
-                for (int i = 0; i < numChannels; i++)
-                {
-                    int colX = x + metricWidth + (i * valueWidth);
-                    string chLabel = GetChannelLabel(i, numChannels);
-                    g.DrawString(chLabel, _fontTitle, headerBrush, colX, y);
-                }
+            for (int i = 0; i < numChannels; i++)
+            {
+                int colX = x + metricWidth + (i * valueWidth);
+                string chLabel = GetChannelLabel(i, numChannels);
+                g.DrawString(chLabel, _fontTitle, _palette.ValueNormal, colX, y);
             }
         }
 
@@ -273,9 +248,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="width">The total width of the table.</param>
         /// <param name="metric">The name of the metric being displayed.</param>
         /// <param name="values">The array of string values for each channel.</param>
-        /// <param name="checkPeak">A flag to indicate if peak values should be color-coded for clipping.</param>
-        /// <param name="checkClip">A flag to indicate if clip counts should be color-coded.</param>
-        private void DrawStatDataRow(Graphics g, int x, int y, int width, string metric, string[] values, bool checkPeak = false, bool checkClip = false)
+        /// <param name="peakLevels">The linear peak levels behind <paramref name="values"/>, or a null value when the row has none.</param>
+        /// <param name="clipCounts">The clip counts behind <paramref name="values"/>, or a null value when the row has none.</param>
+        private void DrawStatDataRow(Graphics g, int x, int y, int width, string metric, string[] values, float[] peakLevels = null, int[] clipCounts = null)
         {
             int numChannels = values.Length;
             int metricWidth = (int)(width * 0.45f);
@@ -286,35 +261,50 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int valueWidth = (width - metricWidth) / numChannels;
 
             // Draw the metric label.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(metric, _fontLabel, labelBrush, x, y);
-            }
+            g.DrawString(metric, _fontLabel, _palette.Label, x, y);
 
             // Draw the value for each channel.
             for (int i = 0; i < numChannels; i++)
             {
-                // Determine the color based on value thresholds.
-                Color valColor = AppTheme.VAL_NORMAL;
-                if (checkPeak && ParseDb(values[i]) >= 0)
+                // Determine the color from the numeric value, never from the formatted string.
+                Brush valBrush = _palette.ValueNormal;
+                if (peakLevels != null && i < peakLevels.Length && peakLevels[i] >= 1.0f)
                 {
-                    valColor = AppTheme.VAL_DANGER;
+                    valBrush = _palette.ValueDanger;
                 }
-                if (checkClip && int.Parse(values[i]) > 0)
+                if (clipCounts != null && i < clipCounts.Length && clipCounts[i] > 0)
                 {
-                    valColor = AppTheme.VAL_WARNING;
+                    valBrush = _palette.ValueWarning;
                 }
 
-                using (Brush bVal = new SolidBrush(valColor))
-                {
-                    int colX = x + metricWidth + (i * valueWidth);
-                    g.DrawString(values[i], _fontValue, bVal, colX, y);
-                }
+                int colX = x + metricWidth + (i * valueWidth);
+                g.DrawString(values[i], _fontValue, valBrush, colX, y);
             }
         }
 
         #endregion
         #region Loudness Panel
+        /// <summary>
+        /// Returns the loudness standard that is currently selected, falling back to the first configured standard
+        /// while no standard is selected.
+        /// </summary>
+        /// <returns>The selected standard, or a standard with no targets when none is configured.</returns>
+        private LoudnessStandard GetSelectedStandard()
+        {
+            LoudnessStandard standard = _selectedStandard;
+            if (!string.IsNullOrEmpty(standard.Name))
+            {
+                return standard;
+            }
+
+            if (_loudnessStandards != null && _loudnessStandards.Count > 0)
+            {
+                return _loudnessStandards[0];
+            }
+
+            return default;
+        }
+
         /// <summary>
         /// Draws the loudness information panel.
         /// </summary>
@@ -323,40 +313,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void DrawLoudnessPanel(Graphics g, Rectangle bounds)
         {
             // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("LOUDNESS", _fontTitle, titleBrush, bounds.X + 10, bounds.Y + 5);
-            }
+            g.DrawString("LOUDNESS", _fontTitle, _palette.AxisText, bounds.X + 10, bounds.Y + 5);
 
             int startY = bounds.Y + 55;
             int rowH = 18;
             int startX = bounds.X + 10;
             int valX = startX + (int)(bounds.Width * 0.5f);
 
+            // The standard comes from the combo box and can be unset while the form is being rebuilt, so it is read
+            // through the null safe accessor instead of a direct field dereference.
+            LoudnessStandard standard = GetSelectedStandard();
+
             // Determine colors and feedback text based on compliance with the selected standard.
-            var colorIntegrated = AppTheme.VAL_NORMAL;
-            var colorTruePeak = AppTheme.VAL_NORMAL;
+            Brush colorIntegrated = _palette.ValueNormal;
+            Brush colorTruePeak = _palette.ValueNormal;
             string feedbackText = " ";
-            Color feedbackColor = AppTheme.LABEL;
+            Brush feedbackBrush = _palette.Label;
 
             // Check integrated loudness compliance.
-            if (_selectedStandard.TargetIntegratedLoudness.HasValue)
+            if (standard.TargetIntegratedLoudness.HasValue)
             {
-                float targetLoudness = _selectedStandard.TargetIntegratedLoudness.Value;
+                float targetLoudness = standard.TargetIntegratedLoudness.Value;
                 float measuredLoudness = _loudnessInfo.integratedloudness;
                 float diff = measuredLoudness - targetLoudness;
 
                 if (Math.Abs(diff) <= 0.5f)
                 {
-                    colorIntegrated = AppTheme.VAL_OK;
+                    colorIntegrated = _palette.ValueOk;
                     feedbackText = "Loudness: OK";
-                    feedbackColor = AppTheme.VAL_OK;
+                    feedbackBrush = _palette.ValueOk;
                 }
                 else
                 {
-                    colorIntegrated = AppTheme.VAL_WARNING;
+                    colorIntegrated = _palette.ValueWarning;
                     feedbackText = $"Loudness: {(diff > 0 ? "+" : "")}{diff:F1} LU";
-                    feedbackColor = AppTheme.VAL_WARNING;
+                    feedbackBrush = _palette.ValueWarning;
                 }
             }
             else
@@ -365,23 +356,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Check true peak compliance.
-            if (_selectedStandard.MaxTruePeak.HasValue && _statMaxTruePeak > _selectedStandard.MaxTruePeak.Value)
+            if (standard.MaxTruePeak.HasValue && _statMaxTruePeak > standard.MaxTruePeak.Value)
             {
-                colorTruePeak = AppTheme.VAL_DANGER;
+                colorTruePeak = _palette.ValueDanger;
             }
 
             // Draw each loudness metric row.
             DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 0), "Integrated", $"{_loudnessInfo.integratedloudness:F1} LUFS", colorIntegrated);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 1), "Short-Term Max", $"{_statMaxShortTermLUFS:F1} LUFS", AppTheme.VAL_NORMAL);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 2), "Momentary Max", $"{_statMaxMomentaryLUFS:F1} LUFS", AppTheme.VAL_NORMAL);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 1), "Short-Term Max", $"{_statMaxShortTermLUFS:F1} LUFS", _palette.ValueNormal);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 2), "Momentary Max", $"{_statMaxMomentaryLUFS:F1} LUFS", _palette.ValueNormal);
             DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 3), "True Peak Max", $"{_statMaxTruePeak:F2} dBTP", colorTruePeak);
 
             // Draw the feedback text at the bottom.
-            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
-            using (Brush feedbackBrush = new SolidBrush(feedbackColor))
-            {
-                g.DrawString(feedbackText, _fontTitle, feedbackBrush, bounds.X + (bounds.Width / 2), bounds.Bottom - 55, sfCenter);
-            }
+            g.DrawString(feedbackText, _fontTitle, feedbackBrush, bounds.X + (bounds.Width / 2), bounds.Bottom - 55, _palette.Center);
         }
 
         #endregion
@@ -396,18 +383,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void DrawStatRowDynamic(Graphics g, int y, int[] cols, string[] vals)
         {
             // Draw the label for the row.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(vals[0], _fontLabel, labelBrush, cols[0], y);
-            }
+            g.DrawString(vals[0], _fontLabel, _palette.Label, cols[0], y);
 
             // Draw the value for the row.
             if (vals.Length > 1)
             {
-                using (Brush valueBrush = new SolidBrush(AppTheme.VAL_NORMAL))
-                {
-                    g.DrawString(vals[1], _fontValue, valueBrush, cols[1], y);
-                }
+                g.DrawString(vals[1], _fontValue, _palette.ValueNormal, cols[1], y);
             }
         }
 
@@ -420,20 +401,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="y">The Y coordinate for the row.</param>
         /// <param name="label">The label text.</param>
         /// <param name="val">The value text.</param>
-        /// <param name="valColor">The color for the value text.</param>
-        private void DrawLoudnessRowDynamic(Graphics g, int labelX, int valX, int y, string label, string val, Color valColor)
+        /// <param name="valBrush">The brush for the value text.</param>
+        private void DrawLoudnessRowDynamic(Graphics g, int labelX, int valX, int y, string label, string val, Brush valBrush)
         {
             // Draw the label for the row.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(label, _fontLabel, labelBrush, labelX, y);
-            }
+            g.DrawString(label, _fontLabel, _palette.Label, labelX, y);
 
-            // Draw the value with the specified color.
-            using (Brush valBrush = new SolidBrush(valColor))
-            {
-                g.DrawString(val, _fontValue, valBrush, valX, y);
-            }
+            // Draw the value with the specified brush.
+            g.DrawString(val, _fontValue, valBrush, valX, y);
         }
 
         /// <summary>
@@ -484,31 +459,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             float db = 20.0f * (float)Math.Log10(lin);
 
-            // Invariant on purpose: this string is parsed back by ParseDb to decide whether a peak is clipping, so
-            // formatting and parsing must use one explicit culture instead of depending on the machine locale; the
-            // display then reads the same whatever decimal separator the user's locale uses.
+            // Invariant on purpose: the value is a measurement, so a locale with a decimal comma must not turn the
+            // decimal point of the display into a different separator.
             return db.ToString("F2", CultureInfo.InvariantCulture) + " dB";
-        }
-
-        /// <summary>
-        /// Parses a decibel string back to a float value.
-        /// </summary>
-        /// <param name="dbStr">The decibel string to parse. Can be <c>null</c>.</param>
-        /// <returns>The parsed float value in decibels, or <c>-999</c> when the value cannot be read.</returns>
-        private float ParseDb(string dbStr)
-        {
-            if (string.IsNullOrEmpty(dbStr) || dbStr.StartsWith("-inf", StringComparison.Ordinal))
-            {
-                return -999;
-            }
-
-            string num = dbStr.Replace(" dB", string.Empty);
-
-            // Parsed with the same culture used by FormatDb, and a failed parse is treated as "not clipping" rather
-            // than silently reading as zero (which is exactly the 0 dBFS clipping threshold).
-            return float.TryParse(num, NumberStyles.Float, CultureInfo.InvariantCulture, out float result)
-                ? result
-                : -999;
         }
 
         /// <summary>

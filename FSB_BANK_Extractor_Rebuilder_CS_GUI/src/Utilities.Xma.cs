@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -56,7 +56,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                var decoder = new XmaDecoder(version == 1, info.Frequency, channels);
+                var decoder = new XmaDecoder(version == 1, info.Frequency, channels, info.LengthPcm);
                 float[][] planar = decoder.Decode(payload);
                 if (planar == null || planar.Length == 0)
                 {
@@ -1758,17 +1758,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             private const int PacketSize = 2048;
             private const int MaxStreams = 8;
 
+            /// <summary>
+            /// PCM frames the XMA decoder emits before the first real sample and which are dropped from the front of
+            /// every channel.
+            /// </summary>
+            /// <remarks>
+            /// This is 64, not the 256-sample encoder lookahead: the reference decoder for this container
+            /// (<c>xma2-rs</c>, <c>Xma2Decoder::decode</c>) drops exactly <c>64</c> samples per channel
+            /// (<c>skip_samples = 64</c>) and the tail trim it applies is <c>trim_end + trim_start - 128 - 64</c>.
+            /// The two constants therefore share this value.
+            /// </remarks>
+            private const int EncoderDelaySamples = 64;
+
+            /// <summary>
+            /// Fixed part of the tail trim, which the reference XMA scheduler writes as
+            /// <c>trim_end + trim_start - 128 - 64</c>.
+            /// </summary>
+            private const int TrimFixedOffsetSamples = 128 + EncoderDelaySamples;
+
+            /// <summary>
+            /// Samples held back from every output block while the packet interleaver of the other streams catches
+            /// up: eight 512-sample frames, one per stream.
+            /// </summary>
+            private const int InterleaveBufferSamples = 4096;
+
             private readonly XmaStreamDecoder[] _streams;
             private readonly int[] _startChannel;
             private readonly List<float>[][] _fifo;
             private readonly bool[] _started;
             private readonly int _channelCount;
+            private readonly long _declaredFrames;
             private int _currentStream;
             private int _trimStart;
             private int _trimEnd;
             private bool _flushed;
 
-            public XmaDecoder(bool xma1, int sampleRate, int totalChannels)
+            public XmaDecoder(bool xma1, int sampleRate, int totalChannels, long declaredFrames)
             {
                 int streamCount = (totalChannels + 1) / 2;
                 if (streamCount < 1 || streamCount > MaxStreams)
@@ -1777,6 +1802,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 _channelCount = totalChannels;
+                _declaredFrames = declaredFrames > 0 ? declaredFrames : 0;
                 _streams = new XmaStreamDecoder[streamCount];
                 _startChannel = new int[streamCount];
                 _fifo = new List<float>[streamCount][];
@@ -1828,15 +1854,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     guard++;
                 }
 
+                // The first EncoderDelaySamples frames of every channel are the encoder's priming silence, so they are
+                // dropped. The trim is gated on the channel holding more than the delay: a stream that decodes to
+                // fewer frames has no real audio to protect, and clearing it would turn a decodable sample into a
+                // failure because the caller rejects an empty decode.
                 for (int channel = 0; channel < output.Length; channel++)
                 {
-                    if (output[channel].Count >= 64)
+                    if (output[channel].Count > EncoderDelaySamples)
                     {
-                        output[channel].RemoveRange(0, 64);
-                    }
-                    else
-                    {
-                        output[channel].Clear();
+                        output[channel].RemoveRange(0, EncoderDelaySamples);
                     }
                 }
 
@@ -1928,14 +1954,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (!eof && count > 0)
                     {
-                        sampleCount -= Math.Min(sampleCount, 4096);
+                        sampleCount -= Math.Min(sampleCount, InterleaveBufferSamples);
                     }
 
                     if ((sampleCount > 0 || eof || count == 0) && !_flushed)
                     {
                         if (eof)
                         {
-                            int trim = Math.Max(0, _trimEnd + _trimStart - 128 - 64);
+                            int trim = Math.Max(0, _trimEnd + _trimStart - TrimFixedOffsetSamples);
                             sampleCount -= Math.Min(trim, sampleCount);
                             _flushed = true;
                         }

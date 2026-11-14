@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -165,7 +165,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 using (var reader = new System.IO.BinaryReader(fs))
                 {
                     long offset = info.FileOffset;
-                    if (offset < 0 || offset + 0x3C > fs.Length)
+                    if (offset < 0 || offset + FsbSpecs.HeaderSize_FSB5_V1 > fs.Length)
                     {
                         return null;
                     }
@@ -174,6 +174,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     byte[] signature = reader.ReadBytes(4);
                     if (signature.Length < 4 || signature[0] != (byte)'F' || signature[1] != (byte)'S'
                         || signature[2] != (byte)'B' || signature[3] != (byte)'5')
+                    {
+                        return null;
+                    }
+
+                    // The fixed header is 0x3C bytes for sub-version 1 and 0x40 for sub-version 0, so its size is read
+                    // from the container instead of being assumed: a v0 container's declared end was under-counted by
+                    // 4 bytes, which let a truncated file pass as intact.
+                    fs.Seek(offset + 0x04, SeekOrigin.Begin);
+                    int headerSize = FsbSpecs.GetFsb5HeaderSize(reader.ReadUInt32());
+                    if (offset + headerSize > fs.Length)
                     {
                         return null;
                     }
@@ -187,7 +197,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return null;
                     }
 
-                    long declaredEnd = offset + 0x3C + sampleHeadersSize + nameTableSize + dataSize;
+                    long declaredEnd = offset + headerSize + sampleHeadersSize + nameTableSize + dataSize;
                     long actualLength = fs.Length;
                     if (actualLength >= declaredEnd)
                     {

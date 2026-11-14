@@ -25,6 +25,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
@@ -63,7 +64,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Total bytes that may be read while collecting strings.</summary>
         private const long MaxTotalScanBytes = 64L * 1024 * 1024;
 
-        /// <summary>Shortest and longest string kept as a token.</summary>
+        /// <summary>Shortest and longest string kept as a token; the recovery stage has its own lower bound of four
+        /// characters, so recovered keys may be shorter than a scanned token.</summary>
         private const int MinTokenLength = 6;
         private const int MaxTokenLength = 64;
 
@@ -71,10 +73,55 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int MaxCandidates = 60000;
 
         #endregion
+        #region Folder Cache Limits & Lifetimes
+        /// <summary>Number of folder scans that are kept for the containers of the current session.</summary>
+        private const int MaxCachedFolders = 32;
+
+        /// <summary>
+        /// How long a folder scan stays valid regardless of the folder's own write time. Editing a file inside a
+        /// folder does not change the folder's timestamp on Windows, so the age bound is what makes such an edit
+        /// visible to a search that is still running.
+        /// </summary>
+        private static readonly TimeSpan FolderCacheLifetime = TimeSpan.FromMinutes(2);
+
+        #endregion
         #region Folder Cache State & Entries
+        /// <summary>
+        /// One reused folder scan together with the write time of the folder it was taken from.
+        /// </summary>
+        private sealed class FolderCandidateEntry
+        {
+            /// <summary>Tokens the scan produced.</summary>
+            public List<string> Candidates;
+
+            /// <summary>Last write time of the scan root, in UTC ticks; a change invalidates the entry.</summary>
+            public long LastWriteTicks;
+
+            /// <summary>Time the scan was taken at, in UTC ticks; the age bound invalidates the entry.</summary>
+            public long TakenTicks;
+
+            /// <summary>Use counter that orders the entries for the least-recently-used drop.</summary>
+            public long Stamp;
+        }
+
         /// <summary>Folder scans are reused across the containers that share the same directory.</summary>
-        private static readonly ConcurrentDictionary<string, List<string>> FolderCandidateCache =
-            new ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, FolderCandidateEntry> FolderCandidateCache =
+            new Dictionary<string, FolderCandidateEntry>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Guards <see cref="FolderCandidateCache"/>, which is read and written by every search worker.</summary>
+        private static readonly object FolderCacheLock = new object();
+
+        /// <summary>Ordering of the folder cache entries; the caller holds <see cref="FolderCacheLock"/>.</summary>
+        private static long _cacheStamp;
+
+        #endregion
+        #region Folder Build Gate
+        /// <summary>
+        /// Per root gate, so one worker builds a folder scan while the others wait for its result instead of walking
+        /// the same tree in parallel.
+        /// </summary>
+        private static readonly ConcurrentDictionary<string, object> FolderBuildLocks =
+            new ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
         #endregion
         #region Folder Search Root
@@ -148,7 +195,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>false</c> when the container holds no payload to test.</returns>
         public static bool TryReadKeyProbe(string path, out byte[] probe)
         {
+            bool inconclusive;
+            return TryReadKeyProbe(path, out probe, out inconclusive);
+        }
+
+        /// <summary>
+        /// Reads the container bytes a candidate keyword can be tested against.
+        /// </summary>
+        /// <param name="path">Container to read.</param>
+        /// <param name="probe">Receives the leading bytes of the encrypted payload.</param>
+        /// <param name="inconclusive">
+        /// Receives <c>true</c> when the payload is blank for the whole probe window, so its leading bytes cannot
+        /// reject a candidate. The caller then has to let a full decryption decide instead of the probe.
+        /// </param>
+        /// <returns><c>false</c> when the container holds no payload to test.</returns>
+        public static bool TryReadKeyProbe(string path, out byte[] probe, out bool inconclusive)
+        {
             probe = null;
+            inconclusive = false;
             try
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -158,14 +222,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    bool inconclusive;
                     long start;
                     if (!TryGetPayloadOffset(stream, out start, out inconclusive))
-                    {
-                        return false;
-                    }
-
-                    if (inconclusive)
                     {
                         return false;
                     }
@@ -247,8 +305,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return keys;
             }
 
-            const int MinLength = 6;
-            const int MaxLength = 64;
+            const int MinLength = MinTokenLength;
+            const int MaxLength = MaxTokenLength;
             int window = Math.Min(cipher.Length, 4096);
             var counts = new int[256];
 
@@ -336,6 +394,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The candidate keywords, which may be empty.</returns>
         public static List<string> CollectContainerCandidates(string containerPath)
         {
+            return CollectContainerCandidates(containerPath, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Collects what the container itself holds: the strings inside its own bytes.
+        /// </summary>
+        /// <param name="containerPath">Container that has to be opened.</param>
+        /// <param name="token">Cancellation token; checked while the container is scanned.</param>
+        /// <returns>The candidate keywords, which may be empty.</returns>
+        public static List<string> CollectContainerCandidates(string containerPath, CancellationToken token)
+        {
             var candidates = new CandidateSet();
             if (string.IsNullOrEmpty(containerPath))
             {
@@ -347,8 +416,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Only bytes inside the container are eligible. The file name is metadata outside the encrypted
                 // payload, so it is deliberately not used as a key candidate.
                 long budget = MaxContainerScanBytes;
-                AddStringsFromFile(containerPath, candidates, MaxContainerScanBytes, ref budget);
-                AddTokenCombinations(candidates);
+                AddStringsFromFile(containerPath, candidates, MaxContainerScanBytes, ref budget, token);
+                AddTokenCombinations(candidates, token);
             }
             catch (Exception ex)
             {
@@ -450,17 +519,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The candidate keywords, which may be empty.</returns>
         public static List<string> CollectFolderCandidates(string containerPath)
         {
+            return CollectFolderCandidates(containerPath, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Collects what the game files around the container suggest.
+        /// </summary>
+        /// <param name="containerPath">Container that has to be opened.</param>
+        /// <param name="token">Cancellation token; checked per directory, per file and per scanned byte range.</param>
+        /// <returns>The candidate keywords, which may be empty.</returns>
+        public static List<string> CollectFolderCandidates(string containerPath, CancellationToken token)
+        {
             var candidates = new CandidateSet();
             if (string.IsNullOrEmpty(containerPath))
             {
                 return candidates.ToList();
             }
 
-            string scanRoot = null;
             try
             {
                 string containerFolder = Path.GetDirectoryName(containerPath);
-                scanRoot = containerFolder;
+                string scanRoot = containerFolder;
 
                 // When the user loaded a whole game folder, that explicit root is the fallback scope instead of the
                 // container's small subfolder. With a single file, the container folder remains the scope.
@@ -470,25 +549,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     scanRoot = selectedRoot;
                 }
 
-                if (!string.IsNullOrEmpty(scanRoot))
+                if (string.IsNullOrEmpty(scanRoot))
                 {
-                    List<string> cached;
-                    if (FolderCandidateCache.TryGetValue(scanRoot, out cached))
+                    return candidates.ToList();
+                }
+
+                long writeTicks = ReadFolderWriteTicks(scanRoot);
+                List<string> cached = TryGetCachedFolderCandidates(scanRoot, writeTicks);
+                if (cached != null)
+                {
+                    return cached;
+                }
+
+                // The scan of one root is built once and shared by every container below it. The lookup is
+                // double-checked under a gate that exists per root: without it every worker missed the empty cache at
+                // the same time and walked the whole game folder again - a folder of hundreds of banks was scanned
+                // once per worker instead of once.
+                object gate = FolderBuildLocks.GetOrAdd(scanRoot, key => new object());
+                lock (gate)
+                {
+                    cached = TryGetCachedFolderCandidates(scanRoot, writeTicks);
+                    if (cached != null)
                     {
-                        return new List<string>(cached);
+                        return cached;
                     }
-                }
 
-                long budget = MaxTotalScanBytes;
+                    long budget = MaxTotalScanBytes;
 
-                // The scan root and every folder below it are scanned. Files above that root are excluded.
-                if (!string.IsNullOrEmpty(scanRoot))
-                {
+                    // The scan root and every folder below it are scanned. Files above that root are excluded.
                     AddNameTokens(Path.GetFileName(scanRoot), candidates);
-                    ScanTree(scanRoot, containerPath, candidates, ref budget);
-                }
+                    ScanTree(scanRoot, containerPath, candidates, ref budget, token);
+                    AddTokenCombinations(candidates, token);
 
-                AddTokenCombinations(candidates);
+                    List<string> result = candidates.ToList();
+                    StoreFolderCandidates(scanRoot, writeTicks, result);
+                    return result;
+                }
             }
             catch (Exception ex)
             {
@@ -497,13 +593,108 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot scan the folder of '{containerPath}': {ex.Message}");
             }
 
-            List<string> result = candidates.ToList();
-            if (!string.IsNullOrEmpty(scanRoot))
-            {
-                FolderCandidateCache[scanRoot] = new List<string>(result);
-            }
+            return candidates.ToList();
+        }
 
-            return result;
+        #endregion
+        #region Folder Cache Lookup & Maintenance
+        /// <summary>
+        /// Reads the write time a folder scan is valid for.
+        /// </summary>
+        /// <param name="folder">Folder to inspect.</param>
+        /// <returns>The write time in UTC ticks, or <c>-1</c> when it cannot be read.</returns>
+        private static long ReadFolderWriteTicks(string folder)
+        {
+            try
+            {
+                return Directory.GetLastWriteTimeUtc(folder).Ticks;
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>
+        /// Returns the cached scan of a folder when it is still valid.
+        /// </summary>
+        /// <param name="folder">Scan root.</param>
+        /// <param name="writeTicks">Write time the cache entry has to match.</param>
+        /// <returns>A copy of the candidates, or <c>null</c> when the entry is missing or stale.</returns>
+        private static List<string> TryGetCachedFolderCandidates(string folder, long writeTicks)
+        {
+            lock (FolderCacheLock)
+            {
+                FolderCandidateEntry entry;
+                if (!FolderCandidateCache.TryGetValue(folder, out entry))
+                {
+                    return null;
+                }
+
+                // A folder that changed after the scan was taken is read again, and so is a scan older than the
+                // lifetime bound: a key the user added while a search was failing used to stay invisible for the
+                // rest of the session.
+                if (entry.LastWriteTicks != writeTicks
+                    || DateTime.UtcNow.Ticks - entry.TakenTicks > FolderCacheLifetime.Ticks)
+                {
+                    FolderCandidateCache.Remove(folder);
+                    return null;
+                }
+
+                entry.Stamp = ++_cacheStamp;
+                return new List<string>(entry.Candidates);
+            }
+        }
+
+        /// <summary>
+        /// Stores the scan of one folder, dropping the least recently used entry when the cache is full.
+        /// </summary>
+        /// <param name="folder">Scan root.</param>
+        /// <param name="writeTicks">Write time the scan was taken at.</param>
+        /// <param name="candidates">Candidates the scan produced.</param>
+        private static void StoreFolderCandidates(string folder, long writeTicks, List<string> candidates)
+        {
+            lock (FolderCacheLock)
+            {
+                FolderCandidateCache[folder] = new FolderCandidateEntry
+                {
+                    Candidates = new List<string>(candidates),
+                    LastWriteTicks = writeTicks,
+                    TakenTicks = DateTime.UtcNow.Ticks,
+                    Stamp = ++_cacheStamp
+                };
+
+                TrimFolderCache();
+            }
+        }
+
+        /// <summary>
+        /// Drops the least recently used folder scan when the cache exceeds its bound; the caller holds
+        /// <see cref="FolderCacheLock"/>.
+        /// </summary>
+        private static void TrimFolderCache()
+        {
+            while (FolderCandidateCache.Count > MaxCachedFolders)
+            {
+                string oldestKey = null;
+                long oldestStamp = long.MaxValue;
+                foreach (KeyValuePair<string, FolderCandidateEntry> pair in FolderCandidateCache)
+                {
+                    if (pair.Value.Stamp < oldestStamp)
+                    {
+                        oldestStamp = pair.Value.Stamp;
+                        oldestKey = pair.Key;
+                    }
+                }
+
+                if (oldestKey == null)
+                {
+                    return;
+                }
+
+                FolderCandidateCache.Remove(oldestKey);
+                FolderBuildLocks.TryRemove(oldestKey, out _);
+            }
         }
 
         #endregion
@@ -515,62 +706,64 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="containerPath">Container being opened, which is skipped.</param>
         /// <param name="candidates">Receives the tokens.</param>
         /// <param name="budget">Remaining total scan budget.</param>
-        private static void ScanTree(string folder, string containerPath, CandidateSet candidates, ref long budget)
+        /// <param name="token">Cancellation token; checked per file.</param>
+        private static void ScanTree(string folder, string containerPath, CandidateSet candidates, ref long budget,
+            CancellationToken token)
         {
-            List<string> files = EnumerateFiles(folder);
+            List<string> files = EnumerateFiles(folder, token);
 
             // Files whose name says they configure audio, and that are written text, come first: a key someone wrote
             // down lives there far more often than inside a texture, and the byte budget would otherwise run out
             // before reaching them.
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull)
+                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
                 {
                     return;
                 }
 
                 if (LooksRelevant(file) && IsTextLike(file))
                 {
-                    ScanOneFile(file, containerPath, candidates, ref budget);
+                    ScanOneFile(file, containerPath, candidates, ref budget, token);
                 }
             }
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull)
+                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
                 {
                     return;
                 }
 
                 if (LooksRelevant(file) && !IsTextLike(file))
                 {
-                    ScanOneFile(file, containerPath, candidates, ref budget);
+                    ScanOneFile(file, containerPath, candidates, ref budget, token);
                 }
             }
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull)
+                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
                 {
                     return;
                 }
 
                 if (!LooksRelevant(file) && IsTextLike(file))
                 {
-                    ScanOneFile(file, containerPath, candidates, ref budget);
+                    ScanOneFile(file, containerPath, candidates, ref budget, token);
                 }
             }
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull)
+                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
                 {
                     return;
                 }
 
                 if (!LooksRelevant(file) && !IsTextLike(file))
                 {
-                    ScanOneFile(file, containerPath, candidates, ref budget);
+                    ScanOneFile(file, containerPath, candidates, ref budget, token);
                 }
             }
         }
@@ -601,36 +794,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Lists every file of a folder tree.
         /// </summary>
         /// <param name="folder">Root of the tree.</param>
+        /// <param name="token">Cancellation token; checked per directory.</param>
         /// <returns>The file paths that could be listed.</returns>
-        private static List<string> EnumerateFiles(string folder)
+        /// <remarks>
+        /// The tree is walked one directory at a time instead of one recursive call per first-level subfolder: the
+        /// recursive call throws for the whole subtree as soon as one protected directory is met, which silently
+        /// dropped every readable folder beside it. Here one protected folder costs exactly that folder.
+        /// </remarks>
+        private static List<string> EnumerateFiles(string folder, CancellationToken token)
         {
             var files = new List<string>();
-            try
-            {
-                files.AddRange(Directory.GetFiles(folder, "*", SearchOption.TopDirectoryOnly));
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{folder}': {ex.Message}");
-            }
+            var pending = new Stack<string>();
+            pending.Push(folder);
 
-            try
+            while (pending.Count > 0)
             {
-                foreach (string subfolder in Directory.GetDirectories(folder, "*", SearchOption.TopDirectoryOnly))
+                if (token.IsCancellationRequested)
                 {
-                    try
+                    return files;
+                }
+
+                string current = pending.Pop();
+                try
+                {
+                    files.AddRange(Directory.GetFiles(current, "*", SearchOption.TopDirectoryOnly));
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{current}': {ex.Message}");
+                }
+
+                try
+                {
+                    foreach (string subfolder in Directory.GetDirectories(current, "*", SearchOption.TopDirectoryOnly))
                     {
-                        files.AddRange(Directory.GetFiles(subfolder, "*", SearchOption.AllDirectories));
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{subfolder}': {ex.Message}");
+                        pending.Push(subfolder);
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the subfolders of '{folder}': {ex.Message}");
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the subfolders of '{current}': {ex.Message}");
+                }
             }
 
             return files;
@@ -655,7 +859,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="containerPath">Container being opened.</param>
         /// <param name="candidates">Receives the tokens.</param>
         /// <param name="budget">Remaining total scan budget.</param>
-        private static void ScanOneFile(string file, string containerPath, CandidateSet candidates, ref long budget)
+        /// <param name="token">Cancellation token; checked before the file is read.</param>
+        private static void ScanOneFile(string file, string containerPath, CandidateSet candidates, ref long budget,
+            CancellationToken token)
         {
             if (string.Equals(file, containerPath, StringComparison.OrdinalIgnoreCase))
             {
@@ -670,7 +876,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            AddStringsFromFile(file, candidates, MaxScannedFileBytes, ref budget);
+            AddStringsFromFile(file, candidates, MaxScannedFileBytes, ref budget, token);
         }
 
         /// <summary>
@@ -721,8 +927,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="candidates">Receives the tokens.</param>
         /// <param name="maxBytes">Largest prefix of the file to read.</param>
         /// <param name="budget">Remaining total scan budget.</param>
-        private static void AddStringsFromFile(string path, CandidateSet candidates, long maxBytes, ref long budget)
+        /// <param name="token">Cancellation token; checked before the file is read.</param>
+        private static void AddStringsFromFile(string path, CandidateSet candidates, long maxBytes, ref long budget,
+            CancellationToken token)
         {
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
             try
             {
                 var info = new FileInfo(path);
@@ -744,7 +957,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 budget -= data.Length;
-                AddStrings(data, candidates);
+                AddStrings(data, candidates, token);
             }
             catch (Exception ex)
             {
@@ -758,13 +971,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="data">Buffer to scan.</param>
         /// <param name="candidates">Receives the tokens.</param>
-        private static void AddStrings(byte[] data, CandidateSet candidates)
+        /// <param name="token">Cancellation token; checked once per scanned block.</param>
+        private static void AddStrings(byte[] data, CandidateSet candidates, CancellationToken token)
         {
+            const int CheckEveryBytes = 64 * 1024;
+
             var run = new byte[MaxTokenLength];
             int length = 0;
 
             for (int i = 0; i <= data.Length; i++)
             {
+                // A single file can be several megabytes, so the token is observed per block rather than per byte.
+                if ((i % CheckEveryBytes) == 0 && token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 byte value = i < data.Length ? data[i] : (byte)0;
                 if (value >= 0x21 && value <= 0x7E)
                 {
@@ -829,13 +1051,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Adds joined tokens and common suffixes, because keys are usually built from a few words.
         /// </summary>
         /// <param name="candidates">Candidate set to extend.</param>
-        private static void AddTokenCombinations(CandidateSet candidates)
+        /// <param name="token">Cancellation token; checked per outer loop pass.</param>
+        private static void AddTokenCombinations(CandidateSet candidates, CancellationToken token)
         {
             List<string> bases = candidates.ToList();
             int count = Math.Min(bases.Count, MaxCombinationTokens);
 
             foreach (string suffix in KeySuffixes)
             {
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 for (int i = 0; i < count; i++)
                 {
                     candidates.Add(bases[i] + suffix);
@@ -844,6 +1072,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int i = 0; i < count; i++)
             {
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 for (int j = 0; j < count; j++)
                 {
                     if (i == j)

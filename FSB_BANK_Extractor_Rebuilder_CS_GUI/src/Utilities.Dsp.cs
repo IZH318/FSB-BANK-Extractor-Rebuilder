@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-14
  */
 
 using System;
@@ -83,6 +83,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
+            if (totalFrames > int.MaxValue / (channels * 2L))
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"GC-ADPCM: '{info.Name}' declares {totalFrames} PCM frames, which exceeds the supported output size.");
+                return null;
+            }
+
             short[] pcm = new short[totalFrames * channels];
             int[] previous1 = new int[channels];
             int[] previous2 = new int[channels];
@@ -118,6 +125,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     else
                     {
                         frameBytes = ExtractInterleavedFrame(rawData, frame * interleavedStride, channel, channels);
+                        if (frameBytes == null)
+                        {
+                            // The interleaved view of the payload is shorter than the planar one here, and both
+                            // layouts must fail the same way for the same damaged file.
+                            return null;
+                        }
                     }
 
                     if (!DecodeDspFrame(frameBytes, channel, coefficients, previous1, previous2, pcm, frameOffset, totalFrames, channels))
@@ -148,7 +161,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="frameStart">Offset of the interleaved frame group.</param>
         /// <param name="channel">Channel to extract.</param>
         /// <param name="channels">Channel count.</param>
-        /// <returns>The channel's frame bytes.</returns>
+        /// <returns>The channel's frame bytes, or <c>null</c> when the payload ends before the frame does.</returns>
         private static byte[] ExtractInterleavedFrame(byte[] rawData, int frameStart, int channel, int channels)
         {
             // Two-byte units alternate between the channels: (unit, channel) pairs per frame.
@@ -156,7 +169,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             for (int i = 0; i < DSP_FRAME_SIZE; i++)
             {
                 int source = frameStart + (i / 2) * 2 * channels + (i % 2) + 2 * channel;
-                frame[i] = source < rawData.Length ? rawData[source] : (byte)0;
+                if (source < 0 || source >= rawData.Length)
+                {
+                    return null;
+                }
+
+                frame[i] = rawData[source];
             }
             return frame;
         }
@@ -201,8 +219,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     nibble -= 16;
                 }
 
-                int sample = ((nibble * scale) << 11);
-                sample = (sample + 1024 + coefficient1 * history1 + coefficient2 * history2) >> 11;
+                // The accumulation runs in long: a valid pair of Q11 coefficients cannot overflow, but a corrupt
+                // coefficient table can push the products past int range and wrap silently in unchecked int
+                // arithmetic. Long keeps the output identical for valid input and bounded for the rest.
+                long accumulator = ((long)nibble * scale) << 11;
+                accumulator = (accumulator + 1024 + coefficient1 * (long)history1 + coefficient2 * (long)history2) >> 11;
+                int sample = accumulator > int.MaxValue ? int.MaxValue
+                    : accumulator < int.MinValue ? int.MinValue
+                    : (int)accumulator;
                 if (sample > short.MaxValue)
                 {
                     sample = short.MaxValue;
