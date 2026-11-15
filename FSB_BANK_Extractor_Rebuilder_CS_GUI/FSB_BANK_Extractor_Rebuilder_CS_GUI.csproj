@@ -212,6 +212,29 @@
     <Compile Include="src\Utilities.At9.cs" />
     <Compile Include="src\Utilities.Xma.cs" />
     <Compile Include="src\Utilities.XmaTables.cs" />
+    <!-- Managed MPEG decoder (NLayer, MIT). Layer II/III, no native dependency; used when FMOD cannot open an
+         MPEG sub-sound. License text ships in LICENSES\NLAYER_LICENSE.txt; notes live next to the sources. -->
+    <Compile Include="src\NLayer\Enums.cs" />
+    <Compile Include="src\NLayer\IMpegFrame.cs" />
+    <Compile Include="src\NLayer\MpegFile.cs" />
+    <Compile Include="src\NLayer\MpegFrameDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\BitReservoir.cs" />
+    <Compile Include="src\NLayer\Decoder\FrameBase.cs" />
+    <Compile Include="src\NLayer\Decoder\Huffman.cs" />
+    <Compile Include="src\NLayer\Decoder\ID3Frame.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerDecoderBase.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIDecoderBase.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\MpegFrame.cs" />
+    <Compile Include="src\NLayer\Decoder\MpegStreamReader.cs" />
+    <Compile Include="src\NLayer\Decoder\RiffHeaderFrame.cs" />
+    <Compile Include="src\NLayer\Decoder\VBRInfo.cs" />
+    <!-- Upstream keeps its LICENSE at the repository root; the copy below keeps that layout under src\NLayer.
+         The copy shipped to users is LICENSES\NLAYER_LICENSE.txt. -->
+    <None Include="src\NLayer\LICENSE.txt" />
+    <None Include="src\NLayer\NOTES.txt" />
     <Compile Include="src\Atrac9\Atrac9Config.cs" />
     <Compile Include="src\Atrac9\Atrac9Decoder.cs" />
     <Compile Include="src\Atrac9\Atrac9Rng.cs" />
@@ -375,6 +398,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="LICENSES\FMOD5SHARP_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\NLAYER_LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <!-- FSBank build tool and the libraries it loads. It runs as its own process, so one copy serves both builds. -->

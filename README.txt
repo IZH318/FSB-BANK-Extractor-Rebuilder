@@ -19,7 +19,7 @@
 - FSB_BANK_Extractor_Rebuilder_CS_GUI.exe (실행 파일)
 - Newtonsoft.Json.dll (라이브러리)
 - README.txt (안내문)
-- LICENSES\ (FMOD, Qt, LibAtrac9, libcelt, TwoLAME, LAME, libvorbis/libogg, Opus, Newtonsoft.Json, FFmpeg, fsbext, vgmstream, xma2-rs, VGAudio, Fmod5Sharp 라이선스)
+- LICENSES\ (FMOD, Qt, LibAtrac9, libcelt, TwoLAME, LAME, libvorbis/libogg, Opus, Newtonsoft.Json, FFmpeg, fsbext, vgmstream, xma2-rs, VGAudio, Fmod5Sharp, NLayer 라이선스)
 
 3. 사용자가 직접 넣어야 할 파일 (누락 시 기능 제한)
 * 모든 파일은 FMOD Engine 설치 폴더에서 가져와야 합니다.
@@ -81,6 +81,7 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
        +-- FSBEXT_LICENSE.txt
        +-- FFMPEG_EXE_LICENSE.txt
        +-- FMOD5SHARP_LICENSE.txt
+       +-- NLAYER_LICENSE.txt
        +-- QT_LICENSE.txt
        +-- VGAUDIO_LICENSE.txt
        +-- VGMSTREAM_LICENSE.txt
@@ -143,7 +144,7 @@ It is strongly recommended to use files that match your OS architecture. (e.g., 
 - FSB_BANK_Extractor_Rebuilder_CS_GUI.exe (Executable)
 - Newtonsoft.Json.dll (Library)
 - README.txt
-- LICENSES\ (FMOD, Qt, LibAtrac9, libcelt, TwoLAME, LAME, libvorbis/libogg, Opus, Newtonsoft.Json, FFmpeg, fsbext, vgmstream, xma2-rs, VGAudio, Fmod5Sharp licenses)
+- LICENSES\ (FMOD, Qt, LibAtrac9, libcelt, TwoLAME, LAME, libvorbis/libogg, Opus, Newtonsoft.Json, FFmpeg, fsbext, vgmstream, xma2-rs, VGAudio, Fmod5Sharp, NLayer licenses)
 
 3. Missing Files (You must copy these)
 * All files must be copied from the FMOD Engine Installation Folder.
@@ -205,6 +206,7 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
        +-- FSBEXT_LICENSE.txt
        +-- FFMPEG_EXE_LICENSE.txt
        +-- FMOD5SHARP_LICENSE.txt
+       +-- NLAYER_LICENSE.txt
        +-- QT_LICENSE.txt
        +-- VGAUDIO_LICENSE.txt
        +-- VGMSTREAM_LICENSE.txt

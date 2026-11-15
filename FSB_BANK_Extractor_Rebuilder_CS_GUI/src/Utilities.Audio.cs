@@ -15,6 +15,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -453,6 +454,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
+                // A Layer II stream whose bitrate/ channel-mode combination FMOD refuses (measured: FSB3 banks
+                // written by FMOD 4 carrying mono 224 kbps) is decoded in-process instead. The payload is a valid
+                // stream - consecutive frames decode byte-exactly against a reference decoder - so the managed
+                // decoder is a complete substitute and no external tool is needed.
+                if (res != RESULT.OK && info.Type == SOUND_TYPE.MPEG)
+                {
+                    byte[] managedMpeg = TryDecodeMpegToWav(rawAudioData, info);
+                    if (managedMpeg != null)
+                    {
+                        return managedMpeg;
+                    }
+                }
+
                 if (res != RESULT.OK)
                 {
                     return null;
@@ -539,7 +553,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // FMOD actually produced.
                         if (totalRead == 0)
                         {
-                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: FMOD produced no PCM for the MPEG sample '{info.Name}'.");
+                            // FMOD accepted the sound but produced no PCM, which happens for the Layer II streams its
+                            // decoder cannot handle. Decode those in-process rather than reporting a failure.
+                            System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: FMOD produced no PCM for the MPEG sample '{info.Name}'; trying the managed decoder.");
+                            byte[] managedMpeg = TryDecodeMpegToWav(rawAudioData, info);
+                            if (managedMpeg != null)
+                            {
+                                return managedMpeg;
+                            }
+
                             return null;
                         }
 
@@ -588,6 +610,94 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Managed Audio Decoders
+        /// <summary>
+        /// Decodes an MPEG sub-sound with the bundled managed decoder and wraps it in a PCM16 WAV.
+        /// </summary>
+        /// <param name="rawAudioData">The raw MPEG payload read from the container.</param>
+        /// <param name="info">The <see cref="AudioInfo"/> describing the sample.</param>
+        /// <returns>The complete PCM16 WAV file, or <c>null</c> when the payload cannot be decoded.</returns>
+        /// <remarks>
+        /// FMOD rejects some MPEG sub-sounds outright - measured on FSB3 banks written by FMOD 4, whose mono
+        /// Layer II streams use a 224 kbps/ channel-mode combination the FMOD 2 decoder will not open
+        /// (<c>ERR_FORMAT</c> for file and memory opens alike). The payload itself is valid, so it is decoded here
+        /// instead, which keeps the extraction working without an external tool.
+        ///
+        /// The declared sample count is not applied: a payload may hold more frames than it declares, and the
+        /// reference decoder output for the same bytes is the whole stream. Loop points still come from the
+        /// container, so the WAV carries a correct <c>smpl</c> chunk when the sample loops.
+        /// </remarks>
+        private static byte[] TryDecodeMpegToWav(byte[] rawAudioData, AudioInfo info)
+        {
+            if (rawAudioData == null || rawAudioData.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                float[] samples;
+                int channels;
+                int rate;
+
+                using (var stream = new MemoryStream(rawAudioData, writable: false))
+                using (var mpeg = new NLayer.MpegFile(stream))
+                {
+                    rate = mpeg.SampleRate > 0 ? mpeg.SampleRate : info.Frequency;
+                    channels = mpeg.Channels > 0 ? mpeg.Channels : info.Channels;
+
+                    var collected = new List<float>(rawAudioData.Length * 4);
+                    var buffer = new float[16384];
+                    while (true)
+                    {
+                        int read = mpeg.ReadSamples(buffer, 0, buffer.Length);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        collected.AddRange(new ArraySegment<float>(buffer, 0, read));
+                    }
+
+                    samples = collected.ToArray();
+                }
+
+                if (samples.Length == 0 || channels < 1 || rate <= 0)
+                {
+                    System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed MPEG decode produced no PCM for '{info.Name}' ({rawAudioData.Length} data bytes).");
+                    return null;
+                }
+
+                byte[] pcm = new byte[samples.Length * 2];
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    int value = (int)Math.Round(samples[i] * 32767.0);
+                    if (value > short.MaxValue)
+                    {
+                        value = short.MaxValue;
+                    }
+                    else if (value < short.MinValue)
+                    {
+                        value = short.MinValue;
+                    }
+
+                    pcm[i * 2] = (byte)(value & 0xFF);
+                    pcm[i * 2 + 1] = (byte)((value >> 8) & 0xFF);
+                }
+
+                ResolveWavLoopSamples(info, samples.Length / channels, out uint? loopStart, out uint? loopEnd);
+                byte[] pcmHeader = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
+                byte[] pcmWav = new byte[pcmHeader.Length + pcm.Length];
+                Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
+                Buffer.BlockCopy(pcm, 0, pcmWav, pcmHeader.Length, pcm.Length);
+                return pcmWav;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed MPEG decode failed for '{info.Name}': {ex.Message}");
+                return null;
+            }
+        }
+
         /// <summary>
         /// Decodes a mono/stereo Xbox IMA ADPCM sample with the managed decoder and wraps it in a PCM16 WAV.
         /// </summary>

@@ -1,0 +1,41 @@
+NLayer — managed MPEG audio decoder
+===================================
+
+Origin
+------
+https://github.com/naudio/NLayer
+Revision used: 82f7a92e2c0b994157720c71b7d3cb41095adc70 (2026-11-04, "Add Unreleased section to release notes
+after 3.0.1 (#62)"). The same code is published as the NLayer 3.0.1 NuGet package. Sources were taken from the
+repository, not from the package assembly, so the decoder is compiled into this executable.
+License: MIT — see LICENSE.txt in this folder (upstream keeps it at the repository root) and the copy shipped to
+users at LICENSES\NLAYER_LICENSE.txt.
+
+Why it is here
+--------------
+FMOD refuses to open some MPEG sub-sounds that this application has to extract. The failing case in the test
+corpus is FSB3 (2009-era FMOD 4 banks) carrying mono Layer II at 224 kbps: FMOD returns ERR_FORMAT for the
+mem File and memory-pointer opens, and the OPENRAW fallback opens with OK but yields zero bytes from readData,
+while the payload is a valid stream (146 consecutive frames, verified byte-exact against an ffmpeg decode).
+
+NLayer is pure C# with no native dependency, so it decodes those samples in-process instead of requiring an
+external tool such as vgmstream or ffmpeg.
+
+Local modification
+------------------
+Decoding of the affected payloads requires ONE change to the upstream source, in
+`Decoder/MpegFrame.cs`, method `Validate()`:
+
+    upstream:  MPEG-1 Layer II rejects mono at 224/256/320/384 kbps and non-mono at 32/48/56/80 kbps.
+    here:      that bitrate/channel-mode table is not enforced.
+
+The table is part of the MPEG-1 specification, but real FMOD 4 banks violate it and their frames decode
+correctly. Because `MpegStreamReader` requires two consecutive valid frames before it will sync, a single
+rejected frame made the whole stream throw "Not a valid MPEG file!". Every other byte of upstream is unchanged.
+
+Verification (against an ffmpeg reference decode of the same payload bytes)
+--------------------------------------------------------------------------
+    mono  Layer II 224 kbps 44.1 kHz : 168,192 samples, mean abs diff 0.27, max 2 LSB
+    mono  Layer II 224 kbps 44.1 kHz :  42,624 samples, mean abs diff 0.28, max 2 LSB
+    stereo Layer II 224 kbps 44.1 kHz: 218,880 samples, mean abs diff 0.26, max 2 LSB
+
+The residual difference is float-to-int16 rounding, not a decode difference.

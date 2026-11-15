@@ -595,6 +595,7 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 │   ├─ FSBEXT_LICENSE.txt
 │   ├─ FFMPEG_EXE_LICENSE.txt
 │   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ NLAYER_LICENSE.txt
 │   ├─ QT_LICENSE.txt
 │   ├─ VGAUDIO_LICENSE.txt
 │   ├─ VGMSTREAM_LICENSE.txt
@@ -648,6 +649,7 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 │   ├─ FSBEXT_LICENSE.txt
 │   ├─ FFMPEG_EXE_LICENSE.txt
 │   ├─ FMOD5SHARP_LICENSE.txt
+│   ├─ NLAYER_LICENSE.txt
 │   ├─ QT_LICENSE.txt
 │   ├─ VGAUDIO_LICENSE.txt
 │   ├─ VGMSTREAM_LICENSE.txt
@@ -833,6 +835,7 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
     | 구성 요소 | 라이선스 | 라이선스 파일 |
     | :--- | :--- | :--- |
     | LibAtrac9 | MIT | `LICENSES\LIBATRAC9_LICENSE.txt` |
+    | **NLayer** (`src\NLayer\`, 관리 MPEG 디코더) | **MIT** | `LICENSES\NLAYER_LICENSE.txt` |
     | FFmpeg XMA 코드 | LGPL-2.1-or-later | `LICENSES\FFMPEG_XMA_LICENSE.txt` |
     | fsbext 포팅 파일 | GPL-2.0-or-later | `LICENSES\FSBEXT_LICENSE.txt` |
 
@@ -921,9 +924,12 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 - **Newtonsoft.Json 13.0.4** ([repository](https://github.com/JamesNK/Newtonsoft.Json)) · *MIT*
     - FSB/BANK 리빌드 manifest(JSON) 생성·읽기에 사용합니다. `LICENSES\NEWTONSOFT_JSON_LICENSE.txt`.
 - **LibAtrac9** ([repository](https://github.com/Thealexbarney/LibAtrac9)) · *MIT*
-    - FSB5 ATRAC9 디코더로 `CSharp/LibAtrac9`를 `src/Atrac9/`에 이식했습니다. MIT 라이선스 원문은 `LICENSES\LIBATRAC9_LICENSE.txt`에 보관합니다.
+    - **저자:** Alex Barney. FSB5 ATRAC9 디코더로 `CSharp/LibAtrac9`를 `src/Atrac9/`에 이식했으며, `src/Utilities.At9.cs`가 FSB5 ATRAC9 샘플 디코드에 사용합니다.
+    - MIT 라이선스 원문은 `LICENSES\LIBATRAC9_LICENSE.txt`에 보관합니다.
 - **FFmpeg** ([ffmpeg.org](https://ffmpeg.org/)) · *LGPL-2.1-or-later (XMA 코드), GPLv3 (ffmpeg.exe 빌드)*
-    - XMA1/XMA2 디코더(`libavcodec/wmaprodec.c`)를 C#으로 옮기는 기준으로 삼았습니다. [xma_parser.c](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/xma_parser.c)의 2048바이트 패킷 분석도 확인했습니다. 파생 C# 코드의 고지는 `src\XMA_NOTICE.txt`, 라이선스는 `LICENSES\FFMPEG_XMA_LICENSE.txt`.
+    - XMA1/XMA2 디코더(`libavcodec/wmaprodec.c`, LGPL-2.1-or-later)를 C#으로 옮기는 기준으로 삼았습니다. [xma_parser.c](https://github.com/FFmpeg/FFmpeg/blob/master/libavcodec/xma_parser.c)의 2048바이트 패킷 분석도 확인했습니다.
+    - 파생 C# 코드는 `src/Utilities.Xma.cs`와 `src/Utilities.XmaTables.cs`이며, XMA가 쓰는 기능만 구현했습니다(프레임당 512샘플, 디코드 플래그 `0x10d6`, 스트림당 1~2채널, XMA 패킷 헤더). `Utilities.XmaTables.cs`의 테이블은 **원본 코덱 상수 그대로이며 수정하지 않았습니다.**
+    - FFmpeg XMA 코드는 LGPL-2.1-or-later이고 본 프로젝트는 GPL-3.0이므로 **양립합니다.** 라이선스 원문은 `LICENSES\FFMPEG_XMA_LICENSE.txt`에 보관합니다.
     - 배포물에 `ffmpeg\ffmpeg.exe`가 포함된 경우, 이는 gyan.dev 7.1.1 essentials GPLv3 빌드이며 `LICENSES\FFMPEG_EXE_LICENSE.txt`와 `ffmpeg\README.txt`의 소스 URL을 함께 배포합니다.
     - VAG·Ogg 기준 WAV 생성과 MP2 인코더 보유 확인 등 검증에도 활용했습니다. (검증 도구 항목 참조)
 - **xma2-rs** ([echo000/xma2-rs](https://github.com/echo000/xma2-rs)) · *LGPL-2.1-or-later*
