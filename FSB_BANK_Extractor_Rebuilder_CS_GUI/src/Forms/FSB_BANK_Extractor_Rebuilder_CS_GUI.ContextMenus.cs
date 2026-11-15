@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -153,6 +153,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string finalFilePath = string.Empty;
             LogWriter localLogger = null;
             bool cancellableJobStarted = false;
+            string finalStatus = null;
 
             try
             {
@@ -228,24 +229,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             });
 
                             // Step 4: Start the extraction process asynchronously on a background thread.
-                            // ExtractSingleWavAsync decodes one stream without a token parameter, so the request is
-                            // observed at the boundaries around it: before the decode starts, and again on its result.
+                            // The decode is tracked in _jobTask so the close path waits for it before the FMOD system is
+                            // released, and the token is handed to the service, which decodes nothing for a request that
+                            // is already cancelled and publishes nothing for one cancelled while it decodes.
                             if (cancellationToken.IsCancellationRequested)
                             {
-                                lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                                finalStatus = UiConstants.StatusExtractionCancelled;
+                                lblStatus.Text = finalStatus;
                                 return;
                             }
 
                             Stopwatch sw = Stopwatch.StartNew();
-                            long bytesWritten = await _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath, progressHandler);
+
+                            // The typed reference keeps the byte count the await below needs, while the field - declared
+                            // as a plain Task - is what the close path waits on.
+                            Task<long> singleExtractionTask = _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath, progressHandler, true, cancellationToken);
+                            _jobTask = singleExtractionTask;
+                            long bytesWritten = await singleExtractionTask;
                             sw.Stop();
 
                             // Step 5: Process the result and provide final feedback to the user.
                             if (cancellationToken.IsCancellationRequested)
                             {
-                                // The decode finished before the click was seen; the file is complete, so it is kept,
-                                // but the run is reported as cancelled instead of claiming success.
-                                lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                                // The request was cancelled while it ran: the service publishes nothing, so the run is
+                                // reported as cancelled instead of claiming success or failure.
+                                finalStatus = UiConstants.StatusExtractionCancelled;
+                                lblStatus.Text = finalStatus;
                             }
                             else if (bytesWritten >= 0)
                             {
@@ -280,7 +289,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 // Set a final summary status message on the bar.
                                 double fileSizeMb = bytesWritten / AppConstants.BytesToMegabytes;
-                                lblStatus.Text = $"[COMPLETE] {soundName} | {fileSizeMb:F2} MB saved in {sw.Elapsed.TotalSeconds:F2}s";
+                                finalStatus = $"[COMPLETE] {soundName} | {fileSizeMb:F2} MB saved in {sw.Elapsed.TotalSeconds:F2}s";
+                                lblStatus.Text = finalStatus;
 
                                 // Show a modal completion message to the user.
                                 MessageBox.Show($"File successfully saved to:\n{finalFilePath}", "Extraction Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -288,7 +298,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             else
                             {
                                 // Update status and notify the user on failure.
-                                lblStatus.Text = $"[ERROR] Failed to extract: {soundName}";
+                                finalStatus = $"[ERROR] Failed to extract: {soundName}";
+                                lblStatus.Text = finalStatus;
                                 MessageBox.Show("Failed to extract audio file.", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                             }
                         }
@@ -318,8 +329,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     EndCancellableJob();
                 }
 
-                // Reset the application to an Idle state and clean up the logger.
-                SetApplicationState(ApplicationState.Idle);
+                // Reset the application to an Idle state and clean up the logger. The ready text is only restored when
+                // no terminal message was produced, so a "[COMPLETE]", "[ERROR]" or "[CANCELLED]" line set above is not
+                // erased by the reset.
+                SetApplicationState(ApplicationState.Idle, finalStatus == null);
+                if (finalStatus != null)
+                {
+                    lblStatus.Text = finalStatus;
+                }
                 localLogger?.Dispose();
             }
         }

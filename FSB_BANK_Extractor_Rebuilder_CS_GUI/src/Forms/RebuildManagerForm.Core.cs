@@ -14,9 +14,11 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-15
  */
 
+using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Text;
@@ -81,9 +83,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             finally
             {
                 dgvItems.ResumeLayout();
-            }
 
-            SetWorkingState(false, "[READY] Waiting for user input.");
+                // Also released when the fill was cancelled: the working state is reference-counted now, and an exit
+                // that is skipped here would leave the dialog refusing every later operation.
+                SetWorkingState(false, "[READY] Waiting for user input.");
+            }
         }
 
         /// <summary>
@@ -141,12 +145,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// The version of the state update that currently owns each row. A second update of the same row takes the
+        /// next version, so the completion of the older one can tell that it is superseded. An entry only exists
+        /// while an update is in flight and is removed when it ends, so no row is kept alive by this map. Only
+        /// touched on the UI thread.
+        /// </summary>
+        private readonly Dictionary<DataGridViewRow, int> _rowStateVersions = new Dictionary<DataGridViewRow, int>();
+
+        /// <summary>
+        /// Takes the next state update version of a row and makes it the owning one.
+        /// </summary>
+        /// <param name="row">The row whose state is about to be updated.</param>
+        /// <returns>The version the caller passes back to <see cref="EndRowStateUpdate"/>.</returns>
+        private int BeginRowStateUpdate(DataGridViewRow row)
+        {
+            int version;
+            _rowStateVersions.TryGetValue(row, out version);
+            version++;
+            _rowStateVersions[row] = version;
+            return version;
+        }
+
+        /// <summary>
+        /// Ends a state update and reports whether it was still the newest one for the row.
+        /// </summary>
+        /// <param name="row">The row the update belongs to.</param>
+        /// <param name="version">The version the update took when it began.</param>
+        /// <returns><c>true</c> while the update still owns the row; <c>false</c> once a newer one took over.</returns>
+        private bool EndRowStateUpdate(DataGridViewRow row, int version)
+        {
+            int current;
+            if (!_rowStateVersions.TryGetValue(row, out current) || current != version)
+            {
+                // An older update ends without releasing the entry: it belongs to the newer update that is still
+                // running, and dropping it here would let the older one look current again.
+                return false;
+            }
+
+            _rowStateVersions.Remove(row);
+            return true;
+        }
+
+        /// <summary>
         /// Asynchronously updates the state and visual appearance of a DataGridView row based on a replacement file.
         /// </summary>
         /// <param name="row">The <see cref="DataGridViewRow"/> to update.</param>
         /// <param name="newPath">The path to the new replacement file, or null to reset to original.</param>
         private async Task SetRowStateAsync(DataGridViewRow row, string newPath)
         {
+            // A second update of the row takes the next version, so the completion of an older one cannot overwrite
+            // the state the newer one has already written.
+            int version = BeginRowStateUpdate(row);
+
             // Handle the case where the replacement is reset to the original.
             if (string.IsNullOrEmpty(newPath))
             {
@@ -156,63 +206,94 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 row.Cells[COL_STATE].Style.ForeColor = SystemColors.WindowText;
                 row.DefaultCellStyle.BackColor = Color.Empty;
                 row.Cells[COL_STATE].ToolTipText = "";
+                EndRowStateUpdate(row, version);
+                return;
             }
-            // Handle the case where a new replacement file is specified.
+
+            // The tag is filled in when the population loop reaches the row, so a row that carries no audio info yet
+            // must not receive a replacement: the duration check below used to throw on it, after the path cell had
+            // already been written, which dropped the replacement without a trace.
+            if (!(row.Tag is AudioInfo originalInfo))
+            {
+                EndRowStateUpdate(row, version);
+                return;
+            }
+
+            // The state cell is cleared with the path it belongs to and only receives its marker once the duration
+            // check returned, so a "configured" marker can never lead the data it stands for and an aborted update
+            // leaves the row looking unconfigured.
+            row.Cells[COL_STATE].Value = null;
+            row.Cells[COL_STATE].ToolTipText = "";
+            row.DefaultCellStyle.BackColor = Color.Empty;
+            row.Cells[COL_REPLACEMENT_PATH].Value = newPath;
+            row.Cells[COL_REPLACEMENT_PATH].Style.ForeColor = SystemColors.WindowText;
+
+            // Asynchronously check the duration of the new file against the original.
+            int durationCheck;
+            try
+            {
+                durationCheck = await Task.Run(() => CheckDuration(newPath, originalInfo.LengthMs));
+            }
+            catch (Exception)
+            {
+                // An unexpected exception here is swallowed: the state cell keeps the empty value it was given above
+                // while the replacement path stays in its cell, so nothing on the row reports the failure, and the
+                // update is released so a later attempt for this row is not blocked by this one.
+                EndRowStateUpdate(row, version);
+                return;
+            }
+
+            // A newer update of the same row may have started while this check was awaiting; it owns the row now, so
+            // this older completion must not write its result over the newer one.
+            if (!EndRowStateUpdate(row, version))
+            {
+                return;
+            }
+
+            StringBuilder tooltipBuilder = new StringBuilder();
+            bool hasLoop = (originalInfo.Mode & MODE.LOOP_NORMAL) != 0 || originalInfo.LoopEnd > 0;
+
+            // Update the row's appearance and tooltip based on the duration check result.
+            if (durationCheck == 1)
+            {
+                row.Cells[COL_STATE].Value = "[LONG]";
+                row.Cells[COL_STATE].Style.ForeColor = ColorTextLong;
+                row.DefaultCellStyle.BackColor = ColorBgLong;
+                tooltipBuilder.AppendLine(MSG_LONG_BODY);
+            }
+            else if (durationCheck == -1)
+            {
+                row.Cells[COL_STATE].Value = "[SHORT]";
+                row.Cells[COL_STATE].Style.ForeColor = ColorTextShort;
+                row.DefaultCellStyle.BackColor = ColorBgShort;
+                tooltipBuilder.AppendLine(MSG_SHORT_BODY);
+            }
+            else if (durationCheck == -2)
+            {
+                row.Cells[COL_STATE].Value = "[ERR]";
+                row.Cells[COL_STATE].Style.ForeColor = ColorTextError;
+                row.DefaultCellStyle.BackColor = ColorBgError;
+                tooltipBuilder.AppendLine("Error: File not found or invalid audio format.");
+            }
             else
             {
-                row.Cells[COL_REPLACEMENT_PATH].Value = newPath;
-                row.Cells[COL_REPLACEMENT_PATH].Style.ForeColor = SystemColors.WindowText;
-
-                var originalInfo = (AudioInfo)row.Tag;
-
-                // Asynchronously check the duration of the new file against the original.
-                int durationCheck = await Task.Run(() => CheckDuration(newPath, originalInfo.LengthMs));
-
-                StringBuilder tooltipBuilder = new StringBuilder();
-                bool hasLoop = (originalInfo.Mode & MODE.LOOP_NORMAL) != 0 || originalInfo.LoopEnd > 0;
-
-                // Update the row's appearance and tooltip based on the duration check result.
-                if (durationCheck == 1)
-                {
-                    row.Cells[COL_STATE].Value = "[LONG]";
-                    row.Cells[COL_STATE].Style.ForeColor = ColorTextLong;
-                    row.DefaultCellStyle.BackColor = ColorBgLong;
-                    tooltipBuilder.AppendLine(MSG_LONG_BODY);
-                }
-                else if (durationCheck == -1)
-                {
-                    row.Cells[COL_STATE].Value = "[SHORT]";
-                    row.Cells[COL_STATE].Style.ForeColor = ColorTextShort;
-                    row.DefaultCellStyle.BackColor = ColorBgShort;
-                    tooltipBuilder.AppendLine(MSG_SHORT_BODY);
-                }
-                else if (durationCheck == -2)
-                {
-                    row.Cells[COL_STATE].Value = "[ERR]";
-                    row.Cells[COL_STATE].Style.ForeColor = ColorTextError;
-                    row.DefaultCellStyle.BackColor = ColorBgError;
-                    tooltipBuilder.AppendLine("Error: File not found or invalid audio format.");
-                }
-                else
-                {
-                    row.Cells[COL_STATE].Value = "[NEW]";
-                    row.Cells[COL_STATE].Style.ForeColor = ColorTextNew;
-                    row.DefaultCellStyle.BackColor = ColorBgNew;
-                }
-
-                // Append a specific warning if the audio has loop points and the duration check did not confirm the
-            // original length ([LONG], [SHORT] or [ERR]).
-                if (hasLoop && durationCheck != 0)
-                {
-                    if (tooltipBuilder.Length > 0)
-                    {
-                        tooltipBuilder.AppendLine();
-                    }
-                    tooltipBuilder.AppendLine(MSG_LOOP_BODY);
-                }
-
-                row.Cells[COL_STATE].ToolTipText = tooltipBuilder.ToString();
+                row.Cells[COL_STATE].Value = "[NEW]";
+                row.Cells[COL_STATE].Style.ForeColor = ColorTextNew;
+                row.DefaultCellStyle.BackColor = ColorBgNew;
             }
+
+            // Append a specific warning if the audio has loop points and the duration check did not confirm the
+            // original length ([LONG], [SHORT] or [ERR]).
+            if (hasLoop && durationCheck != 0)
+            {
+                if (tooltipBuilder.Length > 0)
+                {
+                    tooltipBuilder.AppendLine();
+                }
+                tooltipBuilder.AppendLine(MSG_LOOP_BODY);
+            }
+
+            row.Cells[COL_STATE].ToolTipText = tooltipBuilder.ToString();
         }
 
         #endregion

@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -225,7 +225,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
-                short[] pcm = DecodeCeltFrames(module, version, channels, payload, (int)info.LengthPcm, rate, 0,
+
+                // The declared length is a 32-bit container field, so it is passed as-is instead of being narrowed
+                // here: DecodeCeltFrames bounds it by the payload itself, which a wrapped value could not be.
+                short[] pcm = DecodeCeltFrames(module, version, channels, payload, info.LengthPcm, rate, 0,
                     out CeltDecodeStats stats);
                 if (pcm == null || pcm.Length == 0 || stats.ErrorFrames > 0)
                 {
@@ -347,12 +350,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="version">The bitstream version read from the container.</param>
         /// <param name="channels">Channel count of the sub-sound.</param>
         /// <param name="payload">The framed CELT stream.</param>
-        /// <param name="declaredFrames">Sample frames the container declares, or 0 when unknown.</param>
+        /// <param name="declaredFrames">Sample frames (per channel, not interleaved samples) the container declares,
+        /// or 0 when unknown.</param>
         /// <param name="sampleRate">CELT mode rate: the container's declared rate (32–96 kHz).</param>
         /// <param name="maxFrames">Maximum frames to decode, or 0 for the whole payload.</param>
         /// <param name="stats">Receives frame/error/energy statistics for version probing.</param>
         /// <returns>The decoded samples, or <c>null</c> when the stream or the library could not be used.</returns>
-        private static short[] DecodeCeltFrames(IntPtr module, uint version, int channels, byte[] payload, int declaredFrames,
+        private static short[] DecodeCeltFrames(IntPtr module, uint version, int channels, byte[] payload, long declaredFrames,
             int sampleRate, int maxFrames, out CeltDecodeStats stats)
         {
             stats = default(CeltDecodeStats);
@@ -429,19 +433,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                // The declared frame count is header-controlled, so the preallocation is capped: an oversized value
-                // reserved - or overflowed - far more memory than the payload can decode to. The count itself still
-                // bounds the decode loop below.
+                // The payload is the only real bound on the stream: one framed block carries an 8-byte header plus
+                // at least one payload byte, and every block yields CELT_FRAME_SAMPLES sample frames. A declared
+                // length of 0 (unknown) or one above that ceiling therefore bounds nothing and is replaced by the
+                // ceiling itself, which is always finite - the decode loop is never left unbounded.
+                long payloadFrames = ((long)payload.Length / 9 + 1) * CELT_FRAME_SAMPLES;
+                int frameCapacity = declaredFrames > 0
+                    ? (int)Math.Min(declaredFrames, Math.Min(payloadFrames, int.MaxValue))
+                    : (int)Math.Min(payloadFrames, int.MaxValue);
+
+                // The preallocation is capped as well: even the payload-derived ceiling reserves far more memory
+                // than a normal sample needs, so the list grows on demand past that point.
                 const int MaxPreallocatedFrames = 1 << 20;
-                int frameCapacity = declaredFrames > 0 ? declaredFrames : int.MaxValue;
-                int sampleCapacity = frameCapacity == int.MaxValue
-                    ? 0
-                    : (int)Math.Min((long)frameCapacity * channels, MaxPreallocatedFrames);
-                var samples = sampleCapacity > 0 ? new List<short>(sampleCapacity) : new List<short>();
+                int sampleCapacity = (int)Math.Min((long)frameCapacity * channels, MaxPreallocatedFrames);
+                var samples = new List<short>(sampleCapacity);
                 short[] framePcm = new short[CELT_FRAME_SAMPLES * 2];
 
                 int offset = 0;
-                int producedFrames = 0;
+                long producedFrames = 0;
                 while (offset + 8 <= payload.Length && producedFrames < frameCapacity
                     && (maxFrames <= 0 || stats.FramesDecoded < maxFrames))
                 {
@@ -503,12 +512,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // The block count is rounded up to whole frames, so trim back to the declared length when known.
+                // Only a declaration that really is shorter than the decoded audio may shorten the output: the
+                // comparison is against the declared value, never against the clamped frame capacity.
                 if (declaredFrames > 0 && producedFrames > declaredFrames)
                 {
-                    int keep = declaredFrames * channels;
+                    long keep = declaredFrames * channels;
                     if (keep < samples.Count)
                     {
-                        samples.RemoveRange(keep, samples.Count - keep);
+                        samples.RemoveRange((int)keep, samples.Count - (int)keep);
                     }
                 }
 

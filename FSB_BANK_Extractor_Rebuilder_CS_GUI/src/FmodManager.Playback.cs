@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -212,6 +212,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // instead of freeing the stream this attempt is about to play.
                         if (!useInMemoryFallback)
                         {
+                            // The file identity the cache key is made of is read before the lock: it is the only
+                            // filesystem access a cache lookup performs, so keeping it out of the critical section
+                            // stops a slow or network path from blocking the UI tick and every other FMOD caller.
+                            ReadContainerFileIdentity(info.SourcePath, out long fileLength, out long fileWriteTicks);
+
                             lock (SyncLock)
                             {
                                 if (_disposed)
@@ -219,7 +224,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     return;
                                 }
 
-                                if (TryPinCachedContainer(info.SourcePath, info.FileOffset, out Sound cachedSound, out CachedContainer pinnedContainer))
+                                if (TryPinCachedContainer(info.SourcePath, info.FileOffset, fileLength, fileWriteTicks, out Sound cachedSound, out CachedContainer pinnedContainer))
                                 {
                                     newSession.LoadedSound = cachedSound;
                                     newSession.OwnsSoundAsset = false;
@@ -391,7 +396,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception)
             {
                 DiscardSession(newSession);
-                Stop();
+                StopIfCurrent(generation);
                 // We do not re-throw here to avoid crashing the application on a playback error.
                 // Errors are handled by stopping playback and resetting state.
             }
@@ -533,6 +538,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The trim runs outside the lock, but only for the attempt this Stop actually tore down. Doing it for a
             // superseded attempt would retire the entry a newer playback just pinned, and keeping it inside the lock
             // made every playback start wait for the eviction work of the previous one before it could begin.
+            if (toreDown)
+            {
+                TrimContainerCache();
+            }
+        }
+
+        /// <summary>
+        /// Stops the active session only while the given playback attempt is still the current one.
+        /// </summary>
+        /// <param name="generation">The generation of the playback attempt that is failing.</param>
+        /// <remarks>
+        /// The failure path of one attempt must not tear down the session of another: <see cref="Stop"/> compares the
+        /// generation it reads itself, which by then is the generation of a newer attempt, so a superseded attempt
+        /// failing late disposed the session the user had just started. The identity of the caller's own attempt is
+        /// therefore passed in, and the comparison is made inside <see cref="SyncLock"/> - the same lock the commit
+        /// step publishes under - so the session a newer attempt installs either is not published yet (and this call
+        /// sees the old generation and does nothing) or is published together with the new generation (and this call
+        /// sees that new generation and again does nothing).
+        /// The teardown itself is the one <see cref="Stop"/> performs. The attempt's own token is cancelled outside the
+        /// lock for the same reason <see cref="Stop"/> cancels outside it: <c>Cancel</c> runs its callbacks inline, and
+        /// no callback may run while <see cref="SyncLock"/> is held. That token is captured under the lock while this
+        /// attempt is still current, so a newer attempt's source is never cancelled here; it can only be disposed by
+        /// the attempt that replaced it in the meantime, which is what the caught exception covers.
+        /// </remarks>
+        private void StopIfCurrent(long generation)
+        {
+            CancellationTokenSource cts;
+            bool toreDown = false;
+
+            lock (SyncLock)
+            {
+                // A stale snapshot of the generation is exactly what must not tear anything down, so the check and
+                // the teardown are one critical section.
+                if (Interlocked.Read(ref _playGeneration) != generation)
+                {
+                    return;
+                }
+
+                cts = _playCts;
+
+                // Same session teardown as Stop(): disposing stops the channel and frees the sound the session owns,
+                // and clears the handles, so Channel/Sound wrappers handed out by CurrentChannel/CurrentSound are
+                // invalid before this lock is released.
+                _currentSession?.Dispose();
+                _currentSession = null;
+                _isPlaying = false;
+                toreDown = true;
+            }
+
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A newer attempt replaced this source and released it; there is nothing left to cancel.
+            }
+
+            // Trimmed outside the lock, exactly like Stop does, and only for the attempt this call tore down.
             if (toreDown)
             {
                 TrimContainerCache();

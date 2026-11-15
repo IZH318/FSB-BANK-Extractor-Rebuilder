@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -284,18 +284,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         internal const uint INVALID_DATA_OFFSET = uint.MaxValue;
 
-        // ParseFsbHeaderAndGetSampleInfo re-reads and re-walks the whole sample-header table, and GetAudioInfo calls
-        // it once per sub-sound. For a container with n sub-sounds that is n full walks (O(n^2) reads) of the same
-        // table. Each sub-sound has its own data window, memoised in a dictionary keyed by sample index for the
-        // container currently being parsed: the memo is thread-static and holds a single (path, offset) entry, which
-        // keeps a repeated ask for the same sub-sound from walking the table again without growing a long-lived
-        // global cache.
+        // ParseFsbHeaderAndGetSampleInfo re-reads and re-walks the whole sample-header table from the start to
+        // answer for one sample index, and GetAudioInfo asks for each sub-sound's window twice (once for the
+        // container version, once for the window itself). For a container with n sub-sounds that is 2n full walks
+        // (O(n^2) reads) of the same table. Each sub-sound's window is fixed while its container is being parsed,
+        // so the windows are memoised per container in a dictionary keyed by sample index: the memo is
+        // thread-static and holds a single (path, offset) entry plus the windows derived from it, which keeps a
+        // repeated ask for the same sub-sound from walking the table again without growing a long-lived global
+        // cache. The entry is qualified with the length and last write time of the file too, because a rebuilt
+        // bank is overwritten in place and nothing clears this memo afterwards.
 
         [ThreadStatic]
         private static string _sampleWindowCachePath;
 
         [ThreadStatic]
         private static long _sampleWindowCacheOffset;
+
+        [ThreadStatic]
+        private static long _sampleWindowCacheLength;
+
+        [ThreadStatic]
+        private static long _sampleWindowCacheWriteTicks;
 
         [ThreadStatic]
         private static bool _sampleWindowCacheValid;
@@ -307,6 +316,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static char _sampleWindowCacheVersion;
 
         /// <summary>
+        /// Reads the identity that a memo entry is qualified with: the file's length and last write time.
+        /// </summary>
+        /// <param name="path">The file to interrogate.</param>
+        /// <param name="length">Receives the file length in bytes.</param>
+        /// <param name="writeTicks">Receives the last write time in UTC ticks.</param>
+        /// <returns><c>false</c> when the file cannot be interrogated, so its memo entry must be treated as stale.</returns>
+        /// <remarks>
+        /// This is the same stat <see cref="FmodManager"/> qualifies its container cache key with: one directory entry
+        /// lookup, far cheaper than the header parse it guards. A file that cannot be interrogated reports no identity,
+        /// which invalidates the memo instead of reusing data that may belong to the previous contents of the file.
+        /// </remarks>
+        private static bool TryReadFileIdentity(string path, out long length, out long writeTicks)
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                if (file.Exists)
+                {
+                    length = file.Length;
+                    writeTicks = file.LastWriteTimeUtc.Ticks;
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // An inaccessible path carries no identity; the caller re-reads the file instead of trusting the memo.
+            }
+
+            length = 0;
+            writeTicks = 0;
+            return false;
+        }
+
+        /// <summary>
         /// Returns the data window of one FSB5 sub-sound, reusing the walk of the current container.
         /// </summary>
         /// <param name="path">The path to the file containing the FSB5 container. Must not be null.</param>
@@ -315,12 +358,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The byte offset (relative to the FSB chunk) and length of the sample data.</returns>
         private static (uint Offset, uint Length) GetSampleWindow(string path, long fsbChunkOffset, int sampleIndex)
         {
-            if (!_sampleWindowCacheValid
+            if (!TryReadFileIdentity(path, out long length, out long writeTicks)
+                || !_sampleWindowCacheValid
                 || _sampleWindowCacheOffset != fsbChunkOffset
+                || _sampleWindowCacheLength != length
+                || _sampleWindowCacheWriteTicks != writeTicks
                 || !string.Equals(_sampleWindowCachePath, path, StringComparison.Ordinal))
             {
                 _sampleWindowCachePath = path;
                 _sampleWindowCacheOffset = fsbChunkOffset;
+                _sampleWindowCacheLength = length;
+                _sampleWindowCacheWriteTicks = writeTicks;
                 _sampleWindowCacheValid = true;
                 _sampleWindowCache = new Dictionary<int, (uint, uint)>();
 
@@ -352,11 +400,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // identical for every sub-sound of one container. The parsed table is therefore memoised for the
         // container currently being parsed: the memo is thread-static and holds a single (path, offset)
         // entry, which bounds each analysis pass to one parse without growing a long-lived global cache.
+        // As with the sample window memo, the entry is qualified with the file's length and last write time,
+        // so a rebuilt bank is parsed again instead of serving the loops of the bytes it replaced.
         [ThreadStatic]
         private static string _fsb5LoopCachePath;
 
         [ThreadStatic]
         private static long _fsb5LoopCacheOffset;
+
+        [ThreadStatic]
+        private static long _fsb5LoopCacheLength;
+
+        [ThreadStatic]
+        private static long _fsb5LoopCacheWriteTicks;
 
         [ThreadStatic]
         private static bool _fsb5LoopCacheValid;
@@ -366,15 +422,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>
         /// Returns the FSB5 loop table for a container, reusing the previous result when it targeted the
-        /// same (path, offset).
+        /// same (path, offset) of an unchanged file.
         /// </summary>
         /// <param name="path">The path to the file containing the FSB5 container.</param>
         /// <param name="fsbChunkOffset">The offset of the FSB5 chunk within the file.</param>
         /// <returns>The per-sub-sound loop table, or <c>null</c> when it could not be parsed.</returns>
         internal static Fsb5LoopInfo[] GetCachedFsb5LoopInfos(string path, long fsbChunkOffset)
         {
-            if (_fsb5LoopCacheValid
+            if (TryReadFileIdentity(path, out long length, out long writeTicks)
+                && _fsb5LoopCacheValid
                 && _fsb5LoopCacheOffset == fsbChunkOffset
+                && _fsb5LoopCacheLength == length
+                && _fsb5LoopCacheWriteTicks == writeTicks
                 && string.Equals(_fsb5LoopCachePath, path, StringComparison.Ordinal))
             {
                 return _fsb5LoopCache;
@@ -383,6 +442,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Fsb5LoopInfo[] loopInfos = GetFsb5LoopInfos(path, (uint)fsbChunkOffset);
             _fsb5LoopCachePath = path;
             _fsb5LoopCacheOffset = fsbChunkOffset;
+            _fsb5LoopCacheLength = length;
+            _fsb5LoopCacheWriteTicks = writeTicks;
             _fsb5LoopCacheValid = true;
             _fsb5LoopCache = loopInfos;
             return loopInfos;

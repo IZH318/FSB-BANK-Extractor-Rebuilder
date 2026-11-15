@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -242,8 +242,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else
                     {
-                        // Handle cases where the FSB is a single stream without sub-sounds.
-                        AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset);
+                        // Handle cases where the FSB is a single stream without sub-sounds. The container handle is
+                        // registered in the FMOD cache and therefore shared, so its native calls run under the lock.
+                        AudioInfo info = Utilities.GetAudioInfo(sound, 0, path, offset, _fmodLock);
                         if (info.LengthMs > 0)
                         {
                             string displayName = string.IsNullOrEmpty(info.Name) ? Path.GetFileNameWithoutExtension(path) : info.Name;

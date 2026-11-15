@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -25,6 +25,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public partial class RebuildManagerForm
     {
         #region 6. UI Helper Methods
+
+        /// <summary>
+        /// The nesting depth of <see cref="SetWorkingState"/>. The handlers refuse a second operation while one is
+        /// already running (<see cref="IsFormWorking"/>), so the counter is what keeps an exit from restoring the
+        /// idle controls of an operation that is still in flight. Only touched on the UI thread.
+        /// </summary>
+        private int _workingDepth;
+
+        /// <summary>
+        /// Whether a working operation currently owns the form, including one that is nested inside another.
+        /// </summary>
+        private bool IsFormWorking => _busy || _workingDepth > 0;
 
         /// <summary>
         /// Updates the warning panels at the top of the form based on the current state of the grid.
@@ -87,6 +99,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="isWorking">A value indicating whether to enter the working state.</param>
         /// <param name="status">The status message to display.</param>
+        /// <remarks>
+        /// The working state is reference counted: entering it while it is already held deepens the depth and only
+        /// the call that brings the depth back to zero restores the idle state. A nested exit therefore no longer
+        /// re-enables the controls of the operation that is still running.
+        /// </remarks>
         private void SetWorkingState(bool isWorking, string status)
         {
             // Ensure UI updates are performed on the UI thread.
@@ -101,7 +118,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            this.Cursor = isWorking ? Cursors.WaitCursor : Cursors.Default;
+            // The depth is only ever moved by one on the UI thread and never drops below zero: an exit without a
+            // matching entry would otherwise turn the next entry into an exit.
+            if (isWorking)
+            {
+                _workingDepth++;
+            }
+            else if (_workingDepth > 0)
+            {
+                _workingDepth--;
+            }
+
+            bool isIdle = _workingDepth == 0;
+
+            this.Cursor = isIdle ? Cursors.Default : Cursors.WaitCursor;
 
             // The status line is where the caller's message reaches the user: the window title is hidden behind other
             // windows, so the text used to be lost entirely.
@@ -113,10 +143,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Only the controls that change the configuration are locked. The grid itself stays enabled, because
             // greying it out just made the running scan look like a failure; the Edit and Reset buttons in its rows
             // are refused by the IsFormWorking guard at the top of dgvItems_CellContentClick instead.
-            btnAutoMatch.Enabled = !isWorking;
-            btnClearAll.Enabled = !isWorking;
-            btnStart.Enabled = !isWorking;
-            cmbFormat.Enabled = !isWorking && !_isFsb5CeltSource;
+            btnAutoMatch.Enabled = isIdle;
+            btnClearAll.Enabled = isIdle;
+            btnStart.Enabled = isIdle;
+            cmbFormat.Enabled = isIdle && !_isFsb5CeltSource;
 
             // Cancel is how the user interrupts the running operation, so it must stay reachable while working.
             btnCancel.Enabled = true;

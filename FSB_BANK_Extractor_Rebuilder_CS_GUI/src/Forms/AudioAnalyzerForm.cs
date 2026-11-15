@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -625,6 +625,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// True while the vectorscope reader may read for the current item; false keeps the 3.3.1 drawing behaviour.
         /// </summary>
         private volatile bool _vectorscopeReaderEnabled;
+
+        /// <summary>
+        /// Generation of the vectorscope reader. Every start takes the next value, so a loop of a reader that has
+        /// been replaced recognises that the rolling buffer and the enabled flag belong to its successor and leaves
+        /// them alone. Taken on the UI thread through <see cref="Interlocked"/>, read by the reader loop through
+        /// <see cref="Volatile"/>.
+        /// </summary>
+        private int _vectorscopeReaderGeneration;
 
         /// <summary>
         /// True while the form is visible, so the reader can idle while the window is hidden.

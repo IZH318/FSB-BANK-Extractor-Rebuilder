@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -46,6 +46,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Extraction Constants
+        /// <summary>
+        /// Context label attached to every message reported through <see cref="Utilities.RecordDiagnostic"/>.
+        /// </summary>
+        /// <remarks>
+        /// The DiagnosticReported handler adds each such message to the failure list under this single label, even
+        /// when it comes from an internal helper rather than an external decoder. Such a line is not an item, so the
+        /// item count that subtracts from the reported success total excludes these entries.
+        /// </remarks>
+        private const string DiagnosticFailureContext = "External decoder";
+
+        #endregion
         #region Batch Extraction Session Pipeline
         /// <summary>
         /// Extracts a list of audio nodes asynchronously to the specified location.
@@ -70,8 +82,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </param>
         /// <returns>
         /// A task that represents the asynchronous operation. The task result contains the count of successful
-        /// extractions, the count of failed extractions, the total bytes written to disk, and one line per failure
-        /// naming the item and the cause.
+        /// extractions, the count of entries in the failure list (including diagnostic fallback lines that are not
+        /// extractions), the total bytes written to disk, and one line per failure entry with its context and cause.
         /// </returns>
         public async Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
             List<TreeNode> extractList,
@@ -109,22 +121,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Ask the delegated decoder for one conversion per container instead of one per sub-sound.
                 Utilities.ExternalDecodeBatchMode = true;
 
-                // A skipped external decoder or a similar recoverable fallback is reported only through
-                // Debug.WriteLine by the helper layer, which a release build discards. Subscribing here turns the
-                // reason into a visible failure line, so a delegated codec that cannot be decoded says why.
-                _diagnosticHandler = message => failedExtractions.Add(("External decoder", new InvalidOperationException(message)));
+                // The helper layer reports recoverable failures through Utilities.RecordDiagnostic, whose
+                // DiagnosticReported event is subscribed here; every recorded message becomes a visible failure
+                // line under the shared External decoder context, including messages from internal helpers.
+                _diagnosticHandler = message => failedExtractions.Add((DiagnosticFailureContext, new InvalidOperationException(message)));
                 Utilities.DiagnosticReported += _diagnosticHandler;
 
                 // This entire block is executed on a background thread.
                 await Task.Run(async () =>
                 {
                     // Step 2: Iterate through each container group.
-                    foreach (var group in groupedNodes)
+                    for (int groupIndex = 0; groupIndex < groupedNodes.Count; groupIndex++)
                     {
-                        // Cancellation is honoured between items and between groups, so the item in flight always
-                        // finishes and no output file is left half written.
+                        var group = groupedNodes[groupIndex];
+
+                        // Cancellation is honoured between items and between groups, and a cancellation token
+                        // passed into the extractor also aborts an item in flight, so no output file is left half written.
                         if (cancellationToken.IsCancellationRequested)
                         {
+                            // The items of the groups that are never visited are cancelled work as well. Leaving them
+                            // unaccounted is what made the return below report them as successes: they were subtracted
+                            // neither as failures nor as cancellations.
+                            for (int unvisited = groupIndex; unvisited < groupedNodes.Count; unvisited++)
+                            {
+                                Interlocked.Add(ref cancelledCount, groupedNodes[unvisited].Count());
+                            }
                             break;
                         }
 
@@ -178,10 +199,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 var audioInfo = audioNode.CachedAudio;
                                 int currentFileIndex = Interlocked.Increment(ref processedCount);
 
+                                // Declared outside the try so the failure handler can address the one log writer that
+                                // belongs to this item's directory.
+                                string logDirectory = null;
+
                                 try
                                 {
                                     // Step 4: For each audio item, determine output path and initialize logger.
-                                    string finalDir, logDirectory;
+                                    string finalDir;
                                     bool isStandaloneFsb = treeNode.Parent?.Parent == null;
 
                                     // Determine the final output directory and log file path based on user settings.
@@ -312,7 +337,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // The streaming attempt writes only its .partial scratch file and leaves outputPath
                                         // untouched; this clears any file already at the reserved path before the fallback writes there.
                                         Utilities.TryDeleteFile(outputPath);
-                                        writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false);
+                                        writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
                                     }
 
                                     sw.Stop();
@@ -353,18 +378,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         string loopRange = $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}";
 
                                         logger.LogTSV(LogWriter.LogLevel.INFO,
-                                            Path.GetFileName(audioInfo.SourcePath),
-                                            audioInfo.Name,
+                                            SanitizeLogValue(Path.GetFileName(audioInfo.SourcePath)),
+                                            SanitizeLogValue(audioInfo.Name),
                                             "OK",
-                                            encoding,
-                                            container,
-                                            audioInfo.Channels.ToString(),
-                                            audioInfo.Bits.ToString(),
-                                            frequency,
-                                            duration,
-                                            loopRange,
+                                            SanitizeLogValue(encoding),
+                                            SanitizeLogValue(container),
+                                            SanitizeLogValue(audioInfo.Channels.ToString()),
+                                            SanitizeLogValue(audioInfo.Bits.ToString()),
+                                            SanitizeLogValue(frequency),
+                                            SanitizeLogValue(duration),
+                                            SanitizeLogValue(loopRange),
                                             $"0x{audioInfo.DataOffset:X}",
-                                            outputPath,
+                                            SanitizeLogValue(outputPath),
                                             sw.ElapsedMilliseconds.ToString());
                                     }
                                 }
@@ -374,26 +399,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     // tell a locked file from a corrupt header. The message is also written to the TSV
                                     // log when verbose logging is on, where every successful row already goes.
                                     failedExtractions.Add((audioInfo.Name, ex));
-                                    if (enableVerboseLog)
+
+                                    // Only the writer of this item's own directory is written to. The loop over every
+                                    // open writer this replaces copied one bank's failure into another bank's log.
+                                    if (enableVerboseLog && logDirectory != null && _loggers.TryGetValue(logDirectory, out LogWriter failureLogger))
                                     {
-                                        foreach (LogWriter failureLogger in _loggers.Values)
-                                        {
-                                            failureLogger.LogTSV(LogWriter.LogLevel.ERROR,
-                                                Path.GetFileName(audioInfo.SourcePath),
-                                                audioInfo.Name,
-                                                "FAIL",
-                                                audioInfo.Type.ToString(),
-                                                audioInfo.Format.ToString(),
-                                                audioInfo.Channels.ToString(),
-                                                audioInfo.Bits.ToString(),
-                                                audioInfo.Frequency.ToString(),
-                                                audioInfo.LengthMs.ToString(),
-                                                $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}",
-                                                $"0x{audioInfo.DataOffset:X}",
-                                                string.Empty,
-                                                "0",
-                                                ex.Message);
-                                        }
+                                        // Exactly the thirteen values the success row above emits, so the row keeps the
+                                        // column count of LOG_TSV_HEADER. The message goes in the free-text Result
+                                        // column and the elapsed time keeps its numeric column.
+                                        failureLogger.LogTSV(LogWriter.LogLevel.ERROR,
+                                            SanitizeLogValue(Path.GetFileName(audioInfo.SourcePath)),
+                                            SanitizeLogValue(audioInfo.Name),
+                                            SanitizeLogValue($"FAIL: {ex.Message}"),
+                                            SanitizeLogValue(audioInfo.Type.ToString()),
+                                            SanitizeLogValue(audioInfo.Format.ToString()),
+                                            SanitizeLogValue(audioInfo.Channels.ToString()),
+                                            SanitizeLogValue(audioInfo.Bits.ToString()),
+                                            SanitizeLogValue(audioInfo.Frequency.ToString()),
+                                            SanitizeLogValue(audioInfo.LengthMs.ToString()),
+                                            SanitizeLogValue($"{audioInfo.LoopStart} - {audioInfo.LoopEnd}"),
+                                            $"0x{audioInfo.DataOffset:X}",
+                                            string.Empty,
+                                            "0");
                                     }
                                 }
                             }
@@ -433,7 +460,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 .ToList();
 
             int failCount = failures.Count;
-            return (totalFiles - failCount - cancelledCount, failCount, totalExtractedBytes, failures);
+
+            // A diagnostic is a reported fallback, not an item: counting it as a failed item made the success count
+            // report fewer extractions than were written. Diagnostics are still part of the failure list so the reason
+            // reaches the user, but only entries that name a real item reduce the success count.
+            int failedItems = failedExtractions.Count(f => f.Context != DiagnosticFailureContext);
+
+            // Success is what was actually processed: the items skipped between items and between groups were counted
+            // as cancellations above, so an abandoned run never reports its unvisited items as successes.
+            return (Math.Max(0, totalFiles - failedItems - cancelledCount), failCount, totalExtractedBytes, failures);
         }
 
         #endregion
@@ -453,13 +488,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="overwriteExisting">
         /// <c>true</c> to overwrite an existing file at <paramref name="outputPath"/>; <c>false</c> to fail when the file already exists.
         /// </param>
-        /// <returns>A task that represents the asynchronous operation. The task result contains the total number of bytes written to the file.</returns>
+        /// <param name="cancellationToken">
+        /// Cancels the request. The token is observed before the decode starts and again before the finished scratch
+        /// file is published, so a cancelled request never replaces the destination. The scratch file is removed by
+        /// the cleanup that already runs on every exit path.
+        /// </param>
+        /// <returns>
+        /// A task that represents the asynchronous operation. The task result contains the total number of bytes
+        /// written to the file, or -1 when the request was cancelled.
+        /// </returns>
         /// <exception cref="Exception">
         /// Thrown when extraction cannot produce a WAV with PCM audio, including when the MPEG plan refuses the sample.
         /// </exception>
-        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null, bool overwriteExisting = true)
+        public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null, bool overwriteExisting = true, CancellationToken cancellationToken = default(CancellationToken))
         {
             long bytesWritten = -1;
+
+            // A request that is already cancelled is not started at all: nothing is decoded and nothing is published.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return -1;
+            }
 
             await Task.Run(async () =>
             {
@@ -512,7 +561,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (sub.hasHandle())
                         {
-                            bytesWritten = await ExtractSoundDataAsync(sub, info, outputPath, progress, overwriteExisting);
+                            bytesWritten = await ExtractSoundDataAsync(sub, info, outputPath, progress, overwriteExisting, cancellationToken);
                             streamSuccess = (bytesWritten >= 0);
                         }
                     }
@@ -539,7 +588,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // If the primary streaming method failed or was bypassed, attempt the in-memory fallback.
-                if (!streamSuccess)
+                // A cancelled request does not fall back: the stop was asked for, so no second decoder is started.
+                if (!streamSuccess && !cancellationToken.IsCancellationRequested)
                 {
                     try
                     {
@@ -562,13 +612,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     await fs.WriteAsync(wavData, 0, wavData.Length);
                                     fs.Flush(true);
                                 }
-                                PublishExtractedFile(fallbackPartialPath, outputPath, overwriteExisting);
+
+                                // A request cancelled during the decode is not published: the destination keeps whatever
+                                // it held before, and the scratch file is removed by the finally below.
+                                if (!cancellationToken.IsCancellationRequested)
+                                {
+                                    PublishExtractedFile(fallbackPartialPath, outputPath, overwriteExisting);
+                                    bytesWritten = wavData.Length;
+                                }
                             }
                             finally
                             {
                                 Utilities.TryDeleteFile(fallbackPartialPath);
                             }
-                            bytesWritten = wavData.Length;
                         }
                     }
                     catch (Exception ex)
@@ -580,6 +636,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             });
 
             progress?.Report(new ProgressReport("Complete", 100));
+
+            // A cancelled request that published nothing returns the failure value instead of throwing: the caller
+            // asked for the stop, and the scratch file has already been removed by the cleanup above.
+            if (cancellationToken.IsCancellationRequested && bytesWritten <= 0)
+            {
+                return -1;
+            }
+
             if (bytesWritten <= 0)
             {
                 string truncation = Utilities.DescribeTruncatedFsb5(info);
@@ -588,6 +652,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     : $"Failed to extract audio: {info.Name} ({truncation})");
             }
             return bytesWritten;
+        }
+
+        #endregion
+        #region Extraction Log Sanitizing
+        /// <summary>
+        /// Flattens a value written to the tab-separated extraction log.
+        /// </summary>
+        /// <param name="value">The value to flatten. Can be <c>null</c> or empty.</param>
+        /// <returns>The value with every tab and line break replaced by a space.</returns>
+        /// <remarks>
+        /// <see cref="LogWriter.LogTSV"/> joins the values with a bare tab and escapes nothing, so a sound name or an
+        /// exception message containing a tab or a line break used to split one record across several log rows and
+        /// break the column layout every reader of the file relies on.
+        /// </remarks>
+        private static string SanitizeLogValue(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+
+            return value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
         }
 
         #endregion

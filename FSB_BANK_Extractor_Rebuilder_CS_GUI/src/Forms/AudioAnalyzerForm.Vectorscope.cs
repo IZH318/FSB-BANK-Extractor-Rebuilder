@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -41,6 +41,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private void StartVectorscopeReader()
         {
+            // The next generation is taken before anything else, so a loop of the item that is being replaced sees
+            // immediately that its buffers and its enable flag now belong to this reader.
+            int generation = Interlocked.Increment(ref _vectorscopeReaderGeneration);
+
             // Disarm until the item is known to be one that can be read from its own handle.
             _vectorscopeReaderEnabled = false;
 
@@ -59,9 +63,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The task is registered so the close path can drain it before the FMOD systems are released: the reader
             // now reads under its own lock, so nothing else serialises it against that release. The dispose above does
-            // not signal the old token, so a superseded reader is not cancelled: it only leaves its loop when it
-            // observes _vectorscopeReaderEnabled false, and it may still be inside a native call, so it is kept in the
-            // list as well.
+            // not signal the old token, so a superseded reader is not cancelled; it leaves at its next generation
+            // check, but may still be inside a native call, so it is kept in the list as well.
             //
             // The list is entered before the task is started and the removal is installed on the task while the entry
             // is already there: a task that finishes immediately would otherwise be added after its own removal ran,
@@ -87,7 +90,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 try
                 {
-                    ReadVectorscopeLoop(token);
+                    ReadVectorscopeLoop(token, generation);
                 }
                 finally
                 {
@@ -170,6 +173,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <see cref="AnalysisSettings.VECTORSCOPE_REFRESH_INTERVAL_MS"/> milliseconds.
         /// </summary>
         /// <param name="token">Cancels the loop when the item changes or the form closes.</param>
+        /// <param name="generation">The reader generation this loop belongs to, so it stops once a newer reader replaces it.</param>
         /// <remarks>
         /// The dedicated handle is opened once here and released once in the finally block, so a large container is
         /// never reopened per cycle. Reads stay sequential on the reader cursor: each cycle consumes exactly the
@@ -180,7 +184,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the UI. No exception may escape this task: any failure disables the reader so the vectorscope keeps the
         /// 3.3.1 drawing behaviour instead of crashing or blocking.
         /// </remarks>
-        private void ReadVectorscopeLoop(CancellationToken token)
+        private void ReadVectorscopeLoop(CancellationToken token, int generation)
         {
             FMOD.Sound dedicatedSound = new FMOD.Sound();
 
@@ -201,10 +205,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The rolling display buffer holds about one second of interleaved L/R frames. It is allocated once
             // here and reused for every read, so a cycle never allocates.
             int rollCapacity = (int)Math.Max(1, _currentSampleRate * (AnalysisSettings.VECTORSCOPE_BUFFER_MS / 1000.0));
-            _vectorscopeRollCapacity = rollCapacity;
-            _vectorscopeRollWrite = 0;
-            _vectorscopeRollCount = 0;
-            _vectorscopeRollBuffer = new float[rollCapacity * 2];
+
+            // A loop that a newer reader has already replaced must not publish its buffers over the ones that reader
+            // is appending to; it leaves without touching the shared state at all.
+            if (!IsCurrentVectorscopeGeneration(generation))
+            {
+                return;
+            }
+
+            // The ring is reset as one unit under the reader lock, with the array published last: a loop that is
+            // still appending sees either its own complete ring or the complete ring of its successor, and the lock
+            // is the barrier the replacement was missing.
+            lock (readerLock)
+            {
+                _vectorscopeRollCapacity = rollCapacity;
+                _vectorscopeRollWrite = 0;
+                _vectorscopeRollCount = 0;
+                _vectorscopeRollBuffer = new float[rollCapacity * 2];
+            }
 
             // The repaint cadence is decoupled from the read cadence: the reader samples every
             // VECTORSCOPE_REFRESH_INTERVAL_MS, but a snapshot and a repaint are only issued once
@@ -229,7 +247,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (openResult != RESULT.OK || !dedicatedSound.hasHandle())
                 {
                     // A container FMOD cannot open. Disable the reader and keep the 3.3.1 drawing for this item.
-                    _vectorscopeReaderEnabled = false;
+                    DisableVectorscopeReaderIfCurrent(generation);
                     return;
                 }
 
@@ -283,11 +301,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // A mono or empty item is not a vectorscope case; disable the reader.
                 if (channels < 2 || bytesPerFrame <= 0 || totalFrames < 1)
                 {
-                    _vectorscopeReaderEnabled = false;
+                    DisableVectorscopeReaderIfCurrent(generation);
                     return;
                 }
 
-                while (_vectorscopeReaderEnabled && !token.IsCancellationRequested)
+                while (_vectorscopeReaderEnabled && IsCurrentVectorscopeGeneration(generation) && !token.IsCancellationRequested)
                 {
                     // Skip entirely while the window is hidden, the channel is paused or stopped, or the previous
                     // read is still running; a slow read is never queued behind another.
@@ -307,7 +325,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Wait one base interval, in short slices, so a cancel or a stop is honoured promptly. The wait
                     // never runs on the UI thread, so it can never block a repaint.
                     int remainingWait = AnalysisSettings.VECTORSCOPE_REFRESH_INTERVAL_MS;
-                    while (remainingWait > 0 && _vectorscopeReaderEnabled && !token.IsCancellationRequested)
+                    while (remainingWait > 0 && _vectorscopeReaderEnabled && IsCurrentVectorscopeGeneration(generation) && !token.IsCancellationRequested)
                     {
                         int slice = (int)Math.Min(remainingWait, 50);
                         System.Threading.Thread.Sleep(slice);
@@ -317,8 +335,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception)
             {
-                // Disable the reader and keep the 3.3.1 drawing behaviour.
-                _vectorscopeReaderEnabled = false;
+                // Disable the reader and keep the 3.3.1 drawing behaviour. Only a failure of the current reader may
+                // do that: a superseded loop that fails while it is leaving must not switch off the reader that
+                // replaced it.
+                DisableVectorscopeReaderIfCurrent(generation);
             }
             finally
             {
@@ -333,6 +353,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     dedicatedSound.clearHandle();
                 }
+            }
+        }
+
+        #endregion
+        #region Vectorscope Generation Guards
+        /// <summary>
+        /// Tells whether the calling reader loop still belongs to the newest reader.
+        /// </summary>
+        /// <param name="generation">The generation the loop captured when it started.</param>
+        /// <returns>True while no newer reader has replaced the calling one.</returns>
+        private bool IsCurrentVectorscopeGeneration(int generation)
+        {
+            return generation == Volatile.Read(ref _vectorscopeReaderGeneration);
+        }
+
+        /// <summary>
+        /// Disables the vectorscope reader, but only when the calling loop is still the current one.
+        /// </summary>
+        /// <param name="generation">The generation the loop captured when it started.</param>
+        /// <remarks>
+        /// A loop that a newer reader replaced keeps running until its token or its generation check stops it, so its
+        /// failure path must not clear the flag that belongs to the reader which replaced it.
+        /// </remarks>
+        private void DisableVectorscopeReaderIfCurrent(int generation)
+        {
+            if (IsCurrentVectorscopeGeneration(generation))
+            {
+                _vectorscopeReaderEnabled = false;
             }
         }
 
@@ -625,9 +673,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             byte[] buffer = _vectorscopeReadBuffer;
             float[] roll = _vectorscopeRollBuffer;
+
+            // The fields are captured while a reader that replaced this one may already have published its own
+            // buffers, so the capacity and the array can disagree and the write index can come from a longer ring. A
+            // block that does not fit the array it would be read from, or a ring that does not fit the array it would
+            // be written to, is dropped instead of throwing out of the reader thread.
             int capacity = _vectorscopeRollCapacity;
+            if (roll == null || capacity < 1)
+            {
+                return;
+            }
+
+            if (capacity > roll.Length / 2)
+            {
+                capacity = roll.Length / 2;
+            }
+
+            if (capacity < 1 || buffer == null || (long)framesRead * channels * bytesPerSample > buffer.Length)
+            {
+                return;
+            }
+
             int write = _vectorscopeRollWrite;
-            int count = _vectorscopeRollCount;
+
+            // An index left over from the ring of a superseded reader is wrapped into the ring that is written here.
+            if (write < 0 || write >= capacity)
+            {
+                write = 0;
+            }
+
+            int count = Math.Min(_vectorscopeRollCount, capacity);
+            if (count < 0)
+            {
+                count = 0;
+            }
 
             for (int frame = 0; frame < framesRead; frame++)
             {

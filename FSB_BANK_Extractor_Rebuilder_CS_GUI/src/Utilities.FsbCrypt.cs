@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -43,7 +43,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Decrypted Copy Cache, Cleanup & Session State
         private static readonly object DecryptedCacheLock = new object();
-        private static readonly Dictionary<string, string> DecryptedFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// One decrypted copy of the session cache.
+        /// </summary>
+        private sealed class DecryptedCacheEntry
+        {
+            /// <summary>Session cache key the copy is filed under.</summary>
+            public string Key;
+
+            /// <summary>Path of the decrypted copy.</summary>
+            public string Path;
+
+            /// <summary>Length of the copy, as counted against <see cref="MaxDecryptedCacheBytes"/>.</summary>
+            public long Size;
+        }
+
+        /// <summary>
+        /// Plaintext size at which the session logs that it is holding a large amount of decrypted audio.
+        /// </summary>
+        /// <remarks>
+        /// A soft threshold, not an eviction limit: every cached copy is the file the loaded tree uses for the rest of
+        /// the session, so dropping one would break a later extraction. The copies are released by
+        /// <see cref="ResetEncryptedSession"/> and at process exit.
+        /// </remarks>
+        private const long MaxDecryptedCacheBytes = 2L * 1024 * 1024 * 1024;
+
+        /// <summary>Whether the cache pressure has already been reported for this session.</summary>
+        private static bool _decryptedCacheCeilingReported;
+
+        private static readonly Dictionary<string, DecryptedCacheEntry> DecryptedFiles =
+            new Dictionary<string, DecryptedCacheEntry>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Summed size of the entries in <see cref="DecryptedFiles"/>; guarded by <see cref="DecryptedCacheLock"/>.</summary>
+        private static long _decryptedCacheBytes;
+
+        /// <summary>
+        /// Insertion order of the cached copies; nothing is evicted in this version, so the queue is only cleared on
+        /// reset and at process exit. Guarded by <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// Holds the entries rather than their keys. No entry is evicted here and nothing trims the queue, so no code
+        /// compares a stale slot with the dictionary; the queue is only cleared when the cache is reset or released at
+        /// process exit.
+        /// </remarks>
+        private static readonly Queue<DecryptedCacheEntry> DecryptedFileOrder = new Queue<DecryptedCacheEntry>();
+
+        /// <summary>
+        /// Bumped by <see cref="ResetEncryptedSession"/> so a decryption that started before the reset cannot publish
+        /// into the map that was cleared meanwhile. Guarded by <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        private static int _decryptedSessionGeneration;
+
         private static bool _decryptedCleanupRegistered;
 
         /// <summary>
@@ -441,27 +492,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            long compressedTotal = 0;
-            if (!ValidateFsb1Entries(data, tableOffset, samples, 0, dataSize, ref compressedTotal))
+            var windows = new List<(long Start, long Length)>(samples);
+            if (!ValidateFsb1Entries(data, tableOffset, samples, 0, dataSize, windows))
             {
                 return false;
             }
 
-            return IsFsb1DataSizeConsistent(compressedTotal, dataSize);
+            return IsFsb1DataSizeConsistent(windows, dataSize);
         }
 
         /// <summary>
-        /// Validates one contiguous run of FSB1 sample entries and accumulates their compressed data length.
+        /// Validates one contiguous run of FSB1 sample entries and accumulates their compressed data windows.
         /// </summary>
         /// <param name="data">Buffer holding the entries.</param>
         /// <param name="tableOffset">Offset of the first entry in this run.</param>
         /// <param name="count">Number of entries in this run.</param>
         /// <param name="firstIndex">Index of the first entry within the whole table.</param>
         /// <param name="dataSize">Data-block size the header declares.</param>
-        /// <param name="compressedTotal">Running non-duplicate compressed length.</param>
+        /// <param name="windows">Running list of non-duplicate sample windows, relative to the container.</param>
         /// <returns><c>true</c> when every entry in the run is plausible.</returns>
         private static bool ValidateFsb1Entries(byte[] data, int tableOffset, int count, int firstIndex,
-            int dataSize, ref long compressedTotal)
+            int dataSize, IList<(long Start, long Length)> windows)
         {
             if (count < 1 || tableOffset < 0 || (long)count * Fsb1SampleHeaderSize > data.Length - tableOffset)
             {
@@ -501,7 +552,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bool duplicate = firstIndex + i > 0 && (mode & Fsb1DuplicateFlag) != 0;
                 if (!duplicate)
                 {
-                    compressedTotal += lengthCompressed;
+                    windows.Add((firstIndex + i, lengthCompressed));
                 }
             }
 
@@ -509,19 +560,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Reports whether the accumulated compressed lengths fit the declared FSB1 data block.
+        /// Reports whether an FSB1 table's sample windows tile the declared data block.
         /// </summary>
-        private static bool IsFsb1DataSizeConsistent(long compressedTotal, int dataSize)
+        /// <param name="windows">Windows collected from the table, in entry order.</param>
+        /// <param name="dataSize">Data-block size the header declares.</param>
+        /// <returns><c>true</c> when the windows cover the block the way the format writes it.</returns>
+        /// <remarks>
+        /// FSB1 stores no sample offsets: the windows are implicit, each entry starting where the previous one's
+        /// compressed length ended. They are therefore rebuilt here from the lengths and checked with the same
+        /// tiling rule FSB2~4 and FSB5 use, so all three versions reject a wrong key with the same strength.
+        /// </remarks>
+        private static bool IsFsb1DataSizeConsistent(IList<(long Start, long Length)> windows, int dataSize)
         {
-            // FSB1 has no global mode word and therefore no per-entry padding: the non-duplicate compressed
-            // lengths must cover the declared data block. A zero total with a positive data size is not a valid
-            // table either, and allowing one trailing 0x20 block keeps room for an external writer's tail pad.
-            if (compressedTotal <= 0 || compressedTotal > dataSize)
+            var absolute = new List<(long Start, long Length)>(windows.Count);
+            long cursor = 0;
+            foreach ((long Start, long Length) window in windows)
             {
-                return false;
+                absolute.Add((cursor, window.Length));
+                cursor += window.Length;
             }
 
-            return dataSize - compressedTotal <= 0x20L;
+            return SamplesTileDataSection(absolute, 0, dataSize);
         }
 
         /// <summary>
@@ -531,7 +590,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             const int EntriesPerChunk = 64;
             byte[] buffer = new byte[EntriesPerChunk * Fsb1SampleHeaderSize];
-            long compressedTotal = 0;
+            var windows = new List<(long Start, long Length)>(samples);
 
             for (int start = 0; start < samples; start += EntriesPerChunk)
             {
@@ -550,13 +609,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     read += chunk;
                 }
 
-                if (!ValidateFsb1Entries(buffer, 0, count, start, dataSize, ref compressedTotal))
+                if (!ValidateFsb1Entries(buffer, 0, count, start, dataSize, windows))
                 {
                     return false;
                 }
             }
 
-            return IsFsb1DataSizeConsistent(compressedTotal, dataSize);
+            return IsFsb1DataSizeConsistent(windows, dataSize);
         }
 
         #endregion
@@ -659,7 +718,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                return ParseFsb5SampleTable(path, offset) != null;
+                return ParseFsb5SampleTable(path, offset) != null && IsFsb5TilingConsistent(path, offset);
             }
             catch (Exception)
             {
@@ -668,16 +727,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Offset of the declared data-block size inside an FSB2/3/4 main header. The three headers start with the
+        /// signature, the sample count and the sample-header size, and FSB2 ends right after this field, so the same
+        /// constant the legacy reader uses for FSB3 addresses it in all three.
+        /// </summary>
+        private const int LegacyDataSizeOffset = FsbSpecs.Offset_FSB3_DataSize;
+
+        /// <summary>Highest sample rate a parsed legacy sample may declare; the bound the FSB1 table check uses too.</summary>
+        private const int MaxLegacySampleFrequency = 384000;
+
+        /// <summary>Highest channel count a parsed legacy sample may declare.</summary>
+        private const int MaxLegacySampleChannels = 32;
+
+        /// <summary>
         /// Validates an FSB2/3/4 table by reusing the legacy parser's geometry, sample-header and data-window checks.
         /// </summary>
         /// <param name="path">Decrypted copy.</param>
         /// <param name="offset">Offset of the FSB container inside the copy.</param>
         /// <param name="version">Container version character ('2'..'4').</param>
-        /// <returns><c>true</c> when the parser accepts every declared sample.</returns>
+        /// <returns><c>true</c> when the parser accepts every declared sample and its windows fit the data block.</returns>
         /// <remarks>
         /// A full parse is used instead of a second hand-written table walker so the key check and normal extraction
         /// accept exactly the same layouts, including FSB3.0/3.1/4 headers and BASICHEADERS compact entries. It runs
         /// only after a candidate has already passed the fast header probe and full decryption.
+        ///
+        /// The parse alone is not enough: it clamps a sample window that runs past the declared data block instead of
+        /// rejecting it, so a key that is only a prefix of the real one still parses - especially on a bank with a
+        /// single sample, where nothing after the first table entry is observed. The parsed windows are therefore
+        /// checked against the declared data size the same way the FSB1 table is.
         /// </remarks>
         private static bool IsConsistentLegacyFsb(string path, long offset, char version)
         {
@@ -690,12 +767,244 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 var root = new TreeNode(Path.GetFileName(path));
                 bool parsed = AssetLoader.ParseLegacyFsb(path, (uint)offset, root, version, (message, percent) => { });
-                return parsed && root.Nodes.Count > 0;
+                return parsed && root.Nodes.Count > 0 && IsLegacyDataConsistent(path, offset, root);
             }
             catch (Exception)
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Alignment a legacy writer may leave between two sample blocks (FSOUND_FSB_SOURCE_MPEG_PADDED4).
+        /// </summary>
+        private const long LegacySampleAlignment = 0x20;
+
+        #endregion
+        #region FSB5 Tiling & Legacy Data Consistency
+        /// <summary>
+        /// Checks an FSB5 sample table against the same tiling rule FSB1 and FSB2~4 use.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <param name="offset">Offset of the FSB5 container inside the copy.</param>
+        /// <returns><c>true</c> when the table's windows tile the declared data section.</returns>
+        /// <remarks>
+        /// The FSB5 reader already rejects non-monotonic offsets and windows outside the data section, but it keeps a
+        /// zero-length window for a duplicate or empty sample. The tiling rule adds what the other two versions check:
+        /// the first sample starts the section and the last one ends it, so all three reject a wrong key the same way.
+        /// </remarks>
+        private static bool IsFsb5TilingConsistent(string path, long offset)
+        {
+            try
+            {
+                List<Utilities.Fsb5SampleEntry> entries = Utilities.ParseFsb5SampleTable(path, offset);
+                if (entries == null || entries.Count == 0)
+                {
+                    return false;
+                }
+
+                // The data section begins right after the header, sample table and name table; the reader reports each
+                // window relative to the container, so the section start is the smallest window start.
+                long dataSectionStart = long.MaxValue;
+                foreach (Utilities.Fsb5SampleEntry entry in entries)
+                {
+                    if (entry.DataOffset < dataSectionStart)
+                    {
+                        dataSectionStart = entry.DataOffset;
+                    }
+                }
+
+                if (dataSectionStart == long.MaxValue)
+                {
+                    return false;
+                }
+
+                long declaredDataSize;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (offset < 0 || offset + FsbSpecs.Offset_0x14 + 4 > stream.Length)
+                    {
+                        return false;
+                    }
+
+                    byte[] field = new byte[4];
+                    stream.Seek(offset + FsbSpecs.Offset_0x14, SeekOrigin.Begin);
+                    if (stream.Read(field, 0, field.Length) != field.Length)
+                    {
+                        return false;
+                    }
+
+                    declaredDataSize = BitConverter.ToUInt32(field, 0);
+                }
+
+                var windows = new List<(long Start, long Length)>(entries.Count);
+                foreach (Utilities.Fsb5SampleEntry entry in entries)
+                {
+                    windows.Add((entry.DataOffset, entry.DataLength));
+                }
+
+                return SamplesTileDataSection(windows, dataSectionStart, declaredDataSize);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Verifies that a decoded sample table tiles its data section.
+        /// </summary>
+        /// <param name="windows">Sample windows as (start, length), relative to the container.</param>
+        /// <param name="dataSectionStart">Offset where the data section begins.</param>
+        /// <param name="dataSize">Declared size of the data section.</param>
+        /// <returns><c>true</c> when the windows cover the section the way every container format writes it.</returns>
+        /// <remarks>
+        /// This is the single rule every version is checked against, so a wrong keyword is rejected with the same
+        /// strength whether the container is FSB1, FSB2~4 or FSB5. It encodes what all three formats actually write:
+        /// the first sample starts at the data section, samples follow each other without overlapping, and the last
+        /// one ends inside it. Only the tail may be shorter than declared, by at most one alignment unit, which covers
+        /// the 0x20 rounding legacy writers apply (measured: 74/74 Manhunt 2 and 47/47 Inversion containers end
+        /// exactly at the declared size, and the Witcher 2 corpus never exceeds 0x1F).
+        ///
+        /// Overlap is always rejected. A random table produced by a wrong key would have to make every length land
+        /// without a single overlap and the last one inside the block, which is what makes this a key test rather
+        /// than a shape test.
+        /// </remarks>
+        private static bool SamplesTileDataSection(IList<(long Start, long Length)> windows,
+            long dataSectionStart, long dataSize)
+        {
+            if (windows == null || windows.Count == 0 || dataSize <= 0)
+            {
+                return false;
+            }
+
+            long dataSectionEnd = dataSectionStart + dataSize;
+            long previousEnd = dataSectionStart;
+
+            for (int i = 0; i < windows.Count; i++)
+            {
+                long start = windows[i].Start;
+                long length = windows[i].Length;
+
+                if (length < 0)
+                {
+                    return false;
+                }
+
+                // The first sample begins the section; later ones begin where the previous one ended.
+                if (start != previousEnd)
+                {
+                    // A gap is only acceptable as writer alignment, and it may not push a sample out of the section.
+                    long gap = start - previousEnd;
+                    if (gap < 0 || gap >= LegacySampleAlignment || start >= dataSectionEnd)
+                    {
+                        return false;
+                    }
+                }
+
+                long end = start + length;
+                if (end > dataSectionEnd)
+                {
+                    return false;
+                }
+
+                previousEnd = end;
+            }
+
+            // The last sample has to reach the end, allowing the same one-unit rounding.
+            return dataSectionEnd - previousEnd <= LegacySampleAlignment;
+        }
+
+        /// <summary>
+        /// Checks the parsed legacy sample windows against the data block the main header declares.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <param name="offset">Offset of the FSB container inside the copy.</param>
+        /// <param name="root">Root the legacy parser filled with one node per declared sample.</param>
+        /// <returns><c>true</c> when every window fits the data block and the lengths account for its size.</returns>
+        /// <remarks>
+        /// The bounds are the ones the parser itself works with: a window has to start at or after the first sample's
+        /// data and end inside the block, and the block may be longer than the summed sample lengths by the per-sample
+        /// 0x20 alignment the parser applies plus the tail padding a writer may add. Only the header field is read
+        /// here; every sample value comes from the parse that already happened.
+        /// </remarks>
+        private static bool IsLegacyDataConsistent(string path, long offset, TreeNode root)
+        {
+            var first = root.Nodes[0].Tag as AudioDataNode;
+            if (first == null)
+            {
+                return false;
+            }
+
+            // The first sample always starts the data block: the parser begins its data pointer there.
+            long dataBlockStart = first.CachedAudio.DataOffset;
+            long declaredDataSize;
+            long availableDataSize;
+
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (dataBlockStart <= 0 || offset < 0 || offset + LegacyDataSizeOffset + 4 > stream.Length)
+                {
+                    return false;
+                }
+
+                byte[] field = new byte[4];
+                stream.Seek(offset + LegacyDataSizeOffset, SeekOrigin.Begin);
+                if (stream.Read(field, 0, field.Length) != field.Length)
+                {
+                    return false;
+                }
+
+                declaredDataSize = BitConverter.ToInt32(field, 0);
+                availableDataSize = stream.Length - offset - dataBlockStart;
+            }
+
+            if (declaredDataSize <= 0 || availableDataSize <= 0)
+            {
+                return false;
+            }
+
+            // An archive that does not store the trailing padding the header counts leaves the declared block longer
+            // than the file; the parser clamps that case, so the check compares against the clamped size as well.
+            long dataSize = Math.Min(declaredDataSize, availableDataSize);
+            var windows = new List<(long Start, long Length)>(root.Nodes.Count);
+
+            foreach (TreeNode node in root.Nodes)
+            {
+                var audio = node.Tag as AudioDataNode;
+                if (audio == null)
+                {
+                    return false;
+                }
+
+                AudioInfo info = audio.CachedAudio;
+
+                // Bounds chosen to reject random table bytes without excluding a known layout: 0 is a legal "use the
+                // default" value for the rate, and a writer may leave the loop end at or past the sample count (the
+                // parser keeps it unclamped), so neither is treated as evidence against the key.
+                if (info.Frequency < 0 || info.Frequency > MaxLegacySampleFrequency
+                    || info.Channels < 1 || info.Channels > MaxLegacySampleChannels)
+                {
+                    return false;
+                }
+
+                if (info.DataOffset < dataBlockStart
+                    || (long)info.DataOffset + info.DataLength > dataBlockStart + dataSize)
+                {
+                    return false;
+                }
+
+                // FSOUND_DUPLICATE reuses the previous entry's data and does not advance the data pointer, so it adds
+                // no window of its own to the tiling run.
+                bool duplicate = info.Index > 0 && ((uint)info.Mode & Fsb1DuplicateFlag) != 0;
+                if (!duplicate)
+                {
+                    windows.Add((info.DataOffset, info.DataLength));
+                }
+            }
+
+            // Same rule as FSB1 and FSB5: the sample windows have to tile the data section.
+            return SamplesTileDataSection(windows, dataBlockStart, dataSize);
         }
 
         #endregion
@@ -741,16 +1050,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // embedded: the key lived in a dictionary for the whole session, which kept every keyword in plain text
             // in memory next to the paths it unlocked.
             string cacheKey = BuildDecryptedCacheKey(sourcePath, password);
+            int generation;
 
             // Only the lookup happens under the lock. The decryption below reads and transforms the whole container,
             // and keeping that inside the lock serialised every file of the process: a search over hundreds of banks
             // ran one container at a time while the other workers waited.
             lock (DecryptedCacheLock)
             {
-                if (DecryptedFiles.TryGetValue(cacheKey, out decryptedPath) && File.Exists(decryptedPath))
+                DecryptedCacheEntry cached;
+                if (DecryptedFiles.TryGetValue(cacheKey, out cached) && File.Exists(cached.Path))
                 {
+                    decryptedPath = cached.Path;
                     return true;
                 }
+
+                generation = _decryptedSessionGeneration;
             }
 
             // The leading bytes suggest which algorithm applies, so the happy path decrypts the container once. Only
@@ -837,7 +1151,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            return PublishDecrypted(cacheKey, decryptedFile, out decryptedPath);
+            return PublishDecrypted(cacheKey, decryptedFile, generation, out decryptedPath);
         }
 
         #endregion
@@ -1099,26 +1413,97 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="cacheKey">Source path and password.</param>
         /// <param name="decryptedFile">Decrypted copy to publish.</param>
+        /// <param name="generation">Session generation the decryption started in.</param>
         /// <param name="decryptedPath">Receives the cached path.</param>
         /// <returns><c>true</c> when a copy is available.</returns>
-        private static bool PublishDecrypted(string cacheKey, string decryptedFile, out string decryptedPath)
+        /// <remarks>
+        /// A copy whose decryption started before a reset is dropped instead of published: the reset cleared the map
+        /// and deleted what it held, so an insert afterwards would leave that plaintext in the temp folder for the
+        /// rest of the process.
+        /// </remarks>
+        private static bool PublishDecrypted(string cacheKey, string decryptedFile, int generation,
+            out string decryptedPath)
         {
+            long size = GetCachedFileSize(decryptedFile);
+
             lock (DecryptedCacheLock)
             {
-                string existing;
-                if (DecryptedFiles.TryGetValue(cacheKey, out existing) && File.Exists(existing))
+                if (generation != _decryptedSessionGeneration)
                 {
-                    // Another worker finished the same container first; the extra copy is dropped.
                     TryDeleteFile(decryptedFile);
-                    decryptedPath = existing;
-                    return true;
+                    decryptedPath = null;
+                    return false;
                 }
 
-                DecryptedFiles[cacheKey] = decryptedFile;
+                DecryptedCacheEntry existing;
+                if (DecryptedFiles.TryGetValue(cacheKey, out existing))
+                {
+                    if (File.Exists(existing.Path))
+                    {
+                        // Another worker finished the same container first; the extra copy is dropped.
+                        TryDeleteFile(decryptedFile);
+                        decryptedPath = existing.Path;
+                        return true;
+                    }
+
+                    // The cached copy is gone from the temp folder, so its slot is replaced and its bytes released.
+                    _decryptedCacheBytes -= existing.Size;
+                }
+
+                var entry = new DecryptedCacheEntry { Key = cacheKey, Path = decryptedFile, Size = size };
+                DecryptedFiles[cacheKey] = entry;
+                DecryptedFileOrder.Enqueue(entry);
+                _decryptedCacheBytes += size;
+                ReportDecryptedCachePressure();
+
                 RegisterDecryptedCleanup();
                 decryptedPath = decryptedFile;
                 return true;
             }
+        }
+
+        /// <summary>
+        /// Reads the size a decrypted copy contributes to the cache ceiling.
+        /// </summary>
+        /// <param name="path">Decrypted copy.</param>
+        /// <returns>The file length, or 0 when it cannot be read.</returns>
+        private static long GetCachedFileSize(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists ? info.Length : 0;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Reports the plaintext the session is holding once it passes the soft ceiling.
+        /// </summary>
+        /// <remarks>
+        /// The caller holds <see cref="DecryptedCacheLock"/>. Nothing is evicted: an entry in this cache is the file
+        /// the loaded tree points at for the rest of the session, so dropping one turns a later extract or playback of
+        /// that container into a missing-file failure. The accounting exists to make the growth visible instead.
+        /// Copies are released by <see cref="ResetEncryptedSession"/> and at process exit.
+        /// </remarks>
+        private static void ReportDecryptedCachePressure()
+        {
+            if (_decryptedCacheBytes <= MaxDecryptedCacheBytes)
+            {
+                return;
+            }
+
+            if (_decryptedCacheCeilingReported)
+            {
+                return;
+            }
+
+            _decryptedCacheCeilingReported = true;
+            System.Diagnostics.Debug.WriteLine(
+                $"FsbCrypt: the session is holding {_decryptedCacheBytes / (1024 * 1024)} MB of decrypted copies in the temp folder.");
         }
 
         #endregion
@@ -1134,9 +1519,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when the payload decrypted into a valid FSB container.</returns>
         /// <remarks>
         /// The container header stays readable ("RIFF" / "FEV FMT "), and only the "SND " chunk data is encrypted,
-        /// which is why the whole-file pass cannot succeed for this layout. Leading zero padding before the payload
-        /// is skipped, and the region is re-encrypted from its own key position. The offset that was validated is
-        /// reported back so the caller validates exactly this container instead of searching the result again.
+        /// which is why the whole-file pass cannot succeed for this layout. Leading zero bytes before the payload are
+        /// skipped, and the region is re-encrypted from each key position the skip allows. The offset that was
+        /// validated is reported back so the caller validates exactly this container instead of searching the result
+        /// again.
         /// </remarks>
         private static bool TryDecryptBankPayload(byte[] original, string password, CancellationToken token,
             out byte[] decrypted, out int dataStart)
@@ -1162,31 +1548,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (original[offset] == (byte)'S' && original[offset + 1] == (byte)'N'
                     && original[offset + 2] == (byte)'D' && original[offset + 3] == (byte)' ')
                 {
-                    int payloadStart = offset + 8;
+                    int chunkDataStart = offset + 8;
+                    int payloadStart = chunkDataStart;
                     int payloadEnd = offset + 8 + size;
                     while (payloadStart < payloadEnd && original[payloadStart] == 0)
                     {
                         payloadStart++;
                     }
 
+                    // The leading zero bytes can be padding the container wrote before its payload, or they can be
+                    // ciphertext whose first byte happens to be 0x00 (a key byte that cancels the signature byte).
+                    // The two readings start the container at different offsets, so both are tried: the padding one
+                    // keeps the skip, the other decrypts from the start of the chunk so the signature is recovered.
+                    int candidateCount = payloadStart == chunkDataStart ? 1 : 2;
+
                     for (int algorithm = 0; algorithm < 2; algorithm++)
                     {
-                        if (token.IsCancellationRequested)
+                        for (int candidateIndex = 0; candidateIndex < candidateCount; candidateIndex++)
                         {
-                            return false;
-                        }
+                            if (token.IsCancellationRequested)
+                            {
+                                return false;
+                            }
 
-                        byte[] candidate = (byte[])original.Clone();
-                        int keyPosition = 0;
-                        CryptFsbBuffer(candidate, payloadStart, payloadEnd - payloadStart, password, algorithm, ref keyPosition);
+                            int candidateStart = candidateIndex == 0 ? payloadStart : chunkDataStart;
+                            byte[] candidate = (byte[])original.Clone();
+                            int keyPosition = 0;
+                            CryptFsbBuffer(candidate, candidateStart, payloadEnd - candidateStart, password, algorithm,
+                                ref keyPosition);
 
-                        // The whole-container bound is the end of the chunk: the bank continues after it, and the
-                        // declared container is only as long as the payload region, not as long as the file.
-                        if (LooksLikeFsbContainer(candidate, payloadStart, true, payloadEnd))
-                        {
-                            decrypted = candidate;
-                            dataStart = payloadStart;
-                            return true;
+                            // The whole-container bound is the end of the chunk: the bank continues after it, and the
+                            // declared container is only as long as the payload region, not as long as the file.
+                            if (LooksLikeFsbContainer(candidate, candidateStart, true, payloadEnd))
+                            {
+                                decrypted = candidate;
+                                dataStart = candidateStart;
+                                return true;
+                            }
                         }
                     }
 
@@ -1217,13 +1615,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 lock (DecryptedCacheLock)
                 {
-                    foreach (string path in DecryptedFiles.Values)
+                    foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
                     {
                         try
                         {
-                            if (File.Exists(path))
+                            if (File.Exists(entry.Path))
                             {
-                                File.Delete(path);
+                                File.Delete(entry.Path);
                             }
                         }
                         catch (Exception)
@@ -1233,6 +1631,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     DecryptedFiles.Clear();
+                    DecryptedFileOrder.Clear();
+                    _decryptedCacheBytes = 0;
                 }
             };
         }
@@ -1284,12 +1684,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Whether the encrypted-file dialog was already answered in this session.</summary>
         private static bool _batchDone;
 
-        /// <summary>
-        /// Whether the last collection stopped at <see cref="MaxBatchFiles"/> and left containers unasked. The batch
-        /// is left open for the next trigger instead of being treated as answered.
-        /// </summary>
-        private static bool _batchTruncated;
-
         /// <summary>Keyword the dialog produced for each container.</summary>
         private static readonly Dictionary<string, string> BatchKeys =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1300,9 +1694,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static readonly HashSet<string> BatchAttempted =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary>Most containers listed in one dialog.</summary>
-        private const int MaxBatchFiles = 200;
 
         #endregion
         #region Decrypted Cache Keying
@@ -1341,7 +1732,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lock (PasswordLock)
             {
                 _batchDone = false;
-                _batchTruncated = false;
                 _passwordConfirmed = false;
                 BatchKeys.Clear();
                 BatchAttempted.Clear();
@@ -1350,14 +1740,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The decrypted copies of the previous session are removed here rather than at process exit: they are
             // plain-text game audio in the shared temp folder, and a session that crashed used to leave them for up
-            // to a day. The dictionary is snapshotted under its own lock and emptied, but a decrypt that is still
-            // inside TryDecryptFsbFile can still publish into the map after the clear: the insert is not guarded by a
-            // session generation in this version.
+            // to a day. The generation is bumped together with the clear, so a decrypt that is still inside
+            // TryDecryptFsbFile cannot publish into the map that was just emptied.
             List<string> staleFiles;
             lock (DecryptedCacheLock)
             {
-                staleFiles = new List<string>(DecryptedFiles.Values);
+                _decryptedSessionGeneration++;
+                staleFiles = new List<string>();
+
+                foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
+                {
+                    staleFiles.Add(entry.Path);
+                }
+
                 DecryptedFiles.Clear();
+                DecryptedFileOrder.Clear();
+                _decryptedCacheBytes = 0;
+                _decryptedCacheCeilingReported = false;
             }
 
             foreach (string path in staleFiles)
@@ -1393,25 +1792,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// dialog before analysis starts.
         /// </summary>
         /// <param name="loadedPaths">Containers discovered for this load.</param>
-        public static void ResolveEncryptedContainers(IEnumerable<string> loadedPaths)
+        /// <param name="token">Cancellation token; cancelling abandons the batch and the automatic search.</param>
+        public static void ResolveEncryptedContainers(IEnumerable<string> loadedPaths,
+            CancellationToken token = default(CancellationToken))
         {
             List<string> candidates;
 
             lock (PasswordLock)
             {
-                // The batch stays open when the previous one stopped at the file cap: the containers beyond it were
-                // never listed, and treating the cap as an answer left them unopened for the whole session.
-                if (_batchDone && !_batchTruncated)
+                // The batch of this load has been claimed and may still be running. A later trigger is a new set of
+                // files.
+                if (_batchDone)
                 {
                     return;
                 }
 
-                candidates = CollectEncryptedCandidates(loadedPaths);
-                if (candidates.Count < MaxBatchFiles)
-                {
-                    _batchDone = true;
-                    _batchTruncated = false;
-                }
+                candidates = CollectEncryptedCandidates(loadedPaths, token);
+                _batchDone = true;
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return;
             }
 
             // The dialog (and the headless automatic search) runs outside PasswordLock on purpose. AskEncryptionBatch
@@ -1420,7 +1822,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // merged back under the lock by RunEncryptionBatch itself.
             if (candidates.Count > 0)
             {
-                RunEncryptionBatch(candidates);
+                RunEncryptionBatch(candidates, token);
             }
         }
 
@@ -1594,13 +1996,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Collects the containers of a file list that need a keyword.
         /// </summary>
         /// <param name="loadedPaths">Containers discovered for this load.</param>
+        /// <param name="token">Cancellation token; checked once per listed file.</param>
         /// <returns>The candidate paths.</returns>
         /// <remarks>
-        /// The caller holds <see cref="PasswordLock"/>. Containers that already went through a dialog are skipped, so a
-        /// later trigger collects what is left instead of repeating the same rows, and a list longer than
-        /// <see cref="MaxBatchFiles"/> leaves the batch open for the containers beyond the cap.
+        /// The caller holds <see cref="PasswordLock"/>. Containers that already went through a dialog are skipped, and
+        /// every remaining one is listed, so a folder is answered in one dialog instead of one dialog per re-trigger.
         /// </remarks>
-        private static List<string> CollectEncryptedCandidates(IEnumerable<string> loadedPaths)
+        private static List<string> CollectEncryptedCandidates(IEnumerable<string> loadedPaths,
+            CancellationToken token)
         {
             var candidates = new List<string>();
             if (loadedPaths == null)
@@ -1609,18 +2012,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool skippedByCap = false;
             foreach (string file in loadedPaths)
             {
+                // Probing a file reads it, so a cancelled load stops probing instead of listing the rest.
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 if (string.IsNullOrEmpty(file) || !seen.Add(file) || BatchAttempted.Contains(file))
                 {
                     continue;
-                }
-
-                if (candidates.Count >= MaxBatchFiles)
-                {
-                    skippedByCap = true;
-                    break;
                 }
 
                 if (LooksLikeEncryptedContainer(file))
@@ -1629,7 +2031,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            _batchTruncated = skippedByCap;
+            // Every container is listed. Capping the list made a folder with more banks than the cap ask about them
+            // in several rounds, one dialog per re-trigger, which is exactly what the batch is meant to avoid.
             return candidates;
         }
 
@@ -1657,8 +2060,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="pending">Containers that still need a keyword.</param>
         /// <param name="rejected">Containers whose previous keyword failed.</param>
+        /// <param name="token">Cancellation token; cancelling abandons the automatic search.</param>
         /// <returns>The map of keywords, or <c>null</c> when the user cancelled.</returns>
-        private static Dictionary<string, string> AskEncryptionBatch(List<string> pending, List<string> rejected)
+        private static Dictionary<string, string> AskEncryptionBatch(List<string> pending, List<string> rejected,
+            CancellationToken token)
         {
             if (System.Windows.Forms.Application.OpenForms.Count == 0)
             {
@@ -1666,8 +2071,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var automatic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string file in pending)
                 {
+                    if (token.IsCancellationRequested)
+                    {
+                        return automatic;
+                    }
+
                     string keyword;
-                    if (TryFindKeyword(file, out keyword) || TryFindKeywordWithFolder(file, out keyword))
+                    if (TryFindKeyword(file, token, out keyword)
+                        || TryFindKeywordWithFolder(file, token, out keyword))
                     {
                         automatic[file] = keyword;
                     }
@@ -1711,7 +2122,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// files that still could not be opened.
         /// </summary>
         /// <param name="candidates">Containers that need a keyword.</param>
-        private static void RunEncryptionBatch(List<string> candidates)
+        /// <param name="token">Cancellation token; cancelling abandons the batch.</param>
+        private static void RunEncryptionBatch(List<string> candidates, CancellationToken token)
         {
             const int MaxPasses = 3;
 
@@ -1722,6 +2134,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             List<string> pending = candidates;
             List<string> rejected = new List<string>();
+            bool suppliedAny = false;
 
             // Every container that is about to be listed is remembered, so the same row is never asked about twice
             // while the batch state is open.
@@ -1735,17 +2148,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int pass = 0; pass < MaxPasses && pending.Count > 0; pass++)
             {
-                Dictionary<string, string> answers = AskEncryptionBatch(pending, rejected);
-                if (answers == null)
+                Dictionary<string, string> answers = AskEncryptionBatch(pending, rejected, token);
+                if (answers == null || token.IsCancellationRequested)
                 {
-                    // The dialog was cancelled. The batch is reopened so a container discovered later in this load can
-                    // still be asked about; the rows already listed stay in BatchAttempted, which keeps this one
-                    // question from being repeated.
-                    lock (PasswordLock)
-                    {
-                        _batchDone = false;
-                    }
-
+                    // The dialog was closed. The batch stays answered for this load: reopening it later would ask
+                    // about a file set the user has already dismissed, which is what made the dialog come back one
+                    // group at a time. A new load calls ResetEncryptedSession and asks fresh.
                     return;
                 }
 
@@ -1755,6 +2163,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 foreach (string file in pending)
                 {
+                    // Applying one keyword decrypts a whole container, so a cancelled load stops here too.
+                    if (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
                     string keyword;
                     if (!answers.TryGetValue(file, out keyword) || keyword.Length == 0)
                     {
@@ -1779,6 +2193,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     supplied++;
+                    suppliedAny = true;
                     if (TryDecryptFsbFile(file, keyword, out _))
                     {
                         // The shared keyword state is written under PasswordLock: the dialog now runs outside it, so a
@@ -1842,9 +2257,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Nothing closed the remaining containers: explain the game-folder path and where to report an
-            // unsupported variant. This also covers the case where the automatic search found no key at all.
-            if (pending.Count > 0)
+            // Nothing closed the remaining containers. The dialog itself already reports this per row, so the guidance
+            // box only appears when the user actually supplied keywords and they all failed - not on a plain cancel.
+            if (pending.Count > 0 && suppliedAny)
             {
                 ShowEncryptionHelp(pending[0]);
             }
@@ -1855,6 +2270,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sourcePath">Container that could not be opened.</param>
         public static void ShowEncryptionHelp(string sourcePath)
+        {
+            ShowEncryptionHelp(sourcePath, null);
+        }
+
+        /// <summary>
+        /// Explains what to do when no keyword opens the container, owned by the window that asked for it.
+        /// </summary>
+        /// <param name="sourcePath">Container that could not be opened.</param>
+        /// <param name="owner">
+        /// Window the box belongs to, or <c>null</c> to use the main window. The batch dialog passes itself: it is
+        /// modal over a disabled main window, and a box owned by that disabled window could appear behind the dialog
+        /// or refuse input.
+        /// </param>
+        public static void ShowEncryptionHelp(string sourcePath, System.Windows.Forms.IWin32Window owner)
         {
             const string message =
                 "The keyword for this container could not be found automatically, and no entered keyword opened it.\n\n" +
@@ -1867,16 +2296,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                if (System.Windows.Forms.Application.OpenForms.Count == 0)
+                System.Windows.Forms.Form ownerForm = owner as System.Windows.Forms.Form;
+                if (ownerForm == null)
                 {
-                    System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
+                    if (System.Windows.Forms.Application.OpenForms.Count == 0)
+                    {
+                        System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
+                        return;
+                    }
+
+                    ownerForm = System.Windows.Forms.Application.OpenForms[0];
+                }
+
+                if (ownerForm.IsDisposed)
+                {
                     return;
                 }
 
-                var owner = System.Windows.Forms.Application.OpenForms[0];
-                owner.Invoke((Action)(() =>
+                ownerForm.Invoke((Action)(() =>
                 {
-                    System.Windows.Forms.MessageBox.Show(owner, message,
+                    System.Windows.Forms.MessageBox.Show(ownerForm, message,
                         "Encrypted container could not be opened",
                         System.Windows.Forms.MessageBoxButtons.OK,
                         System.Windows.Forms.MessageBoxIcon.Warning);
@@ -2041,7 +2480,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                StoreFolderCandidates(cacheKey, writeTicks, keys);
+                // A cancelled scan is not a scan of this folder, so it must not answer later searches with the
+                // partial key list it produced before the token was observed.
+                if (!token.IsCancellationRequested)
+                {
+                    StoreFolderCandidates(cacheKey, writeTicks, keys);
+                }
             }
 
             return keys;
@@ -2243,11 +2687,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            // One dialog lists every loaded encrypted container; files that still cannot be opened come back
-            // in the next pass.
+            // One dialog lists every loaded encrypted container; anything left failing comes back in the next pass.
             // The batch is decided under the lock but RUN outside it: RunEncryptionBatch shows a modal dialog through
             // the UI thread's Invoke, and the UI thread takes PasswordLock during a load, so holding it across the
             // dialog is what could deadlock the two against each other.
+            //
+            // This is only a fallback for a container that reaches analysis without the load-time batch having run.
+            // The load collects and asks about every container up front, so the common path here is empty and no
+            // second dialog appears for files the user already answered.
             bool runBatch = false;
             List<string> batchCandidates = null;
             lock (PasswordLock)
@@ -2262,7 +2709,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (runBatch && batchCandidates != null && batchCandidates.Count > 0)
             {
-                RunEncryptionBatch(batchCandidates);
+                RunEncryptionBatch(batchCandidates, CancellationToken.None);
             }
 
             lock (PasswordLock)

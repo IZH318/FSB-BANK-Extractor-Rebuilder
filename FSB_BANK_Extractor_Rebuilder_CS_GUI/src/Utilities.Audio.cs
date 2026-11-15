@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -26,6 +26,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region Audio Decoding & WAV Generation
 
+        #region Decoding Constants
+        // A RIFF chunk always carries a 4-byte size field between its signature and its data.
+        private const int CHUNK_SIZE_FIELD_SIZE = 4;
+
+        #endregion
         #region In-Memory Decode Policy
         /// <summary>
         /// Determines whether a sound must be decoded entirely in memory instead of through FMOD's
@@ -467,10 +472,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Get final properties after decoding setup.
                 float rate;
                 int ch;
+                SOUND_FORMAT fmt;
+                int bits;
                 lock (coreSystemLock)
                 {
                     sub.getLength(out lenBytes, TIMEUNIT.PCMBYTES);
-                    sub.getFormat(out _, out SOUND_FORMAT fmt, out ch, out int bits);
+                    sub.getFormat(out _, out fmt, out ch, out bits);
                     sub.getDefaults(out rate, out _);
                 }
 
@@ -481,10 +488,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // and their WAV header is rebuilt from the bytes actually produced, so header and data always agree.
                 bool isMpegStream = info.Type == SOUND_TYPE.MPEG;
 
+                // A header is only meaningful for a format that produced usable data: no channel count, no PCM
+                // bytes at all for a format other than MPEG, or a byte count that overflows the 32-bit size fields
+                // would all yield a WAV whose header contradicts its payload, so such a decode is reported as
+                // failed rather than published.
+                if (ch < 1 || (!isMpegStream && lenBytes == 0) || lenBytes > (uint)(int.MaxValue - CANONICAL_WAV_HEADER_SIZE))
+                {
+                    System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: unusable decoder format ({ch} channels, {lenBytes} PCM bytes, {bits} bits) for '{info.Name}'.");
+                    return null;
+                }
+
                 // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
                 using (MemoryStream ms = new MemoryStream())
                 {
-                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, 16, false);
+                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                     ms.Write(header, 0, header.Length);
 
                     // Read decoded data in chunks to handle large files efficiently.
@@ -526,7 +543,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             return null;
                         }
 
-                        byte[] actualHeader = CreateWavHeader((int)totalRead, finalRate, ch, 16, false);
+                        byte[] actualHeader = CreateWavHeader((int)totalRead, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
                         ms.Seek(0, SeekOrigin.Begin);
                         ms.Write(actualHeader, 0, actualHeader.Length);
                     }
@@ -658,9 +675,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 bw.Write(Encoding.ASCII.GetBytes(RIFF_SIGNATURE));
 
-                // RIFF size counts the "WAVE" tag, both chunk signatures, the fmt chunk size value and the payload;
-                // the two 4-byte chunk size fields written below are not counted, so the value is 8 bytes short.
-                int riffSize = WAVE_TAG_SIZE + (FMT_SIGNATURE.Length + IMA_ADPCM_CHUNK_SIZE) + (DATA_SIGNATURE.Length + rawData.Length);
+                // RIFF size counts everything after this field: the "WAVE" tag, both chunk headers (signature plus
+                // the 4-byte size field each one carries) and the payload.
+                int riffSize = WAVE_TAG_SIZE
+                    + (FMT_SIGNATURE.Length + CHUNK_SIZE_FIELD_SIZE + IMA_ADPCM_CHUNK_SIZE)
+                    + (DATA_SIGNATURE.Length + CHUNK_SIZE_FIELD_SIZE + rawData.Length);
                 bw.Write(riffSize);
                 bw.Write(Encoding.ASCII.GetBytes(WAVE_SIGNATURE));
                 bw.Write(Encoding.ASCII.GetBytes(FMT_SIGNATURE));

@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -400,6 +400,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 int start = block * 64;
 
+                // Slots the encoder does not write (the unused trailing nibble of each channel) keep the source
+                // value, which is what makes re-encoding byte-identical to the original payload. The copy runs once
+                // per block, before any channel is encoded: it covers whole 36-byte zones, so performing it inside
+                // the channel loop overwrote the bytes already encoded for the channels before it.
+                if (originalPayload != null)
+                {
+                    int copyCount = planar ? channels : 1;
+                    int copyLength = planar ? 36 : 36 * channels;
+                    for (int copyIndex = 0; copyIndex < copyCount; copyIndex++)
+                    {
+                        int copyBase = planar ? copyIndex * (blocks * 36) + block * 36 : block * 36 * channels;
+                        for (int k = 0; k < copyLength; k++)
+                        {
+                            int sourceIndex = copyBase + k;
+                            if (sourceIndex < originalPayload.Length && copyBase + k < output.Length)
+                            {
+                                output[copyBase + k] = originalPayload[sourceIndex];
+                            }
+                        }
+                    }
+                }
+
                 for (int channel = 0; channel < channels; channel++)
                 {
                     int blockBase = planar ? channel * (blocks * 36) + block * 36 : block * 36 * channels;
@@ -410,21 +432,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int predictorOffset = planar ? blockBase : blockBase + channel * 2;
                     int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 2 + 2 * channels;
                     int dataBase = blockBase + (planar ? 4 : 4 * channels);
-
-                    // Slots the encoder does not write (the unused trailing nibble of each channel) keep the source
-                    // value, which is what makes re-encoding byte-identical to the original payload.
-                    if (originalPayload != null)
-                    {
-                        int blockBytes = planar ? 36 : 36 * channels;
-                        for (int k = 0; k < blockBytes; k++)
-                        {
-                            int sourceIndex = blockBase + k;
-                            if (sourceIndex < originalPayload.Length && blockBase + k < output.Length)
-                            {
-                                output[blockBase + k] = originalPayload[sourceIndex];
-                            }
-                        }
-                    }
 
                     // The header holds each channel's first sample and the data area holds the following 63 deltas
                     // per channel in four-nibble groups, which is the layout the decoder (and FMOD) expects.

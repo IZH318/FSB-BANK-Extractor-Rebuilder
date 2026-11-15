@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -78,6 +78,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (!EnsureOpusDecoder())
             {
+                return null;
+            }
+
+            // A payload this large is a corrupt header rather than an Opus sub-sound, and it is held in one buffer,
+            // so it is rejected before anything is allocated - same limit the other decoders apply.
+            const long MaxPayload = 512L * 1024 * 1024;
+            if (info.DataLength > MaxPayload)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"Opus: '{info.Name}' declares a {info.DataLength}-byte payload, above the {MaxPayload}-byte limit.");
                 return null;
             }
 
@@ -178,9 +188,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 var frame = new short[OpusMaxFrameSamples * channels];
                 var packet = new byte[0];
 
+                // The decoded length is bounded as well. The declared length is the intended audio and the only
+                // surplus libopus emits is the encoder pre-skip, so the ceiling allows two maximum-length frames of
+                // that slack. A stream that declares nothing is bounded by what its packets can physically expand to:
+                // every packet costs at least its two-byte length prefix, and one packet decodes to at most
+                // OpusMaxFrameSamples frames per channel. Both bounds are clamped to what a single List<short> can
+                // hold, so a declared length is never truncated by an arbitrary cap.
+                long declaredSampleCeiling = info.LengthPcm > 0
+                    ? (long)info.LengthPcm * sampleRate / (info.Frequency > 0 ? info.Frequency : sampleRate)
+                        + 2L * OpusMaxFrameSamples
+                    : (long)(payload.Length / 2 + 1) * OpusMaxFrameSamples;
+                long sampleCeiling = Math.Min(declaredSampleCeiling * channels, int.MaxValue);
+                sampleCeiling = Math.Max(sampleCeiling, (long)OpusMaxFrameSamples * channels);
+
                 int position = layout.HeaderBytes;
                 int silentFrameSamples = Math.Min(OpusMaxFrameSamples, sampleRate * OpusDefaultFrameMilliseconds / 1000);
-                while (position + 2 <= payload.Length)
+                while (position + 2 <= payload.Length && samples.Count < sampleCeiling)
                 {
                     int packetLength = payload[position] | (payload[position + 1] << 8);
                     position += 2;
@@ -253,7 +276,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                return CreateOpusWav(samples.ToArray(), channels, sampleRate);
+                // Keep the container's loop points: without the smpl chunk a rebuilt Opus sound plays once and stops.
+                // The points are stored in the container's rate domain while the decoded frames are in the decoder's,
+                // so they are converted the same way the declared length and the pre-skip are.
+                frames = samples.Count / channels;
+                int loopContainerRate = info.Frequency;
+                int loopDecodeRate = sampleRate;
+                uint loopStartSample = ScaleOpusLoopPoint(info.LoopStartSamples, loopContainerRate, loopDecodeRate);
+                uint loopEndSample = ScaleOpusLoopPoint(info.LoopEndSamples, loopContainerRate, loopDecodeRate);
+
+                var loopInfo = info;
+                loopInfo.LoopStartSamples = loopStartSample;
+                loopInfo.LoopEndSamples = loopEndSample;
+                ResolveWavLoopSamples(loopInfo, frames, out uint? loopStart, out uint? loopEnd);
+
+                short[] pcmSamples = samples.ToArray();
+                byte[] pcm = new byte[pcmSamples.Length * 2];
+                Buffer.BlockCopy(pcmSamples, 0, pcm, 0, pcm.Length);
+                byte[] header = CreateWavHeader(pcm.Length, sampleRate, channels, 16, false, loopStart, loopEnd);
+                byte[] wav = new byte[header.Length + pcm.Length];
+                Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+                Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
+                return wav;
             }
             catch (Exception)
             {
@@ -310,6 +354,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return (int)(frames - declaredInDecodeDomain);
+        }
+
+        /// <summary>
+        /// Converts one loop point from the container's sample rate to the decoder's.
+        /// </summary>
+        /// <param name="sample">Loop point in the container's rate domain.</param>
+        /// <param name="containerRate">Sample rate the container declares, or 0 when it declares none.</param>
+        /// <param name="decodeRate">Sample rate the decoder runs at.</param>
+        /// <returns>The loop point in the decoder's rate domain.</returns>
+        /// <remarks>
+        /// A container that declares no rate carries its points in the decode domain already, so the conversion is the
+        /// identity. The result is clamped to the uint range, and the caller clamps it to the produced audio.
+        /// </remarks>
+        private static uint ScaleOpusLoopPoint(uint sample, int containerRate, int decodeRate)
+        {
+            if (sample == 0 || containerRate <= 0 || decodeRate <= 0 || containerRate == decodeRate)
+            {
+                return sample;
+            }
+
+            long scaled = (long)sample * decodeRate / containerRate;
+            if (scaled < 0)
+            {
+                return 0;
+            }
+
+            return scaled > uint.MaxValue ? uint.MaxValue : (uint)scaled;
         }
 
         /// <summary>
@@ -480,45 +551,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return 48000;
-        }
-
-        #endregion
-        #region Opus WAV Output Helper
-        /// <summary>
-        /// Builds a PCM16 WAV file from decoded interleaved samples.
-        /// </summary>
-        /// <param name="samples">Interleaved PCM16 samples.</param>
-        /// <param name="channels">Channel count.</param>
-        /// <param name="sampleRate">Sample rate in hertz.</param>
-        /// <returns>Complete WAV bytes.</returns>
-        private static byte[] CreateOpusWav(short[] samples, int channels, int sampleRate)
-        {
-            int dataBytes = samples.Length * 2;
-            byte[] wav = new byte[44 + dataBytes];
-            using (var ms = new MemoryStream(wav, true))
-            using (var writer = new BinaryWriter(ms))
-            {
-                writer.Write(new[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F' });
-                writer.Write(36 + dataBytes);
-                writer.Write(new[] { (byte)'W', (byte)'A', (byte)'V', (byte)'E' });
-                writer.Write(new[] { (byte)'f', (byte)'m', (byte)'t', (byte)' ' });
-                writer.Write(16);
-                writer.Write((short)1);
-                writer.Write((short)channels);
-                writer.Write(sampleRate);
-                writer.Write(sampleRate * channels * 2);
-                writer.Write((short)(channels * 2));
-                writer.Write((short)16);
-                writer.Write(new[] { (byte)'d', (byte)'a', (byte)'t', (byte)'a' });
-                writer.Write(dataBytes);
-
-                for (int i = 0; i < samples.Length; i++)
-                {
-                    writer.Write(samples[i]);
-                }
-            }
-
-            return wav;
         }
 
         #endregion

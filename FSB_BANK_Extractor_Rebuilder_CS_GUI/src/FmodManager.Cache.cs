@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -104,7 +104,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             string lookupKey = BuildContainerLookupKey(path, offset);
-            string key = BuildContainerKey(lookupKey);
+            ReadContainerFileIdentity(path, out long fileLength, out long fileWriteTicks);
+            string key = BuildContainerKey(lookupKey, fileLength, fileWriteTicks);
 
             // The whole registration runs under SyncLock: it decides whether the entry already held for this offset
             // has to be dropped, which must not interleave with an eviction, a clear or a pinning lookup.
@@ -148,9 +149,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public bool TryGetCachedContainer(string path, long offset, out Sound sound)
         {
+            // The file identity is read before the lock, so the critical section below only does dictionary work:
+            // a slow or network path would otherwise block the UI tick and every other FMOD caller.
+            ReadContainerFileIdentity(path, out long fileLength, out long fileWriteTicks);
+
             lock (SyncLock)
             {
-                CachedContainer entry = FindCurrentEntry(path, offset);
+                CachedContainer entry = FindCurrentEntry(path, offset, fileLength, fileWriteTicks);
                 if (entry != null)
                 {
                     sound = entry.Sound;
@@ -167,6 +172,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="path">The source file path of the container. Must not be null.</param>
         /// <param name="offset">The file offset of the container.</param>
+        /// <param name="fileLength">The file length in bytes, as read before <see cref="SyncLock"/> was taken.</param>
+        /// <param name="fileWriteTicks">The file's last write time in UTC ticks, as read before <see cref="SyncLock"/> was taken.</param>
         /// <param name="sound">When this method returns <c>true</c>, the cached handle to borrow; otherwise, an invalid handle.</param>
         /// <param name="pinnedEntry">When this method returns <c>true</c>, the pinned entry the caller must unpin through <see cref="UnpinCachedContainer"/> once it no longer decodes from the handle.</param>
         /// <returns><c>true</c> if a pinned handle was handed out; otherwise, <c>false</c>.</returns>
@@ -174,11 +181,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A pinned entry is never evicted and never released by <see cref="ClearCache"/>, which closes the window
         /// between the lookup and the commit of the playback session: a load that starts while a session is being
         /// prepared can no longer free the stream that session is about to play. Callers must hold
-        /// <see cref="SyncLock"/>, so no eviction can slip in between the lookup and the pin.
+        /// <see cref="SyncLock"/>, so no eviction can slip in between the lookup and the pin, and must pass the file
+        /// identity they read through <see cref="ReadContainerFileIdentity"/> before taking it, so the lookup itself
+        /// performs no filesystem access.
         /// </remarks>
-        private bool TryPinCachedContainer(string path, long offset, out Sound sound, out CachedContainer pinnedEntry)
+        private bool TryPinCachedContainer(string path, long offset, long fileLength, long fileWriteTicks, out Sound sound, out CachedContainer pinnedEntry)
         {
-            CachedContainer entry = FindCurrentEntry(path, offset);
+            CachedContainer entry = FindCurrentEntry(path, offset, fileLength, fileWriteTicks);
             if (entry != null)
             {
                 entry.PinCount++;
@@ -197,17 +206,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="path">The source file path of the container.</param>
         /// <param name="offset">The file offset of the container.</param>
+        /// <param name="fileLength">The file length in bytes, as read before <see cref="SyncLock"/> was taken.</param>
+        /// <param name="fileWriteTicks">The file's last write time in UTC ticks, as read before <see cref="SyncLock"/> was taken.</param>
         /// <returns>The matching entry, or <c>null</c> when the cache holds nothing usable for this container.</returns>
         /// <remarks>
-        /// Callers must hold <see cref="SyncLock"/>. The cached key carries the file's length and write time, so a
-        /// rebuilt or replaced bank misses here instead of replaying the audio decoded from its old bytes; the entry
-        /// that still holds those old bytes is dropped in the same breath, which releases its file handle rather than
-        /// leaving it to the eviction bound.
+        /// Callers must hold <see cref="SyncLock"/>, and must pass the identity of the file as it is now - read through
+        /// <see cref="ReadContainerFileIdentity"/> before they took the lock, so this lookup performs no filesystem
+        /// access of its own and cannot stall the critical section on a slow or network path. The cached key carries
+        /// that length and write time, so a rebuilt or replaced bank misses here instead of replaying the audio decoded
+        /// from its old bytes; the entry that still holds those old bytes is dropped in the same breath, which releases
+        /// its file handle rather than leaving it to the eviction bound. A file that cannot be interrogated yields the
+        /// 0/0 identity, which keeps that stale-entry handling exactly as it was: the entry registered for the last
+        /// state the file did report is dropped, and nothing is ever replayed from bytes that may have changed.
         /// </remarks>
-        private CachedContainer FindCurrentEntry(string path, long offset)
+        private CachedContainer FindCurrentEntry(string path, long offset, long fileLength, long fileWriteTicks)
         {
             string lookupKey = BuildContainerLookupKey(path, offset);
-            string key = BuildContainerKey(lookupKey);
+            string key = BuildContainerKey(lookupKey, fileLength, fileWriteTicks);
 
             if (_containerCache.TryGetValue(key, out CachedContainer entry))
             {
@@ -437,42 +452,59 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Builds the full cache key, including the state of the file the container is opened from.
+        /// Builds the full cache key from the state of the file the container is opened from.
         /// </summary>
         /// <param name="lookupKey">The stable key, "FilePath|Offset".</param>
+        /// <param name="fileLength">The file length in bytes, or 0 when the file could not be interrogated.</param>
+        /// <param name="fileWriteTicks">The file's last write time in UTC ticks, or 0 when the file could not be interrogated.</param>
         /// <returns>The stat-qualified key, "FilePath|Offset|Length|LastWriteUtcTicks".</returns>
         /// <remarks>
         /// A rebuilt bank is overwritten in place and nothing calls <see cref="ClearCache"/> afterwards, so a key
         /// made of the path and the offset alone kept replaying the audio decoded from the old bytes. Adding the
         /// length and the last write time makes a modified file miss the cache naturally, while an unchanged file
-        /// keeps the very same key and therefore still hits. The stat is one directory entry lookup - far cheaper
-        /// than the container header parse it saves - and a file that cannot be interrogated degrades to the stable
-        /// 0/0 pair instead of throwing, so a cache lookup never becomes a reason for playback to fail.
+        /// keeps the very same key and therefore still hits. The state is passed in by the caller - read through
+        /// <see cref="ReadContainerFileIdentity"/> before it took <see cref="SyncLock"/> - so building a key never
+        /// touches the filesystem and never runs I/O inside a critical section.
         /// </remarks>
-        private static string BuildContainerKey(string lookupKey)
+        private static string BuildContainerKey(string lookupKey, long fileLength, long fileWriteTicks)
         {
-            long length = 0;
-            long writeTicks = 0;
+            return $"{lookupKey}|{fileLength}|{fileWriteTicks}";
+        }
+
+        /// <summary>
+        /// Reads the identity of the file a container is opened from, for use in a cache key.
+        /// </summary>
+        /// <param name="path">The source file path of the container. May be <c>null</c>.</param>
+        /// <param name="fileLength">When this method returns, the file length in bytes, or 0 when the file could not be interrogated.</param>
+        /// <param name="fileWriteTicks">When this method returns, the file's last write time in UTC ticks, or 0 when the file could not be interrogated.</param>
+        /// <remarks>
+        /// Separate from <see cref="BuildContainerKey"/> so callers can read the state before they take
+        /// <see cref="SyncLock"/>: the stat is the only part of a cache lookup that touches the filesystem, and running
+        /// it under the lock let a slow or network path block the UI tick and every other FMOD caller.
+        /// The stat is one directory entry lookup - far cheaper than the container header parse it saves - and a file
+        /// that cannot be interrogated degrades to the stable 0/0 pair instead of throwing, so a cache lookup never
+        /// becomes a reason for playback to fail.
+        /// </remarks>
+        private static void ReadContainerFileIdentity(string path, out long fileLength, out long fileWriteTicks)
+        {
+            fileLength = 0;
+            fileWriteTicks = 0;
 
             try
             {
-                int separator = lookupKey.LastIndexOf('|');
-                if (separator > 0)
+                var file = new FileInfo(path);
+                if (file.Exists)
                 {
-                    var file = new FileInfo(lookupKey.Substring(0, separator));
-                    if (file.Exists)
-                    {
-                        length = file.Length;
-                        writeTicks = file.LastWriteTimeUtc.Ticks;
-                    }
+                    fileLength = file.Length;
+                    fileWriteTicks = file.LastWriteTimeUtc.Ticks;
                 }
             }
             catch (Exception)
             {
                 // An inaccessible or vanished file cannot carry state; the 0/0 pair keeps the key stable.
+                fileLength = 0;
+                fileWriteTicks = 0;
             }
-
-            return $"{lookupKey}|{length}|{writeTicks}";
         }
 
         #endregion

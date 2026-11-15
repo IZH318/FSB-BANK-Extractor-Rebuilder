@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -231,7 +231,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         LogAndReport(phaseStatus, overallProgress);
                     });
 
-                    workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler);
+                    workspacePath = await SetupWorkspaceAsync(targetNode, prepareProgressHandler, cancellationToken);
 
                     // Read the original loop state (in samples) from the extracted source FSB once. It drives both
                     // re-applying loops to replacement WAVs and restoring whole-file loops that fsbankcl drops.
@@ -251,7 +251,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     LogAndReport($"{PHASE_PREPARING} {replaceMsg}", PROGRESS_OFFSET_BUILD);
                     // Loops that a shorter replacement forced to be clamped or skipped come back adjusted, so the
                     // injection step restores points the encoded audio can actually hold.
-                    Utilities.Fsb5LoopInfo[] effectiveLoops = await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops);
+                    Utilities.Fsb5LoopInfo[] effectiveLoops = await ReplaceAudioInWorkspaceAsync(workspacePath, batchReplacements, options, originalLoops, cancellationToken);
 
                     rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
                     string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
@@ -324,6 +324,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
+                // A cancel is honoured one last time before the container is written, so a run the user stopped
+                // never publishes an output file.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    LogAndReport("[CANCELLED] Rebuild cancelled by user.", 100);
+                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user.", WorkspacePath = workspacePath };
+                }
+
                 // Step 4: Patch the newly built FSB data back into the final container file.
                 LogAndReport(PHASE_PATCHING + " " + MSG_PATCHING_FILE, PROGRESS_OFFSET_PATCH);
                 await PatchFileWithNewFsbAsync(targetNode, rebuiltFsbPath, finalSavePath);
@@ -337,7 +345,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                LogAndReport($"[ERROR] {ex.Message}", 100);
+                // A cancel kills fsbankcl or stops a workflow step, and both surface here as an ordinary exception.
+                // The token alone is not enough to call it a cancel: a validation failure that happens to race a
+                // cancel would lose its message, and that message is the whole point of validating before publishing.
+                // The condition below still classifies any exception other than InvalidDataException as cancelled
+                // while the token is set, so a concurrent I/O or validation failure is reported as cancelled and
+                // loses its own message.
+                bool cancelled = ex is OperationCanceledException
+                    || (cancellationToken.IsCancellationRequested && !(ex is InvalidDataException));
+                LogAndReport(cancelled ? "[CANCELLED] Rebuild cancelled by user." : $"[ERROR] {ex.Message}", 100);
 
                 // SetupWorkspaceAsync may have failed after creating (and partly filling) the workspace, in which
                 // case 'workspacePath' still holds the previous value. Recomputing it here lets the caller delete the
@@ -345,6 +361,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (string.IsNullOrEmpty(workspacePath))
                 {
                     workspacePath = GetWorkspacePath(targetNode.CachedAudio.SourcePath, targetNode.FsbChunkOffset);
+                }
+
+                if (cancelled)
+                {
+                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user.", WorkspacePath = workspacePath };
                 }
 
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };

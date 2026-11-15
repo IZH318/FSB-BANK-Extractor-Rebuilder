@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -173,6 +173,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             _index.Clear();
             BuildIndexRecursive(_dataSource, _index);
+        }
+
+        /// <summary>
+        /// Drops the data source together with the search index and the current results.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="SetDataSource"/> stores the caller's list by reference and is only reached on the success path of a
+        /// load, so a cancelled or failed load left the previous bank indexed while its nodes were no longer in the
+        /// tree: a query then reported rows that pointed at a bank that is not on screen. A pending debounce is dropped
+        /// as well, so the queued tick cannot rebuild a result set from what was just discarded. The method is
+        /// idempotent and raises only the results event, because the caller owns the status line.
+        /// </remarks>
+        public void ClearDataSource()
+        {
+            _debounceTimer.Stop();
+            _pendingQuery = null;
+
+            _dataSource = new List<TreeNode>();
+            _index.Clear();
+            Results.Clear();
+
+            OnResultsUpdated?.Invoke();
         }
 
         /// <summary>

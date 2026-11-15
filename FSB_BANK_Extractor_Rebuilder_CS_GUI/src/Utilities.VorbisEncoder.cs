@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -462,10 +462,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                if (infoPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisInfoClear>("vorbis_info_clear"); clear?.Invoke(infoPtr); }
-                if (commentPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisCommentClear>("vorbis_comment_clear"); clear?.Invoke(commentPtr); }
+                // The order matters: vorbis_dsp_clear reads vi->channels to release the per-channel PCM buffers,
+                // so the info block must stay intact until the dsp state has been torn down.
                 if (blockPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisBlockClear>("vorbis_block_clear"); clear?.Invoke(blockPtr); }
                 if (dspPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisDspClear>("vorbis_dsp_clear"); clear?.Invoke(dspPtr); }
+                if (infoPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisInfoClear>("vorbis_info_clear"); clear?.Invoke(infoPtr); }
+                if (commentPtr != IntPtr.Zero) { var clear = ResolveVorbisExport<VorbisCommentClear>("vorbis_comment_clear"); clear?.Invoke(commentPtr); }
                 if (streamPtr != IntPtr.Zero) { var clear = ResolveOggExport<OggStreamClear>("ogg_stream_clear"); clear?.Invoke(streamPtr); }
 
                 foreach (IntPtr pointer in new[] { infoPtr, commentPtr, dspPtr, blockPtr, streamPtr, packetPtr, pagePtr, headerPackets[0], headerPackets[1], headerPackets[2] })

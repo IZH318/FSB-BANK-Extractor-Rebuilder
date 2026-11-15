@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -238,6 +238,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine($"Audio analyzer read failure {_consecutiveReadFailures}: {ex.Message}");
                 if (_consecutiveReadFailures >= AnalysisSettings.MAX_CONSECUTIVE_READ_FAILURES)
                 {
+                    // A stopped timer leaves the last frame on the panel, so the display still looks alive; the debug
+                    // output below is a no-op in a Release build. The stop is therefore published in the status line
+                    // of the timeline panel, which is the text this form shows about the analysis itself.
+                    _audioInfoString = $"[ANALYSIS STOPPED] {AnalysisSettings.MAX_CONSECUTIVE_READ_FAILURES} consecutive DSP read failures.";
+                    InvalidateLiveRegions();
                     System.Diagnostics.Debug.WriteLine("Audio analyzer render stopped: too many consecutive failures.");
                     renderTimer.Stop();
                 }

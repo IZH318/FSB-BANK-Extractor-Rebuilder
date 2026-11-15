@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -226,8 +226,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return null;
                     }
 
-                    var entries = new List<Fsb5SampleEntry>(numSamples);
-                    var entryDataOffsets = new List<int>(numSamples);
+                    // Every entry occupies at least its 8-byte mode word, so the declared header table cannot
+                    // describe more entries than it has room for. Pre-sizing the lists from the declared count let a
+                    // tiny file that declares 0x100000 samples reserve tens of megabytes before the geometry walk
+                    // rejected it; the lists still grow to whatever the walk actually produces.
+                    int initialCapacity = Math.Min(numSamples, (int)Math.Min(sampleHeadersSize / 8u, 0x100000u));
+                    var entries = new List<Fsb5SampleEntry>(initialCapacity);
+                    var entryDataOffsets = new List<int>(initialCapacity);
                     int cursor = 0;
 
                     // Whether entries carry the extra 32-bit sample-count word is decided for the whole table before
@@ -243,6 +248,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             $"ParseFsb5SampleTable: the {table.Length}-byte sample header table is not consistent with either FSB5 entry layout for {numSamples} samples; rejecting.");
                         return null;
                     }
+
+                    // The name-table layout is a property of the whole table, so it is decided once here instead of
+                    // re-verifying every offset entry inside each ResolveFsb5Name call.
+                    Fsb5NameLayout nameLayout = DecideFsb5NameLayout(nameTable, numSamples);
 
                     for (int i = 0; i < numSamples; i++)
                     {
@@ -379,7 +388,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             At9ConfigData = at9Config,
                             At9ConfigSize = at9Size,
                             DspCoefficients = dspCoefficients,
-                            Name = ResolveFsb5Name(nameTable, i, numSamples)
+                            Name = ResolveFsb5Name(nameTable, i, nameLayout)
                         });
                     }
 
@@ -576,26 +585,66 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int Fsb5FixedNameStride = 0x20;
 
         /// <summary>
-        /// Resolves one sample's name from the FSB5 name table, verifying the table layout before using it.
+        /// Layout of an FSB5 name table, decided from the table as a whole.
+        /// </summary>
+        private enum Fsb5NameLayout
+        {
+            /// <summary>The table matches neither layout, so no name can be read from it.</summary>
+            None,
+
+            /// <summary>One 32-bit relative offset per sample, followed by the NUL-terminated names.</summary>
+            OffsetTable,
+
+            /// <summary>One fixed 0x20-byte name slot per sample, without an offset table.</summary>
+            FixedStride
+        }
+
+        /// <summary>
+        /// Decides once per container how the name table is laid out.
+        /// </summary>
+        /// <param name="nameTable">The name table bytes, or <c>null</c>.</param>
+        /// <param name="numSamples">The number of samples the container declares.</param>
+        /// <returns>The layout the whole table follows.</returns>
+        /// <remarks>
+        /// The offset-table layout is tested first and the fixed-stride layout only when it fails, so a table that
+        /// satisfies both is read exactly as before; a table that satisfies neither yields no names at all.
+        /// </remarks>
+        private static Fsb5NameLayout DecideFsb5NameLayout(byte[] nameTable, int numSamples)
+        {
+            if (nameTable == null || nameTable.Length == 0)
+            {
+                return Fsb5NameLayout.None;
+            }
+
+            if (HasOffsetTableNameLayout(nameTable, numSamples))
+            {
+                return Fsb5NameLayout.OffsetTable;
+            }
+
+            return HasFixedStrideNameLayout(nameTable, numSamples) ? Fsb5NameLayout.FixedStride : Fsb5NameLayout.None;
+        }
+
+        /// <summary>
+        /// Resolves one sample's name from the FSB5 name table using the layout already decided for the container.
         /// </summary>
         /// <param name="nameTable">The name table bytes, or <c>null</c>.</param>
         /// <param name="index">The sample index.</param>
-        /// <param name="numSamples">The number of samples the container declares.</param>
-        /// <returns>The name stored for the sample, or an empty string when the table cannot be verified.</returns>
+        /// <param name="layout">The layout <see cref="DecideFsb5NameLayout"/> decided for this table.</param>
+        /// <returns>The name stored for the sample, or an empty string when the layout holds no name for it.</returns>
         /// <remarks>
         /// A guessed layout yields near-random text: the previous fallback of <c>index * 0x20</c> byte offsets was
         /// applied to real offset tables too, so it named samples after whatever bytes happened to sit there. An empty
         /// name is preferred over a wrong one, and the caller already substitutes a codec-based name for it.
         /// </remarks>
-        private static string ResolveFsb5Name(byte[] nameTable, int index, int numSamples)
+        private static string ResolveFsb5Name(byte[] nameTable, int index, Fsb5NameLayout layout)
         {
-            if (nameTable == null || nameTable.Length == 0)
+            if (nameTable == null || nameTable.Length == 0 || layout == Fsb5NameLayout.None)
             {
                 return string.Empty;
             }
 
             int nameOffset = -1;
-            if (HasOffsetTableNameLayout(nameTable, numSamples))
+            if (layout == Fsb5NameLayout.OffsetTable)
             {
                 uint relative = BitConverter.ToUInt32(nameTable, 4 * index);
                 if (relative < nameTable.Length)
@@ -603,7 +652,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     nameOffset = (int)relative;
                 }
             }
-            else if (HasFixedStrideNameLayout(nameTable, numSamples))
+            else
             {
                 // The synthetic CELT fixture (and a few hand-built banks) store fixed 0x20-byte names without the
                 // usual offset table. The layout is only used when the whole table is exactly that size.

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -44,6 +44,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // Ensure the click is on a valid row.
             if (e.RowIndex < 0)
+            {
+                return;
+            }
+
+            // A batch operation owns the form while it populates the grid or applies its matches. A row action
+            // started in the middle of it used to leave a nested idle state behind, in which Start looked usable
+            // while the apply loop was still writing rows.
+            if (IsFormWorking)
             {
                 return;
             }
@@ -134,7 +142,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // The confirmation and the folder picker pump messages, so a second click could reach this handler while
             // the first one is still sitting in its dialog. The flag is taken before anything modal is shown.
-            if (_busy)
+            if (IsFormWorking)
             {
                 return;
             }
@@ -256,7 +264,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // Step 5: Apply the selected matches to the grid items.
                         if (finalApplyList.Count > 0)
                         {
-                            SetWorkingState(true, $"[APPLYING] Updating {finalApplyList.Count} items...");
+                            // The working state is already held by this handler, so only the message changes here;
+                            // entering it a second time would need a second exit that no path guarantees.
+                            lblStatus.Text = $"[APPLYING] Updating {finalApplyList.Count} items...";
 
                             for (int i = 0; i < finalApplyList.Count; i++)
                             {
@@ -424,7 +434,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void btnClearAll_Click(object sender, EventArgs e)
         {
             // The confirmation pumps messages, so a second click would re-enter this handler and run a nested reset.
-            if (_busy)
+            if (IsFormWorking)
             {
                 return;
             }
@@ -446,19 +456,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 SetWorkingState(true, "[RESETTING] Clearing all replacements...");
-                foreach (DataGridViewRow row in dgvItems.Rows)
+                try
                 {
-                    if (cts.IsCancellationRequested)
+                    foreach (DataGridViewRow row in dgvItems.Rows)
                     {
-                        break;
+                        if (cts.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        await SetRowStateAsync(row, null);
                     }
-                    await SetRowStateAsync(row, null);
                 }
-
-                if (!cts.IsCancellationRequested)
+                finally
                 {
+                    // Released on the cancel path too: the working state is reference-counted, and an exit that is
+                    // skipped here leaves the dialog refusing every later operation.
                     SetWorkingState(false, "[READY] Waiting for user input.");
                 }
+
                 UpdateWarningPanels();
             }
             catch (OperationCanceledException)
@@ -493,6 +508,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void btnStart_Click(object sender, EventArgs e)
         {
+            // The grid is still being populated or applied, so its state cells would be read half written and the
+            // build would run without the replacements that are about to be set on it.
+            if (IsFormWorking)
+            {
+                this.DialogResult = DialogResult.None;
+                return;
+            }
+
             ResultOptions.ForcedCeltLibVersion = 0;
             if (_isCeltVersionInconclusive)
             {

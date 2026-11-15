@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -49,12 +49,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Sets the application's global state and updates the UI accordingly.
         /// </summary>
         /// <param name="newState">The new state to transition to.</param>
-        private void SetApplicationState(ApplicationState newState)
+        /// <param name="resetStatus">
+        /// <c>true</c> to reset the status line to the ready text when the new state is
+        /// <see cref="ApplicationState.Idle"/>; <c>false</c> to keep the message that was written just before, such as
+        /// a terminal "[COMPLETE]", "[ERROR]" or "[CANCELLED]" line.
+        /// </param>
+        private void SetApplicationState(ApplicationState newState, bool resetStatus = true)
         {
             // Ensure this method is executed on the UI thread.
             if (this.InvokeRequired)
             {
-                this.Invoke(new Action(() => SetApplicationState(newState)));
+                this.Invoke(new Action(() => SetApplicationState(newState, resetStatus)));
                 return;
             }
 
@@ -78,7 +83,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _scanStopwatch.Stop();
                         lblElapsedTime.Text = string.Format(UiConstants.LblFormatElapsedShort, _scanStopwatch.Elapsed);
                     }
-                    lblStatus.Text = UiConstants.StatusReady;
+                    if (resetStatus)
+                    {
+                        lblStatus.Text = UiConstants.StatusReady;
+                    }
                     break;
 
                 case ApplicationState.Loading:

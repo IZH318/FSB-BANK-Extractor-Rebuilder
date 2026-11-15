@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -619,6 +619,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// stack to explain it.
         /// The wait is bounded and happens outside <see cref="SyncLock"/>, so it can neither deadlock on the lock the
         /// body needs nor outlive a decode that ignores the cancellation.
+        /// The release itself runs inside <see cref="SyncLock"/>, the lock every other user of these systems shares -
+        /// the playback bodies and the service workers that hold their own struct copies of the Studio/Core systems.
+        /// A worker that is inside a native call when the shutdown starts therefore completes that call before
+        /// <c>unloadAll</c> and <c>release</c> can run, and <c>_systemsReleased</c> is published before the lock is
+        /// dropped, so a cache entry released from that point on only has its wrapper handle cleared. A drain that
+        /// timed out leaves the native objects to process teardown instead: only the wrappers are dropped, so nothing
+        /// calls into them any more and the handles themselves are never freed underneath a worker.
         /// </remarks>
         public void Dispose()
         {

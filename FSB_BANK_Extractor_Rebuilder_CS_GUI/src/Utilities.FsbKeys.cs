@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -582,7 +582,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     AddTokenCombinations(candidates, token);
 
                     List<string> result = candidates.ToList();
-                    StoreFolderCandidates(scanRoot, writeTicks, result);
+
+                    // A cancelled scan is not a scan of this folder: storing it would answer every later search with
+                    // a partial candidate list for the rest of the entry's lifetime.
+                    if (!token.IsCancellationRequested)
+                    {
+                        StoreFolderCandidates(scanRoot, writeTicks, result);
+                    }
+
                     return result;
                 }
             }

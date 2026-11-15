@@ -30,7 +30,7 @@
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -182,6 +182,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A failed initialization used to be ignored: the window opened normally and every later operation then
             // failed at an unrelated place. Report why instead, and say which native module is missing when the loader
             // recorded one, because that is the usual cause.
+            string initializationFailureStatus = null;
             if (!_fmodManager.Initialize())
             {
                 string detail = string.IsNullOrEmpty(NativeFmod.LastLoadError)
@@ -189,7 +190,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     : $"FMOD initialisation failed. The native modules could not be loaded: {NativeFmod.LastLoadError}";
 
                 MessageBox.Show(this, detail, UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                lblStatus.Text = "[ERROR] FMOD initialization failed.";
+                initializationFailureStatus = "[ERROR] FMOD initialization failed.";
+                lblStatus.Text = initializationFailureStatus;
             }
 
             _extractionService = new ExtractionService(_fmodManager.CoreSystem, _fmodManager.SyncLock);
@@ -198,8 +200,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Configure search controller events for MVVM-style interaction.
             // The search reports through the status label only: it used to drive the main progress bar as well, which
             // forced that bar's Maximum to a result count and made the next operation's percentage wrong.
+            // Its message is only applied while the application is idle, so a debounced search can no longer overwrite
+            // the "[EXTRACTING]" or "[REBUILDING]" line of an operation that owns the status bar.
             _searchController.OnResultsUpdated += UpdateSearchResultsUI;
-            _searchController.OnStatusChanged += (msg) => lblStatus.Text = msg;
+            _searchController.OnStatusChanged += (msg) =>
+            {
+                if (_isClosing || this.IsDisposed || _currentState != ApplicationState.Idle)
+                {
+                    return;
+                }
+
+                lblStatus.Text = msg;
+            };
 
             // Bind UI events to the search controller.
             txtSearch.TextChanged += (s, e) => _searchController.UpdateSearchText(txtSearch.Text);
@@ -251,6 +263,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Set the initial application state to Idle.
             SetApplicationState(ApplicationState.Idle);
+
+            // The state reset writes the ready text, which used to hide the initialisation failure reported above.
+            if (initializationFailureStatus != null)
+            {
+                lblStatus.Text = initializationFailureStatus;
+            }
         }
 
         #endregion
@@ -262,9 +280,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// This method ensures a clean shutdown by performing the following steps in order:
         ///  1) If a long-running job (loading, extraction or rebuild) is still active, ask the user to confirm
         ///     before the job is torn down; answering No cancels the close and leaves the application running.
-        ///  2) Request cancellation of the running job (stop playback and terminate fsbankcl.exe) so an
+        ///  2) Request cancellation of the running job (cancel the load and job tokens, kill fsbankcl.exe) so an
         ///     in-flight write is not cut off mid-way.
-        ///  3) Release the owned resources in their ordered sequence: kill any external build tool, close the
+        ///  3) Release the owned resources in their ordered sequence: stop playback, close the
         ///     owned analyzer window, dispose the FMOD resources and stop the timers.
         /// The message loop is then allowed to end normally. Because every worker runs on a thread-pool
         /// (background) thread, a busy task can no longer keep the process alive and the application still
@@ -320,10 +338,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
             }
 
+            // A rebuild only observes the cancellation when fsbankcl.exe exits, so the child is killed before the
+            // wait; killing it afterwards would make the wait run for its whole deadline first.
+            try
+            {
+                if (_rebuildService != null)
+                {
+                    _rebuildService.ForceKillChildProcess();
+                }
+            }
+            catch
+            {
+                // Killing the tool is best-effort; shutdown must still proceed.
+            }
+
             // Cancellation is cooperative - the workers observe it between files/items - so both jobs are given a
             // bounded moment to stop. The message loop is pumped while waiting because an async job needs this thread
             // to run its own continuation; waiting without it would simply freeze the window for the whole timeout.
-            WaitForJobsToFinish(TimeSpan.FromSeconds(5));
+            bool jobsDrained = WaitForJobsToFinish(TimeSpan.FromSeconds(5));
 
             try
             {
@@ -331,14 +363,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Stop playback and cancel its pending tasks.
                 _fmodManager?.Stop();
 
-                // Step 3: Ensure any running external build tools (fsbankcl.exe) are killed immediately.
-                // This prevents orphaned processes if the user force-closes during a rebuild.
-                if (_rebuildService != null)
-                {
-                    _rebuildService.ForceKillChildProcess();
-                }
-
-                // Step 4: Close and dispose the owned analyzer window while the shared FMOD systems are still
+                // Step 3: Close and dispose the owned analyzer window while the shared FMOD systems are still
                 // alive, so its render timer and background reader stop before their FMOD handles are released.
                 if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
                 {
@@ -352,8 +377,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Step 5: Dispose of FMOD resources to prevent audio driver locks.
-                if (_fmodManager != null)
+                // Step 4: Dispose of FMOD resources to prevent audio driver locks. A worker that outlived the
+                // deadline still holds a copy of the native system handles, so releasing them underneath it would
+                // free handles it may enter next. In that case the native objects are left to process teardown.
+                if (_fmodManager != null && jobsDrained)
                 {
                     _fmodManager.Dispose();
                 }
@@ -384,12 +411,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Waits, with a bounded deadline, for the running load and job to finish once they have been cancelled.
         /// </summary>
         /// <param name="timeout">How long to keep pumping before giving up on a task that will not stop.</param>
+        /// <returns><c>true</c> when every tracked task completed before the deadline.</returns>
         /// <remarks>
         /// The message loop is pumped so an async continuation can run on this thread; without it the wait would
         /// freeze the window. Tasks that do not complete within the deadline are abandoned - the process is already
-        /// exiting - but the work items themselves still release their own handles in their finally blocks.
+        /// exiting - but the work items themselves still release their own handles in their finally blocks. The
+        /// caller uses the result to decide whether the native systems may be released safely.
         /// </remarks>
-        private void WaitForJobsToFinish(TimeSpan timeout)
+        private bool WaitForJobsToFinish(TimeSpan timeout)
         {
             Task[] pending = { _loadTask, _jobTask };
             DateTime deadline = DateTime.UtcNow + timeout;
@@ -408,7 +437,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (allCompleted)
                 {
-                    return;
+                    return true;
                 }
 
                 // A re-entrant close request is refused in OnFormClosing, so pumping here cannot start a second
@@ -416,6 +445,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Application.DoEvents();
                 System.Threading.Thread.Sleep(10);
             }
+
+            return false;
         }
 
         #endregion

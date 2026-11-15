@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -246,6 +246,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             txtSearch.Text = string.Empty;
             _searchController.ClearSearch();
 
+            // The indexed data source is dropped too: the tree is cleared below and only re-indexed when the load
+            // succeeds, so the previous bank must not stay searchable while it is no longer displayed.
+            _searchController.ClearDataSource();
+
             // Set the application state to Loading to disable UI and show progress.
             SetApplicationState(ApplicationState.Loading);
             lblStatus.Text = UiConstants.StatusInitializing;
@@ -391,6 +395,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Warning
                         );
+                    }
+
+                    // A cancelled load whose cancel arrived after the splice began still finishes that splice, so
+                    // this cleanup must not run for it; the empty-tree check below covers only a load that never
+                    // spliced. The success path has already re-indexed the new tree above, and a superseding load
+                    // owns the tree it populated itself.
+                    if ((cancelled || !failedFiles.IsEmpty) && treeViewInfo.Nodes.Count == 0)
+                    {
+                        _searchController.ClearDataSource();
                     }
 
                     // Reset the application state to Idle.

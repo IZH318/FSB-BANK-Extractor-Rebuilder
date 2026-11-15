@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -20,6 +20,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using FMOD; // Core API
 
@@ -132,8 +133,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
         /// <param name="quality">The encoding quality to use for the build (0-100).</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is the size of the output file in bytes, or -1 when fsbankcl exited cleanly but no output file was produced; a failed build throws instead.</returns>
-        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress)
+        /// <param name="cancellationToken">Cancels the build when the tool was terminated by a user cancel. Can be default.</param>
+        /// <param name="stripNameTable">Indicates whether the FSB5 name table must be stripped after the build.</param>
+        /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The result carries the output size in bytes (or -1 when the build fails) and the strip failure when a strip attempt failed.</returns>
+        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress, CancellationToken cancellationToken = default(CancellationToken))
         {
             var tempOptions = new RebuildOptions
             {
@@ -141,7 +144,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Quality = quality
             };
 
-            bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress);
+            bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress, cancellationToken);
             if (success && File.Exists(outputPath))
             {
                 return new FileInfo(outputPath).Length;
@@ -200,8 +203,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="outputPath">The target output path for the .fsb file. Must not be null.</param>
         /// <param name="options">Configuration options for encoding and quality. Must not be null.</param>
         /// <param name="progress">The progress reporter. Can be null.</param>
+        /// <param name="cancellationToken">Identifies a build that was terminated by a user cancel. Can be default.</param>
         /// <returns>A <see cref="Task{TResult}"/> representing the asynchronous operation. The result is <c>true</c> if the process completes successfully; otherwise, <c>false</c>.</returns>
-        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress)
+        /// <exception cref="OperationCanceledException">Thrown when the build was terminated because
+        /// <paramref name="cancellationToken"/> was cancelled.</exception>
+        private async Task<bool> RunFsBankClAsync(string sourceAudioPath, string outputPath, RebuildOptions options, IProgress<ProgressReport> progress, CancellationToken cancellationToken = default(CancellationToken))
         {
             string formatArg;
             switch (options.EncodingFormat)
@@ -279,6 +285,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (process.ExitCode != 0)
                     {
+                        // A user cancel kills the child from the UI thread, which reaches this point as a plain
+                        // non-zero exit. The token is the only thing that tells it apart from an encoder failure,
+                        // and without it the cancelled run was reported as a failed build.
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            throw new OperationCanceledException("Rebuild cancelled by user.", cancellationToken);
+                        }
+
                         throw new Exception($"fsbankcl.exe failed with Exit Code {process.ExitCode}.\n[STDERR]: {processError}\n[STDOUT]: {processOutput}");
                     }
                     return true;

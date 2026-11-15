@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -111,8 +111,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Step 2b: The file list is complete now, so every encrypted container is collected and its keyword
             // asked for in one dialog before the parallel analysis starts. Checking a keyword decrypts containers,
-            // so it runs off the UI thread and leaves the window responsive.
-            await Task.Run(() => Utilities.ResolveEncryptedContainers(allContentFiles));
+            // so it runs off the UI thread and leaves the window responsive. The load token is passed along: a
+            // cancelled load must not keep probing files or searching for keywords in the background.
+            await Task.Run(() => Utilities.ResolveEncryptedContainers(allContentFiles, token));
 
             // Step 3: Pre-load all strings banks to resolve event and bus names automatically.
             // Strings banks must be loaded before main banks so FMOD can map GUIDs to paths/names.

@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -23,6 +23,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD; // Core API
@@ -44,8 +45,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="overwriteExisting">
         /// <c>true</c> to overwrite an existing file at <paramref name="outputPath"/>; <c>false</c> to fail when the file already exists.
         /// </param>
+        /// <param name="cancellationToken">
+        /// Cancels the write. The token is read while the PCM data is streamed and again before the scratch file is
+        /// moved into place, so a cancelled request never replaces the destination; the scratch file is removed either way.
+        /// </param>
         /// <returns>The number of bytes written to the file, or -1 on failure.</returns>
-        private async Task<long> ExtractSoundDataAsync(Sound sound, AudioInfo info, string outputPath, IProgress<ProgressReport> progress, bool overwriteExisting = true)
+        private async Task<long> ExtractSoundDataAsync(Sound sound, AudioInfo info, string outputPath, IProgress<ProgressReport> progress, bool overwriteExisting = true, CancellationToken cancellationToken = default(CancellationToken))
         {
             // The WAV is written to a sibling scratch file and only moved into place once it is complete, so a
             // failed or interrupted decode can never truncate an existing file at the destination.
@@ -64,6 +69,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (rate < MIN_VALID_SAMPLE_RATE)
                 {
                     rate = info.Frequency;
+                }
+
+                // The WAV header carries the data length in a signed 32-bit field and counts 36 of its bytes in the RIFF
+                // chunk size, so 'int.MaxValue - 36' is the largest PCM length a header can describe. A longer sound
+                // would make '36 + lenBytes' wrap and publish a file whose declared sizes are bogus, so it is refused
+                // before anything is written. A zero length has nothing to write at all, except that this check exempts
+                // MPEG: an FSB5 MPEG sub-sound whose container declares no sample count still reports PCMBYTES 0 and
+                // reaches this writer, where publishing a header-only WAV would report an empty extraction as a success.
+                const int riffSizeOverhead = 36;
+                bool lengthTooLarge = lenBytes > int.MaxValue - riffSizeOverhead;
+                if (lengthTooLarge || (lenBytes == 0 && info.Type != SOUND_TYPE.MPEG))
+                {
+                    string reason = lengthTooLarge
+                        ? $"PCM length {lenBytes} bytes exceeds the 32-bit WAV header range"
+                        : "the decoded PCM length is zero";
+                    Utilities.RecordDiagnostic($"Sub-sound '{info.Name}' was not written: {reason}.");
+                    System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync: sub-sound '{info.Name}' was not written: {reason}.");
+                    return -1;
                 }
 
                 progress?.Report(new ProgressReport("Writing to disk...", 0));
@@ -129,6 +152,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Flush to the device before publishing, so the moved file is never a partially written one.
                     fs.Flush(true);
                     bytesWritten = fs.Length;
+                }
+
+                // A request cancelled during the decode is not published: the destination keeps whatever it held
+                // before, and the finally below removes the completed scratch file.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return -1;
                 }
 
                 PublishExtractedFile(partialPath, outputPath, overwriteExisting);

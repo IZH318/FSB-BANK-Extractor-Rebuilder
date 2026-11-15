@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -109,6 +109,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="targetNode">The target audio node containing source file information. Must not be null.</param>
         /// <param name="progress">The progress reporter to update the UI. Can be null.</param>
+        /// <param name="cancellationToken">Cancels the extraction between sub-sounds. Can be default.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains the full path to the created workspace directory.</returns>
         /// <remarks>
         /// Processing steps:
@@ -117,7 +118,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  3) Analyze the FSB and extract sub-sounds (WAV conversion; in parallel except the FSB5 Opus path).
         ///  4) Generate build configuration files (manifest.json, buildlist.txt).
         /// </remarks>
-        private async Task<string> SetupWorkspaceAsync(AudioDataNode targetNode, IProgress<ProgressReport> progress)
+        private async Task<string> SetupWorkspaceAsync(AudioDataNode targetNode, IProgress<ProgressReport> progress,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             var audioInfo = targetNode.CachedAudio;
             string sourcePath = audioInfo.SourcePath;
@@ -211,7 +213,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // build list populated instead of producing an empty soundbank.
                 if (totalNumSubSounds == 0)
                 {
-                    TryBuildLegacyWorkspace(tempFsbPath, audioSourcePath, progress, finalManifest, finalPaths);
+                    TryBuildLegacyWorkspace(tempFsbPath, audioSourcePath, progress, finalManifest, finalPaths, cancellationToken);
                     return new { Manifest = finalManifest, Paths = finalPaths };
                 }
 
@@ -227,7 +229,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Configure the bitstream estimate tolerance and the parallelism multiplier for oversubscription.
                 int maxParallelism = Environment.ProcessorCount * THREAD_MULTIPLIER;
 
-                Parallel.ForEach(partitioner, new ParallelOptions { MaxDegreeOfParallelism = maxParallelism }, range =>
+                // The token stops the loop between sub-sounds: the decode of the one in flight still finishes, so a
+                // cancel never leaves a half-written WAV in the workspace.
+                Parallel.ForEach(partitioner, new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = cancellationToken }, range =>
                 {
                     // Each thread gets its own file handle for concurrent decoding.
                     Sound threadLocalFsb = new Sound();
@@ -387,9 +391,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="replacements">A list of items to replace. Must not be null.</param>
         /// <param name="options">The rebuild configuration options. Must not be null.</param>
         /// <param name="originalLoops">The original per-sub-sound loop state (samples), or null when unavailable.</param>
+        /// <param name="cancellationToken">Cancels the replacement: the token goes into the decoder, which aborts the item in flight, and the loop stops between items. Can be default.</param>
         /// <returns>The per-sub-sound loop state to inject into the built FSB: the originals with every loop that a
         /// shorter replacement forced to be clamped or skipped already adjusted. <c>null</c> when unavailable.</returns>
-        private async Task<Utilities.Fsb5LoopInfo[]> ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops)
+        private async Task<Utilities.Fsb5LoopInfo[]> ReplaceAudioInWorkspaceAsync(string workspacePath, List<BatchItem> replacements, RebuildOptions options, Utilities.Fsb5LoopInfo[] originalLoops, CancellationToken cancellationToken = default(CancellationToken))
         {
             string manifestPath = Path.Combine(workspacePath, MANIFEST_FILE_NAME);
             var manifestText = await Utilities.ReadAllTextAsync(manifestPath);
@@ -446,6 +451,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 foreach (var item in replacements)
                 {
+                    // The token is passed into ExtractSingleWavAsync below as well, so a cancel aborts the replacement
+                    // in flight too; the check here stops the remaining items from being written into the workspace.
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException("Rebuild cancelled by user.", cancellationToken);
+                    }
+
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
                     if (targetSubSound == null) continue;
 
@@ -458,7 +470,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         tempInfo = Utilities.GetAudioInfo(newSound, 0, item.NewFilePath, 0);
                         Utilities.SafeRelease(ref newSound);
                     }
-                    await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath);
+                    await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath, null, true, cancellationToken);
 
                     // The decoder writes a plain WAV header, so the original loop has to be re-applied; otherwise a
                     // replaced looping sub-sound would silently lose its loop. Prefer the sample-accurate points the
@@ -564,6 +576,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progress">The progress reporter. Can be null.</param>
         /// <param name="manifest">The manifest to fill. Must not be null.</param>
         /// <param name="paths">The build list to fill. Must not be null.</param>
+        /// <param name="cancellationToken">Cancels the extraction between sub-sounds. Can be default.</param>
         /// <returns><c>true</c> when at least one sub-sound was extracted; otherwise <c>false</c>.</returns>
         /// <remarks>
         /// Loop points are restored from the sample-accurate values kept by the legacy parser. A loop that would
@@ -571,7 +584,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// rebuilt container never points outside its own audio.
         /// </remarks>
         private bool TryBuildLegacyWorkspace(string fsbPath, string audioSourcePath, IProgress<ProgressReport> progress,
-            FsbManifest manifest, List<string> paths)
+            FsbManifest manifest, List<string> paths, CancellationToken cancellationToken = default(CancellationToken))
         {
             char version;
             using (FileStream probe = new FileStream(fsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -617,6 +630,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int i = 0; i < infos.Count; i++)
             {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException("Rebuild cancelled by user.", cancellationToken);
+                }
+
                 AudioInfo info = infos[i];
                 string indexFolder = info.Index.ToString("D3");
                 string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
@@ -625,7 +643,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string fileNameOnly = Utilities.SanitizeFileName(info.Name) + EXTENSION_WAV;
                 string wavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
-                long written = _extractionService.ExtractSingleWavAsync(info, wavPath, null, true).GetAwaiter().GetResult();
+                long written = _extractionService.ExtractSingleWavAsync(info, wavPath, null, true, cancellationToken).GetAwaiter().GetResult();
                 if (written <= 0)
                 {
                     continue;
@@ -867,12 +885,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Handle fixed-format builds (non-Vorbis).
             if (!canAdjustQuality)
             {
+                // This branch builds once, so a cancel that arrived before the tool starts has to be honoured here;
+                // a cancel during the build itself surfaces from RunFsBankClAsync as a cancellation.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    progress?.Report(new ProgressReport("[CANCELLED] Build stopped by user.", 100));
+                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user." };
+                }
+
                 var buildProgress = new Progress<ProgressReport>(report =>
                 {
                     string detailedStatus = $"Building with fixed format: {report.Status}";
                     progress?.Report(new ProgressReport(detailedStatus, report.Percentage));
                 });
-                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress);
+                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress, cancellationToken);
 
                 if (newSize == -1)
                 {
@@ -895,6 +921,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         TemporaryFsbPath = outputPath
                     };
                 }
+
+                // The structural check runs on the file the tool wrote, before the padding below extends it to the
+                // original chunk size: a data section that was cut short is only visible while the length of the
+                // file still has to account for it.
+                ValidateRebuiltFsb(outputPath);
 
                 // Pad the file to match the original size if it's smaller.
                 if (newSize < targetSize)
@@ -920,7 +951,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
             {
                 // Each trial spawns fsbankcl, so the search is the longest part of a rebuild and the place a cancel
-                // request has to be honoured. The trial in flight always finishes, so no half-built file is kept.
+                // request has to be honoured. The token is passed into the build, which kills the running
+                // fsbankcl.exe, so a cancel during a trial abandons that trial instead of letting it finish.
                 if (cancellationToken.IsCancellationRequested)
                 {
                     progress?.Report(new ProgressReport("[CANCELLED] Quality search stopped by user.", 100));
@@ -941,7 +973,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
                 });
 
-                long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress);
+                long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken);
 
                 if (currentSize != -1 && currentSize <= targetSize)
                 {
@@ -996,6 +1028,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     TemporaryFsbPath = outputPath
                 };
             }
+
+            // The structural check runs on the file the tool wrote, before the padding below extends it to the
+            // original chunk size: a data section that was cut short is only visible while the length of the file
+            // still has to account for it.
+            ValidateRebuiltFsb(outputPath);
 
             if (finalSize < targetSize)
             {
@@ -1122,14 +1159,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The header probe alone accepted a bank whose sample table had shifted offsets or whose last sample was
         /// truncated, because it only compared the declared chunk length against the file length. This walks the
         /// sample table and checks that every entry stays inside the declared data section, that the offsets are
-        /// monotonic, and that the header plus its tables plus the data section account for the chunk the container
-        /// declares. A failure here means the tool produced something the game cannot load, so the caller discards it
-        /// instead of publishing it.
+        /// monotonic, and that the declared chunk length is backed by the bytes really present in the file, within
+                /// the 32-byte tail allowance the sample-table reader accepts. A failure here means the tool produced something
+        /// the game cannot load, so the caller discards it instead of publishing it.
+        /// The length check has to run on the unpadded build, because the delivery step extends the file to the
+        /// original chunk size and hides a short data section; an empty sub-sound, which the production reader
+        /// deliberately keeps, is accepted as long as it continues the data section instead of shifting it.
         /// </remarks>
         private static void ValidateRebuiltFsb(string path, long fsbOffset = 0)
         {
             byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
             long chunkLength;
+            long availableLength;
 
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -1141,10 +1182,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 fs.Seek(fsbOffset, SeekOrigin.Begin);
                 int read = fs.Read(header, 0, header.Length);
                 chunkLength = GetDeclaredFsb5Length(header, 0, read);
+                availableLength = fs.Length - fsbOffset;
 
-                if (chunkLength <= 0 || fsbOffset + chunkLength > fs.Length)
+                if (chunkLength <= 0)
                 {
                     throw new InvalidDataException("The rebuilt file does not contain a valid FSB5 header.");
+                }
+
+                // Recomputing the length from the header fields it was just derived from can never disagree, so the
+                // only meaningful comparison is the one against the file the tool actually wrote: a data section
+                // that was cut short leaves the header claiming more bytes than are there.
+                if (chunkLength > availableLength)
+                {
+                    throw new InvalidDataException(
+                        $"The rebuilt FSB declares {chunkLength} bytes but only {availableLength} were written; the data section was not written completely.");
                 }
             }
 
@@ -1155,12 +1206,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
 
             long headerSize = FsbSpecs.GetFsb5HeaderSize(version);
-            long expectedLength = headerSize + sampleHeadersSize + nameTableSize + dataSize;
-            if (expectedLength != chunkLength)
-            {
-                throw new InvalidDataException(
-                    $"The rebuilt FSB declares {chunkLength} bytes but its sections add up to {expectedLength}; the data section was not written completely.");
-            }
 
             // The sample table is walked through the same reader the loader uses, so a container that would fail to
             // open in this application is rejected here rather than being published.
@@ -1180,10 +1225,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 long start = entry.DataOffset;
                 long end = start + entry.DataLength;
 
-                if (entry.DataLength == 0 || start < dataSectionStart || end > dataSectionEnd)
+                if (start < dataSectionStart || end > dataSectionEnd)
                 {
                     throw new InvalidDataException(
                         $"The rebuilt FSB sub-sound {entry.Index} points outside the data section (offset {start}, length {entry.DataLength}).");
+                }
+
+                // A zero-length window is what the sample table holds for a duplicate or empty sub-sound, so it is
+                // accepted, but only where it still describes the data section: an empty window that does not begin
+                // where the previous sample ends means the offsets of the whole table are shifted.
+                if (entry.DataLength == 0 && start != previousEnd)
+                {
+                    throw new InvalidDataException(
+                        $"The rebuilt FSB sub-sound {entry.Index} has an empty data window at {start}, which does not continue the previous sample ending at {previousEnd}.");
                 }
 
                 if (start < previousEnd)

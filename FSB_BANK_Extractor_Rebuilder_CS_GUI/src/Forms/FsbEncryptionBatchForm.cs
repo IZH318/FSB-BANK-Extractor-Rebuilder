@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-15
  */
 
 using System;
@@ -27,6 +27,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -110,6 +111,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public string Keyword;
 
             /// <summary>
+            /// Set for the verification of a key that another row's search produced, so a success fills the row
+            /// instead of only reporting that the key would work.
+            /// </summary>
+            public bool AssignOnSuccess;
+
+            /// <summary>
+            /// Set for a search started by <c>Search All Automatically</c>: the keyword it finds is also verified
+            /// against the rows that still have none. A per-row Search leaves the rest of the list alone.
+            /// </summary>
+            public bool ShareResult;
+
+            /// <summary>
             /// Gets the identity of this job's slot in the queue: one row can hold a pending search and a pending
             /// check at the same time, so the row index alone would drop the second request.
             /// </summary>
@@ -151,9 +164,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             /// <summary>The keyword does not open the container.</summary>
             Invalid,
-
-            /// <summary>The user's keyword was left alone because the box already held one.</summary>
-            KeywordKept,
 
             /// <summary>The same request for the same container is already waiting in the queue.</summary>
             AlreadyQueued,
@@ -242,8 +252,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Set when the dialog closes, so the worker stops touching the controls.</summary>
         private volatile bool _stopped;
 
+        /// <summary>
+        /// Cancels the searches and the verifications of this dialog. A search walks the whole game folder and
+        /// decrypts containers, which takes seconds, so closing the dialog has to be able to stop it.
+        /// </summary>
+        private readonly CancellationTokenSource _searchCts = new CancellationTokenSource();
+
+        /// <summary>
+        /// Token handed to the workers. It is read once, because a token taken from a disposed source throws.
+        /// </summary>
+        private readonly CancellationToken _searchToken;
+
         /// <summary>Whether the automatic pass has already shown its no-key guidance.</summary>
         private int _batchHelpShown;
+
+        /// <summary>
+        /// Set while a search result is being written into a row's box, so the resulting <c>TextChanged</c> does not
+        /// reclassify the value as user input.
+        /// </summary>
+        private bool _assigningSearchResult;
+
+        /// <summary>
+        /// Whether each row's current keyword was produced by a search rather than typed by the user.
+        /// </summary>
+        /// <remarks>
+        /// A search result may be replaced by another search. A row that holds typed input is skipped when the batch
+        /// search queues it or offers a found key to it, but a search already running for a row writes its keyword
+        /// over whatever the row holds when it finishes, so text typed while that search ran is replaced. Pressing
+        /// Search on the row itself still always runs; without this distinction a row the search filled had its Search
+        /// button answer "keyword kept" forever, which is what made the button look broken.
+        /// </remarks>
+        private readonly bool[] _searchFilled;
 
         /// <summary>
         /// Gets the keyword chosen for each file; files left empty are absent from the map.
@@ -259,12 +298,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="rejected">Files whose keyword already failed, which switches the dialog to its retry wording.</param>
         public FsbEncryptionBatchForm(IList<string> paths, IList<string> rejected)
         {
+            _searchToken = _searchCts.Token;
             _paths = new List<string>(paths);
             _values = new string[_paths.Count];
             _outcomes = new RowOutcome[_paths.Count];
             _statusText = new string[_paths.Count];
             _statusColors = new Color[_paths.Count];
             _solved = new bool[_paths.Count];
+            _searchFilled = new bool[_paths.Count];
 
             for (int i = 0; i < _paths.Count; i++)
             {
@@ -422,7 +463,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             RebuildLayout();
             LayoutButtons();
 
-            Shown += (sender, args) => SearchAll();
+            // The dialog opens without searching. A search walks the game folder and decrypts containers, so it is
+            // started by the user (Search on a row, or Search All Automatically) instead of running on open, where it
+            // delayed the first paint and then replaced a keyword the user had already typed.
 
             _rowPanel.Scroll += (sender, args) => RebindRows(FirstVisibleRow());
 
@@ -452,7 +495,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _rowPanel.AccessibleDescription = "Scrollable list of encrypted containers and their keyword boxes.";
 
             _searchAll.AccessibleName = "Search all automatically";
-            _searchAll.AccessibleDescription = "Looks for the game's own key for every row whose keyword box is empty.";
+            _searchAll.AccessibleDescription = "Looks for the game's own key for every row, retrying rows an earlier search filled and leaving keywords you typed alone.";
             _ok.AccessibleName = "OK";
             _ok.AccessibleDescription = "Accepts the keywords and closes the dialog.";
             _cancel.AccessibleName = "Cancel";
@@ -668,6 +711,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (row.BoundIndex >= 0)
                 {
+                    // Typing marks the keyword as the user's, so a batch search or shared-key offer queued later skips
+                    // the row; a search that is already queued or running for it still writes its keyword into the box
+                    // when it finishes. Pressing Search on the row itself still replaces it.
+                    if (!_assigningSearchResult)
+                    {
+                        _searchFilled[row.BoundIndex] = false;
+                    }
+
                     _values[row.BoundIndex] = row.Box.Text;
                 }
             };
@@ -783,7 +834,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 row.Number.Text = (index + 1).ToString(CultureInfo.InvariantCulture) + ".";
                 row.Name.Text = Path.GetFileName(_paths[index]);
                 row.Path.Text = Path.GetDirectoryName(_paths[index]) ?? string.Empty;
-                row.Box.Text = _values[index];
+
+                // Rebinding a pooled row re-assigns the stored value. That is not typing, so it must not reclassify
+                // the keyword as user input and disable Search for a row the search filled.
+                _assigningSearchResult = true;
+                try
+                {
+                    row.Box.Text = _values[index];
+                }
+                finally
+                {
+                    _assigningSearchResult = false;
+                }
+
                 row.Status.Text = _statusText[index];
 
                 // A pooled box shows a different container over time, so its name has to follow the row it shows.
@@ -894,17 +957,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Queues one row for the background search.
         /// </summary>
         /// <param name="index">Row to search.</param>
+        /// <remarks>
+        /// The search always runs and always replaces the box, because that is what pressing Search means: the point
+        /// is to find the right key for this container. Refusing while the box held a value left a row that an
+        /// earlier search had filled permanently unsearchable, which read as a dead button.
+        /// </remarks>
         private void SearchRow(int index)
         {
-            // The automatic pass leaves a filled row alone, because the keyword in it is the user's. A per-row Search
-            // has to behave the same way: overwriting what was typed without asking discarded their input.
-            if (_values[index].Trim().Length > 0)
-            {
-                SetRowOutcome(index, RowOutcome.KeywordKept);
-                return;
-            }
-
-            Enqueue(new Job { Index = index });
+            _searchFilled[index] = false;
+            Enqueue(new Job { Index = index, ShareResult = false });
         }
 
         /// <summary>
@@ -963,18 +1024,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Queues every row that still has no keyword for the background search.
+        /// Queues every row without a user-typed keyword for the background search.
         /// </summary>
+        /// <remarks>
+        /// This is the button that works through the whole list, so a keyword found for one row is also verified
+        /// against the rows that still have none. A per-row Search does not do that. A keyword the user typed is left
+        /// alone, and a row an earlier search filled is searched again, so a second click retries the failures.
+        /// </remarks>
         private void SearchAll()
         {
             int queued = 0;
             for (int i = 0; i < _values.Length; i++)
             {
-                if (_values[i].Trim().Length == 0)
+                if (_values[i].Trim().Length > 0 && !_searchFilled[i])
                 {
-                    SearchRow(i);
-                    queued++;
+                    continue;
                 }
+
+                _searchFilled[i] = false;
+                Enqueue(new Job { Index = i, ShareResult = true });
+                queued++;
             }
 
             if (queued > 0)
@@ -984,8 +1053,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Shows the game-folder guidance once the automatic pass has finished without opening anything.
+        /// Shows the game-folder guidance once a user-started search has finished without opening anything.
         /// </summary>
+        /// <remarks>
+        /// Only ever called from a search the user asked for. It waits for the queue to drain and then opens the help
+        /// box at most once, so the guidance answers a failed attempt instead of interrupting the dialog as it opens.
+        /// </remarks>
         private void WatchBatchCompletion()
         {
             Task.Run(async () =>
@@ -1026,7 +1099,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    Utilities.ShowEncryptionHelp(_paths.Count > 0 ? _paths[0] : null);
+                    Utilities.ShowEncryptionHelp(_paths.Count > 0 ? _paths[0] : null, this);
                 });
             });
         }
@@ -1089,7 +1162,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else
                     {
-                        RunSearch(job.Index);
+                        RunSearch(job);
                     }
                 }
                 catch (Exception ex)
@@ -1114,19 +1187,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Looks for the key the game itself carries for one container.
         /// </summary>
-        /// <param name="index">Container to search for.</param>
-        private void RunSearch(int index)
+        /// <param name="job">Search to run.</param>
+        private void RunSearch(Job job)
         {
+            int index = job.Index;
             SetRowOutcome(index, RowOutcome.Searching);
 
             string keyword;
-            bool found = Utilities.TryFindKeyword(_paths[index], out keyword);
+            bool found = Utilities.TryFindKeyword(_paths[index], _searchToken, out keyword);
 
             if (!found)
             {
                 // File-internal candidates failed. The next stage is the containing folder and its subfolders.
                 SetRowOutcome(index, RowOutcome.SearchingFolder);
-                found = Utilities.TryFindKeywordWithFolder(_paths[index], out keyword);
+                found = Utilities.TryFindKeywordWithFolder(_paths[index], _searchToken, out keyword);
             }
 
             if (!found)
@@ -1138,14 +1212,67 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetRowOutcome(index, RowOutcome.Found);
             Post(() =>
             {
-                _values[index] = keyword;
-
-                RowControls row = FindBoundRow(index);
-                if (row != null)
-                {
-                    row.Box.Text = keyword;
-                }
+                // Only Search All Automatically offers the key to the other rows.
+                ApplyFoundKeyword(index, keyword, job.ShareResult);
             });
+        }
+
+        /// <summary>
+        /// Stores a keyword that opened one container, optionally offering it to the rows that still have none.
+        /// </summary>
+        /// <param name="index">Row the keyword was found for.</param>
+        /// <param name="keyword">Keyword that opened that container.</param>
+        /// <param name="offerToOtherRows">
+        /// <c>true</c> to verify the keyword against every row that has no keyword and fill the ones it opens. Only the
+        /// batch-wide action passes <c>true</c>: a per-row Search must leave the rest of the list alone.
+        /// </param>
+        /// <remarks>
+        /// A game normally protects all of its banks with the same key, so a batch-wide search tries the key it found
+        /// on the remaining containers. Each is verified before it is filled, so a key that does not open a row leaves
+        /// that row untouched instead of presenting a wrong keyword as a result. Verification runs in the worker pool,
+        /// not on the UI thread.
+        /// </remarks>
+        private void ApplyFoundKeyword(int index, string keyword, bool offerToOtherRows)
+        {
+            _values[index] = keyword;
+            _searchFilled[index] = true;
+            _solved[index] = true;
+
+            RowControls owner = FindBoundRow(index);
+            if (owner != null)
+            {
+                _assigningSearchResult = true;
+                try
+                {
+                    owner.Box.Text = keyword;
+                }
+                finally
+                {
+                    _assigningSearchResult = false;
+                }
+            }
+
+            // Offer the keyword to the rows that have nothing yet, but only when the batch-wide action asked for it.
+            // Rows the user typed into are left alone in either case.
+            if (offerToOtherRows)
+            {
+                for (int i = 0; i < _values.Length; i++)
+                {
+                    if (i == index)
+                    {
+                        continue;
+                    }
+
+                    if (_values[i].Trim().Length > 0 && !_searchFilled[i])
+                    {
+                        continue;
+                    }
+
+                    Enqueue(new Job { Index = i, Verify = true, Keyword = keyword, AssignOnSuccess = true });
+                }
+            }
+
+            UpdateSummary();
         }
 
         /// <summary>
@@ -1157,9 +1284,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetRowOutcome(job.Index, RowOutcome.Checking);
 
             string decrypted;
-            bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, out decrypted);
+            bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, _searchToken, out decrypted);
 
+            // The decrypted copy is owned by the session cache and is what the loaded tree reads later, so it is left
+            // in place; deleting it here would break the extraction of the very container that just verified.
             SetRowOutcome(job.Index, valid ? RowOutcome.Valid : RowOutcome.Invalid);
+
+            if (valid && job.AssignOnSuccess)
+            {
+                // The key another row's search produced also opens this container, so it becomes this row's answer.
+                Post(() =>
+                {
+                    if (_stopped)
+                    {
+                        return;
+                    }
+
+                    _values[job.Index] = job.Keyword;
+                    _searchFilled[job.Index] = true;
+                    _solved[job.Index] = true;
+
+                    RowControls row = FindBoundRow(job.Index);
+                    if (row != null)
+                    {
+                        _assigningSearchResult = true;
+                        try
+                        {
+                            row.Box.Text = job.Keyword;
+                        }
+                        finally
+                        {
+                            _assigningSearchResult = false;
+                        }
+                    }
+
+                    UpdateSummary();
+                });
+            }
         }
 
         #endregion
@@ -1268,10 +1429,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     text = "invalid";
                     color = Color.Firebrick;
                     break;
-                case RowOutcome.KeywordKept:
-                    text = "keyword kept";
-                    color = SystemColors.ControlText;
-                    break;
                 case RowOutcome.AlreadyQueued:
                     text = "already queued";
                     color = SystemColors.ControlText;
@@ -1299,6 +1456,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _stopped = true;
                 _queue.Clear();
                 _queued.Clear();
+            }
+
+            // Clearing the queue only stops the work that has not started; the token stops what a worker is doing
+            // right now, which is what keeps a closed dialog from searching the game folder to the end.
+            try
+            {
+                _searchCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The dialog was already disposed; every token handed out is cancelled by now.
             }
         }
 
@@ -1362,6 +1530,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // OnFormClosing, which runs while the window still exists: the pooled labels and the summary strip
                 // keep painting with it during the close, and a disposed font drew garbage.
                 _boldFont?.Dispose();
+
+                // Cancelling a source that was already cancelled is harmless, and a worker that is still running
+                // holds its own copy of the token, so releasing the source here cannot fault it.
+                try
+                {
+                    _searchCts.Cancel();
+                    _searchCts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
 
             base.Dispose(disposing);
