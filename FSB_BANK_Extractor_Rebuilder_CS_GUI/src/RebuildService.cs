@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-06
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -134,7 +134,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Tracks the currently running external process (fsbankcl.exe) to allow forced termination.
         /// </summary>
-        private volatile Process _activeChildProcess;
+        /// <remarks>
+        /// The field is not declared volatile: publishing and releasing the handle use interlocked operations so a
+        /// late attempt cannot clear the reference another attempt has already published.
+        /// </remarks>
+        private Process _activeChildProcess;
 
         /// <summary>
         /// Occurs when a log line is produced by the rebuild process.

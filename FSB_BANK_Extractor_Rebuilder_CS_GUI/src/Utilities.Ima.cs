@@ -28,7 +28,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -100,6 +100,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="declaredSampleCount">The number of PCM frames per channel the container declares
         /// (the sub-sound's <c>LengthPcm</c>). The result is trimmed to this count when the data holds more
         /// frames, and is shorter when the data holds fewer.</param>
+        /// <param name="planar">Whether the payload stores every channel's blocks in one contiguous run instead of
+        /// interleaving the channels. Channel <c>c</c> then occupies <c>blocksPerChannel * 36</c> bytes starting at
+        /// <c>c * blocksPerChannel * 36</c>, which is the layout FSB marks with its non-interleaved flag.</param>
         /// <returns>
         /// The interleaved PCM16 payload (frame-interleaved, <paramref name="channels"/> samples per frame),
         /// or <c>null</c> when the arguments make a decode impossible (null data, a channel count outside 1..32).
@@ -112,8 +115,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// carried by data byte <c>(n / 4) * 2 * channels + c * 2 + ((n % 4) / 2)</c>, low nibble first.
         /// Both halves match vgmstream's <c>decode_fsb_ima</c>. Every read is bounded by the actual array
         /// length, so a truncated final block cannot index past the end.
+        /// With <paramref name="planar"/> each channel decodes its own run of mono blocks, so both the header and
+        /// the data area of a block describe a single channel. Only whole blocks are decoded in that layout: bytes
+        /// past the last complete block of a channel are ignored.
         /// </remarks>
-        public static byte[] DecodeImaAdpcmToPcm16(byte[] imaData, int channels, int declaredSampleCount)
+        public static byte[] DecodeImaAdpcmToPcm16(byte[] imaData, int channels, int declaredSampleCount, bool planar = false)
         {
             if (imaData == null || channels < 1 || channels > IMA_MAX_CHANNELS || declaredSampleCount < 0)
             {
@@ -122,9 +128,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             int blockSize = GetImaBlockSize(channels);
             int fullBlocks = imaData.Length / blockSize;
-            int partialFrames = CountPartialBlockFrames(imaData, blockSize, channels, fullBlocks);
 
-            long producedFrames = (long)fullBlocks * IMA_FRAMES_PER_BLOCK + partialFrames;
+            // A non-interleaved payload stores channel 0's whole block run first, then channel 1's, and so on, with
+            // every block being a mono block: 4 header bytes plus 32 data bytes. The run length therefore follows the
+            // mono block size rather than the interleaved one, exactly as the VAG and GC-ADPCM decoders derive their
+            // planar stride. Only whole blocks are decoded in that layout, because a trailing partial block would
+            // belong to the last channel's run alone.
+            int planarBlockSize = GetImaBlockSize(1);
+            int blocksPerChannel = planar ? imaData.Length / planarBlockSize / channels : fullBlocks;
+            int partialFrames = planar ? 0 : CountPartialBlockFrames(imaData, blockSize, channels, fullBlocks);
+            int blockStride = planar ? planarBlockSize : blockSize;
+
+            long producedFrames = (long)(planar ? blocksPerChannel : fullBlocks) * IMA_FRAMES_PER_BLOCK + partialFrames;
             long outputFrames = Math.Min(declaredSampleCount, producedFrames);
 
             long outputBytes = outputFrames * channels * 2L;
@@ -140,7 +155,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int maxFrames = (int)outputFrames;
-            int totalBlocks = fullBlocks + (partialFrames > 0 ? 1 : 0);
+            int totalBlocks = planar ? blocksPerChannel : fullBlocks + (partialFrames > 0 ? 1 : 0);
+            int planarStride = blocksPerChannel * planarBlockSize;
 
             for (int block = 0; block < totalBlocks; block++)
             {
@@ -150,7 +166,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
                 }
 
-                DecodeImaBlock(imaData, block * blockSize, channels, firstFrame, maxFrames, pcm);
+                DecodeImaBlock(imaData, block * blockStride, planar, planarStride, channels, firstFrame, maxFrames, pcm);
             }
 
             return pcm;
@@ -211,20 +227,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Decodes one IMA ADPCM block (or the trailing partial block) into the interleaved output buffer.
         /// </summary>
-        private static void DecodeImaBlock(byte[] imaData, int blockBase, int channels, int firstFrame, int maxFrames, byte[] pcm)
+        /// <param name="imaData">The payload the block belongs to.</param>
+        /// <param name="blockBase">Byte offset of the block inside <paramref name="imaData"/>.</param>
+        /// <param name="planar">Whether the payload stores one contiguous block run per channel.</param>
+        /// <param name="planarStride">Distance between two channels' runs in the non-interleaved layout.</param>
+        /// <param name="channels">Channel count of the sample.</param>
+        /// <param name="firstFrame">First output frame the block fills.</param>
+        /// <param name="maxFrames">Number of frames the output buffer holds.</param>
+        /// <param name="pcm">The interleaved PCM16 output buffer.</param>
+        /// <remarks>
+        /// In the non-interleaved layout a block describes a single channel, so the header and data offsets are those
+        /// of a mono block inside that channel's run; <paramref name="planarStride"/> only moves the run into place.
+        /// </remarks>
+        private static void DecodeImaBlock(byte[] imaData, int blockBase, bool planar, int planarStride, int channels,
+            int firstFrame, int maxFrames, byte[] pcm)
         {
-            int headerBytes = 4 * channels;
-            int dataBase = blockBase + headerBytes;
-
             for (int channel = 0; channel < channels; channel++)
             {
+                int channelBase = planar ? channel * planarStride + blockBase : blockBase;
+                int layoutChannels = planar ? 1 : channels;
+                int layoutChannel = planar ? 0 : channel;
+                int dataBase = channelBase + 4 * layoutChannels;
+
                 // The header is planar, not one 4-byte slot per channel: every channel's int16 predictor comes
                 // first, then every channel's step index. vgmstream's decode_fsb_ima reads it as
                 // hist at 2*c and step at 2*c + 2*channels, and decoding Manhunt 2's 14-channel IMA with the
                 // per-channel slot layout produced noise (RMS ~26,000, click ~7,600) where this layout yields
                 // the real waveform (RMS ~1,081, click ~362).
-                int predictorOffset = blockBase + channel * 2;
-                int indexOffset = blockBase + channel * 2 + 2 * channels;
+                int predictorOffset = channelBase + layoutChannel * 2;
+                int indexOffset = channelBase + layoutChannel * 2 + 2 * layoutChannels;
                 if (indexOffset >= imaData.Length || predictorOffset + 1 >= imaData.Length)
                 {
                     continue;
@@ -243,7 +274,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int n = 0; n < IMA_NIBBLES_PER_BLOCK; n++)
                 {
-                    int position = dataBase + GetImaDataByteIndex(channels, channel, n);
+                    int position = dataBase + GetImaDataByteIndex(layoutChannels, layoutChannel, n);
                     if (position >= imaData.Length)
                     {
                         break;

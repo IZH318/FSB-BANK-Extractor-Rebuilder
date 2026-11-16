@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -195,6 +195,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Results.Clear();
 
             OnResultsUpdated?.Invoke();
+        }
+
+        /// <summary>
+        /// Re-seeds every result row's checked state from its backing node.
+        /// </summary>
+        /// <remarks>
+        /// The tree is the single source of truth for what will be extracted, and a check made on the tree (or
+        /// propagated to its children by <c>TreeViewInfo_AfterCheck</c>) does not touch the result rows on its own.
+        /// Without this the panel could show an unchecked row for a node that is checked, or the reverse, and the
+        /// extraction that follows uses the tree. The state is copied into the result items and the update event is
+        /// raised so the list view repaints from them.
+        /// </remarks>
+        public void SyncCheckedFromNodes()
+        {
+            if (Results.Count == 0)
+            {
+                return;
+            }
+
+            bool changed = false;
+            foreach (SearchResultItem item in Results)
+            {
+                if (item.Tag is TreeNode node && item.Checked != node.Checked)
+                {
+                    item.Checked = node.Checked;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                OnResultsUpdated?.Invoke();
+            }
         }
 
         /// <summary>

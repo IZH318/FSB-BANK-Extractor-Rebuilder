@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -352,6 +352,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         Stereo = 0x00000040,
 
         /// <summary>
+        /// Indicates 8-bit PCM stored unsigned (FSOUND_UNSIGNED).
+        /// </summary>
+        /// <remarks>
+        /// This is an FSOUND format bit, not an FSB sample-mode bit: it shares its value with <c>MODE.CREATESTREAM</c>,
+        /// so it may only be tested against a raw FSOUND mode word, i.e. gated on <see cref="AudioInfo.ModeIsFsbSample"/>
+        /// the same way <see cref="GcAdpcm"/> is.
+        /// </remarks>
+        Unsigned8 = 0x00000080,
+
+        /// <summary>
+        /// Indicates PCM stored signed (FSOUND_SIGNED). It is the default FSOUND sign, so an 8-bit payload carrying
+        /// neither sign bit is signed.
+        /// </summary>
+        /// <remarks>
+        /// This is an FSOUND format bit, not an FSB sample-mode bit: it shares its value with <c>MODE.CREATESAMPLE</c>,
+        /// so it may only be tested against a raw FSOUND mode word, i.e. gated on <see cref="AudioInfo.ModeIsFsbSample"/>
+        /// the same way <see cref="GcAdpcm"/> is.
+        /// </remarks>
+        Signed8 = 0x00000100,
+
+        /// <summary>
         /// Indicates MPEG (MP3) compression. This is FSOUND_MPEG; verified against real MPEG banks
         /// whose samples carry this bit (e.g., 0x00002220 = MPEG | MONO).
         /// </summary>
@@ -502,6 +523,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The bit depth of the audio data.
         /// </summary>
         public int Bits;
+
+        /// <summary>
+        /// Whether an 8-bit PCM payload is stored unsigned (FSOUND_UNSIGNED). RIFF 8-bit PCM is always unsigned, so
+        /// the wrap path has to flip the sign of a payload stored signed. The flag only describes
+        /// <see cref="SOUND_FORMAT.PCM8"/> samples.
+        /// </summary>
+        public bool Pcm8Unsigned;
 
         /// <summary>
         /// The sample rate of the audio in Hertz (Hz).

@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -54,9 +54,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="input">The string to parse.</param>
         /// <returns>
-        /// A <see cref="HashSet{T}"/> containing all parsed integers, or <c>null</c> when one range in the input
-        /// would expand to more than <c>MaxIndexSelectionCount</c> indices; every range is checked on its own, so
-        /// several ranges in the same input can add up past that limit.
+        /// A <see cref="HashSet{T}"/> containing all parsed integers, or <c>null</c> when the input is malformed or
+        /// would expand to more than <c>MaxIndexSelectionCount</c> indices in total.
         /// </returns>
         private HashSet<int> ParseRangeString(string input)
         {
@@ -75,33 +74,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (p.Contains("-"))
                 {
                     string[] rangeParts = p.Split('-');
-                    if (rangeParts.Length >= 2 &&
-                        int.TryParse(rangeParts[0], out int start) &&
-                        int.TryParse(rangeParts[1], out int end))
+                    if (rangeParts.Length != 2 ||
+                        !int.TryParse(rangeParts[0], out int start) ||
+                        !int.TryParse(rangeParts[1], out int end))
                     {
-                        int min = Math.Min(start, end);
-                        int max = Math.Max(start, end);
+                        // A malformed part used to be skipped, which selected a partial set while the caller
+                        // reported success, so it is rejected as a whole instead.
+                        return null;
+                    }
 
-                        // Reject input that would expand to an unreasonably large set instead of stalling the UI.
-                        long count = (long)max - min + 1;
-                        if (count > ControlConstants.MaxIndexSelectionCount)
+                    int min = Math.Min(start, end);
+                    int max = Math.Max(start, end);
+
+                    // Reject input that would expand to an unreasonably large set instead of stalling the UI.
+                    long count = (long)max - min + 1;
+                    if (count > ControlConstants.MaxIndexSelectionCount)
+                    {
+                        return null;
+                    }
+
+                    // Use a 64-bit counter so a range ending at int.MaxValue cannot overflow and loop forever.
+                    for (long i = min; i <= max; i++)
+                    {
+                        result.Add((int)i);
+
+                        // The limit is on the whole selection, so several ranges cannot add up past it either.
+                        if (result.Count > ControlConstants.MaxIndexSelectionCount)
                         {
                             return null;
-                        }
-
-                        // Use a 64-bit counter so a range ending at int.MaxValue cannot overflow and loop forever.
-                        for (long i = min; i <= max; i++)
-                        {
-                            result.Add((int)i);
                         }
                     }
                 }
                 else
                 {
                     // Handle single numbers.
-                    if (int.TryParse(p, out int val))
+                    if (!int.TryParse(p, out int val))
                     {
-                        result.Add(val);
+                        return null;
+                    }
+
+                    result.Add(val);
+                    if (result.Count > ControlConstants.MaxIndexSelectionCount)
+                    {
+                        return null;
                     }
                 }
             }
@@ -336,74 +351,63 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        /// <summary>
-        /// How long the startup temp cleanup waits for one <c>cmd.exe</c> deletion before moving on.
-        /// </summary>
-        private const int CleanupProcessTimeoutMs = 15000;
-
         #endregion
         #region Startup Temp Cleanup
         /// <summary>
+        /// How many days must pass without a write before the startup temp cleanup removes a folder.
+        /// </summary>
+        private const int TempCleanupStaleAgeDays = 1;
+
+        /// <summary>
         /// Cleans up temporary files and directories left over from previous application sessions.
         /// </summary>
+        /// <remarks>
+        /// The shared root folder also holds the per-rebuild workspaces of every running instance, so the root itself
+        /// is never moved or deleted. Subfolders of that root that have not been written to for
+        /// <see cref="TempCleanupStaleAgeDays"/> days are removed, which leaves a workspace another instance is
+        /// still using untouched. Trash folders an earlier cleanup left in the system temp folder are swept
+        /// there too, with no age check.
+        /// </remarks>
         private void CleanupOrphanedTempFiles()
         {
-            string tempPath = Path.GetTempPath();
-            string targetDir = Path.Combine(tempPath, FileConstants.TempDirName);
-
-            // Quickly move the old directory to a "trash" location to avoid blocking startup.
-            if (Directory.Exists(targetDir))
-            {
-                string newTrashDir = Path.Combine(tempPath, $"{FileConstants.TempCleanupDirPrefix}{Guid.NewGuid()}");
-                try
-                {
-                    Directory.Move(targetDir, newTrashDir);
-                }
-                catch (IOException)
-                {
-                    // If moving fails (e.g., file locked), the folder stays where it is: the background task only
-                    // sweeps the trash folders, so the move is simply retried on the next startup.
-                }
-            }
-
-            // Perform the actual deletion in a background thread so it doesn't slow down the UI.
+            // Perform the actual deletion in a background thread so it doesn't slow down the UI. The paths are resolved
+            // inside the task as well, so no I/O error can escape this method to the caller's argument evaluation.
             Task.Run(() =>
             {
                 try
                 {
-                    string[] trashFolders = Directory.GetDirectories(tempPath, $"{FileConstants.TempCleanupDirPrefix}*");
+                    string tempPath = Path.GetTempPath();
+                    string targetDir = Path.Combine(tempPath, FileConstants.TempDirName);
 
-                    foreach (string trash in trashFolders)
+                    if (Directory.Exists(targetDir))
+                    {
+                        DateTime staleBefore = DateTime.UtcNow.AddDays(-TempCleanupStaleAgeDays);
+
+                        foreach (string folder in Directory.GetDirectories(targetDir))
+                        {
+                            try
+                            {
+                                // A live workspace is written to constantly, so a folder that has seen no write for a
+                                // whole day belongs to a session that is gone and can be removed.
+                                if (GetNewestWriteTimeUtc(folder) < staleBefore)
+                                {
+                                    Utilities.TryDeleteDirectory(folder);
+                                }
+                            }
+                            catch
+                            {
+                                // Silently ignore errors for individual folders; they will be retried on the next run.
+                            }
+                        }
+                    }
+
+                    // Trash folders left behind by the previous version of this cleanup live in the system temp
+                    // folder, not under the current rebuild root, so they are still swept here.
+                    foreach (string trash in Directory.GetDirectories(tempPath, $"{FileConstants.TempCleanupDirPrefix}*"))
                     {
                         try
                         {
-                            // Use an external process (cmd.exe) for robust deletion of potentially locked files.
-                            ProcessStartInfo psi = new ProcessStartInfo
-                            {
-                                FileName = "cmd.exe",
-                                Arguments = $"/c rmdir /s /q \"{trash}\"",
-                                CreateNoWindow = true,
-                                UseShellExecute = false,
-                                WindowStyle = ProcessWindowStyle.Hidden
-                            };
-
-                            // Each folder used to start a cmd.exe that was never disposed and never waited for, so a
-                            // backlog of folders meant a burst of concurrent processes. They are now run one at a time,
-                            // disposed on every path, and abandoned after a short bound rather than left running.
-                            using (Process process = Process.Start(psi))
-                            {
-                                if (process != null)
-                                {
-                                    try
-                                    {
-                                        process.WaitForExit(CleanupProcessTimeoutMs);
-                                    }
-                                    catch (Exception)
-                                    {
-                                        // A process that cannot be waited for is left to finish on its own.
-                                    }
-                                }
-                            }
+                            Utilities.TryDeleteDirectory(trash);
                         }
                         catch
                         {
@@ -411,11 +415,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
                 }
-                catch
+                catch (Exception)
                 {
                     // Silently ignore errors during directory enumeration.
                 }
             });
+        }
+
+        /// <summary>
+        /// Finds the most recent write time of a directory tree.
+        /// </summary>
+        /// <param name="directory">The root of the tree to inspect. Must not be null.</param>
+        /// <returns>The newest write time found, either of the directory itself or of any entry below it.</returns>
+        /// <remarks>
+        /// A folder's own timestamp is only refreshed when an entry is added or removed directly inside it, so a
+        /// workspace whose files are rewritten in place would look abandoned. Every level is therefore inspected and
+        /// an unreadable entry keeps the newest time seen so far.
+        /// </remarks>
+        private static DateTime GetNewestWriteTimeUtc(string directory)
+        {
+            DateTime newest = Directory.GetLastWriteTimeUtc(directory);
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(directory))
+                {
+                    DateTime written = File.GetLastWriteTimeUtc(file);
+                    if (written > newest)
+                    {
+                        newest = written;
+                    }
+                }
+
+                foreach (string child in Directory.GetDirectories(directory))
+                {
+                    DateTime written = GetNewestWriteTimeUtc(child);
+                    if (written > newest)
+                    {
+                        newest = written;
+                    }
+                }
+            }
+            catch
+            {
+                // A folder that cannot be enumerated keeps the newest time found so far, so it is never removed
+                // on the strength of a failed read.
+            }
+
+            return newest;
         }
 
         #endregion

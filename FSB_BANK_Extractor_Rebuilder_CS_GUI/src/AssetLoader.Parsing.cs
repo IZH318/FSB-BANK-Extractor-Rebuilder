@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -350,6 +350,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     Frequency = entry.Frequency > 0 ? entry.Frequency : 44100,
                     Bits = 16,
                     Format = SOUND_FORMAT.BITSTREAM,
+                    NonInterleaved = entry.NonInterleaved,
                     Fsb5Codec = codec
                 };
 
@@ -1318,6 +1319,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             if (info.Bits == 8)
                             {
                                 info.Format = SOUND_FORMAT.PCM8;
+                                // The payload sign is an FSOUND format bit of the raw mode word, not an FSB sample-mode
+                                // bit, so it is read here where the word is known to be one: FSOUND_SIGNED is the sign
+                                // FSOUND assumes by default, and only FSOUND_UNSIGNED makes the payload unsigned.
+                                info.Pcm8Unsigned = (mode & (uint)FsbModeFlags.Unsigned8) != 0
+                                    && (mode & (uint)FsbModeFlags.Signed8) == 0;
                             }
                             else
                             {

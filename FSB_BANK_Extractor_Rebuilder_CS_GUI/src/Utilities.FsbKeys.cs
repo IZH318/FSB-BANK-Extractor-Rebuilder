@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -64,6 +64,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Total bytes that may be read while collecting strings.</summary>
         private const long MaxTotalScanBytes = 64L * 1024 * 1024;
 
+        /// <summary>Largest number of files one folder scan lists.</summary>
+        private const int MaxEnumeratedFiles = 200000;
+
         /// <summary>Shortest and longest string kept as a token; the recovery stage has its own lower bound of four
         /// characters, so recovered keys may be shorter than a scanned token.</summary>
         private const int MinTokenLength = 6;
@@ -71,6 +74,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Upper bound on the candidate list handed to the container for testing.</summary>
         private const int MaxCandidates = 60000;
+
+        /// <summary>
+        /// Number of candidates an inconclusive probe may reject and still have handed to the structural validators.
+        /// </summary>
+        /// <remarks>
+        /// A payload that is blank for the whole probe window cannot reject anything, so without a bound every
+        /// candidate costs a full decryption of the container. A small allowance keeps a container whose payload
+        /// really is blank searchable while the rest of the list is answered by the header test alone.
+        /// </remarks>
+        private const int MaxInconclusiveProbeFailures = 64;
 
         #endregion
         #region Folder Cache Limits & Lifetimes
@@ -206,7 +219,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="probe">Receives the leading bytes of the encrypted payload.</param>
         /// <param name="inconclusive">
         /// Receives <c>true</c> when the payload is blank for the whole probe window, so its leading bytes cannot
-        /// reject a candidate. The caller then has to let a full decryption decide instead of the probe.
+        /// reject a candidate. The caller then keeps the probe as a pre-filter but lets a bounded number of the
+        /// candidates it rejects reach a full decryption as well.
         /// </param>
         /// <returns><c>false</c> when the container holds no payload to test.</returns>
         public static bool TryReadKeyProbe(string path, out byte[] probe, out bool inconclusive)
@@ -807,6 +821,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The tree is walked one directory at a time instead of one recursive call per first-level subfolder: the
         /// recursive call throws for the whole subtree as soon as one protected directory is met, which silently
         /// dropped every readable folder beside it. Here one protected folder costs exactly that folder.
+        /// Reparse points are not entered and are not listed: a junction can name an ancestor, which enumerates the
+        /// same content again for every level it is reachable through. The listing stops at
+        /// <see cref="MaxEnumeratedFiles"/>, because the byte budget only bounds what is read, not how long a tree
+        /// that holds thousands of files takes to list.
         /// </remarks>
         private static List<string> EnumerateFiles(string folder, CancellationToken token)
         {
@@ -821,10 +839,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return files;
                 }
 
+                if (files.Count >= MaxEnumeratedFiles)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FsbKeys: the scan of '{folder}' stopped at {MaxEnumeratedFiles} files.");
+                    return files;
+                }
+
                 string current = pending.Pop();
                 try
                 {
-                    files.AddRange(Directory.GetFiles(current, "*", SearchOption.TopDirectoryOnly));
+                    foreach (string file in Directory.GetFiles(current, "*", SearchOption.TopDirectoryOnly))
+                    {
+                        if (files.Count >= MaxEnumeratedFiles)
+                        {
+                            break;
+                        }
+
+                        // A file that cannot be interrogated is skipped instead of listed: whether it is a link is
+                        // exactly what could not be established.
+                        FileAttributes fileAttributes;
+                        try
+                        {
+                            fileAttributes = File.GetAttributes(file);
+                        }
+                        catch (Exception)
+                        {
+                            continue;
+                        }
+
+                        if ((fileAttributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
+
+                        files.Add(file);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -835,6 +885,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     foreach (string subfolder in Directory.GetDirectories(current, "*", SearchOption.TopDirectoryOnly))
                     {
+                        // A junction or symbolic link can point at an ancestor, so the folder it names is not entered.
+                        FileAttributes folderAttributes;
+                        try
+                        {
+                            folderAttributes = File.GetAttributes(subfolder);
+                        }
+                        catch (Exception)
+                        {
+                            continue;
+                        }
+
+                        if ((folderAttributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
+
                         pending.Push(subfolder);
                     }
                 }

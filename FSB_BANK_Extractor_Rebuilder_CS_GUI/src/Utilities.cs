@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -250,26 +250,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="g">The FMOD GUID to convert.</param>
         /// <returns>A string in the format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".</returns>
         /// <remarks>
-        /// In this binding <see cref="FMOD.GUID"/> declares <c>Data4</c> as a 32-bit <c>int</c>, so
-        /// <c>BitConverter.GetBytes</c> returns four bytes, which are copied into an 8-byte buffer whose tail stays
-        /// zero. On little-endian the whole buffer is then reversed, moving the zeros to the front: the fourth group
-        /// is always <c>0000</c> and the fifth is <c>0000</c> plus the reversed four bytes instead of the real
-        /// six-byte tail. <c>Data2</c> and <c>Data3</c> are ints spanning the native ushorts, so their groups can
-        /// print more than four hex digits.
+        /// <see cref="FMOD.GUID"/> mirrors the C layout (<c>uint Data1; ushort Data2; ushort Data3; byte Data4[8]</c>),
+        /// so the first three groups are formatted straight from their own fields and only the last group is split
+        /// into its two parts. A default-initialised structure has a null <c>Data4</c>, which is read as zero bytes.
         /// </remarks>
         public static string GuidToString(FMOD.GUID g)
         {
-            // FMOD.GUID.Data4 is a 32-bit int in this binding, so GetBytes returns four bytes and the last
-            // four bytes of this 8-byte buffer stay zero.
-            byte[] rawBytes = BitConverter.GetBytes(g.Data4);
-            byte[] data4Bytes = new byte[GUID_DATA4_BYTE_SIZE];
-            Array.Copy(rawBytes, data4Bytes, Math.Min(rawBytes.Length, GUID_DATA4_BYTE_SIZE));
-
-            // On little-endian the whole 8-byte buffer is reversed: the four zero bytes move to the front and
-            // the four Data4 bytes are byte-swapped behind them.
-            if (BitConverter.IsLittleEndian)
+            // A structure built without the marshaller carries no array at all, which is the zero GUID.
+            byte[] data4Bytes = g.Data4 ?? new byte[GUID_DATA4_BYTE_SIZE];
+            if (data4Bytes.Length < GUID_DATA4_BYTE_SIZE)
             {
-                Array.Reverse(data4Bytes);
+                // A short array is padded so the two fixed-size slices below always stay in range.
+                byte[] padded = new byte[GUID_DATA4_BYTE_SIZE];
+                Array.Copy(data4Bytes, padded, data4Bytes.Length);
+                data4Bytes = padded;
             }
 
             // Extract the two parts of the final GUID section from the 8-byte array.

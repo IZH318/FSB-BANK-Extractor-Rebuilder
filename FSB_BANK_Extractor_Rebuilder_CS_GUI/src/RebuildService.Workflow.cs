@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -133,8 +133,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("Initializing workspace...", 5));
             if (Directory.Exists(workspacePath))
             {
-                // Use ConfigureAwait(false) to prevent blocking the UI thread.
-                await Task.Run(() => Directory.Delete(workspacePath, true)).ConfigureAwait(false);
+                // The stale folder is cleared on a best-effort basis: one locked file must not fail the whole rebuild.
+                // When it cannot be removed the run continues in a fresh sibling folder instead of building on top of
+                // the previous attempt's extracted audio.
+                bool removed = await Task.Run(() => Utilities.TryDeleteDirectory(workspacePath)).ConfigureAwait(false);
+                if (!removed)
+                {
+                    workspacePath = workspacePath + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    OnLogReceived?.Invoke($"[WARNING] The previous workspace could not be deleted; continuing in '{workspacePath}'.");
+                }
             }
             Directory.CreateDirectory(workspacePath);
 
@@ -459,7 +466,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     var targetSubSound = manifest.SubSounds.FirstOrDefault(s => s.Index == item.TargetIndex);
-                    if (targetSubSound == null) continue;
+                    if (targetSubSound == null)
+                    {
+                        // An index the rebuilt container does not hold is reported instead of skipped in silence: the
+                        // rebuild still succeeds, but the replacement the caller asked for was not written at all.
+                        _skippedUnmappedTargets++;
+                        OnLogReceived?.Invoke(string.Format(
+                            "[WARNING] Target index {0} was not found in the rebuilt container and is skipped.", item.TargetIndex));
+                        continue;
+                    }
 
                     string targetWavPath = ResolveWorkspacePath(audioSourcePath, targetSubSound.OriginalFileName);
                     AudioInfo tempInfo;

@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -137,6 +137,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (!found)
                     {
+                        // The container has no sub-sound with this index, so the replacement the caller asked for is
+                        // not written at all. Reporting it keeps a partial rebuild from looking like a full one.
+                        OnLogReceived?.Invoke(string.Format(
+                            "[WARNING] Target index {0} was not found in the rebuilt container and is skipped.", item.TargetIndex));
                         continue;
                     }
 

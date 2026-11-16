@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -305,6 +305,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     && (info.Format == SOUND_FORMAT.PCM8 || info.Format == SOUND_FORMAT.PCM16))
                 {
                     int bitsPerSample = info.Format == SOUND_FORMAT.PCM8 ? 8 : 16;
+
+                    // RIFF 8-bit PCM is always unsigned, while an FSB payload may store it signed. The sign bit is
+                    // therefore flipped for a payload that is not already unsigned; an unsigned payload is written
+                    // untouched. Without this an 8-bit sample came out with every sample's sign inverted.
+                    if (bitsPerSample == 8 && !info.Pcm8Unsigned)
+                    {
+                        for (int i = 0; i < rawAudioData.Length; i++)
+                        {
+                            rawAudioData[i] ^= 0x80;
+                        }
+                    }
+
                     byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, false);
                     byte[] pcmWav = new byte[pcmHeader.Length + rawAudioData.Length];
                     Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
@@ -714,7 +726,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int rate = info.Frequency;
-            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false);
+            // The loop points travel with the WAV: fsbankcl turns a smpl chunk back into the container's type-3 loop
+            // flag, so dropping it here lost the loop of every rebuilt Xbox IMA sample.
+            ResolveWavLoopSamples(info, pcm.Length / (2 * info.Channels), out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false, loopStart, loopEnd);
             byte[] wav = new byte[header.Length + pcm.Length];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
             Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
@@ -749,7 +764,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
-            byte[] pcm = DecodeImaAdpcmToPcm16(rawAudioData, info.Channels, (int)info.LengthPcm);
+            byte[] pcm = DecodeImaAdpcmToPcm16(rawAudioData, info.Channels, (int)info.LengthPcm, info.NonInterleaved);
             if (pcm == null)
             {
                 System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed IMA ADPCM decode rejected the geometry of '{info.Name}' ({info.Channels} channels, {rawAudioData?.Length ?? 0} data bytes).");
@@ -762,7 +777,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int rate = info.Frequency;
-            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false);
+            ResolveWavLoopSamples(info, pcm.Length / (2 * info.Channels), out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(pcm.Length, rate, info.Channels, 16, false, loopStart, loopEnd);
             byte[] wav = new byte[header.Length + pcm.Length];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
             Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);

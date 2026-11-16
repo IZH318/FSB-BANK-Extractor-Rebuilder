@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -275,14 +275,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Use a flag to prevent recursive event firing. It must be cleared even when propagation throws,
             // otherwise every later check stays silently unpropagated.
             _isUpdatingChecks = true;
+            treeViewInfo.BeginUpdate();
             try
             {
                 CheckAllChildren(e.Node, e.Node.Checked);
             }
             finally
             {
+                // The flag is cleared first so a failure in EndUpdate cannot leave every later check suppressed.
                 _isUpdatingChecks = false;
+                treeViewInfo.EndUpdate();
             }
+
+            // A check made here also applies to the children just propagated, so the search rows have to be re-seeded
+            // from their nodes: the panel used to keep showing the previous state and disagreed with what is extracted.
+            _searchController?.SyncCheckedFromNodes();
         }
 
         /// <summary>
@@ -709,12 +716,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void UpdateSearchResultsUI()
         {
+            // A queued callback can still be delivered while shutting down, and there is nothing left to update then.
+            if (this.IsDisposed || !this.IsHandleCreated || _isClosing)
+            {
+                return;
+            }
+
             // Suppress the ItemCheck write-back while repopulating: every row is seeded from its
             // backing node here, so no feedback into the tree must be triggered by this method.
             _isUpdatingSearchChecks = true;
+            lvSearchResults.BeginUpdate();
             try
             {
-                lvSearchResults.BeginUpdate();
                 lvSearchResults.Items.Clear();
 
                 var results = _searchController.Results;
@@ -742,12 +755,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bool hasQuery = !string.IsNullOrWhiteSpace(txtSearch.Text);
                 lvSearchResults.Visible = hasQuery;
                 treeViewInfo.Visible = !hasQuery;
-
-                lvSearchResults.EndUpdate();
             }
             finally
             {
+                // The flag is cleared first so a failure in EndUpdate cannot leave every later check suppressed.
                 _isUpdatingSearchChecks = false;
+
+                // The control stays in its updating state only if this is skipped, which froze the list.
+                lvSearchResults.EndUpdate();
             }
         }
 

@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -60,6 +60,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Header & Codec Format Constants
+        /// <summary>
+        /// Offset of the flag word inside the FSB5 main header. Only the version-1 header (0x3C bytes) carries it.
+        /// </summary>
+        private const int Fsb5FlagWordOffset = 0x20;
+
+        /// <summary>
+        /// Main-header flag bit that marks a non-interleaved payload, where every channel's blocks are stored in one
+        /// contiguous run. The GC-ADPCM and VAG codecs use it to choose their layout.
+        /// </summary>
+        private const uint Fsb5FlagNonInterleaved = 0x02;
+
         /// <summary>
         /// Bytes FSB5 stores per channel for a GC-ADPCM coefficient block: 16 coefficients plus 14 state bytes.
         /// </summary>
@@ -114,6 +125,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// Codec identifier of the container (6 GC-ADPCM, 7 IMA, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis, 17 Opus).
             /// </summary>
             public int Codec;
+
+            /// <summary>
+            /// Whether the container stores each channel's blocks in one contiguous run instead of interleaving the
+            /// channels (main-header flag 0x02). Read from the version-1 flag word at offset 0x20; <c>false</c> when
+            /// the header carries none.
+            /// </summary>
+            public bool NonInterleaved;
 
             /// <summary>
             /// ATRAC9 configuration word (big-endian value from the type-9 extra flag), or 0.
@@ -205,6 +223,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     int headerSize = FsbSpecs.GetFsb5HeaderSize(version);
+
+                    // The version-1 header carries a flag word at 0x20 whose bit 0x02 marks a non-interleaved payload,
+                    // where each channel's blocks are stored in one contiguous run. The word is read only when the
+                    // version-1 header is large enough to contain it and the file actually holds it; otherwise the
+                    // flag stays clear and the parse continues unchanged.
+                    bool nonInterleaved = false;
+                    if (version == 1 && headerSize >= Fsb5FlagWordOffset + 4
+                        && fsbOffset + Fsb5FlagWordOffset + 4 <= stream.Length)
+                    {
+                        stream.Seek(fsbOffset + Fsb5FlagWordOffset, SeekOrigin.Begin);
+                        nonInterleaved = (reader.ReadUInt32() & Fsb5FlagNonInterleaved) != 0;
+                    }
+
                     long tableStart = fsbOffset + headerSize;
                     long tableEnd = tableStart + sampleHeadersSize;
                     long nameStart = tableEnd;
@@ -385,6 +416,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Frequency = frequency,
                             Channels = channels,
                             Codec = codec,
+                            NonInterleaved = nonInterleaved,
                             At9ConfigData = at9Config,
                             At9ConfigSize = at9Size,
                             DspCoefficients = dspCoefficients,

@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -184,7 +184,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
-                string line = $"{timestamp} | {level}\t{string.Join("\t", values)}";
+
+                // Timestamp and level are separate columns, so the row keeps the same fifteen tab-separated
+                // columns as ExtractionService.LOG_TSV_HEADER.
+                string line = $"{timestamp}\t{level}\t{string.Join("\t", values)}";
 
                 lock (_lock)
                 {

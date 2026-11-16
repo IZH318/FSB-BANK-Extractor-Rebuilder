@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -46,7 +46,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public void ForceKillChildProcess()
         {
             // Capture the reference locally to avoid races with the build loop clearing the field.
-            var proc = _activeChildProcess;
+            var proc = Volatile.Read(ref _activeChildProcess);
             if (proc == null)
             {
                 // Nothing is tracked, so there is nothing to terminate.
@@ -155,6 +155,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (previousResult == null)
             {
                 _loopInjectionRejected = false;
+                _skippedUnmappedTargets = 0;
             }
 
             // Define a local helper for logging and reporting to centralize the logic.
@@ -345,15 +346,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                // A cancel kills fsbankcl or stops a workflow step, and both surface here as an ordinary exception.
-                // The token alone is not enough to call it a cancel: a validation failure that happens to race a
-                // cancel would lose its message, and that message is the whole point of validating before publishing.
-                // The condition below still classifies any exception other than InvalidDataException as cancelled
-                // while the token is set, so a concurrent I/O or validation failure is reported as cancelled and
-                // loses its own message.
-                bool cancelled = ex is OperationCanceledException
-                    || (cancellationToken.IsCancellationRequested && !(ex is InvalidDataException));
-                LogAndReport(cancelled ? "[CANCELLED] Rebuild cancelled by user." : $"[ERROR] {ex.Message}", 100);
+                // A cancel kills fsbankcl or stops a workflow step, and both surface here as a cancellation exception.
+                // The token alone is not enough to call it a cancel: a real I/O failure that happened to race a cancel
+                // was reported as a user cancel and lost its message, which is the whole point of validating before
+                // publishing. Only a cancellation raised by the workflow itself is reported as cancelled.
+                bool cancelled = ex is OperationCanceledException;
+
+                // A failure that races a cancel keeps its own status and message, but names the concurrency so it
+                // cannot be mistaken for an ordinary failure of a run the user never stopped.
+                string failureMessage = cancellationToken.IsCancellationRequested && !cancelled
+                    ? ex.Message + " (the operation was cancelled concurrently)"
+                    : ex.Message;
+
+                LogAndReport(cancelled ? "[CANCELLED] Rebuild cancelled by user." : $"[ERROR] {failureMessage}", 100);
 
                 // SetupWorkspaceAsync may have failed after creating (and partly filling) the workspace, in which
                 // case 'workspacePath' still holds the previous value. Recomputing it here lets the caller delete the
@@ -368,26 +373,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user.", WorkspacePath = workspacePath };
                 }
 
-                return new RebuildResult { Status = RebuildStatus.Failed, Message = ex.Message, WorkspacePath = workspacePath };
+                return new RebuildResult { Status = RebuildStatus.Failed, Message = failureMessage, WorkspacePath = workspacePath };
             }
         }
 
         #endregion
         #region Result Construction
         /// <summary>
-        /// Builds the result of a rebuild that completed, carrying any loop-restoration warning recorded while it ran.
+        /// Builds the result of a rebuild that completed, carrying any warning recorded while it ran.
         /// </summary>
         /// <param name="workspacePath">The temporary workspace used during the rebuild. Can be null.</param>
         /// <returns>A successful <see cref="RebuildResult"/> whose <see cref="RebuildResult.Message"/> holds the
-        /// loop-restoration warning when a loop patch was rejected, so the caller can surface the loss of loops even
-        /// though the rebuild itself succeeded. The message is null whenever every loop was restored or nothing had to
-        /// be restored.</returns>
+        /// warnings recorded while the rebuild ran when a loop patch was rejected or a replacement targeted an unmapped
+        /// sub-sound index, so the caller can surface the loss even though the rebuild itself succeeded. The message is
+        /// null whenever nothing had to be reported.</returns>
         private RebuildResult CreateSuccessResult(string workspacePath)
         {
+            var warnings = new List<string>();
+            if (_loopInjectionRejected)
+            {
+                warnings.Add(MSG_LOOP_INJECTION_REJECTED);
+            }
+
+            if (_skippedUnmappedTargets > 0)
+            {
+                warnings.Add(string.Format(MSG_SKIPPED_UNMAPPED_TARGETS_FORMAT, _skippedUnmappedTargets));
+            }
+
             return new RebuildResult
             {
                 Status = RebuildStatus.Success,
-                Message = _loopInjectionRejected ? MSG_LOOP_INJECTION_REJECTED : null,
+                Message = warnings.Count == 0 ? null : string.Join(" ", warnings),
                 WorkspacePath = workspacePath
             };
         }

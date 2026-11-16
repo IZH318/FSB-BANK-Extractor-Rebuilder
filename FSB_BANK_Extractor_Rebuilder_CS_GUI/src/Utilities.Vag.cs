@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -40,34 +40,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int VAG_FLAG_END_NO_DECODE = 0x07;
 
         /// <summary>
-        /// Flag value <c>0x06</c>, the SPU loop start and loop repeat bits. <see cref="IsVagEndMarker"/> treats it
-        /// as an end marker, so its block decodes to silence even though the flag marks a block that still carries
-        /// 28 samples of audio.
-        /// </summary>
-        private const int VAG_FLAG_LOOP_START_END_NO_REPEAT = 0x06;
-
-        /// <summary>
-        /// Flag value <c>0x03</c>, the SPU loop end and loop repeat bits. <see cref="IsVagEndMarker"/> also treats
-        /// it as an end marker, so its block decodes to silence even though the flag marks a block that still
-        /// carries 28 samples of audio.
-        /// </summary>
-        private const int VAG_FLAG_LOOP_START_END = 0x03;
-
-        /// <summary>
         /// Returns whether a block's SPU flag marks it as an end marker rather than audio.
         /// </summary>
         /// <param name="flag">The low nibble of the block's flag byte.</param>
         /// <returns><c>true</c> when the block terminates the run and carries no audio.</returns>
         /// <remarks>
-        /// The SPU flag bits are bit 0 loop end, bit 1 loop repeat and bit 2 loop start, so only <c>0x07</c> is
-        /// the end-of-stream combination. This method also returns <c>true</c> for <c>0x03</c> (loop end and
-        /// repeat) and <c>0x06</c> (loop start and repeat), so the 28 audio samples those flagged blocks carry are
-        /// decoded as silence.
+        /// The SPU flag bits are bit 0 loop end, bit 1 loop repeat and bit 2 loop start, so <c>0x07</c> is the only
+        /// combination that means "end of stream, do not decode". <c>0x06</c> (loop start) and <c>0x03</c> (loop end)
+        /// mark loop boundaries on blocks that still carry audio; silencing them dropped the samples at every loop
+        /// point. The reference decoders decode every flag below <c>0x07</c>.
         /// </remarks>
         private static bool IsVagEndMarker(int flag)
         {
-            return flag == VAG_FLAG_END_NO_DECODE || flag == VAG_FLAG_LOOP_START_END_NO_REPEAT
-                || flag == VAG_FLAG_LOOP_START_END;
+            return flag == VAG_FLAG_END_NO_DECODE;
         }
 
         /// <summary>
@@ -191,7 +176,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
 
             int rate = info.Frequency > 0 ? info.Frequency : 44100;
-            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false);
+            // Keep the loop in the WAV: fsbankcl converts a smpl chunk back into the container's loop flags, so a
+            // missing chunk silently dropped the loop of every rebuilt VAG sample.
+            ResolveWavLoopSamples(info, totalFrames, out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false, loopStart, loopEnd);
             byte[] wav = new byte[header.Length + pcmBytes.Length];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
             Buffer.BlockCopy(pcmBytes, 0, wav, header.Length, pcmBytes.Length);

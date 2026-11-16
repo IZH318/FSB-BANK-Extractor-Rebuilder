@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -201,6 +201,80 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Planar Layout Sizing
+        /// <summary>
+        /// Returns the number of payload bytes one block occupies for a single channel of the sample's codec.
+        /// </summary>
+        /// <param name="info">The sub-sound whose payload layout decides the block size.</param>
+        /// <returns>The per-channel block size in bytes, or <c>0</c> for a codec that has no planar block layout.</returns>
+        /// <remarks>
+        /// The value matches what the decoders use to derive their channel stride: 36 bytes for FSB IMA (4 header plus
+        /// 32 data), 16 for VAG and 8 for a GC-ADPCM frame.
+        /// </remarks>
+        private static int GetPlanarBlockBytes(AudioInfo info)
+        {
+            uint sampleMode = info.ModeIsFsbSample ? (uint)info.Mode : 0u;
+
+            if (info.Format == FMOD.SOUND_FORMAT.PCM8
+                || info.Format == FMOD.SOUND_FORMAT.PCM16
+                || info.Format == FMOD.SOUND_FORMAT.PCM24
+                || info.Format == FMOD.SOUND_FORMAT.PCM32
+                || info.Format == FMOD.SOUND_FORMAT.PCMFLOAT)
+            {
+                return 0;
+            }
+
+            if ((sampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            {
+                return 36;
+            }
+
+            if ((sampleMode & (uint)FsbModeFlags.Vag) != 0)
+            {
+                return 16;
+            }
+
+            if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            {
+                return 8;
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// Returns how many blocks one channel of a non-interleaved replacement occupies.
+        /// </summary>
+        /// <param name="info">The sub-sound being rebuilt.</param>
+        /// <param name="frames">Frames per channel in the replacement audio.</param>
+        /// <returns>The block count the payload will be written with.</returns>
+        /// <remarks>
+        /// Mirrors the block rounding of the encoders themselves: a partial trailing block is still a whole block in
+        /// the payload, so the count has to include it or the comparison against the container's blocks is off by one.
+        /// </remarks>
+        private static long GetPlanarReplacementBlocks(AudioInfo info, int frames)
+        {
+            uint sampleMode = info.ModeIsFsbSample ? (uint)info.Mode : 0u;
+
+            if ((sampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
+            {
+                return (frames + 63) / 64;
+            }
+
+            if ((sampleMode & (uint)FsbModeFlags.Vag) != 0)
+            {
+                return (frames + 27) / 28;
+            }
+
+            if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
+            {
+                return (frames + 13) / 14;
+            }
+
+            return 0;
+        }
+
+        #endregion
         #region Payload Encoding Dispatch
         /// <summary>
         /// Encodes interleaved PCM16 audio into the payload layout of the sub-sound's own codec.
@@ -240,6 +314,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool planar = info.NonInterleaved;
             byte[] payload;
             uint sampleCount;
+
+            // A non-interleaved payload has no per-channel block count field: every reader derives the channel stride
+            // from the payload length the container declares. The splice pads the new payload back to that declared
+            // length, so a replacement that encodes to a different number of blocks leaves the encoder writing one
+            // stride while the decoder reads another, and every channel after the first lands on the wrong bytes
+            // (measured: VAG channel 1 RMS 256 against an expected 5660). Such a replacement is refused instead of
+            // being written as a corrupt bank.
+            if (planar && info.Channels > 1 && info.DataLength > 0)
+            {
+                int blockBytes = GetPlanarBlockBytes(info);
+                if (blockBytes > 0)
+                {
+                    long originalBlocks = info.DataLength / ((long)blockBytes * info.Channels);
+                    long replacementBlocks = GetPlanarReplacementBlocks(info, pcm.Length / channels);
+                    if (originalBlocks > 0 && replacementBlocks != originalBlocks)
+                    {
+                        reason = string.Format(
+                            "A non-interleaved (planar) {0} sample can only be rebuilt with audio of the same length: the container holds {1} blocks per channel and the replacement encodes to {2}.",
+                            info.Type, originalBlocks, replacementBlocks);
+                        return false;
+                    }
+                }
+            }
 
             // Same gating as CanEncodeLegacyPayload: these mode bits only mean a codec in a legacy container mode word,
             // and collide with FMOD MODE bits otherwise.
@@ -526,7 +623,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         else
                         {
-                            output[packedOffset] |= (byte)(bestNibble << 4);
+                            // Both nibbles of this byte are written by the encoder, so the stale value the block
+                            // pre-copy left here must be cleared. OR-ing the new nibble in kept whichever bits the
+                            // original payload happened to have, which corrupted every other sample of a
+                            // replacement that was not the sample's own audio.
+                            output[packedOffset] = (byte)((output[packedOffset] & 0x0F) | (bestNibble << 4));
                         }
                     }
 
@@ -884,11 +985,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region CELT Encoder & Replacement Audio Input
 
         #region CELT Encoder Interop Bindings
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr CeltModeCreateNew(int frequency, int frameSize, out int error);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr CeltModeCreateOld(int frequency, int channels, int frameSize, out int error);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr CeltEncoderCreateCustom(IntPtr mode, int channels, out int error);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr CeltEncoderCreateSimple(IntPtr mode);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int CeltEncode(IntPtr state, short[] pcm, int frameSize, byte[] compressed, int maxBytes);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int CeltEncodeOld(IntPtr state, short[] pcm, IntPtr synthesis, byte[] compressed, int maxBytes);
 
         #endregion
@@ -1086,10 +1193,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region CELT Cleanup Bindings
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void CeltEncoderDestroy(IntPtr encoder);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void CeltModeDestroy(IntPtr mode);
         #endregion
         #region CELT Encoder Control Binding
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int CeltEncoderCtl(IntPtr encoder, int request, int value);
 
         #endregion
@@ -1533,11 +1643,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region MP2 Encoder (TwoLAME)
 
         #region TwoLAME Interop Bindings & Module State
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr TwoLameInit();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int TwoLameSetInt(IntPtr options, int value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int TwoLameInitParams(IntPtr options);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int TwoLameEncodeInterleaved(IntPtr options, short[] pcm, int numSamples, byte[] buffer, int bufferSize);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int TwoLameFlush(IntPtr options, byte[] buffer, int bufferSize);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void TwoLameClose(ref IntPtr options);
 
         private static IntPtr _twoLameModule;
@@ -1632,9 +1748,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             IntPtr encodePtr = GetProcAddress(module, "twolame_encode_buffer_interleaved");
             IntPtr flushPtr = GetProcAddress(module, "twolame_encode_flush");
             IntPtr closePtr = GetProcAddress(module, "twolame_close");
-            if (initPtr == IntPtr.Zero || initParamsPtr == IntPtr.Zero || encodePtr == IntPtr.Zero || closePtr == IntPtr.Zero)
+
+            string missingSymbol = null;
+            if (initPtr == IntPtr.Zero) missingSymbol = "twolame_init";
+            else if (setChannelsPtr == IntPtr.Zero) missingSymbol = "twolame_set_num_channels";
+            else if (setInRatePtr == IntPtr.Zero) missingSymbol = "twolame_set_in_samplerate";
+            else if (setOutRatePtr == IntPtr.Zero) missingSymbol = "twolame_set_out_samplerate";
+            else if (setBitratePtr == IntPtr.Zero) missingSymbol = "twolame_set_bitrate";
+            else if (setModePtr == IntPtr.Zero) missingSymbol = "twolame_set_mode";
+            else if (initParamsPtr == IntPtr.Zero) missingSymbol = "twolame_init_params";
+            else if (encodePtr == IntPtr.Zero) missingSymbol = "twolame_encode_buffer_interleaved";
+            else if (flushPtr == IntPtr.Zero) missingSymbol = "twolame_encode_flush";
+            else if (closePtr == IntPtr.Zero) missingSymbol = "twolame_close";
+
+            if (missingSymbol != null)
             {
-                reason = "The TwoLAME symbols were not found.";
+                reason = "The TwoLAME symbol was not found: " + missingSymbol + ".";
                 return false;
             }
 

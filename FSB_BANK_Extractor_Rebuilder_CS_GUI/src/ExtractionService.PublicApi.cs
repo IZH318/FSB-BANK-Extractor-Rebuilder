@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -276,7 +276,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             newLogger.WriteRaw($"[QUEUE]   Total Files:     {_totalFilesForSession}");
                                             newLogger.WriteRaw(LOG_HEADER_SEPARATOR);
                                             newLogger.WriteRaw("");
-                                            newLogger.WriteRaw(LOG_TSV_HEADER);
+                                            newLogger.WriteRawNoTimestamp(LOG_TSV_HEADER);
                                             return newLogger;
                                         });
                                     }
@@ -664,9 +664,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// <see cref="LogWriter.LogTSV"/> joins the values with a bare tab and escapes nothing, so a sound name or an
         /// exception message containing a tab or a line break used to split one record across several log rows and
-        /// break the column layout every reader of the file relies on.
+        /// break the column layout every reader of the file relies on. It is internal so the single-file extraction
+        /// log in the main form can flatten its values the same way instead of duplicating the rule.
         /// </remarks>
-        private static string SanitizeLogValue(string value)
+        internal static string SanitizeLogValue(string value)
         {
             if (string.IsNullOrEmpty(value))
             {

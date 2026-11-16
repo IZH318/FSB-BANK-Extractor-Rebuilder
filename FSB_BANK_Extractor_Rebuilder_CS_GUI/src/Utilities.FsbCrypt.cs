@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -57,20 +57,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             /// <summary>Length of the copy, as counted against <see cref="MaxDecryptedCacheBytes"/>.</summary>
             public long Size;
+
+            /// <summary>Full path of the container the copy was made from.</summary>
+            public string SourcePath;
+
+            /// <summary>Length of that container when the copy was made, in bytes.</summary>
+            public long SourceLength;
+
+            /// <summary>Last write time of that container when the copy was made, in UTC ticks.</summary>
+            public long SourceWriteTicks;
         }
 
         /// <summary>
         /// Plaintext size at which the session logs that it is holding a large amount of decrypted audio.
         /// </summary>
         /// <remarks>
-        /// A soft threshold, not an eviction limit: every cached copy is the file the loaded tree uses for the rest of
-        /// the session, so dropping one would break a later extraction. The copies are released by
-        /// <see cref="ResetEncryptedSession"/> and at process exit.
+        /// A reported threshold, not an eviction limit: every cached copy is the file the loaded tree uses for the
+        /// rest of the session, and nothing in this file can tell whether a copy is still referenced there, so
+        /// dropping one would break a later extraction. The copies are released by <see cref="ResetEncryptedSession"/>
+        /// and at process exit.
         /// </remarks>
         private const long MaxDecryptedCacheBytes = 2L * 1024 * 1024 * 1024;
 
         /// <summary>Whether the cache pressure has already been reported for this session.</summary>
         private static bool _decryptedCacheCeilingReported;
+
+        /// <summary>
+        /// Number of insertion-order slots kept in <see cref="DecryptedFileOrder"/>.
+        /// </summary>
+        private const int MaxDecryptedFileOrderSlots = 64;
 
         private static readonly Dictionary<string, DecryptedCacheEntry> DecryptedFiles =
             new Dictionary<string, DecryptedCacheEntry>(StringComparer.OrdinalIgnoreCase);
@@ -79,13 +94,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static long _decryptedCacheBytes;
 
         /// <summary>
-        /// Insertion order of the cached copies; nothing is evicted in this version, so the queue is only cleared on
-        /// reset and at process exit. Guarded by <see cref="DecryptedCacheLock"/>.
+        /// Insertion order of the most recently published copies, read when the cache pressure is reported; guarded by
+        /// <see cref="DecryptedCacheLock"/>.
         /// </summary>
         /// <remarks>
-        /// Holds the entries rather than their keys. No entry is evicted here and nothing trims the queue, so no code
-        /// compares a stale slot with the dictionary; the queue is only cleared when the cache is reset or released at
-        /// process exit.
+        /// Holds the entries rather than their keys, and only the last <see cref="MaxDecryptedFileOrderSlots"/> of
+        /// them: one can leave the cache before the report reads the queue (a reset, or a replacement that reuses the
+        /// key), and comparing the instance with the one the dictionary currently maps is what makes the report skip
+        /// such a stale slot instead of naming a copy that is no longer cached.
         /// </remarks>
         private static readonly Queue<DecryptedCacheEntry> DecryptedFileOrder = new Queue<DecryptedCacheEntry>();
 
@@ -1019,10 +1035,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// The algorithm the leading bytes point at is a hint rather than a decision: when the decrypted copy fails
         /// its structural check the other algorithm is tried before the keyword is rejected, because a header that
-        /// does not survive the probe does not prove the keyword wrong. A copy is filed under a key made of the
-        /// source path and a digest of the keyword, so the same container and keyword pair is answered from the cache
-        /// while the copy still exists, and every other keyword decrypts the container again. Cached copies are
-        /// removed by ResetEncryptedSession and by the process-exit hook for whatever is left.
+        /// does not survive the probe does not prove the keyword wrong. A copy is filed under a key that carries the
+        /// resolved path, the container length, its write time and a digest of the keyword, so it is reused only while
+        /// the container still holds the same bytes and the same keyword is asked for. Cached copies are removed by
+        /// ResetEncryptedSession, by the sweep of a container whose contents changed, and by the process-exit hook for
+        /// whatever is left.
         /// </remarks>
         public static bool TryDecryptFsbFile(string sourcePath, string password, out string decryptedPath)
         {
@@ -1049,7 +1066,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // result, and reusing the first one would accept an invalid password. The password is hashed rather than
             // embedded: the key lived in a dictionary for the whole session, which kept every keyword in plain text
             // in memory next to the paths it unlocked.
-            string cacheKey = BuildDecryptedCacheKey(sourcePath, password);
+            string fullSourcePath;
+            long sourceLength;
+            long sourceWriteTicks;
+            string cacheKey = BuildDecryptedCacheKey(sourcePath, password, out fullSourcePath, out sourceLength,
+                out sourceWriteTicks);
             int generation;
 
             // Only the lookup happens under the lock. The decryption below reads and transforms the whole container,
@@ -1058,11 +1079,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lock (DecryptedCacheLock)
             {
                 DecryptedCacheEntry cached;
-                if (DecryptedFiles.TryGetValue(cacheKey, out cached) && File.Exists(cached.Path))
+                if (DecryptedFiles.TryGetValue(cacheKey, out cached))
                 {
-                    decryptedPath = cached.Path;
-                    return true;
+                    // The copy is only reused for the exact contents it was made from: a container that was rewritten
+                    // in place answers with the copy of its previous contents otherwise.
+                    if (File.Exists(cached.Path)
+                        && cached.SourceLength == sourceLength
+                        && cached.SourceWriteTicks == sourceWriteTicks)
+                    {
+                        decryptedPath = cached.Path;
+                        return true;
+                    }
+
+                    // A copy of another content or one that left the temp folder is dropped with its entry, and the
+                    // container is decrypted again below.
+                    DecryptedFiles.Remove(cacheKey);
+                    _decryptedCacheBytes -= cached.Size;
+                    TryDeleteFile(cached.Path);
                 }
+
+                // This container is decrypted again, so the copies of its previous contents are swept as well: they
+                // are filed under a key that is no longer produced, and would stay in the map with their plaintext in
+                // the temp folder for the rest of the session.
+                RemoveStaleDecryptedCopies(fullSourcePath, sourceLength, sourceWriteTicks);
 
                 generation = _decryptedSessionGeneration;
             }
@@ -1151,7 +1190,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            return PublishDecrypted(cacheKey, decryptedFile, generation, out decryptedPath);
+            return PublishDecrypted(cacheKey, fullSourcePath, sourceLength, sourceWriteTicks, decryptedFile, generation,
+                out decryptedPath);
         }
 
         #endregion
@@ -1411,7 +1451,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Stores a decrypted copy in the session cache.
         /// </summary>
-        /// <param name="cacheKey">Source path and password.</param>
+        /// <param name="cacheKey">Session cache key the copy is filed under.</param>
+        /// <param name="sourcePath">Full path of the container the copy was made from.</param>
+        /// <param name="sourceLength">Length of that container when the copy was made, in bytes.</param>
+        /// <param name="sourceWriteTicks">Last write time of that container when the copy was made, in UTC ticks.</param>
         /// <param name="decryptedFile">Decrypted copy to publish.</param>
         /// <param name="generation">Session generation the decryption started in.</param>
         /// <param name="decryptedPath">Receives the cached path.</param>
@@ -1419,10 +1462,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// A copy whose decryption started before a reset is dropped instead of published: the reset cleared the map
         /// and deleted what it held, so an insert afterwards would leave that plaintext in the temp folder for the
-        /// rest of the process.
+        /// rest of the process. The source identity is stored with the copy, because the key of an entry can only be
+        /// matched against the key of a later call, not against the contents the copy was made from.
         /// </remarks>
-        private static bool PublishDecrypted(string cacheKey, string decryptedFile, int generation,
-            out string decryptedPath)
+        private static bool PublishDecrypted(string cacheKey, string sourcePath, long sourceLength,
+            long sourceWriteTicks, string decryptedFile, int generation, out string decryptedPath)
         {
             long size = GetCachedFileSize(decryptedFile);
 
@@ -1450,11 +1494,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _decryptedCacheBytes -= existing.Size;
                 }
 
-                var entry = new DecryptedCacheEntry { Key = cacheKey, Path = decryptedFile, Size = size };
+                var entry = new DecryptedCacheEntry
+                {
+                    Key = cacheKey,
+                    Path = decryptedFile,
+                    Size = size,
+                    SourcePath = sourcePath,
+                    SourceLength = sourceLength,
+                    SourceWriteTicks = sourceWriteTicks
+                };
                 DecryptedFiles[cacheKey] = entry;
                 DecryptedFileOrder.Enqueue(entry);
                 _decryptedCacheBytes += size;
                 ReportDecryptedCachePressure();
+
+                // Only the most recent copies are kept in the insertion order, so a long session cannot accumulate one
+                // slot per decrypted copy.
+                while (DecryptedFileOrder.Count > MaxDecryptedFileOrderSlots)
+                {
+                    DecryptedFileOrder.Dequeue();
+                }
 
                 RegisterDecryptedCleanup();
                 decryptedPath = decryptedFile;
@@ -1481,12 +1540,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Reports the plaintext the session is holding once it passes the soft ceiling.
+        /// Reports the plaintext the session is holding once it passes the threshold.
         /// </summary>
         /// <remarks>
         /// The caller holds <see cref="DecryptedCacheLock"/>. Nothing is evicted: an entry in this cache is the file
-        /// the loaded tree points at for the rest of the session, so dropping one turns a later extract or playback of
-        /// that container into a missing-file failure. The accounting exists to make the growth visible instead.
+        /// the loaded tree points at for the rest of the session, and no code in this file can tell whether a copy is
+        /// still referenced there, so dropping one would turn a later extract or playback of that container into a
+        /// missing-file failure. The accounting and the insertion order make the growth visible instead.
         /// Copies are released by <see cref="ResetEncryptedSession"/> and at process exit.
         /// </remarks>
         private static void ReportDecryptedCachePressure()
@@ -1504,6 +1564,119 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _decryptedCacheCeilingReported = true;
             System.Diagnostics.Debug.WriteLine(
                 $"FsbCrypt: the session is holding {_decryptedCacheBytes / (1024 * 1024)} MB of decrypted copies in the temp folder.");
+            ReportDecryptedFileOrder();
+        }
+
+        /// <summary>
+        /// Reports which copies have been queued the longest and drains the insertion order.
+        /// </summary>
+        /// <remarks>
+        /// The caller holds <see cref="DecryptedCacheLock"/>. Every slot is dropped from the queue as it is visited, so
+        /// the queue is consumed rather than left to grow. A slot whose entry is no longer the one the dictionary maps
+        /// is skipped: its copy left the cache on a replacement or a reset, and the instance comparison is what keeps
+        /// a live copy that reused the key from being reported as ancient.
+        /// </remarks>
+        private static void ReportDecryptedFileOrder()
+        {
+            const int ReportedCount = 5;
+
+            var earliest = new List<DecryptedCacheEntry>();
+            while (DecryptedFileOrder.Count > 0)
+            {
+                DecryptedCacheEntry entry = DecryptedFileOrder.Dequeue();
+                DecryptedCacheEntry current;
+                if (!DecryptedFiles.TryGetValue(entry.Key, out current) || !ReferenceEquals(current, entry))
+                {
+                    continue;
+                }
+
+                if (earliest.Count < ReportedCount)
+                {
+                    earliest.Add(entry);
+                }
+            }
+
+            if (earliest.Count == 0)
+            {
+                return;
+            }
+
+            var report = new StringBuilder();
+            foreach (DecryptedCacheEntry entry in earliest)
+            {
+                if (report.Length > 0)
+                {
+                    report.Append(", ");
+                }
+
+                report.Append(entry.Size / (1024 * 1024)).Append(" MB from '")
+                    .Append(Path.GetFileName(entry.SourcePath)).Append('\'');
+            }
+
+            System.Diagnostics.Debug.WriteLine(
+                $"FsbCrypt: {DecryptedFiles.Count} decrypted copies are cached; the copies queued longest are {report}.");
+        }
+
+        #endregion
+        #region Stale Cache Copy Sweeps
+        /// <summary>
+        /// Drops and deletes the cached copies of a container whose contents changed.
+        /// </summary>
+        /// <param name="sourcePath">Full path of the container that was read again.</param>
+        /// <param name="sourceLength">Current length of that container, in bytes.</param>
+        /// <param name="sourceWriteTicks">Current last write time of that container, in UTC ticks.</param>
+        /// <remarks>
+        /// The caller holds <see cref="DecryptedCacheLock"/>. The cache key carries the source identity, so a copy of
+        /// an earlier content of the same container can no longer be looked up by its own key: its entry would stay in
+        /// the map, and its plaintext in the temp folder, for the rest of the session.
+        /// </remarks>
+        private static void RemoveStaleDecryptedCopies(string sourcePath, long sourceLength, long sourceWriteTicks)
+        {
+            if (string.IsNullOrEmpty(sourcePath) || DecryptedFiles.Count == 0)
+            {
+                return;
+            }
+
+            List<string> staleKeys = null;
+            List<string> stalePaths = null;
+            foreach (KeyValuePair<string, DecryptedCacheEntry> pair in DecryptedFiles)
+            {
+                DecryptedCacheEntry entry = pair.Value;
+                if (entry.SourceLength == sourceLength && entry.SourceWriteTicks == sourceWriteTicks)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(entry.SourcePath, sourcePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (staleKeys == null)
+                {
+                    staleKeys = new List<string>();
+                    stalePaths = new List<string>();
+                }
+
+                staleKeys.Add(pair.Key);
+                stalePaths.Add(entry.Path);
+                _decryptedCacheBytes -= entry.Size;
+            }
+
+            if (staleKeys == null)
+            {
+                return;
+            }
+
+            foreach (string key in staleKeys)
+            {
+                DecryptedFiles.Remove(key);
+            }
+
+            foreach (string path in stalePaths)
+            {
+                TryDeleteFile(path);
+            }
         }
 
         #endregion
@@ -1644,18 +1817,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// The process-exit hook only runs on a clean shutdown, so a crash or a kill leaves decrypted audio in the temp
-        /// directory. Copies older than a day are removed when this session registers its first one. The sweep has
-        /// no owner information, so a copy of another running instance that old is removed too unless it is still
-        /// open and the delete fails.
+        /// directory. Copies older than a day are removed here, and the sweep runs both when this session registers its
+        /// first copy and on every <see cref="ResetEncryptedSession"/>, so a session that never decrypts anything still
+        /// clears what a previous run left behind. A copy of this session is never removed, but a copy of another
+        /// running instance is protected only by its age: once it is older than a day the sweep deletes it too unless
+        /// the delete fails because the file is still in use.
         /// </remarks>
         private static void CleanupStaleDecryptedFiles()
         {
+            HashSet<string> livePaths = null;
+            lock (DecryptedCacheLock)
+            {
+                if (DecryptedFiles.Count > 0)
+                {
+                    livePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
+                    {
+                        livePaths.Add(entry.Path);
+                    }
+                }
+            }
+
             try
             {
                 foreach (string stalePath in Directory.GetFiles(Path.GetTempPath(), "fsbdec_*.fsb"))
                 {
                     try
                     {
+                        // A copy that is still filed in this session is in use by the loaded tree, so it is left
+                        // alone even when it is old.
+                        if (livePaths != null && livePaths.Contains(stalePath))
+                        {
+                            continue;
+                        }
+
                         if (DateTime.UtcNow - File.GetLastWriteTimeUtc(stalePath) > TimeSpan.FromDays(1))
                         {
                             File.Delete(stalePath);
@@ -1702,23 +1897,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="sourcePath">The encrypted container path. Must not be null.</param>
         /// <param name="password">The password the container was decrypted with. Can be null.</param>
-        /// <returns>A key that identifies the (path, password) pair without holding the password in clear text.</returns>
+        /// <param name="fullSourcePath">Receives the resolved container path the key was built from.</param>
+        /// <param name="sourceLength">Receives the container length the key was built with, in bytes.</param>
+        /// <param name="sourceWriteTicks">Receives the container write time the key was built with, in UTC ticks.</param>
+        /// <returns>A key that identifies the (path, contents, password) triple without holding the password in clear text.</returns>
         /// <remarks>
         /// The key has to distinguish passwords, otherwise a cached result for a wrong keyword would be reused. A
         /// SHA-256 digest of the password preserves that distinction while keeping the plain-text keyword out of the
-        /// long-lived dictionary.
+        /// long-lived dictionary. The path is resolved first, so the spellings that name one file - a relative path, a
+        /// "." segment, another casing - answer with one key instead of a copy each, and the length and write time are
+        /// part of it so a container that was rewritten in place does not keep answering with the plaintext of its
+        /// previous contents. The value is opaque to the caller: it is only used as a dictionary key.
         /// </remarks>
-        private static string BuildDecryptedCacheKey(string sourcePath, string password)
+        private static string BuildDecryptedCacheKey(string sourcePath, string password, out string fullSourcePath,
+            out long sourceLength, out long sourceWriteTicks)
         {
+            try
+            {
+                fullSourcePath = Path.GetFullPath(sourcePath);
+            }
+            catch (Exception)
+            {
+                // A path the framework cannot resolve is used as it was given: it still identifies the file as well
+                // as the caller named it, and the identity below qualifies it.
+                fullSourcePath = sourcePath;
+            }
+
+            // Resolving the path and reading the file's identity are what keep the key tied to the contents the copy
+            // was made from; a file that cannot be interrogated reports no identity, which keeps its key stable
+            // instead of failing the caller, and the decryption that follows reports the real reason.
+            TryReadFileIdentity(fullSourcePath, out sourceLength, out sourceWriteTicks);
+
+            string identity = fullSourcePath + "\n" + sourceLength + "\n" + sourceWriteTicks;
             if (string.IsNullOrEmpty(password))
             {
-                return sourcePath + "\n";
+                return identity + "\n";
             }
 
             using (var sha = System.Security.Cryptography.SHA256.Create())
             {
                 byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(password));
-                return sourcePath + "\n" + Convert.ToBase64String(digest);
+                return identity + "\n" + Convert.ToBase64String(digest);
             }
         }
 
@@ -1763,6 +1982,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 TryDeleteFile(path);
             }
+
+            // A reset is the one point every load passes through, so the sweep of the previous runs belongs here as
+            // well: the registration path only runs for a session that decrypts something, which left the plaintext of
+            // a crashed run in the temp folder until the next one did.
+            CleanupStaleDecryptedFiles();
 
             // The cached folder scans belong to the file set that just went away, and the folder contents may have
             // been edited between the two loads.
@@ -1880,6 +2104,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Keyword Search Budgets
+        /// <summary>
+        /// Wall-clock budget of the full-decryption stage of one keyword search.
+        /// </summary>
+        /// <remarks>
+        /// One attempt reads and validates the whole container, so a candidate list of tens of thousands of entries
+        /// costs hours on a large bank once the probe cannot reject anything. When the budget runs out the search
+        /// reports that it did not finish and returns, instead of holding the caller for the rest of the list.
+        /// </remarks>
+        private static readonly TimeSpan FullDecryptionBudget = TimeSpan.FromSeconds(60);
+
+        #endregion
         #region Keyword Search Core
         /// <summary>
         /// Runs the candidate search at the requested scope.
@@ -1900,22 +2136,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            foreach (string candidate in DiscoverEncryptionKeys(path, probe, includeFolder, token))
+            // A full attempt decrypts the whole container and walks its sample table, which is far too much work
+            // for a candidate list this size; the payload's leading bytes decide first. When the payload is blank
+            // for the whole probe window the leading bytes cannot decide anything, so the probe is kept as a
+            // pre-filter instead of being dropped: a bounded number of the candidates it rejects still reach the
+            // structural validators, so a container whose payload really is blank is found as well, while the bulk
+            // of the list costs no more than the header test.
+            int probeFailuresAllowed = inconclusive ? MaxInconclusiveProbeFailures : 0;
+            List<string> keys = DiscoverEncryptionKeys(path, probe, includeFolder, token);
+
+            // The budget covers the attempts only: collecting the candidates is bounded by its own scan limits.
+            var budget = System.Diagnostics.Stopwatch.StartNew();
+            int attempts = 0;
+
+            foreach (string candidate in keys)
             {
                 if (token.IsCancellationRequested)
                 {
                     return false;
                 }
 
-                // A full attempt decrypts the whole container and walks its sample table, which is far too much work
-                // for a candidate list this size; the payload's leading bytes decide first. When the payload is
-                // blank for the whole probe window the leading bytes cannot decide anything, so every candidate is
-                // handed to the structural validators instead of the search being abandoned.
-                if (!inconclusive && !MatchesKeyProbe(probe, candidate))
+                if (!MatchesKeyProbe(probe, candidate))
                 {
-                    continue;
+                    if (probeFailuresAllowed <= 0)
+                    {
+                        continue;
+                    }
+
+                    probeFailuresAllowed--;
                 }
 
+                // The full decryption stage is bounded by absolute time, not by the number of candidates: the
+                // attempt below reads and validates the whole container, so the rest of an inconclusive list would
+                // otherwise keep the caller busy for hours.
+                if (budget.Elapsed > FullDecryptionBudget)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FsbCrypt: no keyword for '{path}' was found within the search budget " +
+                        $"({FullDecryptionBudget.TotalSeconds:0} s, {attempts} full attempts); the search stopped early.");
+                    return false;
+                }
+
+                attempts++;
                 if (TryDecryptFsbFile(path, candidate, token, out _))
                 {
                     keyword = candidate;

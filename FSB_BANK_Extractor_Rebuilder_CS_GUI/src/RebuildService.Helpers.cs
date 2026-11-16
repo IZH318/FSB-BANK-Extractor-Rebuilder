@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -36,6 +36,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private const string MSG_LOOP_INJECTION_REJECTED = "[WARNING] Loop restoration was rejected; the rebuilt FSB keeps the loop state fsbankcl produced, so dropped loops were not restored.";
 
+        /// <summary>
+        /// The warning raised when replacement targets pointed at sub-sound indices the rebuilt container does not hold.
+        /// </summary>
+        private const string MSG_SKIPPED_UNMAPPED_TARGETS_FORMAT = "[WARNING] {0} replacement(s) targeted a sub-sound index the rebuilt container does not contain and were skipped.";
+
         #endregion
         #region fsbankcl Build Timeout
         /// <summary>
@@ -55,6 +60,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// of letting the rebuild end as an unqualified success.
         /// </remarks>
         private bool _loopInjectionRejected;
+
+        /// <summary>
+        /// Counts the replacements of the current rebuild that were skipped because their target index is unmapped.
+        /// </summary>
+        /// <remarks>
+        /// Skipping such a replacement leaves the container intact, so the rebuild itself still succeeds. The count is
+        /// carried up to <see cref="RebuildAsync"/> so the delivered result reports that part of the work was dropped
+        /// instead of ending as an unqualified success.
+        /// </remarks>
+        private int _skippedUnmappedTargets;
 
         #endregion
         #region Loop Restoration
@@ -232,6 +247,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             using (var process = new Process())
             {
+                // The kill registered on the token is released in the finally block below, so it has to be declared here.
+                CancellationTokenRegistration cancelRegistration = default(CancellationTokenRegistration);
                 try
                 {
                     process.StartInfo.FileName = fsBankToolPath;
@@ -247,11 +264,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var processOutput = new StringBuilder();
                     var processError = new StringBuilder();
 
+                    // The token is bound to the child before it is created: a cancel that arrives while Start() runs would
+                    // otherwise find no tracked handle, because ForceKillChildProcess declines to kill an instance that
+                    // has not been started. The registered kill tolerates both a Process that never started and one
+                    // that already exited, and the poll below still terminates a build that was cancelled after it.
+                    cancelRegistration = cancellationToken.Register(() => TryKillChildProcess(process));
+
                     process.Start();
 
                     // Publish the handle only after the process is actually running, so ForceKillChildProcess
                     // never observes a not-yet-started instance and a failed Start() leaves no stale reference.
-                    _activeChildProcess = process;
+                    Interlocked.Exchange(ref _activeChildProcess, process);
 
                     var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
                     var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
@@ -259,7 +282,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // The tool is a native program that can stop making progress; without a bound the rebuild waited
                     // forever for an exit that never came. The exit is polled while the readers drain the pipes, so a
                     // hung build is terminated and reported instead of blocking the batch.
-                    if (!await WaitForExitAsync(process, FSBANKCL_TIMEOUT_MS).ConfigureAwait(false))
+                    if (!await WaitForExitAsync(process, FSBANKCL_TIMEOUT_MS, cancellationToken).ConfigureAwait(false))
                     {
                         try
                         {
@@ -299,13 +322,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 finally
                 {
-                    _activeChildProcess = null;
+                    // The registration must be gone before the handle is released, so a cancel that is raised while
+                    // this attempt unwinds cannot kill a process another attempt is already running.
+                    cancelRegistration.Dispose();
+
+                    // Release only this attempt's handle: a late attempt must not erase the live reference another
+                    // attempt has already published, or a cancel would have nothing left to kill.
+                    Interlocked.CompareExchange(ref _activeChildProcess, null, process);
                 }
             }
         }
 
         #endregion
         #region Child Process & Command-Line Helpers
+        /// <summary>
+        /// Terminates a child process, tolerating every lifecycle state it can be in.
+        /// </summary>
+        /// <param name="process">Process to terminate. Can be null.</param>
+        /// <remarks>
+        /// This is the kill a cancellation token is bound to, so it runs on the thread that raises the cancel and must
+        /// never throw. A <see cref="Process"/> that has not been started yet, one that already exited, and one that
+        /// lost the race to another kill all end here instead of interrupting the caller.
+        /// </remarks>
+        private static void TryKillChildProcess(Process process)
+        {
+            if (process == null || !IsChildProcessStarted(process))
+            {
+                return;
+            }
+
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                }
+            }
+            catch (Exception)
+            {
+                // The process may already have ended, or exit between the check and the kill.
+            }
+        }
+
         /// <summary>
         /// Waits for the pipe readers of a terminated process to end.
         /// </summary>
@@ -328,14 +386,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="process">Process to wait for. Must have been started.</param>
         /// <param name="timeoutMs">Maximum time to wait, in milliseconds.</param>
+        /// <param name="cancellationToken">Terminates the process when the user cancels the rebuild. Can be default.</param>
         /// <returns><c>true</c> when the process has exited, <c>false</c> on timeout.</returns>
-        private static async Task<bool> WaitForExitAsync(Process process, int timeoutMs)
+        /// <remarks>
+        /// A cancelled wait terminates the process itself, so the cancel reaches the child even when no one calls
+        /// <see cref="ForceKillChildProcess"/>. The caller recognises the cancellation from the token and from the
+        /// exit code the killed process reports, so no exception is raised here.
+        /// </remarks>
+        private static async Task<bool> WaitForExitAsync(Process process, int timeoutMs, CancellationToken cancellationToken)
         {
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             while (stopwatch.ElapsedMilliseconds < timeoutMs)
             {
                 if (process.HasExited)
                 {
+                    return true;
+                }
+
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        process.Kill();
+
+                        // A short bounded wait lets the exit code settle before the caller classifies the outcome.
+                        process.WaitForExit(KILL_WAIT_TIMEOUT_MS);
+                    }
+                    catch (Exception)
+                    {
+                        // The process may already have ended between the poll and the kill.
+                    }
+
                     return true;
                 }
 

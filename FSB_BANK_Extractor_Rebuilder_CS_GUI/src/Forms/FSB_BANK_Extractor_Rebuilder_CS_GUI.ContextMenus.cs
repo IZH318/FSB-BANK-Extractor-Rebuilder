@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Tested primarily on x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-16
  */
 
 using System;
@@ -208,7 +208,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 localLogger.WriteRaw($"[TARGET]  Output File:     {finalFilePath}");
                                 localLogger.WriteRaw(LogConstants.SeparatorLine);
                                 localLogger.WriteRaw("");
-                                localLogger.WriteRaw(ExtractionService.LOG_TSV_HEADER);
+                                // The header is written without a timestamp so it lines up with the fifteen columns
+                                // LogTSV emits; WriteRaw would prepend "timestamp | " and add a bogus first column.
+                                localLogger.WriteRawNoTimestamp(ExtractionService.LOG_TSV_HEADER);
                             }
 
                             // Define a progress reporter to provide rich real-time feedback on the status bar.
@@ -279,12 +281,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     var audioInfo = data.CachedAudio;
 
                                     localLogger.LogTSV(LogWriter.LogLevel.INFO,
-                                        Path.GetFileName(audioInfo.SourcePath), audioInfo.Name, "OK",
-                                        GetDetailValue("Format", "Encoding"), GetDetailValue("Format", "Container"),
-                                        GetDetailValue("Format", "Channels"), GetDetailValue("Format", "Bits"),
-                                        GetDetailValue("Format", "Frequency").Replace(" Hz", ""), GetDetailValue("Time", "Duration (ms)"),
-                                        GetDetailValue("Looping", "Loop Range (ms)"), $"0x{audioInfo.DataOffset:X}",
-                                        finalFilePath, sw.ElapsedMilliseconds.ToString());
+                                        ExtractionService.SanitizeLogValue(Path.GetFileName(audioInfo.SourcePath)),
+                                        ExtractionService.SanitizeLogValue(audioInfo.Name),
+                                        "OK",
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Format", "Encoding")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Format", "Container")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Format", "Channels")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Format", "Bits")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Format", "Frequency").Replace(" Hz", "")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Time", "Duration (ms)")),
+                                        ExtractionService.SanitizeLogValue(GetDetailValue("Looping", "Loop Range (ms)")),
+                                        $"0x{audioInfo.DataOffset:X}",
+                                        ExtractionService.SanitizeLogValue(finalFilePath),
+                                        sw.ElapsedMilliseconds.ToString());
                                 }
 
                                 // Set a final summary status message on the bar.
