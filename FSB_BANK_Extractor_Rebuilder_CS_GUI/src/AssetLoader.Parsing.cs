@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -204,7 +204,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // used to sit inside the same lock window.
                 if (containerOpened)
                 {
-                    if (numSub > 0)
+                    // An FSB5 container is described from its sample table instead: the table carries the data window,
+                    // sample count, rate, channel count and codec of every sub-sound, while the Core walk below costs
+                    // about 23 ms per sub-sound. That walk stays for every other container, for a table that cannot be
+                    // read, and for a table that does not account for every sub-sound the container declares.
+                    if (numSub > 0 && !TryAppendFsb5SampleTableNodes(path, offset, numSub, progressReporter, newNodes))
                     {
                         for (int i = 0; i < numSub; i++)
                         {
@@ -240,7 +244,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Utilities.SafeClearHandle(ref subSound);
                         }
                     }
-                    else
+                    else if (numSub == 0)
                     {
                         // Handle cases where the FSB is a single stream without sub-sounds. The container handle is
                         // registered in the FMOD cache and therefore shared, so its native calls run under the lock.
@@ -286,6 +290,347 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region FSB5 Codec Table Constants
+        /// <summary>
+        /// Codec identifier FSB5 uses for 8-bit PCM samples.
+        /// </summary>
+        private const int Fsb5CodecPcm8 = 1;
+
+        /// <summary>
+        /// Codec identifier FSB5 uses for 16-bit PCM samples.
+        /// </summary>
+        private const int Fsb5CodecPcm16 = 2;
+
+        /// <summary>
+        /// Codec identifier FSB5 uses for 24-bit PCM samples.
+        /// </summary>
+        private const int Fsb5CodecPcm24 = 3;
+
+        /// <summary>
+        /// Codec identifier FSB5 uses for 32-bit PCM samples.
+        /// </summary>
+        private const int Fsb5CodecPcm32 = 4;
+
+        /// <summary>
+        /// Codec identifier FSB5 uses for 32-bit floating point PCM samples.
+        /// </summary>
+        private const int Fsb5CodecPcmFloat = 5;
+
+        /// <summary>
+        /// Codec identifier FSB5 uses for FADPCM samples.
+        /// </summary>
+        private const int Fsb5CodecFadpcm = 16;
+
+        #endregion
+        #region FSB5 Sample-Table Walk
+        /// <summary>
+        /// Appends a node for every sub-sound of an FSB5 container from its sample table.
+        /// </summary>
+        /// <param name="path">The full path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data within the file.</param>
+        /// <param name="numSub">The sub-sound count the opened container reports.</param>
+        /// <param name="progressReporter">A delegate for reporting progress updates.</param>
+        /// <param name="newNodes">The list the sub-sound nodes are appended to.</param>
+        /// <returns>
+        /// <c>true</c> when this container was handled here, either because the table described every sub-sound of it or
+        /// because the walk was abandoned; <c>false</c> when the caller has to enumerate them through the FMOD API.
+        /// </returns>
+        /// <remarks>
+        /// The sample table already carries the data window, sample count, rate, channel count and codec of every
+        /// sub-sound, so one table walk replaces the getSubSound/GetAudioInfo pair per sub-sound - measured at about
+        /// 23 ms each, which is what made a 2,258-sub-sound bank take 46 s. Every container the table cannot describe
+        /// completely (a non-FSB5 chunk, an unreadable table, a codec this build has no representation for, an entry
+        /// without a payload, or a table whose entry count disagrees with the container) keeps the API walk unchanged.
+        /// </remarks>
+        private bool TryAppendFsb5SampleTableNodes(string path, uint offset, int numSub,
+            Action<string, int> progressReporter, List<TreeNode> newNodes)
+        {
+            if (_isClosing)
+            {
+                // Closing the analysis abandons the walk, exactly as the API loop below abandons it at its first entry.
+                return true;
+            }
+
+            if (Utilities.GetFsbVersion(path, offset) != FSB_VERSION_5)
+            {
+                return false;
+            }
+
+            int codec = Utilities.ReadFsb5Codec(path, offset);
+            if (codec < 0)
+            {
+                return false;
+            }
+
+            List<Utilities.Fsb5SampleEntry> entries = Utilities.ParseFsb5SampleTable(path, offset);
+            if (entries == null || entries.Count != numSub)
+            {
+                return false;
+            }
+
+            // Loop points live in the type-3 extra flag, not in the entry the table walk returns, so they are read once
+            // for the container here and carried into every sub-sound exactly as the in-house codec walk does.
+            Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetCachedFsb5LoopInfos(path, offset);
+
+            var nodes = new List<TreeNode>(entries.Count);
+            foreach (Utilities.Fsb5SampleEntry entry in entries)
+            {
+                AudioInfo info;
+                if (!TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info))
+                {
+                    // The table drops or rejects an entry the API still enumerates, so the API walk keeps the bank:
+                    // publishing the nodes collected so far would silently lose those sub-sounds.
+                    return false;
+                }
+
+                nodes.Add(new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                {
+                    Tag = new AudioDataNode(info, offset, path)
+                });
+            }
+
+            newNodes.AddRange(nodes);
+            progressReporter($"Parsed FSB5 {GetFsb5CodecLabel(codec)} bank with {nodes.Count} sub-sound(s) from its sample table.", 100);
+            return true;
+        }
+
+        #endregion
+        #region FSB5 Sample Info & Codec Mapping
+        /// <summary>
+        /// Describes the codec an FSB5 container stores, for generated sub-sound names and progress messages.
+        /// </summary>
+        /// <param name="codec">The codec identifier from the container's main header.</param>
+        /// <returns>The codec name this parser reports.</returns>
+        private static string GetFsb5CodecLabel(int codec)
+        {
+            switch (codec)
+            {
+                case Utilities.Fsb5CodecCelt:
+                    return "CELT";
+                case Utilities.Fsb5CodecAt9:
+                    return "ATRAC9";
+                case Utilities.Fsb5CodecImaAdpcm:
+                    return "IMA";
+                case Utilities.Fsb5CodecGcadpcm:
+                    return "GC-ADPCM";
+                case Utilities.Fsb5CodecOpus:
+                    return "OPUS";
+                case Utilities.Fsb5CodecVag:
+                    return "VAG";
+                case Utilities.Fsb5CodecMpeg:
+                    return "MPEG";
+                case Utilities.Fsb5CodecVorbis:
+                    return "VORBIS";
+                case Fsb5CodecPcm8:
+                    return "PCM8";
+                case Fsb5CodecPcm16:
+                    return "PCM16";
+                case Fsb5CodecPcm24:
+                    return "PCM24";
+                case Fsb5CodecPcm32:
+                    return "PCM32";
+                case Fsb5CodecPcmFloat:
+                    return "PCMFLOAT";
+                case Fsb5CodecFadpcm:
+                    return "FADPCM";
+                default:
+                    return "XMA";
+            }
+        }
+
+        /// <summary>
+        /// Builds the <see cref="AudioInfo"/> of one FSB5 sub-sound from its sample-table entry.
+        /// </summary>
+        /// <param name="entry">The sample-table entry that describes the sub-sound.</param>
+        /// <param name="path">The full path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB5 data within the file.</param>
+        /// <param name="codec">The codec identifier from the container's main header.</param>
+        /// <param name="loopInfos">The container's loop table, or <c>null</c> when it could not be read.</param>
+        /// <param name="info">Receives the populated entry when the method returns <c>true</c>.</param>
+        /// <returns>
+        /// <c>true</c> when the sub-sound was described; <c>false</c> when it carries no payload or the codec has no
+        /// representation in this build.
+        /// </returns>
+        /// <remarks>
+        /// Shared by the FMOD-API walk and the in-house codec walk so both describe a sub-sound identically. Only the
+        /// fields the sample table stores are filled: the priority, 3D, music, tag and sync-point fields are not part of
+        /// it and keep their defaults on both paths.
+        /// </remarks>
+        private static bool TryCreateFsb5SampleInfo(Utilities.Fsb5SampleEntry entry, string path, uint offset,
+            int codec, Utilities.Fsb5LoopInfo[] loopInfos, out AudioInfo info)
+        {
+            info = default(AudioInfo);
+
+            if (entry.DataLength == 0)
+            {
+                return false;
+            }
+
+            string codecLabel = GetFsb5CodecLabel(codec);
+
+            info = new AudioInfo
+            {
+                Name = string.IsNullOrEmpty(entry.Name)
+                    ? codecLabel.ToLowerInvariant() + "_" + entry.Index
+                    : entry.Name,
+                SourcePath = path,
+                FileOffset = offset,
+                Index = entry.Index,
+                DataOffset = entry.DataOffset,
+                DataLength = entry.DataLength,
+                Channels = (ushort)Math.Max(1, entry.Channels),
+                Frequency = entry.Frequency > 0 ? entry.Frequency : 44100,
+                Bits = 16,
+                Format = SOUND_FORMAT.BITSTREAM,
+                NonInterleaved = entry.NonInterleaved,
+                Fsb5Codec = codec
+            };
+
+            // Carry the loop points into the metadata, both as PCM samples and as milliseconds. Extraction uses
+            // the sample pair to emit a WAV smpl chunk, which is what keeps the loop across a rebuild.
+            if (loopInfos != null && entry.Index >= 0 && entry.Index < loopInfos.Length && loopInfos[entry.Index].HasLoop)
+            {
+                Utilities.Fsb5LoopInfo loop = loopInfos[entry.Index];
+                info.LoopStartSamples = loop.LoopStartSample;
+                info.LoopEndSamples = loop.LoopEndSample;
+                info.LoopStart = Utilities.SamplesToMs(loop.LoopStartSample, info.Frequency);
+                info.LoopEnd = Utilities.SamplesToMs(loop.LoopEndSample, info.Frequency);
+            }
+
+            switch (codec)
+            {
+                case Utilities.Fsb5CodecCelt:
+                    info.Mode = (FMOD.MODE)LegacyFlagOggCelt;
+                    // These synthesized flags are a raw FSB sample mode, not an FMOD MODE value.
+                    info.ModeIsFsbSample = true;
+                    // SampleCount is expressed at the container/output rate; the decoder converts it to its
+                    // internal 44100-rate frame count. Keeping it here also gives the UI a real duration.
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    info.Type = SOUND_TYPE.RAW;
+                    // FSB5 stores only codec id 12. The revision is probed by the caller and shared by the container.
+                    info.CeltLibVersion = Utilities.DefaultCeltLibVersion;
+                    break;
+
+                case Utilities.Fsb5CodecAt9:
+                    info.Type = SOUND_TYPE.AT9;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    info.At9ConfigData = entry.At9ConfigData;
+                    info.At9ConfigSize = entry.At9ConfigSize;
+                    break;
+
+                case Utilities.Fsb5CodecImaAdpcm:
+                    // FSB5 codec 7 uses the same Xbox/FSB IMA layouts as the legacy containers.
+                    info.Mode = (FMOD.MODE)(uint)FsbModeFlags.ImaAdpcm;
+                    info.ModeIsFsbSample = true;
+                    info.Type = SOUND_TYPE.RAW;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Utilities.Fsb5CodecGcadpcm:
+                    // GC-ADPCM needs the coefficient table stored in the sample's type-7 extra flag.
+                    info.Mode = (FMOD.MODE)(uint)FsbModeFlags.GcAdpcm;
+                    info.ModeIsFsbSample = true;
+                    info.Type = SOUND_TYPE.RAW;
+                    info.Format = SOUND_FORMAT.BITSTREAM;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    info.DspCoefficients = entry.DspCoefficients;
+                    break;
+
+                case Utilities.Fsb5CodecOpus:
+                    // Opus is decoded in-process from the length-prefixed packet stream.
+                    info.Type = SOUND_TYPE.OPUS;
+                    info.Format = SOUND_FORMAT.BITSTREAM;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Utilities.Fsb5CodecXma:
+                    // FSB5 XMA is always XMA2.
+                    info.Type = SOUND_TYPE.XMA;
+                    info.XmaVersion = 2;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Utilities.Fsb5CodecMpeg:
+                    info.Type = SOUND_TYPE.MPEG;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Utilities.Fsb5CodecVorbis:
+                    info.Type = SOUND_TYPE.VORBIS;
+                    // FMOD reports a Vorbis sub-sound as PCMFLOAT, not as a bitstream: the details panel and the CSV
+                    // export showed the value FMOD reported before this walk existed, so it is kept here to stay
+                    // identical. Decoding does not depend on it - the Vorbis payload goes to FMOD either way.
+                    info.Format = SOUND_FORMAT.PCMFLOAT;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecPcm8:
+                    // FSB5 PCM is already the raw sample data. Presenting it as RAW with the matching PCM format is
+                    // what routes it through the direct raw-PCM wrap of GetDecodedWavBytes instead of a decoder.
+                    info.Type = SOUND_TYPE.RAW;
+                    info.Format = SOUND_FORMAT.PCM8;
+                    info.Bits = 8;
+                    // The sample table stores no payload sign, and FSB writes PCM8 signed, which is the FSOUND
+                    // default the legacy parser assumes when neither sign bit is present. Pcm8Unsigned stays clear.
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecPcm16:
+                    // FMOD reports an FSB5 PCM sub-sound as a WAV, while the RAW label only means "no compressed
+                    // bitstream" to the decoders; both take the same direct wrap path. WAV is kept because it is the
+                    // value the details panel and the CSV export showed before this walk existed.
+                    info.Type = SOUND_TYPE.WAV;
+                    info.Format = SOUND_FORMAT.PCM16;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecPcm24:
+                    info.Type = SOUND_TYPE.RAW;
+                    info.Format = SOUND_FORMAT.PCM24;
+                    info.Bits = 24;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecPcm32:
+                    info.Type = SOUND_TYPE.RAW;
+                    info.Format = SOUND_FORMAT.PCM32;
+                    info.Bits = 32;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecPcmFloat:
+                    info.Type = SOUND_TYPE.RAW;
+                    info.Format = SOUND_FORMAT.PCMFLOAT;
+                    info.Bits = 32;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                case Fsb5CodecFadpcm:
+                    // FMOD reports an FADPCM sub-sound as PCM16 rather than as a bitstream, which is the value the
+                    // details panel and the CSV export carried before this walk existed. Decoding is unaffected: the
+                    // FADPCM payload is handed to FMOD either way.
+                    info.Type = SOUND_TYPE.FADPCM;
+                    info.Format = SOUND_FORMAT.PCM16;
+                    info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
+                    break;
+
+                default:
+                    // The table walk runs for every FSB5 codec, so it can reach one this build cannot represent
+                    // (VAG, HEVAG, XWMA, or anything newer). Such an entry is rejected: a node for it would carry a
+                    // wrong type and then be decoded with the wrong codec.
+                    info = default(AudioInfo);
+                    return false;
+            }
+
+            if (info.Frequency > 0)
+            {
+                info.LengthMs = (uint)((long)info.LengthPcm * 1000 / info.Frequency);
+            }
+
+            return true;
+        }
+
+        #endregion
         #region FSB5 In-House Codec Fallback
         /// <summary>
         /// Enumerates an FSB5 bank whose codec the bundled FMOD build cannot open (CELT, ATRAC9, XMA, IMA ADPCM,
@@ -316,14 +661,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // codec's replacement decodes as a one-shot sound after a rebuild.
             Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetCachedFsb5LoopInfos(path, offset);
 
-            string codecLabel = codec == Utilities.Fsb5CodecCelt ? "CELT"
-                : codec == Utilities.Fsb5CodecAt9 ? "ATRAC9"
-                : codec == Utilities.Fsb5CodecImaAdpcm ? "IMA"
-                : codec == Utilities.Fsb5CodecGcadpcm ? "GC-ADPCM"
-                : codec == Utilities.Fsb5CodecOpus ? "OPUS"
-                : codec == Utilities.Fsb5CodecVag ? "VAG"
-                : codec == Utilities.Fsb5CodecMpeg ? "MPEG"
-                : codec == Utilities.Fsb5CodecVorbis ? "VORBIS" : "XMA";
+            string codecLabel = GetFsb5CodecLabel(codec);
 
             var nodes = new List<TreeNode>(entries.Count);
             uint celtVersion = Utilities.DefaultCeltLibVersion;
@@ -331,108 +669,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool celtVersionConclusive = false;
             foreach (Utilities.Fsb5SampleEntry entry in entries)
             {
-                if (entry.DataLength == 0)
+                AudioInfo info;
+                if (!TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info))
                 {
+                    // A payload-less entry is skipped and a codec this build cannot represent is skipped as well; the
+                    // node for it would carry a wrong type and then be decoded with the wrong codec.
                     continue;
-                }
-
-                var info = new AudioInfo
-                {
-                    Name = string.IsNullOrEmpty(entry.Name)
-                        ? codecLabel.ToLowerInvariant() + "_" + entry.Index
-                        : entry.Name,
-                    SourcePath = path,
-                    FileOffset = offset,
-                    Index = entry.Index,
-                    DataOffset = entry.DataOffset,
-                    DataLength = entry.DataLength,
-                    Channels = (ushort)Math.Max(1, entry.Channels),
-                    Frequency = entry.Frequency > 0 ? entry.Frequency : 44100,
-                    Bits = 16,
-                    Format = SOUND_FORMAT.BITSTREAM,
-                    NonInterleaved = entry.NonInterleaved,
-                    Fsb5Codec = codec
-                };
-
-                // Carry the loop points into the metadata, both as PCM samples and as milliseconds. Extraction uses
-                // the sample pair to emit a WAV smpl chunk, which is what keeps the loop across a rebuild.
-                if (loopInfos != null && entry.Index >= 0 && entry.Index < loopInfos.Length && loopInfos[entry.Index].HasLoop)
-                {
-                    Utilities.Fsb5LoopInfo loop = loopInfos[entry.Index];
-                    info.LoopStartSamples = loop.LoopStartSample;
-                    info.LoopEndSamples = loop.LoopEndSample;
-                    info.LoopStart = Utilities.SamplesToMs(loop.LoopStartSample, info.Frequency);
-                    info.LoopEnd = Utilities.SamplesToMs(loop.LoopEndSample, info.Frequency);
-                }
-
-                switch (codec)
-                {
-                    case Utilities.Fsb5CodecCelt:
-                        info.Mode = (FMOD.MODE)LegacyFlagOggCelt;
-                        // These synthesized flags are a raw FSB sample mode, not an FMOD MODE value.
-                        info.ModeIsFsbSample = true;
-                        // SampleCount is expressed at the container/output rate; the decoder converts it to its
-                        // internal 44100-rate frame count. Keeping it here also gives the UI a real duration.
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        info.Type = SOUND_TYPE.RAW;
-                        // FSB5 stores only codec id 12. The revision is probed below and shared by the container.
-                        info.CeltLibVersion = Utilities.DefaultCeltLibVersion;
-                        break;
-
-                    case Utilities.Fsb5CodecAt9:
-                        info.Type = SOUND_TYPE.AT9;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        info.At9ConfigData = entry.At9ConfigData;
-                        info.At9ConfigSize = entry.At9ConfigSize;
-                        break;
-
-                    case Utilities.Fsb5CodecImaAdpcm:
-                        // FSB5 codec 7 uses the same Xbox/FSB IMA layouts as the legacy containers.
-                        info.Mode = (FMOD.MODE)(uint)FsbModeFlags.ImaAdpcm;
-                        info.ModeIsFsbSample = true;
-                        info.Type = SOUND_TYPE.RAW;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        break;
-
-                    case Utilities.Fsb5CodecGcadpcm:
-                        // GC-ADPCM needs the coefficient table stored in the sample's type-7 extra flag.
-                        info.Mode = (FMOD.MODE)(uint)FsbModeFlags.GcAdpcm;
-                        info.ModeIsFsbSample = true;
-                        info.Type = SOUND_TYPE.RAW;
-                        info.Format = SOUND_FORMAT.BITSTREAM;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        info.DspCoefficients = entry.DspCoefficients;
-                        break;
-
-                    case Utilities.Fsb5CodecOpus:
-                        // Opus is decoded in-process from the length-prefixed packet stream.
-                        info.Type = SOUND_TYPE.OPUS;
-                        info.Format = SOUND_FORMAT.BITSTREAM;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        break;
-
-                    case Utilities.Fsb5CodecXma:
-                        // FSB5 XMA is always XMA2.
-                        info.Type = SOUND_TYPE.XMA;
-                        info.XmaVersion = 2;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        break;
-
-                    case Utilities.Fsb5CodecMpeg:
-                        info.Type = SOUND_TYPE.MPEG;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        break;
-
-                    case Utilities.Fsb5CodecVorbis:
-                        info.Type = SOUND_TYPE.VORBIS;
-                        info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
-                        break;
-
-                    default:
-                        // The table walk now runs for every FSB5 codec, so it can reach one this build cannot represent
-                        // (VAG, or anything newer). Such an entry is skipped: a node for it would carry a wrong type and
-                        // then be decoded with the wrong codec.
-                        continue;
                 }
 
                 if (codec == Utilities.Fsb5CodecCelt)
@@ -450,11 +692,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     info.CeltLibVersion = celtVersion;
                     info.CeltLibVersionConclusive = celtVersionConclusive;
-                }
-
-                if (info.Frequency > 0)
-                {
-                    info.LengthMs = (uint)((long)info.LengthPcm * 1000 / info.Frequency);
                 }
 
                 nodes.Add(new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)

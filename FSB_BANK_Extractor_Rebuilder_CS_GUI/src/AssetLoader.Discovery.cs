@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: Any CPU (Optimized for x64)
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -263,6 +263,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     byte[] buffer = new byte[AppConstants.BufferSizeLarge];
                     int bytesRead;
+                    long fileLength = fs.Length;
 
                     // The tail of the previous buffer is re-read at the head of this one, so those bytes must not be
                     // scanned again: a header there used to be appended to 'fsbOffsets' twice, which produced two
@@ -283,7 +284,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Check for 'F', 'S', 'B' sequence.
                             if (buffer[i] == FSB_SIG_CHAR_1 && buffer[i + 1] == FSB_SIG_CHAR_2 && buffer[i + 2] == FSB_SIG_CHAR_3)
                             {
-                                if (IsValidFsbHeader(buffer, i, bytesRead))
+                                if (IsValidFsbHeader(buffer, i, bytesRead, fileLength - (bufferStartOffset + i)))
                                 {
                                     fsbOffsets.Add((uint)(bufferStartOffset + i));
                                 }
@@ -335,7 +336,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         for (int i = 0; i + MIN_HEADER_CHECK_SIZE <= decrypted.Length; i++)
                         {
                             if (decrypted[i] == FSB_SIG_CHAR_1 && decrypted[i + 1] == FSB_SIG_CHAR_2
-                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i, decrypted.Length))
+                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i, decrypted.Length, decrypted.Length - i))
                             {
                                 decryptedOffsets.Add((uint)i);
                             }
@@ -437,6 +438,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Scan & Sample Count Caps
+        /// <summary>
+        /// Hard ceiling for the FSB1 sample count a header may declare.
+        /// </summary>
+        /// <remarks>
+        /// The same order of magnitude the decryption check in <c>Utilities.FsbCrypt</c> uses
+        /// (<c>MaxFsb1SampleCount</c>). Every entry is 64 bytes, so this caps a derived table at 64 MB, far above any
+        /// real container, while a stray signature inside audio data regularly declares hundreds of millions of
+        /// samples.
+        /// </remarks>
+        private const int MaxFsb1SampleCount = 1 << 20;
+
+        #endregion
         #region FSB Header Validation
         /// <summary>
         /// Validates if the byte sequence at a given buffer index represents a valid FSB header.
@@ -445,8 +459,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="index">The starting index of the 'FSB' signature in the buffer.</param>
         /// <param name="validLength">Number of bytes in the buffer that hold data from the file. Bytes beyond this are
         /// left over from an earlier read and must not be read as part of a header.</param>
+        /// <param name="remainingFileBytes">Number of file bytes from the offset <paramref name="index"/> names to the
+        /// end of the file. The FSB1 branch needs it because that header declares no table size, so the derived table
+        /// can only be bounded by the real file length.</param>
         /// <returns><c>true</c> if the header appears valid; otherwise, <c>false</c>.</returns>
-        private bool IsValidFsbHeader(byte[] buffer, int index, int validLength)
+        private bool IsValidFsbHeader(byte[] buffer, int index, int validLength, long remainingFileBytes)
         {
             try
             {
@@ -512,9 +529,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else if (versionChar == FSB_VERSION_1)
                 {
-                    // FSB1 validation is less strict due to format simplicity.
+                    // FSB1 stores no per-entry size field, so the sample-header table is derived from the sample count
+                    // alone. Without the two bounds below any "FSB1" byte run inside audio data passed the test: the
+                    // count read from such a run is arbitrary (the two runs in the Redelax bank declared 1,414,285,873
+                    // and 1,343,307,777 samples), and each false positive cost a full parse before being discarded.
                     int numSamples = BitConverter.ToInt32(buffer, index + FsbSpecs.Offset_FSB3_NumSamples);
-                    if (numSamples <= 0)
+                    if (numSamples <= 0 || numSamples > MaxFsb1SampleCount)
+                    {
+                        return false;
+                    }
+
+                    // The derived table must fit in the bytes that follow the 16-byte main header; that is the same
+                    // check the FSB3/4 branch makes against its declared shdrSize, with the file length standing in
+                    // for the size field this format does not have.
+                    long tableBytes = (long)numSamples * FsbSpecs.Fsb1SampleHeaderSize;
+                    if (tableBytes > remainingFileBytes - FsbSpecs.HeaderSize_FSB1)
                     {
                         return false;
                     }
