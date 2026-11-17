@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -110,6 +110,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     while (totalRead < lenBytes)
                     {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            return -1;
+                        }
+
                         // Never request more than the remaining declared PCM bytes: FMOD ends a stream
                         // permanently with ERR_FILE_EOF once a request exceeds what is immediately
                         // available, which silently truncates the rest of the sound.

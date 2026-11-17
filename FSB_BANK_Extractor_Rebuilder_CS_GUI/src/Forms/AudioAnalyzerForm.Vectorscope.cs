@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -48,8 +48,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Disarm until the item is known to be one that can be read from its own handle.
             _vectorscopeReaderEnabled = false;
 
-            // An FMOD event, a mono item or a missing lock has no addressable source for the reader.
-            if (string.IsNullOrEmpty(_sourcePath) || _fmodLock == null || _lastChannelCount < 2)
+            // An FMOD event, an empty item or a missing lock has no addressable source for the reader.
+            if (string.IsNullOrEmpty(_sourcePath) || _fmodLock == null || _lastChannelCount < 1)
             {
                 return;
             }
@@ -298,27 +298,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     totalFrames = totalBytes / (uint)bytesPerFrame;
                 }
 
-                // A mono or empty item is not a vectorscope case; disable the reader.
-                if (channels < 2 || bytesPerFrame <= 0 || totalFrames < 1)
+                // A zero channel or empty item is not a vectorscope case; keep the 3.3.1 drawing.
+                if (channels < 1 || bytesPerFrame <= 0 || totalFrames < 1)
                 {
                     DisableVectorscopeReaderIfCurrent(generation);
                     return;
                 }
 
+                int consecutiveFailures = 0;
                 while (_vectorscopeReaderEnabled && IsCurrentVectorscopeGeneration(generation) && !token.IsCancellationRequested)
                 {
                     // Skip entirely while the window is hidden, the channel is paused or stopped, or the previous
                     // read is still running; a slow read is never queued behind another.
                     if (_isFormVisible && !_vectorscopeReadInFlight && IsVectorscopeChannelLive(syncLock))
                     {
-                        bool appended = ReadVectorscopeWindow(reader, syncLock, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token);
+                        bool attemptedRead;
+                        bool appended = ReadVectorscopeWindow(reader, syncLock, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token, out attemptedRead);
 
-                        // Publish at the display rate only: the read runs every base interval, but a snapshot and a
-                        // repaint are throttled to VECTORSCOPE_PUBLISH_INTERVAL_MS, so the UI never floods.
-                        if (appended && publishClock.ElapsedMilliseconds - lastPublishMs >= AnalysisSettings.VECTORSCOPE_PUBLISH_INTERVAL_MS)
+                        if (attemptedRead)
                         {
-                            lastPublishMs = publishClock.ElapsedMilliseconds;
-                            PublishVectorscopeSnapshot();
+                            if (appended)
+                            {
+                                consecutiveFailures = 0;
+                                // Publish at the display rate only: the read runs every base interval, but a snapshot and a
+                                // repaint are throttled to VECTORSCOPE_PUBLISH_INTERVAL_MS, so the UI never floods.
+                                if (publishClock.ElapsedMilliseconds - lastPublishMs >= AnalysisSettings.VECTORSCOPE_PUBLISH_INTERVAL_MS)
+                                {
+                                    lastPublishMs = publishClock.ElapsedMilliseconds;
+                                    PublishVectorscopeSnapshot();
+                                }
+                            }
+                            else
+                            {
+                                consecutiveFailures++;
+                                if (consecutiveFailures >= 5)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"[VECTORSCOPE] Reader stopped after {consecutiveFailures} consecutive read failures.");
+                                    DisableVectorscopeReaderIfCurrent(generation);
+                                    break;
+                                }
+                            }
                         }
                     }
 
@@ -430,6 +449,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="totalFrames">The total number of frames in the item.</param>
         /// <param name="readerCursor">The frame the next read will return, updated in place.</param>
         /// <param name="token">Cancels the read when the item changes or the form closes.</param>
+        /// <param name="attemptedRead">True when a read of at least one block was attempted.</param>
         /// <returns>True when at least one frame was appended and a snapshot is worth publishing.</returns>
         /// <remarks>
         /// The read only ever walks the stream forward from the cursor; a seek happens only when the target lies
@@ -441,8 +461,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open the handle earlier
         /// already disabled the reader, so the vectorscope keeps the 3.3.1 drawing.
         /// </remarks>
-        private bool ReadVectorscopeWindow(FMOD.Sound reader, object syncLock, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token)
+        private bool ReadVectorscopeWindow(FMOD.Sound reader, object syncLock, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token, out bool attemptedRead)
         {
+            attemptedRead = false;
             // Never start a read on top of one that is still running.
             _vectorscopeReadInFlight = true;
             try
@@ -512,6 +533,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (_vectorscopeReadBuffer == null || _vectorscopeReadBuffer.Length != blockBytes)
                 {
                     _vectorscopeReadBuffer = new byte[blockBytes];
+                }
+
+                if (framesBehind >= framesPerBlock)
+                {
+                    attemptedRead = true;
                 }
 
                 bool appended = false;
@@ -714,7 +740,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int dest = write * 2;
                 for (int channel = 0; channel < 2; channel++)
                 {
-                    int byteOffset = (sourceFrame + channel) * bytesPerSample;
+                    int ch = (channels > 1) ? channel : 0;
+                    int byteOffset = (sourceFrame + ch) * bytesPerSample;
                     roll[dest + channel] = DecodePcmSample(buffer, byteOffset, format);
                 }
 

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -913,7 +913,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // legacy FSB3/4 container that FMOD cannot open).
                 VectorscopeSnapshot snapshot = _vectorscopeReaderEnabled ? _vectorscopeSnapshot : null;
 
-                if (snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
+                if (_lastChannelCount >= 2 && snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
                 {
                     // The snapshot carries its frame count, so the readable frames are bounded without a torn read.
                     float[] scopeSamples = snapshot.Pcm;

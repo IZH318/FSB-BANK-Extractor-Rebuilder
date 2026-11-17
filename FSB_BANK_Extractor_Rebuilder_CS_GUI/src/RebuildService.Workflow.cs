@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -881,6 +881,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="forceOversize">Allow oversized output if true.</param>
         /// <param name="originalLoops">The original per-sub-sound loop state (samples), used to restore dropped loops. Can be null.</param>
         /// <param name="cancellationToken">Cancels the quality search: the token is passed to BuildAndGetSizeAsync, which kills the running fsbankcl.exe and abandons the trial in flight, and the search also stops between trials. Can be default.</param>
+        /// <param name="isIntermediateChunk">Indicates whether the chunk being replaced is intermediate within a container.</param>
+        /// <param name="stripNameTable">Indicates whether the FSB5 name table must be stripped after a trial build.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating the build outcome.</returns>
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
             string sourceAudioPath,
@@ -890,7 +892,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             IProgress<ProgressReport> progress,
             bool forceOversize,
             Utilities.Fsb5LoopInfo[] originalLoops,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            bool isIntermediateChunk = false)
         {
             // Check the tool once up front: a build without the bundled FSBank executable would otherwise report
             // the same failure for every quality trial of the search.
@@ -930,17 +933,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // both account for the bytes the inserted loop flags add.
                 newSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
 
-                // If the file is oversized, require user confirmation.
-                if (newSize > targetSize && !forceOversize)
+                // If the file is oversized, require user confirmation (or reject immediately for intermediate chunks).
+                if (newSize > targetSize)
                 {
-                    progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
-                    return new RebuildResult
+                    if (isIntermediateChunk)
                     {
-                        Status = RebuildStatus.OversizedConfirmationNeeded,
-                        OriginalFsbSize = targetSize,
-                        NewFsbSize = newSize,
-                        TemporaryFsbPath = outputPath
-                    };
+                        string msg = $"Rebuilt FSB ({newSize} bytes) exceeds original chunk ({targetSize} bytes). Intermediate embedded chunks cannot be expanded without corrupting the container.";
+                        progress?.Report(new ProgressReport($"[ERROR] {msg}", 100));
+                        return new RebuildResult
+                        {
+                            Status = RebuildStatus.Failed,
+                            Message = msg
+                        };
+                    }
+
+                    if (!forceOversize)
+                    {
+                        progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
+                        return new RebuildResult
+                        {
+                            Status = RebuildStatus.OversizedConfirmationNeeded,
+                            OriginalFsbSize = targetSize,
+                            NewFsbSize = newSize,
+                            TemporaryFsbPath = outputPath
+                        };
+                    }
                 }
 
                 // The structural check runs on the file the tool wrote, before the padding below extends it to the
@@ -1038,16 +1055,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The fit decision above was taken on the trial's own size, and the loop restore then adds bytes to the
             // container. A build that fitted by less than that overhead is oversized now, so the confirmation the
             // fixed-format path performs has to run here too instead of delivering a bank that no longer fits.
-            if (finalSize > targetSize && !forceOversize)
+            if (finalSize > targetSize)
             {
-                progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
-                return new RebuildResult
+                if (isIntermediateChunk)
                 {
-                    Status = RebuildStatus.OversizedConfirmationNeeded,
-                    OriginalFsbSize = targetSize,
-                    NewFsbSize = finalSize,
-                    TemporaryFsbPath = outputPath
-                };
+                    string msg = $"Rebuilt FSB ({finalSize} bytes) exceeds original chunk ({targetSize} bytes). Intermediate embedded chunks cannot be expanded without corrupting the container.";
+                    progress?.Report(new ProgressReport($"[ERROR] {msg}", 100));
+                    return new RebuildResult
+                    {
+                        Status = RebuildStatus.Failed,
+                        Message = msg
+                    };
+                }
+
+                if (!forceOversize)
+                {
+                    progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
+                    return new RebuildResult
+                    {
+                        Status = RebuildStatus.OversizedConfirmationNeeded,
+                        OriginalFsbSize = targetSize,
+                        NewFsbSize = finalSize,
+                        TemporaryFsbPath = outputPath
+                    };
+                }
             }
 
             // The structural check runs on the file the tool wrote, before the padding below extends it to the

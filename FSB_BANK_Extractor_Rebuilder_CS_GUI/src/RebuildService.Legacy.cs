@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -166,6 +166,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             out string prepareReason))
                     {
                         return LegacyFailure("The replacement audio could not be adapted to the container format: " + prepareReason);
+                    }
+
+                    if (target.DataLength > int.MaxValue)
+                    {
+                        return LegacyFailure(string.Format("The target audio '{0}' data length ({1} bytes) exceeds the supported 2 GB limit for legacy encoding.", target.Name, target.DataLength));
                     }
 
                     if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,

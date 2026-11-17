@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -151,26 +151,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             fs.Seek(entry + 0x20, SeekOrigin.Begin);
                             uint lengthSamples = reader.ReadUInt32();
 
-                            uint start = loops[i].LoopStartSample;
-                            uint end = loops[i].LoopEndSample;
-                            if (lengthSamples > 0 && end >= lengthSamples)
+                            if (lengthSamples > 0)
                             {
-                                end = lengthSamples - 1;
-                            }
+                                uint start = loops[i].LoopStartSample;
+                                uint end = loops[i].LoopEndSample;
+                                if (end >= lengthSamples)
+                                {
+                                    end = lengthSamples - 1;
+                                }
 
-                            if (start < end)
-                            {
-                                fs.Seek(entry + 0x28, SeekOrigin.Begin);
-                                writer.Write(start);
-                                writer.Write(end);
+                                if (start < end)
+                                {
+                                    fs.Seek(entry + 0x28, SeekOrigin.Begin);
+                                    writer.Write(start);
+                                    writer.Write(end);
 
-                                fs.Seek(entry + 0x30, SeekOrigin.Begin);
-                                uint mode = reader.ReadUInt32();
-                                mode |= LEGACY_MODE_LOOP_NORMAL;
-                                mode &= ~LEGACY_MODE_LOOP_OFF;
-                                fs.Seek(entry + 0x30, SeekOrigin.Begin);
-                                writer.Write(mode);
-                                patched++;
+                                    fs.Seek(entry + 0x30, SeekOrigin.Begin);
+                                    uint mode = reader.ReadUInt32();
+                                    mode |= LEGACY_MODE_LOOP_NORMAL;
+                                    mode &= ~LEGACY_MODE_LOOP_OFF;
+                                    fs.Seek(entry + 0x30, SeekOrigin.Begin);
+                                    writer.Write(mode);
+                                    patched++;
+                                }
                             }
                         }
 

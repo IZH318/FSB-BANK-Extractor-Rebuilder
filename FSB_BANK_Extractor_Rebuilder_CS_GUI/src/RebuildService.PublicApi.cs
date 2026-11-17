@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -209,9 +209,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Step 1: Calculate the exact size of the original FSB chunk.
+                bool isIntermediateChunk = false;
                 using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
                     originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
+                    isIntermediateChunk = (targetNode.FsbChunkOffset + originalFsbSize < fs.Length);
                 }
 
                 // Step 2: Initialize workspace and build, or reuse a previous result.
@@ -287,7 +289,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         buildProgressHandler,
                         forceOversize,
                         effectiveLoops,
-                        cancellationToken
+                        cancellationToken,
+                        isIntermediateChunk
                     );
 
                     buildResult.WorkspacePath = workspacePath;

@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -1081,12 +1081,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Legacy FSB Parse & Node Attachment
-        /// <summary>
-        /// Parses a legacy FSB (version 1, 2, 3, or 4) container by reading its binary structure using Marshaling.
-        /// </summary>
-        /// <param name="path">The path to the source file.</param>
-        /// <param name="offset">The starting offset of the FSB data.</param>
-        /// <param name="parentNode">The parent node for the sub-sounds.</param>
         /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
         /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>

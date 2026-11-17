@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -654,6 +654,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // TreeNodes, so the nodes stay the single source of truth in search mode too.
                 lvSearchResults.BeginUpdate();
                 _isUpdatingSearchChecks = true;
+                _isUpdatingChecks = true;
                 try
                 {
                     foreach (ListViewItem item in lvSearchResults.Items)
@@ -664,11 +665,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (item.Tag is TreeNode searchNode)
                         {
                             searchNode.Checked = anyUnchecked;
+                            CheckAllChildren(searchNode, anyUnchecked);
                         }
                     }
                 }
                 finally
                 {
+                    _isUpdatingChecks = false;
                     _isUpdatingSearchChecks = false;
                 }
                 lvSearchResults.EndUpdate();
@@ -782,6 +785,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (_currentSelection == null)
             {
+                _autoPlayDebounceTimer.Stop();
+                _fmodManager.SetCurrentTotalLength(0);
+                lblTime.Text = UiConstants.LblFormatTimeZero;
                 return;
             }
 

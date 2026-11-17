@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -80,7 +80,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _playbackDrained.Reset();
             }
 
-            return AwaitPlaybackBodyAsync(RunPlaybackBodyAsync(selection, volume, isLooping, onPlaybackStart));
+            float clampedVolume = Math.Max(0.0f, Math.Min(1.0f, volume));
+            return AwaitPlaybackBodyAsync(RunPlaybackBodyAsync(selection, clampedVolume, isLooping, onPlaybackStart));
         }
 
         #endregion
@@ -326,11 +327,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                             }
 
-                            // Raised outside the lock: the callback may touch UI code.
-                            if (newSession.Channel.hasHandle())
-                            {
-                                onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
-                            }
+                            // Callback moved to Step 7 to prevent Use-After-Free during rapid track switching.
                         }
                     }, token).ConfigureAwait(false);
                 }
@@ -379,7 +376,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    if (!installed)
+                    if (installed)
+                    {
+                        if (newSession.Channel.hasHandle())
+                        {
+                            onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
+                        }
+                    }
+                    else
                     {
                         DiscardSession(newSession);
                     }
@@ -420,13 +424,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            if (_disposed)
+            lock (SyncLock)
             {
-                session.Abandon();
-                return;
-            }
+                if (_disposed)
+                {
+                    session.Abandon();
+                    return;
+                }
 
-            session.Dispose();
+                session.Dispose();
+            }
         }
 
         /// <summary>

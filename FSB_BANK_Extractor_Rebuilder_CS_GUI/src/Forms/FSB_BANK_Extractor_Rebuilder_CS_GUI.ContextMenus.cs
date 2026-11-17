@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -359,143 +359,154 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void RebuildManagerContextMenuItem_Click(object sender, EventArgs e)
         {
-            TreeNode selectedNode = treeViewInfo.SelectedNode;
-            if (selectedNode == null)
+            try
             {
-                return;
-            }
-
-            // Check if the required external tool exists.
-            if (!Utilities.IsFsBankAvailable())
-            {
-                MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}", UiConstants.MsgToolNotFound, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
-
-            // Collect all audio items from the selected node and its children.
-            List<AudioInfo> audioList = new List<AudioInfo>();
-            AudioDataNode refNodeData = null;
-
-            if (selectedNode.Tag is AudioDataNode singleAudio)
-            {
-                audioList.Add(singleAudio.CachedAudio);
-                refNodeData = singleAudio;
-            }
-            else if (selectedNode.Tag is NodeData)
-            {
-                // Recursive function to find all audio nodes under the selected container.
-                void CollectAudio(TreeNode parent)
+                TreeNode selectedNode = treeViewInfo.SelectedNode;
+                if (selectedNode == null)
                 {
-                    foreach (TreeNode child in parent.Nodes)
+                    return;
+                }
+
+                // Check if the required external tool exists.
+                if (!Utilities.IsFsBankAvailable())
+                {
+                    MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}", UiConstants.MsgToolNotFound, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                // Collect all audio items from the selected node and its children.
+                List<AudioInfo> audioList = new List<AudioInfo>();
+                AudioDataNode refNodeData = null;
+
+                if (selectedNode.Tag is AudioDataNode singleAudio)
+                {
+                    audioList.Add(singleAudio.CachedAudio);
+                    refNodeData = singleAudio;
+                }
+                else if (selectedNode.Tag is NodeData)
+                {
+                    // Recursive function to find all audio nodes under the selected container.
+                    void CollectAudio(TreeNode parent)
                     {
-                        if (child.Tag is AudioDataNode aNode)
+                        foreach (TreeNode child in parent.Nodes)
                         {
-                            audioList.Add(aNode.CachedAudio);
-                            if (refNodeData == null)
+                            if (child.Tag is AudioDataNode aNode)
                             {
-                                refNodeData = aNode;
+                                audioList.Add(aNode.CachedAudio);
+                                if (refNodeData == null)
+                                {
+                                    refNodeData = aNode;
+                                }
+                            }
+                            if (child.Nodes.Count > 0)
+                            {
+                                CollectAudio(child);
                             }
                         }
-                        if (child.Nodes.Count > 0)
+                    }
+                    CollectAudio(selectedNode);
+                }
+
+                if (audioList.Count == 0 || refNodeData == null)
+                {
+                    MessageBox.Show("No audio files found in selection to rebuild.", UiConstants.MsgInfo, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                // A rebuild patches exactly one FSB container. When the selection spans multiple containers, the
+                // index-keyed replacement list would be applied to the wrong sounds, so such selections are rejected.
+                var containerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (AudioInfo collectedAudio in audioList)
+                {
+                    containerKeys.Add($"{collectedAudio.SourcePath}|{collectedAudio.FileOffset}");
+                }
+
+                if (containerKeys.Count > 1)
+                {
+                    MessageBox.Show("The selection contains more than one FSB container.\nPlease select a single FSB node before rebuilding.", UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                // Rebuilding is only supported for FSB5 format.
+                char fsbVersion = Utilities.GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
+                if (fsbVersion != '5')
+                {
+                    MessageBox.Show($"Rebuilding is only supported for FSB5 format files.\nThe selected container appears to be FSB version '{fsbVersion}'.", UiConstants.MsgUnsupportedFormat, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                // Determine the display name for the Rebuild Manager window.
+                string bankName = Path.GetFileName(refNodeData.CachedAudio.SourcePath);
+                string fsbName = "";
+                TreeNode parentNode = selectedNode.Tag is AudioDataNode ? selectedNode.Parent : selectedNode;
+
+                if (parentNode != null && parentNode.Tag is FsbFileNode)
+                {
+                    fsbName = parentNode.Text;
+                }
+                else if (selectedNode.Tag is FsbFileNode)
+                {
+                    fsbName = selectedNode.Text;
+                }
+
+                string displayTargetName = string.IsNullOrEmpty(fsbName) ? bankName : $"{bankName} / {fsbName}";
+
+                // Open the Rebuild Manager form.
+                using (var mgr = new RebuildManagerForm(displayTargetName, audioList, _fmodManager.CoreSystem, _fmodManager.SyncLock))
+                {
+                    if (mgr.ShowDialog(this) == DialogResult.OK)
+                    {
+                        var batchList = mgr.ResultBatchItems;
+                        var options = mgr.ResultOptions;
+
+                        if (batchList.Count == 0)
                         {
-                            CollectAudio(child);
+                            return;
+                        }
+
+                        // Prompt for save location and execute the rebuild process.
+                        using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterFmodFiles, FileName = bankName })
+                        {
+                            // Start next to the source container instead of the OS's last-used folder.
+                            sfd.InitialDirectory = GetInitialSaveDirectory(refNodeData);
+
+                            string selectedPath = null;
+
+                            // Keep asking until the user picks a destination that is not the loaded source container.
+                            while (true)
+                            {
+                                if (sfd.ShowDialog(this) != DialogResult.OK)
+                                {
+                                    return;
+                                }
+
+                                if (!string.Equals(Path.GetFullPath(refNodeData.CachedAudio.SourcePath), Path.GetFullPath(sfd.FileName), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    selectedPath = sfd.FileName;
+                                    break;
+                                }
+
+                                MessageBox.Show(
+                                    this,
+                                    "The rebuilt file cannot overwrite the source container.\n\nPlease choose a different output path.",
+                                    UiConstants.MsgInvalidSelection,
+                                    MessageBoxButtons.OK,
+                                    MessageBoxIcon.Warning);
+                            }
+
+                            _jobTask = ExecuteBatchRebuild(refNodeData, batchList, selectedPath, options);
+                            await _jobTask;
                         }
                     }
                 }
-                CollectAudio(selectedNode);
             }
-
-            if (audioList.Count == 0 || refNodeData == null)
+            catch (Exception ex)
             {
-                MessageBox.Show("No audio files found in selection to rebuild.", UiConstants.MsgInfo, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            // A rebuild patches exactly one FSB container. When the selection spans multiple containers, the
-            // index-keyed replacement list would be applied to the wrong sounds, so such selections are rejected.
-            var containerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (AudioInfo collectedAudio in audioList)
-            {
-                containerKeys.Add($"{collectedAudio.SourcePath}|{collectedAudio.FileOffset}");
-            }
-
-            if (containerKeys.Count > 1)
-            {
-                MessageBox.Show("The selection contains more than one FSB container.\nPlease select a single FSB node before rebuilding.", UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            // Rebuilding is only supported for FSB5 format.
-            char fsbVersion = Utilities.GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
-            if (fsbVersion != '5')
-            {
-                MessageBox.Show($"Rebuilding is only supported for FSB5 format files.\nThe selected container appears to be FSB version '{fsbVersion}'.", UiConstants.MsgUnsupportedFormat, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            // Determine the display name for the Rebuild Manager window.
-            string bankName = Path.GetFileName(refNodeData.CachedAudio.SourcePath);
-            string fsbName = "";
-            TreeNode parentNode = selectedNode.Tag is AudioDataNode ? selectedNode.Parent : selectedNode;
-
-            if (parentNode != null && parentNode.Tag is FsbFileNode)
-            {
-                fsbName = parentNode.Text;
-            }
-            else if (selectedNode.Tag is FsbFileNode)
-            {
-                fsbName = selectedNode.Text;
-            }
-
-            string displayTargetName = string.IsNullOrEmpty(fsbName) ? bankName : $"{bankName} / {fsbName}";
-
-            // Open the Rebuild Manager form.
-            using (var mgr = new RebuildManagerForm(displayTargetName, audioList, _fmodManager.CoreSystem, _fmodManager.SyncLock))
-            {
-                if (mgr.ShowDialog(this) == DialogResult.OK)
-                {
-                    var batchList = mgr.ResultBatchItems;
-                    var options = mgr.ResultOptions;
-
-                    if (batchList.Count == 0)
-                    {
-                        return;
-                    }
-
-                    // Prompt for save location and execute the rebuild process.
-                    using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterFmodFiles, FileName = bankName })
-                    {
-                        // Start next to the source container instead of the OS's last-used folder.
-                        sfd.InitialDirectory = GetInitialSaveDirectory(refNodeData);
-
-                        string selectedPath = null;
-
-                        // Keep asking until the user picks a destination that is not the loaded source container.
-                        while (true)
-                        {
-                            if (sfd.ShowDialog(this) != DialogResult.OK)
-                            {
-                                return;
-                            }
-
-                            if (!string.Equals(Path.GetFullPath(refNodeData.CachedAudio.SourcePath), Path.GetFullPath(sfd.FileName), StringComparison.OrdinalIgnoreCase))
-                            {
-                                selectedPath = sfd.FileName;
-                                break;
-                            }
-
-                            MessageBox.Show(
-                                this,
-                                "The rebuilt file cannot overwrite the source container.\n\nPlease choose a different output path.",
-                                UiConstants.MsgInvalidSelection,
-                                MessageBoxButtons.OK,
-                                MessageBoxIcon.Warning);
-                        }
-
-                        _jobTask = ExecuteBatchRebuild(refNodeData, batchList, selectedPath, options);
-                        await _jobTask;
-                    }
-                }
+                string context = $"Rebuild manager invocation for node '{(treeViewInfo.SelectedNode != null ? treeViewInfo.SelectedNode.Text : "Unknown")}'";
+                string logFile = await LogOperationErrorAsync("Rebuild Manager", new[] { (context, ex) });
+                string userMessage = "An unexpected error occurred while preparing or launching the rebuild manager.\n\n" +
+                                     $"Technical details have been saved to:\n{Path.GetFileName(logFile)}";
+                MessageBox.Show(this, userMessage, UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

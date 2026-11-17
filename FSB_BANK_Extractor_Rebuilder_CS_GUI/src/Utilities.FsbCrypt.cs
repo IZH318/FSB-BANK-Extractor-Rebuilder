@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -205,6 +205,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     $"The count has to describe a range inside the buffer ({data.Length - offset} bytes available).");
             }
 
+            if (keyPosition < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(keyPosition), keyPosition,
+                    "The key position cannot be negative.");
+            }
+
             if (count == 0)
             {
                 return;
@@ -216,7 +222,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             byte[] key = string.IsNullOrEmpty(password) ? EmptyPasswordKey : FsbKeyEncoding.GetBytes(password);
             byte[] table = FsbBytePermutation;
             int keyLength = key.Length;
-            int position = keyPosition % keyLength;
+            int position = ((keyPosition % keyLength) + keyLength) % keyLength;
 
             // The permutation is a fixed byte map, so it is looked up instead of recomputed: this loop runs once per
             // byte of every container, which makes it the hot path of the whole program.
@@ -1745,9 +1751,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
 
                             int candidateStart = candidateIndex == 0 ? payloadStart : chunkDataStart;
+                            int totalPayloadLen = payloadEnd - candidateStart;
+                            if (totalPayloadLen < 0x20)
+                            {
+                                continue;
+                            }
+
+                            // Fast Probe: Decrypt a 4KB probe buffer first to validate FSB container integrity,
+                            // preventing Large Object Heap (LOH) Out-Of-Memory exhaustion on 32-bit architectures.
+                            const int ProbeBufferSize = 4096;
+                            int probeLength = Math.Min(ProbeBufferSize, totalPayloadLen);
+                            byte[] probe = new byte[probeLength];
+                            Buffer.BlockCopy(original, candidateStart, probe, 0, probeLength);
+
+                            int probeKeyPosition = 0;
+                            CryptFsbBuffer(probe, 0, probeLength, password, algorithm, ref probeKeyPosition);
+
+                            if (!LooksLikeFsbContainer(probe, 0, false))
+                            {
+                                continue;
+                            }
+
+                            // Probe passed: Perform full buffer decryption
                             byte[] candidate = (byte[])original.Clone();
                             int keyPosition = 0;
-                            CryptFsbBuffer(candidate, candidateStart, payloadEnd - candidateStart, password, algorithm,
+                            CryptFsbBuffer(candidate, candidateStart, totalPayloadLen, password, algorithm,
                                 ref keyPosition);
 
                             // The whole-container bound is the end of the chunk: the bank continues after it, and the

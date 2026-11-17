@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -159,70 +159,70 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Retrieve FFT spectrum data and publish the newest snapshot for the spectrum and spectrogram.
                 if (_fftDsp.hasHandle())
                 {
-                    IntPtr dataPtr;
-                    uint length;
                     lock (_fmodLock ?? _fmodFallbackLock)
                     {
+                        IntPtr dataPtr;
+                        uint length;
                         _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out dataPtr, out length);
-                    }
-                    if (dataPtr != IntPtr.Zero && length > 0)
-                    {
-                        _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
-                        if (_fftData.numchannels > 0 && _fftData.length > 0)
+                        if (dataPtr != IntPtr.Zero && length > 0)
                         {
-                            // --- Frequency Data for Spectrum & Spectrogram ---
-                            // One buffer is reused for every snapshot: the two consumers only ever read the newest
-                            // one, so a history of 512 arrays per second of playback served no purpose.
-                            int binCount = _fftData.length;
-                            if (_spectrumSnapshot == null || _spectrumSnapshot.Length != binCount)
+                            _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
+                            if (_fftData.numchannels > 0 && _fftData.length > 0)
                             {
-                                _spectrumSnapshot = new float[binCount];
+                                // --- Frequency Data for Spectrum & Spectrogram ---
+                                // One buffer is reused for every snapshot: the two consumers only ever read the newest
+                                // one, so a history of 512 arrays per second of playback served no purpose.
+                                int binCount = _fftData.length;
+                                if (_spectrumSnapshot == null || _spectrumSnapshot.Length != binCount)
+                                {
+                                    _spectrumSnapshot = new float[binCount];
+                                }
+                                float[] currentSpectrum = _spectrumSnapshot;
+                                _fftData.getSpectrum(0, ref currentSpectrum);
+
+                                // Publish the bin count first and the version last, so the paint path never reads a
+                                // version that does not belong to the data it sees.
+                                _spectrumSnapshotLength = Math.Min(binCount, currentSpectrum.Length);
+                                _spectrumSnapshotVersion++;
                             }
-                            float[] currentSpectrum = _spectrumSnapshot;
-                            _fftData.getSpectrum(0, ref currentSpectrum);
-
-                            // Publish the bin count first and the version last, so the paint path never reads a
-                            // version that does not belong to the data it sees.
-                            _spectrumSnapshotLength = Math.Min(binCount, currentSpectrum.Length);
-                            _spectrumSnapshotVersion++;
-
-                            // The true signed mean of the PCM window. The DC bin of the FFT is an unnormalised
-                            // magnitude, so it could never tell a negative offset from a positive one.
-                            _statDcOffset = CalculateDcOffset();
-
-                            // The FFT structure carries only per-channel frequency magnitudes (its spectrum
-                            // pointer array is a private, size-bounded field), so it is never a time-domain
-                            // source. The oscilloscope reads the real PCM window that the dedicated reader
-                            // publishes instead; see DrawRealtimeOscilloscope.
                         }
                     }
+
+                    // The true signed mean of the PCM window. The DC bin of the FFT is an unnormalised
+                    // magnitude, so it could never tell a negative offset from a positive one.
+                    _statDcOffset = CalculateDcOffset();
+
+                    // The FFT structure carries only per-channel frequency magnitudes (its spectrum
+                    // pointer array is a private, size-bounded field), so it is never a time-domain
+                    // source. The oscilloscope reads the real PCM window that the dedicated reader
+                    // publishes instead; see DrawRealtimeOscilloscope.
                 }
 
                 // Retrieve and track integrated loudness and true peak data.
                 if (_loudnessDsp.hasHandle())
                 {
-                    IntPtr dataPtr;
-                    uint length;
                     lock (_fmodLock ?? _fmodFallbackLock)
                     {
+                        IntPtr dataPtr;
+                        uint length;
                         _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out dataPtr, out length);
-                    }
-                    if (dataPtr != IntPtr.Zero)
-                    {
-                        _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
+                        if (dataPtr != IntPtr.Zero)
+                        {
+                            _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
 
-                        // Update session maximums for loudness metrics.
-                        if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
-                        {
-                            _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
-                        }
-                        if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
-                        {
-                            _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
-                        }
-                        if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
-                        {
-                            _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                            // Update session maximums for loudness metrics.
+                            if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
+                            {
+                                _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
+                            }
+                            if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
+                            {
+                                _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
+                            }
+                            if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
+                            {
+                                _statMaxTruePeak = _loudnessInfo.maxtruepeak;
+                            }
                         }
                     }
                 }

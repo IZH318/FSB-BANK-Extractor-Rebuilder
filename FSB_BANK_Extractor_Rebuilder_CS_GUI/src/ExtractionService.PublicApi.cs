@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -317,7 +317,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         {
                                             try
                                             {
-                                                writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler, false);
+                                                writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
                                             }
                                             finally
                                             {
@@ -338,6 +338,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // untouched; this clears any file already at the reserved path before the fallback writes there.
                                         Utilities.TryDeleteFile(outputPath);
                                         writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
+                                    }
+
+                                    if (writtenBytes < 0)
+                                    {
+                                        if (cancellationToken.IsCancellationRequested)
+                                        {
+                                            Interlocked.Increment(ref cancelledCount);
+                                        }
+                                        continue;
                                     }
 
                                     sw.Stop();

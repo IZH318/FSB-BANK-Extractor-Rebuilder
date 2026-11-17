@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -67,8 +67,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             finally
             {
                 // Safety net for the case where the locked block threw before its own release ran.
-                // The sound handle is temporary and must be released immediately.
-                Utilities.SafeRelease(ref sound);
+                // The sound handle is temporary and must be released immediately under the synchronization lock.
+                lock (_fmodLock)
+                {
+                    Utilities.SafeRelease(ref sound);
+                }
             }
             return name;
         }

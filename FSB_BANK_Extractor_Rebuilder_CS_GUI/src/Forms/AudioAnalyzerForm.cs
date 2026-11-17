@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -1116,11 +1116,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 lock (_fmodLock ?? _fmodFallbackLock)
                 {
-                    _loudnessDsp.reset();
+                    _loudnessDsp.setParameterInt((int)DSP_LOUDNESS_METER.STATE, (int)DSP_LOUDNESS_METER_STATE_TYPE.RESET_ALL);
                 }
             }
 
-            // Reset tracked maximum loudness statistics.
+            // Reset tracked maximum loudness statistics and clear current readout.
+            _loudnessInfo = default(DSP_LOUDNESS_METER_INFO_TYPE);
             ClearLoudnessAccumulators();
 
             // Force a repaint to reflect the reset values.

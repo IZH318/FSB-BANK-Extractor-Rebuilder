@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -858,12 +858,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             {
                                 int absolute = start + i;
                                 int target = absolute < frames ? pcm[absolute * channels + channel] : 0;
-                                int predicted = c1 * h1 + c2 * h2;
+                                long predicted = (long)c1 * h1 + (long)c2 * h2;
                                 int nibble = (int)Math.Round((target - (predicted + 1024) / 2048.0) / scale);
                                 if (nibble > 7) nibble = 7;
                                 if (nibble < -8) nibble = -8;
 
-                                int reconstructed = ((nibble * scale) << 11) + 1024 + predicted;
+                                long reconstructed = (((long)nibble * scale) << 11) + 1024 + predicted;
                                 reconstructed >>= 11;
                                 if (reconstructed > short.MaxValue) reconstructed = short.MaxValue;
                                 if (reconstructed < short.MinValue) reconstructed = short.MinValue;
@@ -872,7 +872,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 error += dspDiff * dspDiff;
                                 nibbles[i] = nibble & 0x0F;
                                 h2 = h1;
-                                h1 = reconstructed;
+                                h1 = (int)reconstructed;
                             }
 
                             if (error < bestError)
@@ -1852,13 +1852,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (flush != null)
                     {
                         int written = flush(options, buffer, buffer.Length);
+                        if (written < 0)
+                        {
+                            output = null;
+                            continue;
+                        }
+
                         if (written > 0)
                         {
                             output.Write(buffer, 0, written);
                         }
                     }
 
-                    result = output.ToArray();
+                    result = output != null ? output.ToArray() : null;
                 }
                 finally
                 {

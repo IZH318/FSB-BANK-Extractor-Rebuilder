@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -396,7 +396,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // dispatch inside ParseFsbFromSource decides, exactly as it does for a standalone .fsb.
                 string rawName = GetFsbInternalName(path, offset);
                 char fsbVersion = Utilities.GetFsbVersion(path, offset);
-                bool isLegacyContainer = fsbVersion == '3' || fsbVersion == '4';
+                bool isLegacyContainer = fsbVersion >= FSB_VERSION_1 && fsbVersion <= FSB_VERSION_4;
                 bool isInHouseFsb5 = fsbVersion == FSB_VERSION_5 && IsInHouseFsb5Codec(Utilities.ReadFsb5Codec(path, offset));
 
                 if (rawName == null && !isLegacyContainer && !isInHouseFsb5)
