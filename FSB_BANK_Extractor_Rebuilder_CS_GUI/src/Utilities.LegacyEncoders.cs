@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -479,10 +479,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region IMA ADPCM Encoder
         /// <summary>
-        /// Encodes interleaved PCM16 audio as IMA ADPCM, 36-byte blocks of 64 samples per channel.
+        /// Encodes interleaved PCM16 audio as IMA ADPCM, 36-byte blocks of 64 samples per channel, supporting either
+        /// interleaved or planar block layout according to <paramref name="planar"/>.
         /// </summary>
         /// <param name="pcm">Interleaved PCM16 samples.</param>
-        /// <param name="channels">Channel count (1 or 2).</param>
+        /// <param name="channels">Channel count; more than two channels take the
+        /// interleaved-header FSB layout.</param>
+        /// <param name="planar">Whether to write planar channel blocks (<c>true</c>) or interleaved blocks (<c>false</c>).</param>
+        /// <param name="originalPayload">Optional original encoded payload used to preserve trailing nibbles and step indices for byte-exact re-encoding.</param>
         /// <returns>The encoded payload.</returns>
         private static byte[] EncodeImaAdpcm(short[] pcm, int channels, bool planar, byte[] originalPayload)
         {
@@ -690,10 +694,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region VAG ADPCM Encoder
         /// <summary>
-        /// Encodes interleaved PCM16 audio as PlayStation ADPCM, 16-byte blocks of 28 samples per channel.
+        /// Encodes interleaved PCM16 audio as PlayStation ADPCM, 16-byte blocks of 28 samples per channel, supporting
+        /// either interleaved or planar block layout according to <paramref name="planar"/>.
         /// </summary>
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
+        /// <param name="planar">Whether to write planar channel blocks (<c>true</c>) or interleaved blocks (<c>false</c>).</param>
         /// <returns>The encoded payload.</returns>
         private static byte[] EncodeVag(short[] pcm, int channels, bool planar)
         {
@@ -811,6 +817,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="info">Sub-sound being replaced; supplies the coefficient table.</param>
         /// <param name="pcm">Interleaved PCM16 samples.</param>
         /// <param name="channels">Channel count (1 or 2).</param>
+        /// <param name="planar">Whether to write planar channel blocks (<c>true</c>) or interleaved blocks (<c>false</c>).</param>
         /// <returns>The encoded payload.</returns>
         private static byte[] EncodeGcAdpcm(AudioInfo info, short[] pcm, int channels, bool planar)
         {

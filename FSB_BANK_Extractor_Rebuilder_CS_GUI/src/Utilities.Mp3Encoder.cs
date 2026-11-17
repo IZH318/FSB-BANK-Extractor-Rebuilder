@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -152,7 +152,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 byte[] encoded = null;
-                bool initialized = false;
                 try
                 {
                     setRate(state, sampleRate);
@@ -162,11 +161,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (initParams(state) < 0)
                     {
-                        // LAME must not be closed after a failed init_params; skip to the next bitrate.
                         continue;
                     }
 
-                    initialized = true;
                     var output = new MemoryStream();
                     int offset = 0;
                     bool failed = false;
@@ -210,10 +207,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 finally
                 {
-                    if (initialized)
-                    {
-                        close(state);
-                    }
+                    close(state);
                 }
 
                 if (encoded != null && encoded.Length <= maxBytes)

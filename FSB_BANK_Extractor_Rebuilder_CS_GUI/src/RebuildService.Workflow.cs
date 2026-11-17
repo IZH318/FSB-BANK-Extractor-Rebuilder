@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -280,6 +280,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                     string fileNameOnly = Utilities.SanitizeFileName(name) + EXTENSION_WAV;
                                     string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+
+                                    const int riffSizeOverhead = 36;
+                                    if (lenBytes > (uint)(int.MaxValue - riffSizeOverhead))
+                                    {
+                                        throw new InvalidOperationException($"Sub-sound '{name}' ({lenBytes} bytes) exceeds the 32-bit WAV header range.");
+                                    }
 
                                     using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeMedium))
                                     {

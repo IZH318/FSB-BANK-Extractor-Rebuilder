@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -52,6 +52,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="batchReplacements">Sub-sound index to replacement file mapping.</param>
         /// <param name="finalSavePath">Destination container path.</param>
         /// <param name="progress">Optional progress sink.</param>
+        /// <param name="options">Rebuild configuration options.</param>
+        /// <param name="cancellationToken">Cancellation token to cancel the rebuild operation.</param>
         /// <returns>
         /// The result, or <c>null</c> when the container is not an FSB5 CELT bank (so the generic FSB5 pipeline handles it).
         /// </returns>

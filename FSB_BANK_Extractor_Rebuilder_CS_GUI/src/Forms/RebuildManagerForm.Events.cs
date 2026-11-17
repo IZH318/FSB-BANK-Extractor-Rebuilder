@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -190,7 +190,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         var rowSnapshot = new List<(int Index, string InternalName)>(dgvItems.Rows.Count);
                         for (int i = 0; i < dgvItems.Rows.Count; i++)
                         {
-                            rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value.ToString()));
+                            rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value?.ToString() ?? string.Empty));
                         }
 
                         var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(fbd.SelectedPath, rowSnapshot, progress, cts.Token);
@@ -383,6 +383,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     int rowIndex = rows[i].Index;
                     string internalName = rows[i].InternalName;
+                    if (string.IsNullOrWhiteSpace(internalName))
+                    {
+                        continue;
+                    }
                     bool exactFound = false;
 
                     // Report progress periodically to update the UI.

@@ -27,10 +27,10 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-17
  */
 
 using System;

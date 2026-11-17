@@ -12,9 +12,9 @@
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Tested primarily on x64)
+ *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -378,7 +378,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        // Handles the NodeMouseDoubleClick event of the treeViewInfo control.
+        /// Handles the NodeMouseDoubleClick event of the treeViewInfo control.
         /// </summary>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="TreeNodeMouseClickEventArgs"/> instance containing the event data.</param>

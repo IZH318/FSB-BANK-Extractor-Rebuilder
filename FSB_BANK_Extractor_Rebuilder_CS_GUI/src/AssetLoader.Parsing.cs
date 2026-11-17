@@ -8,13 +8,13 @@
  * analysis engine). It holds the version dispatch (<c>ParseFsbFromSource</c>), the FMOD-API
  * based parser (<c>ParseFsbViaFmod</c>) and the custom binary parser for legacy FSB1-FSB4
  * containers (<c>ParseLegacyFsb</c>). The nested legacy header structs live in
- * AssetLoader.LegacyHeaders.cs.
+ * this file under the "Internal Structs for Legacy Parsing" region (lines 808-1092).
  * The code is a verbatim move from the former single-file AssetLoader.cs.
  *
  * Technical Environment:
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Architecture: Any CPU (Optimized for x64)
+ *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Last Update: 2026-11-17
  */

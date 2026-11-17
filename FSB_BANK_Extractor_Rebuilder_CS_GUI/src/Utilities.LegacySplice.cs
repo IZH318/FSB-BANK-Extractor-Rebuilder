@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -218,10 +218,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="fs">Open container stream.</param>
         /// <param name="reader">Reader over the same stream.</param>
+        /// <param name="baseOffset">Byte offset where the FSB container header begins in the stream.</param>
         /// <param name="version">Receives the version character.</param>
         /// <param name="numSamples">Receives the declared sample count.</param>
         /// <param name="sampleHeadersSize">Receives the sample header table size.</param>
         /// <param name="alignSampleDataTo32">Receives whether sample blocks are padded up to a 0x20 boundary.</param>
+        /// <param name="hasBasicHeaders">Receives whether the container uses basic (compact) sample headers.</param>
         /// <returns><c>true</c> when the header could be read.</returns>
         private static bool ReadLegacyTableHeader(FileStream fs, BinaryReader reader, long baseOffset, out char version,
             out int numSamples, out int sampleHeadersSize, out bool alignSampleDataTo32, out bool hasBasicHeaders)
@@ -308,6 +310,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="fs">Open container stream.</param>
         /// <param name="reader">Reader over the same stream.</param>
         /// <param name="version">Container version character.</param>
+        /// <param name="baseOffset">Byte offset where the FSB container begins in the stream; used only for the
+        /// 0x20 alignment arithmetic of the running data cursor, whose result is never read.</param>
         /// <param name="tableStart">Offset of the first sample header.</param>
         /// <param name="tableEnd">Offset just past the sample header table.</param>
         /// <param name="numSamples">Declared sample count.</param>

@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -458,7 +458,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         // FMOD Digital Signal Processing (DSP) units.
         private FMOD.DSP _fftDsp;
-        private FMOD.DSP _meteringDsp;
         private FMOD.DSP _loudnessDsp;
 
         // Data structures for storing analysis results from DSPs.
@@ -922,15 +921,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int bits;
             lock (_fmodLock ?? _fmodFallbackLock)
             {
-                // Create and attach a Loudness Meter DSP to the channel head and use its metering output for RMS and Peak analysis.
-                _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
-                if (_meteringDsp.hasHandle())
-                {
-                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _meteringDsp);
-                    _meteringDsp.setActive(true);
-                    _meteringDsp.setMeteringEnabled(true, true);
-                }
-
                 // Create and attach the FFT DSP for frequency spectrum analysis.
                 _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
                 if (_fftDsp.hasHandle())
@@ -944,12 +934,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _fftDsp.setActive(true);
                 }
 
-                // Create and attach the Loudness Meter DSP for EBU R 128/BS.1770 compliance checks.
+                // Create and attach the Loudness Meter DSP for both RMS/Peak and EBU R 128/BS.1770 analysis.
                 _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
                 if (_loudnessDsp.hasHandle())
                 {
                     _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
                     _loudnessDsp.setActive(true);
+                    _loudnessDsp.setMeteringEnabled(true, true);
                 }
 
                 // Retrieve sound format details to display channel and bit depth information.
@@ -1056,16 +1047,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     _fftDsp.release();
                     _fftDsp.clearHandle();
-                }
-
-                if (_meteringDsp.hasHandle())
-                {
-                    if (_activeChannel.hasHandle())
-                    {
-                        _activeChannel.removeDSP(_meteringDsp);
-                    }
-                    _meteringDsp.release();
-                    _meteringDsp.clearHandle();
                 }
 
                 if (_loudnessDsp.hasHandle())

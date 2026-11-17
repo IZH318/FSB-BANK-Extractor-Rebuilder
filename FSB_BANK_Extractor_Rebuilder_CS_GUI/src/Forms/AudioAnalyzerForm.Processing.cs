@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-17
  */
 
 using System;
@@ -79,12 +79,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
-                if (_meteringDsp.hasHandle())
+                // Retrieve RMS and Peak levels from the Loudness DSP and apply smoothing.
+                if (_loudnessDsp.hasHandle())
                 {
                     lock (_fmodLock ?? _fmodFallbackLock)
                     {
-                        _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
+                        _loudnessDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
                     }
                     if (_meteringOutput.numchannels > 0)
                     {
