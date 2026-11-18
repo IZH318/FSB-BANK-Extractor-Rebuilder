@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -198,6 +198,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     byte[] tailBuffer = new byte[16384];
                     int tail = flush(state, tailBuffer, tailBuffer.Length);
+                    if (tail < 0)
+                    {
+                        failed = true;
+                        continue;
+                    }
+
                     if (tail > 0)
                     {
                         output.Write(tailBuffer, 0, tail);

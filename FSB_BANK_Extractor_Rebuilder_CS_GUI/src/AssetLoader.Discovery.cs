@@ -232,6 +232,58 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region FSB Chunk Scanning
+        /// <summary>
+        /// Scans a file in 64KB streaming chunks to locate embedded FSB chunk offsets without whole-file memory allocation.
+        /// </summary>
+        private List<long> ScanFileForFsbOffsets(string targetPath)
+        {
+            var offsets = new List<long>();
+            try
+            {
+                using (FileStream fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < FsbSpecs.ScanOverlapSize)
+                    {
+                        return offsets;
+                    }
+
+                    byte[] buffer = new byte[AppConstants.BufferSizeLarge];
+                    int bytesRead;
+                    long fileLength = fs.Length;
+                    int scanStart = 0;
+
+                    while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        long bufferStartOffset = fs.Position - bytesRead;
+                        int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
+
+                        for (int i = scanStart; i < scanLimit; i++)
+                        {
+                            if (buffer[i] == FSB_SIG_CHAR_1 && buffer[i + 1] == FSB_SIG_CHAR_2 && buffer[i + 2] == FSB_SIG_CHAR_3)
+                            {
+                                if (IsValidFsbHeader(buffer, i, bytesRead, fileLength - (bufferStartOffset + i)))
+                                {
+                                    offsets.Add(bufferStartOffset + i);
+                                }
+                            }
+                        }
+
+                        if (fs.Position < fs.Length)
+                        {
+                            fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
+                            scanStart = Math.Max(0, FsbSpecs.ScanOverlapSize - MIN_HEADER_CHECK_SIZE + 1);
+                        }
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            return offsets;
+        }
+
+        #endregion
         #region Bank Analysis & Embedded Chunk Workflow
         /// <summary>
         /// Analyzes a .bank file by scanning for embedded FSB data chunks and creating a hierarchical node structure.
@@ -247,69 +299,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             root.Tag = new BankNode(path);
-            var fsbOffsets = new List<uint>();
-
             progressReporter("[ANALYZING] Scanning for embedded FSB chunks...", 10);
-
-            try
-            {
-                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    // If the file is smaller than the overlap size, reliable scanning is not possible.
-                    if (fs.Length < FsbSpecs.ScanOverlapSize)
-                    {
-                        return;
-                    }
-
-                    byte[] buffer = new byte[AppConstants.BufferSizeLarge];
-                    int bytesRead;
-                    long fileLength = fs.Length;
-
-                    // The tail of the previous buffer is re-read at the head of this one, so those bytes must not be
-                    // scanned again: a header there used to be appended to 'fsbOffsets' twice, which produced two
-                    // nodes, two parses and two extracted files (the second renamed with a "_1" suffix). Everything
-                    // whose header check already fitted inside the previous buffer is skipped; the bytes that had no
-                    // lookahead there are scanned here for the first time.
-                    int scanStart = 0;
-
-                    // Scan the file linearly to find the "FSB" signature.
-                    // An overlap strategy is used to ensure signatures crossing buffer boundaries are not missed.
-                    while ((bytesRead = fs.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        long bufferStartOffset = fs.Position - bytesRead;
-                        int scanLimit = bytesRead - FsbSpecs.SignatureFSB5.Length;
-
-                        for (int i = scanStart; i < scanLimit; i++)
-                        {
-                            // Check for 'F', 'S', 'B' sequence.
-                            if (buffer[i] == FSB_SIG_CHAR_1 && buffer[i + 1] == FSB_SIG_CHAR_2 && buffer[i + 2] == FSB_SIG_CHAR_3)
-                            {
-                                if (IsValidFsbHeader(buffer, i, bytesRead, fileLength - (bufferStartOffset + i)))
-                                {
-                                    fsbOffsets.Add((uint)(bufferStartOffset + i));
-                                }
-                            }
-                        }
-
-                        // Move the file pointer back by the overlap size to handle boundary cases.
-                        if (fs.Position < fs.Length)
-                        {
-                            fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
-
-                            // Resume where the previous pass ran out of lookahead: every position whose whole header
-                            // check fitted inside the previous buffer was scanned there, so only the tail of the
-                            // overlap that had too few following bytes to be validated is scanned here.
-                            scanStart = Math.Max(0, FsbSpecs.ScanOverlapSize - MIN_HEADER_CHECK_SIZE + 1);
-                        }
-                    }
-                }
-            }
-            catch (IOException)
-            {
-                // File access errors are expected if the file is locked or corrupt.
-                // We simply return, as the file cannot be analyzed further.
-                return;
-            }
+            var fsbOffsets = ScanFileForFsbOffsets(path);
 
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (fsbOffsets.Count == 0)
@@ -320,31 +311,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath))
                 {
                     // The decrypted copy is the whole bank, so the FSB chunk keeps its original offset.
-                    byte[] decrypted = null;
-                    try
-                    {
-                        decrypted = File.ReadAllBytes(decryptedPath);
-                    }
-                    catch (IOException)
-                    {
-                        decrypted = null;
-                    }
-
-                    var decryptedOffsets = new List<uint>();
-                    if (decrypted != null)
-                    {
-                        for (int i = 0; i + MIN_HEADER_CHECK_SIZE <= decrypted.Length; i++)
-                        {
-                            if (decrypted[i] == FSB_SIG_CHAR_1 && decrypted[i + 1] == FSB_SIG_CHAR_2
-                                && decrypted[i + 2] == FSB_SIG_CHAR_3 && IsValidFsbHeader(decrypted, i, decrypted.Length, decrypted.Length - i))
-                            {
-                                decryptedOffsets.Add((uint)i);
-                            }
-                        }
-                    }
+                    var decryptedOffsets = ScanFileForFsbOffsets(decryptedPath);
 
                     int index = 0;
-                    foreach (uint offset in decryptedOffsets)
+                    foreach (long offset in decryptedOffsets)
                     {
                         string baseName = decryptedOffsets.Count > 1
                             ? Path.GetFileNameWithoutExtension(path) + "_" + offset.ToString("X") + FilePatterns.FsbExtension
@@ -397,7 +367,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string rawName = GetFsbInternalName(path, offset);
                 char fsbVersion = Utilities.GetFsbVersion(path, offset);
                 bool isLegacyContainer = fsbVersion >= FSB_VERSION_1 && fsbVersion <= FSB_VERSION_4;
-                bool isInHouseFsb5 = fsbVersion == FSB_VERSION_5 && IsInHouseFsb5Codec(Utilities.ReadFsb5Codec(path, offset));
+                bool isInHouseFsb5 = fsbVersion == FSB_VERSION_5
+                    && (offset > uint.MaxValue || IsInHouseFsb5Codec(Utilities.ReadFsb5Codec(path, offset)));
 
                 if (rawName == null && !isLegacyContainer && !isInHouseFsb5)
                 {

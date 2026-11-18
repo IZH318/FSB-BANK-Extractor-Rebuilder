@@ -33,8 +33,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="path">The path to the file containing the FSB data.</param>
         /// <param name="offset">The offset of the FSB data within the file.</param>
         /// <returns>The internal name of the FSB container, or null if it cannot be determined or is empty.</returns>
-        private string GetFsbInternalName(string path, uint offset)
+        private string GetFsbInternalName(string path, long offset)
         {
+            if (offset < 0 || offset > uint.MaxValue)
+            {
+                return null;
+            }
+
             string name = null;
             Sound sound = new Sound();
             try
@@ -45,7 +50,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // block repeats it under the same lock, but only as the safety net for a locked block that threw.
                 lock (_fmodLock)
                 {
-                    var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)offset };
 
                     // Attempt to open the stream just long enough to read the header metadata.
                     if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out sound) == RESULT.OK)

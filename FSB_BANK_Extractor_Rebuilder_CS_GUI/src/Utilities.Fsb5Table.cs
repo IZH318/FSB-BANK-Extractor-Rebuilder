@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -335,7 +335,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 word = BitConverter.ToUInt32(table, cursor);
                                 cursor += 4;
 
-                                int payloadSize = (int)((word & 0x00FFFFFF) >> 1);
+                                int payloadSize = (int)((word >> 1) & 0x00FFFFFF);
                                 int payloadType = (int)((word >> 25) & 0x7F);
                                 if (payloadSize < 0 || cursor + payloadSize > table.Length)
                                 {
@@ -586,7 +586,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         flagWord = BitConverter.ToUInt32(table, cursor);
                         cursor += 4;
 
-                        int payloadSize = (int)((flagWord & 0x00FFFFFF) >> 1);
+                        int payloadSize = (int)((flagWord >> 1) & 0x00FFFFFF);
                         if (cursor + payloadSize > table.Length)
                         {
                             return false;

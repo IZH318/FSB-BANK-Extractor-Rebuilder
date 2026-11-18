@@ -94,7 +94,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 using (FileStream fs = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
                     // Create and write the WAV header first.
-                    byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                    int bytesPerSample = (bits > 0 ? bits : 16) / 8;
+                    int frameSize = ch * bytesPerSample;
+                    int frameCount = frameSize > 0 ? (int)(lenBytes / frameSize) : 0;
+                    Utilities.ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
+                    byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT, loopStart, loopEnd);
                     await fs.WriteAsync(header, 0, header.Length);
 
                     // Reset the read position to the start of the sub-sound's data.
@@ -171,6 +175,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                if (IsDiskFullException(ex))
+                {
+                    throw;
+                }
                 System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync Error: {ex.Message}");
                 return -1;
             }
@@ -431,6 +439,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static string FormatCsvNumber(IFormattable value, string format = null)
         {
             return Utilities.SanitizeCsvField(value.ToString(format, CultureInfo.InvariantCulture));
+        }
+
+        #endregion
+        #region Disk-Full Detection
+        /// <summary>
+        /// Determines whether the exception represents a disk full condition (ERROR_DISK_FULL or ERROR_HANDLE_DISK_FULL).
+        /// </summary>
+        internal static bool IsDiskFullException(Exception ex)
+        {
+            const int HR_ERROR_HANDLE_DISK_FULL = unchecked((int)0x80070027);
+            const int HR_ERROR_DISK_FULL = unchecked((int)0x80070070);
+
+            for (Exception cur = ex; cur != null; cur = cur.InnerException)
+            {
+                if (cur is IOException)
+                {
+                    int hr = cur.HResult;
+                    if (hr == HR_ERROR_DISK_FULL || hr == HR_ERROR_HANDLE_DISK_FULL)
+                    {
+                        return true;
+                    }
+                    int win32 = hr & 0xFFFF;
+                    if ((win32 == 0x27 || win32 == 0x70) && ((hr & 0xFFFF0000) == unchecked((int)0x80070000)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         #endregion

@@ -11,12 +11,13 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: vgmstream-cli
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-18
  */
 
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
@@ -28,8 +29,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Converts every sub-sound of one container through vgmstream and returns the folder that holds the WAVs.
         /// </summary>
         /// <param name="info">A sub-sound of the container to convert.</param>
+        /// <param name="token">Cancellation token to terminate the external process early.</param>
         /// <returns>The temporary folder with the decoded files, or <c>null</c> when the conversion failed.</returns>
-        private static string DecodeWholeContainer(AudioInfo info)
+        private static string DecodeWholeContainer(AudioInfo info, CancellationToken token = default(CancellationToken))
         {
             string toolPath = GetVgmstreamToolPath();
             if (!File.Exists(toolPath) || !File.Exists(info.SourcePath))
@@ -78,23 +80,62 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     System.Threading.Tasks.Task<string> stderrTask = process.StandardError.ReadToEndAsync();
 
                     // Converting a large container takes longer than a single sub-sound.
-                    if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS * 5))
+                    if (token.IsCancellationRequested)
                     {
-                        try { process.Kill(); } catch (Exception) { }
+                        try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
+                        TryDeleteDirectory(tempRoot);
+                        return null;
+                    }
+
+                    var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+                    process.EnableRaisingEvents = true;
+                    process.Exited += (s, e) => tcs.TrySetResult(true);
+                    if (process.HasExited)
+                    {
+                        tcs.TrySetResult(true);
+                    }
+
+                    bool completed = false;
+                    using (token.Register(() =>
+                    {
+                        try
+                        {
+                            if (!process.HasExited)
+                            {
+                                process.Kill();
+                            }
+                        }
+                        catch (Exception) { }
+                        tcs.TrySetCanceled();
+                    }))
+                    {
+                        try
+                        {
+                            completed = tcs.Task.Wait(EXTERNAL_DECODE_TIMEOUT_MS * 5, token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            completed = false;
+                        }
+                    }
+
+                    if (!completed || token.IsCancellationRequested || !process.HasExited)
+                    {
+                        try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
 
                         // Give the readers a moment to end before the process is disposed, so they cannot fault
                         // against a stream that is being closed under them.
                         try
                         {
                             System.Threading.Tasks.Task.WaitAll(
-                                new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 2000);
+                                new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 1000);
                         }
                         catch (Exception)
                         {
                             // A reader that ends with an error after the kill has nothing left to report.
                         }
 
-                        Debug.WriteLine("vgmstream batch decode timed out for " + info.SourcePath);
+                        Debug.WriteLine("vgmstream batch decode timed out or was cancelled for " + info.SourcePath);
                         TryDeleteDirectory(tempRoot);
                         return null;
                     }

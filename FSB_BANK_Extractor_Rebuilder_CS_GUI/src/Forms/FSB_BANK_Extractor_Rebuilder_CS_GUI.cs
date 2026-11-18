@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -164,6 +164,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public FSB_BANK_Extractor_Rebuilder_CS_GUI()
         {
             InitializeComponent();
+            Utilities.OwnerForm = this;
 
             // Perform initial setup on launch.
             CleanupOrphanedTempFiles();
@@ -398,6 +399,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch
             {
                 // Ignore errors during final cleanup; the application is closing either way.
+            }
+            finally
+            {
+                if (Utilities.OwnerForm == this)
+                {
+                    Utilities.OwnerForm = null;
+                }
             }
 
             // Drain-timeout path only: return so the normal message loop ends. Application.Run returns, Main returns

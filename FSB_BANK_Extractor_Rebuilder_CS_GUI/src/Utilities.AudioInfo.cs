@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -477,7 +477,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// would make the smpl chunk describe samples that are not there, so they are clamped to the last frame and
         /// a loop that collapses to nothing is reported as absent.
         /// </remarks>
-        private static void ResolveWavLoopSamples(AudioInfo info, int frameCount, out uint? loopStart, out uint? loopEnd)
+        internal static void ResolveWavLoopSamples(AudioInfo info, int frameCount, out uint? loopStart, out uint? loopEnd)
         {
             loopStart = null;
             loopEnd = null;

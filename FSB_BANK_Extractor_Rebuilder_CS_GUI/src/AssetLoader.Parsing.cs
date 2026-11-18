@@ -41,7 +41,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The starting offset of the FSB data within the file.</param>
         /// <param name="parentNode">The parent <see cref="TreeNode"/> to which sub-sounds will be added.</param>
         /// <param name="progressReporter">A delegate for reporting progress updates.</param>
-        private void ParseFsbFromSource(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        private void ParseFsbFromSource(string path, long offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             if (_isClosing)
             {
@@ -49,7 +49,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Populate FsbFileNode with container-level details.
-            if (parentNode.Tag is FsbFileNode fsbNode)
+            if (parentNode.Tag is FsbFileNode fsbNode && offset >= 0 && offset <= uint.MaxValue)
             {
                 Sound containerSound = new Sound();
                 try
@@ -59,7 +59,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // metadata queries below only read that handle and perform no file I/O.
                     lock (_fmodLock)
                     {
-                        var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                        var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)offset };
                         if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM, ref exinfo, out containerSound) == RESULT.OK)
                         {
                             fsbNode.ContainerInfo = Utilities.GetFsbContainerInfo(containerSound);
@@ -165,8 +165,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The starting offset of the FSB data within the file.</param>
         /// <param name="parentNode">The parent <see cref="TreeNode"/> to which sub-sound nodes will be added.</param>
         /// <param name="progressReporter">A delegate for reporting progress updates during parsing.</param>
-        private void ParseFsbViaFmod(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        private void ParseFsbViaFmod(string path, long offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
+            if (offset < 0 || offset > uint.MaxValue)
+            {
+                return;
+            }
+
             Sound sound = new Sound();
             Sound subSound = new Sound();
             bool containerOpened = false;
@@ -183,7 +188,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // across that I/O would stall playback, the analyzer and every worker for the whole file.
                 lock (_fmodLock)
                 {
-                    var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = offset };
+                    var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)offset };
 
                     // Open the sound ignoring tags to speed up loading and avoid metadata parsing overhead.
                     if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM | MODE.IGNORETAGS, ref exinfo, out sound) == RESULT.OK)
@@ -342,7 +347,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// completely (a non-FSB5 chunk, an unreadable table, a codec this build has no representation for, an entry
         /// without a payload, or a table whose entry count disagrees with the container) keeps the API walk unchanged.
         /// </remarks>
-        private bool TryAppendFsb5SampleTableNodes(string path, uint offset, int numSub,
+        private bool TryAppendFsb5SampleTableNodes(string path, long offset, int numSub,
             Action<string, int> progressReporter, List<TreeNode> newNodes)
         {
             if (_isClosing)
@@ -456,7 +461,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// fields the sample table stores are filled: the priority, 3D, music, tag and sync-point fields are not part of
         /// it and keep their defaults on both paths.
         /// </remarks>
-        private static bool TryCreateFsb5SampleInfo(Utilities.Fsb5SampleEntry entry, string path, uint offset,
+        private static bool TryCreateFsb5SampleInfo(Utilities.Fsb5SampleEntry entry, string path, long offset,
             int codec, Utilities.Fsb5LoopInfo[] loopInfos, out AudioInfo info)
         {
             info = default(AudioInfo);
@@ -642,7 +647,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="parentNode">The parent node for the sub-sounds.</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
         /// <returns><c>true</c> when at least one sub-sound was registered.</returns>
-        private bool ParseFsb5CeltFallback(string path, uint offset, TreeNode parentNode, Action<string, int> progressReporter)
+        private bool ParseFsb5CeltFallback(string path, long offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             int codec = Utilities.ReadFsb5Codec(path, offset);
             if (codec < 0)
@@ -1084,7 +1089,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
         /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
-        internal static bool ParseLegacyFsb(string path, uint offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        internal static bool ParseLegacyFsb(string path, long offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
         {
             try
             {

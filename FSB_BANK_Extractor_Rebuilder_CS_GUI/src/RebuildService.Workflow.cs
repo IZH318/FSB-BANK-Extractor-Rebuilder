@@ -984,73 +984,95 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string bestKnownGoodFilePath = null;
             int attempts = 0;
 
+            // Pre-calculate maximum loop overhead (12 bytes per loop in FSB5: 4-byte flag header + 8-byte payload)
+            // to prevent ApplyLoopFallbackForContainer from expanding the rebuilt container beyond targetSize.
+            int loopOverhead = (originalLoops != null)
+                ? originalLoops.Count(l => l.HasLoop) * 12
+                : 0;
+            long searchTargetSize = Math.Max(0, targetSize - loopOverhead);
+
             progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
 
-            while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
+            long finalSize;
+            while (true)
             {
-                // Each trial spawns fsbankcl, so the search is the longest part of a rebuild and the place a cancel
-                // request has to be honoured. The token is passed into the build, which kills the running
-                // fsbankcl.exe, so a cancel during a trial abandons that trial instead of letting it finish.
-                if (cancellationToken.IsCancellationRequested)
+                while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
                 {
-                    progress?.Report(new ProgressReport("[CANCELLED] Quality search stopped by user.", 100));
-                    if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
-                    return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user." };
+                    // Each trial spawns fsbankcl, so the search is the longest part of a rebuild and the place a cancel
+                    // request has to be honoured. The token is passed into the build, which kills the running
+                    // fsbankcl.exe, so a cancel during a trial abandons that trial instead of letting it finish.
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        progress?.Report(new ProgressReport("[CANCELLED] Quality search stopped by user.", 100));
+                        if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                        return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user." };
+                    }
+
+                    attempts++;
+                    int midQuality = minQuality + (maxQuality - minQuality) / 2;
+                    string tempBuildPath = outputPath + EXTENSION_TEMP;
+
+                    // Create a progress handler that scopes updates to the current optimization trial.
+                    var trialProgress = new Progress<ProgressReport>(report =>
+                    {
+                        double progressWithinBuildPhase = ((double)(attempts - 1) / BINARY_SEARCH_MAX_ATTEMPTS) + (report.Percentage / 100.0 / BINARY_SEARCH_MAX_ATTEMPTS);
+                        int overallPercentage = (int)(progressWithinBuildPhase * 100);
+                        string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, attempts, midQuality, report.Status);
+                        progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
+                    });
+
+                    long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken);
+
+                    if (currentSize != -1 && currentSize <= searchTargetSize)
+                    {
+                        bestKnownQuality = midQuality;
+                        minQuality = midQuality + 1;
+                        if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                        bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
+                        File.Move(tempBuildPath, bestKnownGoodFilePath);
+                    }
+                    else
+                    {
+                        maxQuality = midQuality - 1;
+                        if (File.Exists(tempBuildPath)) File.Delete(tempBuildPath);
+                    }
                 }
 
-                attempts++;
-                int midQuality = minQuality + (maxQuality - minQuality) / 2;
-                string tempBuildPath = outputPath + EXTENSION_TEMP;
-
-                // Create a progress handler that scopes updates to the current optimization trial.
-                var trialProgress = new Progress<ProgressReport>(report =>
+                if (bestKnownQuality == -1)
                 {
-                    double progressWithinBuildPhase = ((double)(attempts - 1) / BINARY_SEARCH_MAX_ATTEMPTS) + (report.Percentage / 100.0 / BINARY_SEARCH_MAX_ATTEMPTS);
-                    int overallPercentage = (int)(progressWithinBuildPhase * 100);
-                    string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, attempts, midQuality, report.Status);
-                    progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
-                });
-
-                long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken);
-
-                if (currentSize != -1 && currentSize <= targetSize)
-                {
-                    bestKnownQuality = midQuality;
-                    minQuality = midQuality + 1;
+                    string msg = $"Could not find any quality that fits within {targetSize} bytes.";
+                    progress?.Report(new ProgressReport(msg, 100));
                     if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
-                    bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
-                    File.Move(tempBuildPath, bestKnownGoodFilePath);
+                    return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
+                }
+
+                progress?.Report(new ProgressReport(string.Format(MSG_OPTIMAL_QUALITY_FORMAT, bestKnownQuality), 95));
+
+                if (File.Exists(bestKnownGoodFilePath))
+                {
+                    if (File.Exists(outputPath)) File.Delete(outputPath);
+                    File.Move(bestKnownGoodFilePath, outputPath);
                 }
                 else
                 {
-                    maxQuality = midQuality - 1;
-                    if (File.Exists(tempBuildPath)) File.Delete(tempBuildPath);
+                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
                 }
-            }
 
-            if (bestKnownQuality == -1)
-            {
-                string msg = $"Could not find any quality that fits within {targetSize} bytes.";
-                progress?.Report(new ProgressReport(msg, 100));
-                if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
-                return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
-            }
+                // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
+                // target and the reported size stay exact.
+                finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
 
-            progress?.Report(new ProgressReport(string.Format(MSG_OPTIMAL_QUALITY_FORMAT, bestKnownQuality), 95));
+                if (finalSize > targetSize && bestKnownQuality > 1 && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
+                {
+                    maxQuality = bestKnownQuality - 1;
+                    minQuality = 1;
+                    bestKnownQuality = -1;
+                    if (File.Exists(outputPath)) File.Delete(outputPath);
+                    continue;
+                }
 
-            if (File.Exists(bestKnownGoodFilePath))
-            {
-                if (File.Exists(outputPath)) File.Delete(outputPath);
-                File.Move(bestKnownGoodFilePath, outputPath);
+                break;
             }
-            else
-            {
-                return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
-            }
-
-            // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
-            // target and the reported size stay exact.
-            long finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
 
             // The fit decision above was taken on the trial's own size, and the loop restore then adds bytes to the
             // container. A build that fitted by less than that overhead is oversized now, so the confirmation the

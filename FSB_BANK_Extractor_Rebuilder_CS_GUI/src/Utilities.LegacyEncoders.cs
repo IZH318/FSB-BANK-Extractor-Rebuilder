@@ -369,7 +369,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 payload = EncodeRawPcm(pcm, channels, planar, 1, (sample, output, offset) =>
                 {
-                    output[offset] = (byte)((sample >> 8) + 128);
+                    output[offset] = info.Pcm8Unsigned
+                        ? (byte)((sample >> 8) + 128)
+                        : (byte)(sample >> 8);
                 });
                 sampleCount = (uint)(pcm.Length / channels);
             }

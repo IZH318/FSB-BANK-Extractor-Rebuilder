@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -239,7 +239,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 byte[] pcmBytes = new byte[pcm.Length * 2];
                 Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
-                byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false);
+                int frameCount = channels > 0 ? pcm.Length / channels : 0;
+                ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
+                byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false, loopStart, loopEnd);
 
                 byte[] wav = new byte[header.Length + pcmBytes.Length];
                 Buffer.BlockCopy(header, 0, wav, 0, header.Length);

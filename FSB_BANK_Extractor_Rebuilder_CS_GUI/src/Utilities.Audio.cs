@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-18
  */
 
 using System;
@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -97,7 +98,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// IMA-ADPCM WAV header with ERR_FORMAT there, and mono/stereo samples in the Xbox IMA frame layout go to
         /// the managed Xbox IMA decoder, so FMOD only handles IMA when that decode fails.
         /// </remarks>
-        public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
+        public static byte[] GetDecodedWavBytes(FMOD.System coreSystem, object coreSystemLock, AudioInfo info, CancellationToken token = default(CancellationToken))
         {
             // ATRAC9, XMA and Opus are decoded by the managed decoders: those codecs are handled here before FMOD.
             if (info.Type == SOUND_TYPE.AT9)
@@ -140,7 +141,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 wavBytes = TryDecodeLegacyCeltToWav(info);
                 if (wavBytes == null)
                 {
-                    wavBytes = TryDecodeWithVgmstream(info);
+                    wavBytes = TryDecodeWithVgmstream(info, token);
                 }
             }
 
@@ -317,7 +318,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, false);
+                    int bytesPerSample = bitsPerSample / 8;
+                    int frameSize = info.Channels * bytesPerSample;
+                    int frameCount = frameSize > 0 ? rawAudioData.Length / frameSize : 0;
+                    ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
+                    byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, false, loopStart, loopEnd);
                     byte[] pcmWav = new byte[pcmHeader.Length + rawAudioData.Length];
                     Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
                     Buffer.BlockCopy(rawAudioData, 0, pcmWav, pcmHeader.Length, rawAudioData.Length);
@@ -527,7 +532,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Step 5: Construct the final WAV file (Header + PCM Data) and return it.
                 using (MemoryStream ms = new MemoryStream())
                 {
-                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
+                    int bytesPerSample = (bits > 0 ? bits : 16) / 8;
+                    int frameSize = ch * bytesPerSample;
+                    int frameCount = frameSize > 0 ? (int)(lenBytes / frameSize) : 0;
+                    ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
+                    byte[] header = CreateWavHeader((int)lenBytes, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT, loopStart, loopEnd);
                     ms.Write(header, 0, header.Length);
 
                     // Read decoded data in chunks to handle large files efficiently.
@@ -577,9 +586,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             return null;
                         }
 
-                        byte[] actualHeader = CreateWavHeader((int)totalRead, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT);
-                        ms.Seek(0, SeekOrigin.Begin);
-                        ms.Write(actualHeader, 0, actualHeader.Length);
+                        int actualFrameCount = frameSize > 0 ? (int)(totalRead / frameSize) : 0;
+                        ResolveWavLoopSamples(info, actualFrameCount, out uint? actualLoopStart, out uint? actualLoopEnd);
+                        byte[] actualHeader = CreateWavHeader((int)totalRead, finalRate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT, actualLoopStart, actualLoopEnd);
+                        if (actualHeader.Length == header.Length)
+                        {
+                            ms.Seek(0, SeekOrigin.Begin);
+                            ms.Write(actualHeader, 0, actualHeader.Length);
+                        }
+                        else
+                        {
+                            byte[] pcmData = new byte[totalRead];
+                            ms.Seek(header.Length, SeekOrigin.Begin);
+                            ms.Read(pcmData, 0, (int)totalRead);
+                            ms.SetLength(0);
+                            ms.Write(actualHeader, 0, actualHeader.Length);
+                            ms.Write(pcmData, 0, pcmData.Length);
+                        }
                     }
 
                     // A short read means FMOD could not deliver the PCM length it declared, which

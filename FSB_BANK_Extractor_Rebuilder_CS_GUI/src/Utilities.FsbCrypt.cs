@@ -41,6 +41,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int FSB_SIGNATURE_SIZE = 4;
 
         #endregion
+        #region Owner Window Access
+        /// <summary>
+        /// Gets or sets the primary UI owner form for thread-safe dialog dispatch.
+        /// </summary>
+        public static Form OwnerForm { get; set; }
+
+        /// <summary>
+        /// Safely retrieves an owner form for UI marshaling without cross-thread collection access.
+        /// </summary>
+        private static Form GetSafeOwnerForm(IWin32Window explicitOwner = null)
+        {
+            if (explicitOwner is Form ef && !ef.IsDisposed && ef.IsHandleCreated)
+            {
+                return ef;
+            }
+
+            var main = OwnerForm;
+            if (main != null && !main.IsDisposed && main.IsHandleCreated)
+            {
+                return main;
+            }
+
+            if (SynchronizationContext.Current is WindowsFormsSynchronizationContext)
+            {
+                try
+                {
+                    var forms = Application.OpenForms;
+                    if (forms != null && forms.Count > 0)
+                    {
+                        var f = forms[0];
+                        if (f != null && !f.IsDisposed && f.IsHandleCreated)
+                        {
+                            return f;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return null;
+        }
+
+        #endregion
         #region Decrypted Copy Cache, Cleanup & Session State
         private static readonly object DecryptedCacheLock = new object();
 
@@ -326,9 +371,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const uint Fsb1DuplicateFlag = 0x00008000;
 
         /// <summary>
-        /// Sample count above which the byte-buffer scanner validates only the header. The offset scan runs per
-        /// byte of a decrypted bank, so walking a 64 MB table for every candidate would make crafted input
-        /// quadratic; the full file check (<see cref="IsConsistentFsb1"/>) validates the table afterwards.
+        /// Sample count above which the whole-container branch of the FSB1 validation accepts the header without
+        /// checking the sample table. The threshold is only consulted when <c>requireWholeContainer</c> is true, and
+        /// no caller passes true in this version: every call site passes false, so the threshold is never reached and
+        /// has no effect on the probe. The offset scan runs per byte of a decrypted bank, so walking a 64 MB table for
+        /// every candidate would make crafted input quadratic if a whole-container caller were added.
         /// </summary>
         private const int MaxFsb1ScanSamples = 1 << 12;
 
@@ -370,8 +417,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">Offset of the candidate signature.</param>
         /// <param name="requireWholeContainer">Whether the buffer must also hold everything the header declares.</param>
         /// <param name="containerEnd">
-        /// End of the container inside <paramref name="data"/>; the whole-container test is bounded by it instead of by
-        /// the buffer length, because the same buffer may go on with other signatures or trailing data.
+        /// End of the container inside <paramref name="data"/>. When <paramref name="requireWholeContainer"/> is true
+        /// the whole-container test is bounded by it instead of by the buffer length, because the same buffer may go
+        /// on with other signatures or trailing data; no caller passes true in this version, so that test never runs.
+        /// The FSB1 branch still reads it to decide whether the buffer covers the sample table, and every caller
+        /// reaches this overload through the overloads that pass the buffer length.
         /// </param>
         /// <returns><c>true</c> when the header fields are consistent.</returns>
         private static bool LooksLikeFsbContainer(byte[] data, int offset, bool requireWholeContainer, long containerEnd)
@@ -788,7 +838,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 var root = new TreeNode(Path.GetFileName(path));
-                bool parsed = AssetLoader.ParseLegacyFsb(path, (uint)offset, root, version, (message, percent) => { });
+                bool parsed = AssetLoader.ParseLegacyFsb(path, offset, root, version, (message, percent) => { });
                 return parsed && root.Nodes.Count > 0 && IsLegacyDataConsistent(path, offset, root);
             }
             catch (Exception)
@@ -1143,52 +1193,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             else
             {
-                // FMOD bank containers keep the FSB payload encrypted in place, so decrypting the whole file above
-                // never produces a signature. Only the "SND " chunk data is transformed in that layout, and that
-                // walk needs random access over the chunk table, so this path still reads the file whole.
-                byte[] original;
-                try
+                // FMOD bank containers keep the FSB payload encrypted in place.
+                // We stream-decrypt the "SND " chunk in 64KB chunks directly into a temporary file
+                // without whole-file buffering, avoiding LOH allocation and supporting files of any size.
+                long payloadStart;
+                if (!TryDecryptBankPayloadStreaming(sourcePath, password, token, out decryptedFile, out payloadStart))
                 {
-                    original = ReadFileWithSizeLimit(sourcePath);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot read '{sourcePath}': {ex.Message}");
-                    return false;
-                }
-
-                if (original == null)
-                {
-                    System.Diagnostics.Debug.WriteLine(
-                        $"TryDecryptFsbFile: '{sourcePath}' exceeds the in-memory decryption limit.");
-                    return false;
-                }
-
-                byte[] bankPayload;
-                int payloadStart;
-                if (!TryDecryptBankPayload(original, password, token, out bankPayload, out payloadStart))
-                {
-                    return false;
-                }
-
-                string bankFile = WriteDecryptedCopy(bankPayload);
-                if (bankFile == null)
-                {
-                    return false;
-                }
-
-                // The offset the payload was validated at is carried through, instead of searching the decrypted
-                // audio for a signature again: the sample data can hold those four bytes by chance, and validating
-                // such a coincidence would both accept the wrong keyword and misplace the container.
-                if (!IsConsistentContainer(bankFile, payloadStart))
-                {
-                    TryDeleteFile(bankFile);
                     return false;
                 }
 
                 System.Diagnostics.Debug.WriteLine(
                     $"TryDecryptFsbFile: decrypted the bank payload of '{sourcePath}'.");
-                decryptedFile = bankFile;
             }
 
             if (decryptedFile == null)
@@ -1268,31 +1283,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region In-Memory Decrypt Read Guard
+        #region Temp Directory Management
         /// <summary>
-        /// Upper bound for the in-memory decryption path, in bytes.
+        /// Returns the directory used for temporary decrypted audio files.
         /// </summary>
-        /// <remarks>
-        /// Only the FMOD bank layout reads the container whole (it walks a RIFF chunk table). The limit keeps a
-        /// corrupt or unusually large bank from turning a decryption attempt into an OutOfMemoryException; the
-        /// whole-file FSB path streams and is not affected.
-        /// </remarks>
-        private const long MaxInMemoryDecryptBytes = 512L * 1024 * 1024;
-
-        /// <summary>
-        /// Reads a file for the in-memory decryption path, refusing anything above the limit.
-        /// </summary>
-        /// <param name="path">File to read. Must not be null.</param>
-        /// <returns>The contents, or <c>null</c> when the file is too large.</returns>
-        private static byte[] ReadFileWithSizeLimit(string path)
+        private static string GetTempDirectory()
         {
-            var info = new FileInfo(path);
-            if (info.Exists && info.Length > MaxInMemoryDecryptBytes)
-            {
-                return null;
-            }
-
-            return File.ReadAllBytes(path);
+            return Path.GetTempPath();
         }
 
         #endregion
@@ -1332,12 +1329,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Creates the path of a decrypted temporary copy.
         /// </summary>
+        /// <param name="extension">The file extension, defaulting to ".fsb".</param>
         /// <returns>The path, or <c>null</c> when the temp folder is unavailable.</returns>
-        private static string CreateDecryptedTempPath()
+        private static string CreateDecryptedTempPath(string extension = ".fsb")
         {
             try
             {
-                return Path.Combine(Path.GetTempPath(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+                return Path.Combine(GetTempDirectory(), "fsbdec_" + Guid.NewGuid().ToString("N") + extension);
             }
             catch (Exception ex)
             {
@@ -1436,7 +1434,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The temporary path, or <c>null</c> when it cannot be written.</returns>
         private static string WriteDecryptedCopy(byte[] data)
         {
-            string path = Path.Combine(Path.GetTempPath(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+            string path = Path.Combine(GetTempDirectory(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
             try
             {
                 File.WriteAllBytes(path, data);
@@ -1686,113 +1684,209 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Bank Payload Decryption
+        #region Streaming Bank Payload Decrypt
         /// <summary>
-        /// Decrypts the encrypted FSB payload of an FMOD bank container in place.
+        /// Streams and decrypts the encrypted FSB payload of an FMOD bank container into a temporary file.
         /// </summary>
-        /// <param name="original">Container contents.</param>
+        /// <param name="sourcePath">Container file path.</param>
         /// <param name="password">Password to try.</param>
         /// <param name="token">Cancellation token; cancelling abandons the attempt.</param>
-        /// <param name="decrypted">Receives the container with its payload decrypted.</param>
+        /// <param name="decryptedFile">Receives the path to the decrypted temporary container.</param>
         /// <param name="dataStart">Receives the offset the decrypted payload was validated at.</param>
         /// <returns><c>true</c> when the payload decrypted into a valid FSB container.</returns>
-        /// <remarks>
-        /// The container header stays readable ("RIFF" / "FEV FMT "), and only the "SND " chunk data is encrypted,
-        /// which is why the whole-file pass cannot succeed for this layout. Leading zero bytes before the payload are
-        /// skipped, and the region is re-encrypted from each key position the skip allows. The offset that was
-        /// validated is reported back so the caller validates exactly this container instead of searching the result
-        /// again.
-        /// </remarks>
-        private static bool TryDecryptBankPayload(byte[] original, string password, CancellationToken token,
-            out byte[] decrypted, out int dataStart)
+        private static bool TryDecryptBankPayloadStreaming(string sourcePath, string password, CancellationToken token,
+            out string decryptedFile, out long dataStart)
         {
-            decrypted = null;
+            decryptedFile = null;
             dataStart = 0;
-            if (original == null || original.Length < 20
-                || original[0] != (byte)'R' || original[1] != (byte)'I'
-                || original[2] != (byte)'F' || original[3] != (byte)'F')
-            {
-                return false;
-            }
 
-            int offset = 12;
-            while (offset + 8 <= original.Length)
+            try
             {
-                int size = BitConverter.ToInt32(original, offset + 4);
-                if (size <= 0 || offset + 8 + size > original.Length)
+                using (FileStream fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(fs))
                 {
-                    break;
-                }
-
-                if (original[offset] == (byte)'S' && original[offset + 1] == (byte)'N'
-                    && original[offset + 2] == (byte)'D' && original[offset + 3] == (byte)' ')
-                {
-                    int chunkDataStart = offset + 8;
-                    int payloadStart = chunkDataStart;
-                    int payloadEnd = offset + 8 + size;
-                    while (payloadStart < payloadEnd && original[payloadStart] == 0)
+                    if (fs.Length < 20)
                     {
-                        payloadStart++;
+                        return false;
                     }
 
-                    // The leading zero bytes can be padding the container wrote before its payload, or they can be
-                    // ciphertext whose first byte happens to be 0x00 (a key byte that cancels the signature byte).
-                    // The two readings start the container at different offsets, so both are tried: the padding one
-                    // keeps the skip, the other decrypts from the start of the chunk so the signature is recovered.
-                    int candidateCount = payloadStart == chunkDataStart ? 1 : 2;
-
-                    for (int algorithm = 0; algorithm < 2; algorithm++)
+                    byte[] head = reader.ReadBytes(12);
+                    if (head.Length < 12 || head[0] != (byte)'R' || head[1] != (byte)'I'
+                        || head[2] != (byte)'F' || head[3] != (byte)'F')
                     {
-                        for (int candidateIndex = 0; candidateIndex < candidateCount; candidateIndex++)
+                        return false;
+                    }
+
+                    long offset = 12;
+                    while (offset + 8 <= fs.Length)
+                    {
+                        fs.Seek(offset, SeekOrigin.Begin);
+                        byte[] chunk = reader.ReadBytes(8);
+                        if (chunk.Length < 8)
                         {
-                            if (token.IsCancellationRequested)
-                            {
-                                return false;
-                            }
-
-                            int candidateStart = candidateIndex == 0 ? payloadStart : chunkDataStart;
-                            int totalPayloadLen = payloadEnd - candidateStart;
-                            if (totalPayloadLen < 0x20)
-                            {
-                                continue;
-                            }
-
-                            // Fast Probe: Decrypt a 4KB probe buffer first to validate FSB container integrity,
-                            // preventing Large Object Heap (LOH) Out-Of-Memory exhaustion on 32-bit architectures.
-                            const int ProbeBufferSize = 4096;
-                            int probeLength = Math.Min(ProbeBufferSize, totalPayloadLen);
-                            byte[] probe = new byte[probeLength];
-                            Buffer.BlockCopy(original, candidateStart, probe, 0, probeLength);
-
-                            int probeKeyPosition = 0;
-                            CryptFsbBuffer(probe, 0, probeLength, password, algorithm, ref probeKeyPosition);
-
-                            if (!LooksLikeFsbContainer(probe, 0, false))
-                            {
-                                continue;
-                            }
-
-                            // Probe passed: Perform full buffer decryption
-                            byte[] candidate = (byte[])original.Clone();
-                            int keyPosition = 0;
-                            CryptFsbBuffer(candidate, candidateStart, totalPayloadLen, password, algorithm,
-                                ref keyPosition);
-
-                            // The whole-container bound is the end of the chunk: the bank continues after it, and the
-                            // declared container is only as long as the payload region, not as long as the file.
-                            if (LooksLikeFsbContainer(candidate, candidateStart, true, payloadEnd))
-                            {
-                                decrypted = candidate;
-                                dataStart = candidateStart;
-                                return true;
-                            }
+                            break;
                         }
+
+                        long size = BitConverter.ToUInt32(chunk, 4);
+                        if (size == 0 || offset + 8 + size > fs.Length)
+                        {
+                            break;
+                        }
+
+                        if (chunk[0] == (byte)'S' && chunk[1] == (byte)'N'
+                            && chunk[2] == (byte)'D' && chunk[3] == (byte)' ')
+                        {
+                            long chunkDataStart = offset + 8;
+                            long payloadEnd = chunkDataStart + size;
+                            long payloadStart = chunkDataStart;
+
+                            const int ZeroScanChunkSize = 4096;
+                            byte[] zeroBuffer = new byte[ZeroScanChunkSize];
+                            bool foundNonZero = false;
+                            while (payloadStart < payloadEnd && !foundNonZero)
+                            {
+                                int toRead = (int)Math.Min(ZeroScanChunkSize, payloadEnd - payloadStart);
+                                fs.Seek(payloadStart, SeekOrigin.Begin);
+                                int read = fs.Read(zeroBuffer, 0, toRead);
+                                if (read <= 0) break;
+                                for (int i = 0; i < read; i++)
+                                {
+                                    if (zeroBuffer[i] != 0)
+                                    {
+                                        payloadStart += i;
+                                        foundNonZero = true;
+                                        break;
+                                    }
+                                }
+                                if (!foundNonZero)
+                                {
+                                    payloadStart += read;
+                                }
+                            }
+
+                            int candidateCount = payloadStart == chunkDataStart ? 1 : 2;
+
+                            for (int algorithm = 0; algorithm < 2; algorithm++)
+                            {
+                                for (int candidateIndex = 0; candidateIndex < candidateCount; candidateIndex++)
+                                {
+                                    if (token.IsCancellationRequested)
+                                    {
+                                        return false;
+                                    }
+
+                                    long candidateStart = candidateIndex == 0 ? payloadStart : chunkDataStart;
+                                    long totalPayloadLen = payloadEnd - candidateStart;
+                                    if (totalPayloadLen < 0x20)
+                                    {
+                                        continue;
+                                    }
+
+                                    const int ProbeBufferSize = 4096;
+                                    int probeLength = (int)Math.Min(ProbeBufferSize, totalPayloadLen);
+                                    byte[] probe = new byte[probeLength];
+                                    fs.Seek(candidateStart, SeekOrigin.Begin);
+                                    int probeRead = fs.Read(probe, 0, probeLength);
+                                    if (probeRead < probeLength)
+                                    {
+                                        continue;
+                                    }
+
+                                    int probeKeyPosition = 0;
+                                    CryptFsbBuffer(probe, 0, probeLength, password, algorithm, ref probeKeyPosition);
+
+                                    if (!LooksLikeFsbContainer(probe, 0, false))
+                                    {
+                                        continue;
+                                    }
+
+                                    string candidateFile = CreateDecryptedTempPath(".bank");
+                                    if (candidateFile == null)
+                                    {
+                                        return false;
+                                    }
+
+                                    bool streamSuccess = false;
+                                    try
+                                    {
+                                        using (FileStream srcStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                                        using (FileStream dstStream = new FileStream(candidateFile, FileMode.Create, FileAccess.Write, FileShare.None))
+                                        {
+                                            const int StreamChunkSize = 65536;
+                                            byte[] streamBuffer = new byte[StreamChunkSize];
+
+                                            long currentPos = 0;
+                                            while (currentPos < candidateStart)
+                                            {
+                                                if (token.IsCancellationRequested) break;
+                                                int toRead = (int)Math.Min(StreamChunkSize, candidateStart - currentPos);
+                                                int read = srcStream.Read(streamBuffer, 0, toRead);
+                                                if (read <= 0) break;
+                                                dstStream.Write(streamBuffer, 0, read);
+                                                currentPos += read;
+                                            }
+
+                                            int keyPosition = 0;
+                                            while (currentPos < payloadEnd)
+                                            {
+                                                if (token.IsCancellationRequested) break;
+                                                int toRead = (int)Math.Min(StreamChunkSize, payloadEnd - currentPos);
+                                                int read = srcStream.Read(streamBuffer, 0, toRead);
+                                                if (read <= 0) break;
+                                                CryptFsbBuffer(streamBuffer, 0, read, password, algorithm, ref keyPosition);
+                                                dstStream.Write(streamBuffer, 0, read);
+                                                currentPos += read;
+                                            }
+
+                                            long fileLength = srcStream.Length;
+                                            while (currentPos < fileLength)
+                                            {
+                                                if (token.IsCancellationRequested) break;
+                                                int toRead = (int)Math.Min(StreamChunkSize, fileLength - currentPos);
+                                                int read = srcStream.Read(streamBuffer, 0, toRead);
+                                                if (read <= 0) break;
+                                                dstStream.Write(streamBuffer, 0, read);
+                                                currentPos += read;
+                                            }
+
+                                            dstStream.Flush(true);
+                                            streamSuccess = !token.IsCancellationRequested && currentPos == fileLength;
+                                        }
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        System.Diagnostics.Debug.WriteLine($"TryDecryptBankPayloadStreaming error: {ex.Message}");
+                                        streamSuccess = false;
+                                    }
+
+                                    if (!streamSuccess)
+                                    {
+                                        TryDeleteFile(candidateFile);
+                                        continue;
+                                    }
+
+                                    if (IsConsistentContainer(candidateFile, candidateStart))
+                                    {
+                                        decryptedFile = candidateFile;
+                                        dataStart = candidateStart;
+                                        return true;
+                                    }
+
+                                    TryDeleteFile(candidateFile);
+                                }
+                            }
+
+                            return false;
+                        }
+
+                        offset += 8 + size + (size & 1L);
                     }
-
-                    return false;
                 }
-
-                offset += 8 + size + (size & 1);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"TryDecryptBankPayloadStreaming cannot read '{sourcePath}': {ex.Message}");
+                return false;
             }
 
             return false;
@@ -1868,7 +1962,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                foreach (string stalePath in Directory.GetFiles(Path.GetTempPath(), "fsbdec_*.fsb"))
+                foreach (string stalePath in Directory.GetFiles(GetTempDirectory(), "fsbdec_*.*"))
                 {
                     try
                     {
@@ -2355,7 +2449,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static Dictionary<string, string> AskEncryptionBatch(List<string> pending, List<string> rejected,
             CancellationToken token)
         {
-            if (System.Windows.Forms.Application.OpenForms.Count == 0)
+            var owner = GetSafeOwnerForm();
+            if (owner == null)
             {
                 // Headless callers have no window, so the automatic search stands in for the dialog.
                 var automatic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2377,7 +2472,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return automatic;
             }
 
-            var owner = System.Windows.Forms.Application.OpenForms[0];
             Dictionary<string, string> result = null;
             try
             {
@@ -2586,20 +2680,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
-                System.Windows.Forms.Form ownerForm = owner as System.Windows.Forms.Form;
-                if (ownerForm == null)
+                System.Windows.Forms.Form ownerForm = GetSafeOwnerForm(owner);
+                if (ownerForm == null || ownerForm.IsDisposed)
                 {
-                    if (System.Windows.Forms.Application.OpenForms.Count == 0)
-                    {
-                        System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
-                        return;
-                    }
-
-                    ownerForm = System.Windows.Forms.Application.OpenForms[0];
-                }
-
-                if (ownerForm.IsDisposed)
-                {
+                    System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
                     return;
                 }
 

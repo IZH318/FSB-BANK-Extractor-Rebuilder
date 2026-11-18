@@ -154,34 +154,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         Sound parentFsbSound = new Sound();
                         bool parentLoaded = false;
 
-                        // FMOD stores the container offset in a 32-bit field. A bank larger than 4 GiB would wrap
-                        // here and silently open a different chunk, so the whole group is refused instead.
-                        if (containerOffset < 0 || containerOffset > uint.MaxValue)
+                        // FMOD stores the container offset in a 32-bit field (CREATESOUNDEXINFO.fileoffset).
+                        // Negative offsets are invalid; offsets > 4 GiB cannot be streamed via the parent FMOD sound,
+                        // so they bypass parent container loading and delegate directly to individual in-memory extraction.
+                        if (containerOffset < 0)
                         {
                             foreach (TreeNode skipped in group)
                             {
                                 failedExtractions.Add((containerPath,
-                                    new NotSupportedException($"Container offset {containerOffset} exceeds the FMOD 32-bit file offset range.")));
+                                    new ArgumentOutOfRangeException(nameof(containerOffset), $"Container offset {containerOffset} is negative.")));
                             }
-                            System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' exceeds the FMOD 32-bit file offset range.");
+                            System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' is negative.");
                             continue;
+                        }
+
+                        bool canStreamParent = containerOffset <= uint.MaxValue;
+                        if (!canStreamParent)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' exceeds 32-bit range; delegating items to individual fallback.");
                         }
 
                         try
                         {
-                            // Step 3: Open the parent FSB container once per group.
-                            lock (_coreSystemLock)
+                            if (canStreamParent)
                             {
-                                CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                                // Step 3: Open the parent FSB container once per group.
+                                lock (_coreSystemLock)
                                 {
-                                    cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
-                                    fileoffset = (uint)containerOffset
-                                };
+                                    CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
+                                    {
+                                        cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)),
+                                        fileoffset = (uint)containerOffset
+                                    };
 
-                                RESULT res = _coreSystem.createSound(containerPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out parentFsbSound);
-                                if (res == RESULT.OK)
-                                {
-                                    parentLoaded = true;
+                                    RESULT res = _coreSystem.createSound(containerPath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref ex, out parentFsbSound);
+                                    if (res == RESULT.OK)
+                                    {
+                                        parentLoaded = true;
+                                    }
                                 }
                             }
 
@@ -404,6 +414,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                                 catch (Exception ex)
                                 {
+                                    if (IsDiskFullException(ex))
+                                    {
+                                        throw;
+                                    }
+
                                     // Keep the item and the cause together: a bare count left the user with no way to
                                     // tell a locked file from a corrupt header. The message is also written to the TSV
                                     // log when verbose logging is on, where every successful row already goes.
@@ -576,6 +591,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch (Exception ex)
                     {
+                        if (IsDiskFullException(ex))
+                        {
+                            throw;
+                        }
+
                         // Log the failure and allow the process to continue to the fallback method.
                         System.Diagnostics.Debug.WriteLine($"Synchronous extraction failed: {ex.Message}");
                         streamSuccess = false;
@@ -605,7 +625,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         progress?.Report(new ProgressReport("Using fallback decoder...", 30));
 
                         // The fallback method decodes the entire audio stream into a byte array first.
-                        byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info);
+                        byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info, cancellationToken);
 
                         if (wavData != null)
                         {

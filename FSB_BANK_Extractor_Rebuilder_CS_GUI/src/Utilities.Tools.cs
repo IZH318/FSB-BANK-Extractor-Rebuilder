@@ -14,12 +14,13 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-18
  */
 
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using FMOD;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -192,7 +193,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Temporary files are always removed, and a non-zero exit code or a missing output file is reported as a
         /// failure so the caller keeps its existing error path.
         /// </remarks>
-        public static byte[] TryDecodeWithVgmstream(AudioInfo info)
+        public static byte[] TryDecodeWithVgmstream(AudioInfo info, CancellationToken token = default(CancellationToken))
         {
             string toolPath = GetVgmstreamToolPath();
             if (!File.Exists(toolPath) || !File.Exists(info.SourcePath))
@@ -210,7 +211,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // During a batch extraction the whole container is converted once and every sub-sound is served from
             // that output, so a file with hundreds of delegated sub-sounds costs a single external process.
-            if (ExternalDecodeBatchMode && TryDecodeFromContainerCache(info, out byte[] batchedWav))
+            if (ExternalDecodeBatchMode && TryDecodeFromContainerCache(info, out byte[] batchedWav, token))
             {
                 return batchedWav;
             }
@@ -336,7 +337,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static bool _externalDecodeCleanupRegistered;
 
-        private static bool TryDecodeFromContainerCache(AudioInfo info, out byte[] wavBytes)
+        private static bool TryDecodeFromContainerCache(AudioInfo info, out byte[] wavBytes, CancellationToken token = default(CancellationToken))
         {
             wavBytes = null;
             string key = info.SourcePath + "|" + info.FileOffset;
@@ -346,7 +347,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!ExternalDecodeFolders.TryGetValue(key, out folder) || !Directory.Exists(folder))
                 {
-                    folder = DecodeWholeContainer(info);
+                    folder = DecodeWholeContainer(info, token);
                     if (folder == null)
                     {
                         return false;
