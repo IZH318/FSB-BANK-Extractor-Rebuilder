@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -776,6 +776,306 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A list of synchronization points defined for the container.
         /// </summary>
         public List<string> SyncPoints;
+    }
+
+    #endregion
+    #region Rebuild Format Profiles
+    /// <summary>
+    /// Describes which rebuild path a source container uses and which output formats are valid for it.
+    /// </summary>
+    public enum RebuildFormatKind
+    {
+        /// <summary>FSB1~4, patched in place so the container version and codec are preserved.</summary>
+        Legacy,
+
+        /// <summary>FSB5 CELT, re-encoded with the source libcelt revision and spliced into the original data window.</summary>
+        Fsb5Celt,
+
+        /// <summary>FSB5 built by fsbankcl, with a selectable target format.</summary>
+        Fsb5Generic,
+
+        /// <summary>Container or codec that the rebuild pipeline cannot handle.</summary>
+        Unsupported
+    }
+
+    /// <summary>
+    /// Holds the rebuild capabilities derived from the source container. The legacy branch marks every FSB1-FSB4
+    /// container as rebuildable from the container version alone; it does not check whether the codec has an
+    /// encoder. The rebuild service runs that check per sub-sound, so the UI can offer a legacy rebuild that the
+    /// service later rejects.
+    /// </summary>
+    public sealed class RebuildFormatProfile
+    {
+        private const int Fsb5CodecPcm8 = 1;
+        private const int Fsb5CodecPcm16 = 2;
+        private const int Fsb5CodecPcm24 = 3;
+        private const int Fsb5CodecPcm32 = 4;
+        private const int Fsb5CodecPcmFloat = 5;
+        private const int Fsb5CodecFadpcm = 16;
+
+        /// <summary>
+        /// The source FSB version character, or <see cref="Utilities.INVALID_FSB_VERSION_CHAR"/> when unknown.
+        /// </summary>
+        public char FsbVersion { get; private set; }
+
+        /// <summary>
+        /// The rebuild path selected for this source.
+        /// </summary>
+        public RebuildFormatKind Kind { get; private set; }
+
+        /// <summary>
+        /// The FSB5 codec identifier, or zero for legacy containers.
+        /// </summary>
+        public int Fsb5Codec { get; private set; }
+
+        /// <summary>
+        /// Human-readable source codec, for example <c>FSB4 / MPEG</c>.
+        /// </summary>
+        public string SourceFormatLabel { get; private set; }
+
+        /// <summary>
+        /// The single fixed format shown while the selector is disabled.
+        /// </summary>
+        public string FixedFormatLabel { get; private set; }
+
+        /// <summary>
+        /// Whether the target format can actually be selected for this source.
+        /// </summary>
+        public bool CanSelectFormat { get; private set; }
+
+        /// <summary>
+        /// Whether the source can be rebuilt at all.
+        /// </summary>
+        public bool CanRebuild { get; private set; }
+
+        /// <summary>
+        /// Whether the generic FSB5 path requires fsbankcl.exe.
+        /// </summary>
+        public bool RequiresFsBank { get; private set; }
+
+        /// <summary>
+        /// The format selected by default. It is the original format whenever that format is a valid target.
+        /// </summary>
+        public SOUND_TYPE DefaultFormat { get; private set; }
+
+        /// <summary>
+        /// Formats the generic FSB5 path can write. Empty when the selector is fixed.
+        /// </summary>
+        public IList<SOUND_TYPE> AllowedFormats { get; private set; }
+
+        /// <summary>
+        /// Why the source cannot be rebuilt, or an empty string when it can.
+        /// </summary>
+        public string Reason { get; private set; }
+
+        private RebuildFormatProfile()
+        {
+            AllowedFormats = new List<SOUND_TYPE>();
+            SourceFormatLabel = "Unknown";
+            FixedFormatLabel = "Unknown";
+            Reason = string.Empty;
+        }
+
+        /// <summary>
+        /// Builds the capability profile for the first sample of one container.
+        /// </summary>
+        /// <param name="items">The samples selected for the rebuild. All must belong to the same container.</param>
+        /// <returns>A profile that describes the only valid rebuild path for the source.</returns>
+        public static RebuildFormatProfile Create(IList<AudioInfo> items)
+        {
+            if (items == null || items.Count == 0)
+            {
+                return Unsupported("No audio samples were supplied for the rebuild.", Utilities.INVALID_FSB_VERSION_CHAR, 0);
+            }
+
+            AudioInfo first = items[0];
+            char version = Utilities.GetFsbVersion(first.SourcePath, first.FileOffset);
+            if (version >= '1' && version <= '4')
+            {
+                string codec = GetLegacyCodecLabel(first);
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Legacy,
+                    SourceFormatLabel = "FSB" + version + " / " + codec,
+                    FixedFormatLabel = codec + " (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = first.Type,
+                    Reason = string.Empty
+                };
+            }
+
+            if (version != '5')
+            {
+                string versionLabel = version == Utilities.INVALID_FSB_VERSION_CHAR ? "unknown" : version.ToString();
+                return Unsupported("Unsupported source FSB version: " + versionLabel + ".", version, 0);
+            }
+
+            int fsb5Codec = first.Fsb5Codec > 0
+                ? first.Fsb5Codec
+                : Utilities.ReadFsb5Codec(first.SourcePath, first.FileOffset);
+            if (fsb5Codec < 0)
+            {
+                return Unsupported("The FSB5 codec identifier could not be read.", version, fsb5Codec);
+            }
+
+            string codecLabel = GetFsb5CodecLabel(fsb5Codec);
+            string sourceLabel = "FSB5 / " + codecLabel;
+
+            if (fsb5Codec == Utilities.Fsb5CodecCelt)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Celt,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "CELT (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
+            if (IsUnsupportedFsb5Codec(fsb5Codec))
+            {
+                return Unsupported(
+                    "FSB5 " + codecLabel + " cannot be rebuilt: FMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.",
+                    version,
+                    fsb5Codec);
+            }
+
+            return new RebuildFormatProfile
+            {
+                FsbVersion = version,
+                Kind = RebuildFormatKind.Fsb5Generic,
+                Fsb5Codec = fsb5Codec,
+                SourceFormatLabel = sourceLabel,
+                FixedFormatLabel = codecLabel + " (source)",
+                CanSelectFormat = true,
+                CanRebuild = true,
+                RequiresFsBank = true,
+                DefaultFormat = GetDefaultTargetFormat(fsb5Codec),
+                AllowedFormats = new List<SOUND_TYPE>
+                {
+                    SOUND_TYPE.VORBIS,
+                    SOUND_TYPE.FADPCM,
+                    SOUND_TYPE.USER
+                },
+                Reason = string.Empty
+            };
+        }
+
+        private static RebuildFormatProfile Unsupported(string reason, char version, int fsb5Codec)
+        {
+            return new RebuildFormatProfile
+            {
+                FsbVersion = version,
+                Kind = RebuildFormatKind.Unsupported,
+                Fsb5Codec = fsb5Codec,
+                SourceFormatLabel = fsb5Codec > 0 ? "FSB5 / " + GetFsb5CodecLabel(fsb5Codec) : "Unknown",
+                FixedFormatLabel = "Unavailable",
+                CanSelectFormat = false,
+                CanRebuild = false,
+                RequiresFsBank = false,
+                DefaultFormat = SOUND_TYPE.UNKNOWN,
+                Reason = reason
+            };
+        }
+
+        private static string GetLegacyCodecLabel(AudioInfo info)
+        {
+            switch (info.Type)
+            {
+                case SOUND_TYPE.MPEG:
+                    return "MPEG";
+                case SOUND_TYPE.OGGVORBIS:
+                case SOUND_TYPE.VORBIS:
+                    return "Vorbis";
+                case SOUND_TYPE.FADPCM:
+                    return "FADPCM";
+                case SOUND_TYPE.RAW:
+                    return info.Format == SOUND_FORMAT.PCM8
+                        || info.Format == SOUND_FORMAT.PCM16
+                        || info.Format == SOUND_FORMAT.PCM24
+                        || info.Format == SOUND_FORMAT.PCM32
+                        || info.Format == SOUND_FORMAT.PCMFLOAT
+                        ? "PCM"
+                        : "RAW";
+                default:
+                    return info.Type.ToString();
+            }
+        }
+
+        private static string GetFsb5CodecLabel(int codec)
+        {
+            switch (codec)
+            {
+                case Fsb5CodecPcm8:
+                    return "PCM8";
+                case Fsb5CodecPcm16:
+                    return "PCM16";
+                case Fsb5CodecPcm24:
+                    return "PCM24";
+                case Fsb5CodecPcm32:
+                    return "PCM32";
+                case Fsb5CodecPcmFloat:
+                    return "PCM Float";
+                case Utilities.Fsb5CodecGcadpcm:
+                    return "GC-ADPCM";
+                case Utilities.Fsb5CodecImaAdpcm:
+                    return "IMA ADPCM";
+                case Utilities.Fsb5CodecVag:
+                    return "VAG";
+                case Utilities.Fsb5CodecXma:
+                    return "XMA";
+                case Utilities.Fsb5CodecMpeg:
+                    return "MPEG";
+                case Utilities.Fsb5CodecCelt:
+                    return "CELT";
+                case Utilities.Fsb5CodecAt9:
+                    return "ATRAC9";
+                case Utilities.Fsb5CodecVorbis:
+                    return "Vorbis";
+                case Utilities.Fsb5CodecOpus:
+                    return "Opus";
+                case Fsb5CodecFadpcm:
+                    return "FADPCM";
+                default:
+                    return "codec " + codec;
+            }
+        }
+
+        private static bool IsUnsupportedFsb5Codec(int codec)
+        {
+            return codec == Utilities.Fsb5CodecGcadpcm
+                || codec == Utilities.Fsb5CodecXma
+                || codec == Utilities.Fsb5CodecAt9
+                || codec == Utilities.Fsb5CodecOpus;
+        }
+
+        private static SOUND_TYPE GetDefaultTargetFormat(int codec)
+        {
+            switch (codec)
+            {
+                case Utilities.Fsb5CodecVorbis:
+                    return SOUND_TYPE.VORBIS;
+                case Fsb5CodecFadpcm:
+                    return SOUND_TYPE.FADPCM;
+                case Fsb5CodecPcm8:
+                case Fsb5CodecPcm16:
+                case Fsb5CodecPcm24:
+                case Fsb5CodecPcm32:
+                case Fsb5CodecPcmFloat:
+                    return SOUND_TYPE.USER;
+                default:
+                    return SOUND_TYPE.VORBIS;
+            }
+        }
     }
 
     #endregion

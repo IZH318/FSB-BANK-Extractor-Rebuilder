@@ -8,8 +8,9 @@
  * specify new audio files for one or more sub-sounds within an FSB container. The form validates the
  * duration of replacement files against the originals, provides clear warnings about potential issues
  * (e.g., mismatched lengths, looping problems), and offers an auto-match feature to streamline the
- * replacement process. All file I/O and analysis operations are performed asynchronously to maintain
- * UI responsiveness.
+ * replacement process. The grid is populated and the replacement files are analysed asynchronously to keep the
+ * UI responsive, while the source container header is read synchronously in the constructor (through
+ * RebuildFormatProfile.Create) before the dialog can appear.
  *
  * Key Features:
  *  - Batch & Single Item Replacement: Manages one or more audio file replacements in a DataGridView.
@@ -22,7 +23,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -94,10 +95,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             "No changes will be applied until you confirm the results.\n" +
             "Do you want to start scanning?";
 
-        private const string MSG_BACKUP_WARNING =
-            "Rebuilding the FSB file is an irreversible action. It is strongly recommended to back up the original file before proceeding.\n\n" +
-            "Have you backed up your original files and wish to start the build?";
-
         private const string MSG_DISCARD_CONFIRM =
             "The list still holds configured replacements.\n\n" +
             "Closing now discards them without rebuilding. Do you want to close?";
@@ -126,15 +123,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly List<AudioInfo> _sourceList;
 
         /// <summary>
-        /// Whether every selected item belongs to an FSB5 CELT container, whose rebuild keeps CELT and ignores the
-        /// target-format selector.
+        /// The rebuild capability profile derived from the source container. It decides whether the format selector
+        /// is live and which fixed value is shown when the source codec is locked (legacy, CELT, IMA, GC-ADPCM).
         /// </summary>
-        private readonly bool _isFsb5CeltSource;
+        private readonly RebuildFormatProfile _formatProfile;
 
         /// <summary>
         /// Whether the FSB5 CELT revision probe could not confidently identify 0.6.1 vs 0.11.0.
         /// </summary>
         private readonly bool _isCeltVersionInconclusive;
+
+        /// <summary>
+        /// One item in the format combo box. Keeping the display text separate from the FMOD value lets a source with
+        /// a locked codec (legacy, CELT, IMA ADPCM, GC-ADPCM) show its fixed value without pretending it is a
+        /// selectable FSB5 target.
+        /// </summary>
+        private sealed class FormatChoice
+        {
+            public SOUND_TYPE Format { get; private set; }
+            public string DisplayName { get; private set; }
+
+            public FormatChoice(SOUND_TYPE format, string displayName)
+            {
+                Format = format;
+                DisplayName = displayName;
+            }
+
+            public override string ToString()
+            {
+                return DisplayName;
+            }
+        }
 
         /// <summary>
         /// The name of the parent container (e.g., .bank or .fsb file).
@@ -187,11 +206,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public RebuildManagerForm(string containerName, List<AudioInfo> audioItems, FMOD.System sharedCoreSystem, object syncLock)
         {
             _containerName = containerName;
-            _sourceList = audioItems;
-            _isFsb5CeltSource = audioItems != null && audioItems.Count > 0
-                && audioItems.TrueForAll(a => a.Fsb5Codec == Utilities.Fsb5CodecCelt);
-            _isCeltVersionInconclusive = _isFsb5CeltSource
-                && audioItems.Exists(a => !a.CeltLibVersionConclusive);
+            _sourceList = audioItems ?? new List<AudioInfo>();
+            _formatProfile = RebuildFormatProfile.Create(_sourceList);
+            _isCeltVersionInconclusive = _formatProfile.Kind == RebuildFormatKind.Fsb5Celt
+                && _sourceList.Exists(a => !a.CeltLibVersionConclusive);
             ResultOptions = new RebuildOptions();
             ResultBatchItems = new List<BatchItem>();
 
@@ -268,8 +286,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             btnCancel.AccessibleName = "Cancel";
             btnCancel.AccessibleDescription = "Closes the dialog without rebuilding.";
 
-            cmbFormat.AccessibleName = "Target format";
-            cmbFormat.AccessibleDescription = "Encoding format used for the rebuilt FSB.";
+            cmbFormat.AccessibleName = _formatProfile.CanSelectFormat ? "Target format" : "Source format";
+            cmbFormat.AccessibleDescription = _formatProfile.CanSelectFormat
+                ? "Encoding format used for the rebuilt FSB."
+                : "The original codec is preserved and the format selector is read-only.";
 
             lblStatus.AccessibleName = "Status";
             lblStatus.AccessibleDescription = "Current operation and its progress.";
@@ -502,36 +522,135 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Format Selector Population
         /// <summary>
-        /// Populates the format selection ComboBox with supported FMOD sound types.
+        /// Populates the format selector from the source container profile. Legacy, CELT, IMA and GC-ADPCM sources
+        /// show one fixed value and cannot be changed, and an unsupported source shows "Unavailable"; only the generic
+        /// FSB5 path offers a target-format list.
         /// </summary>
         private void PopulateFormatComboBox()
         {
-            cmbFormat.Items.Add(SOUND_TYPE.VORBIS);
-            cmbFormat.Items.Add(SOUND_TYPE.FADPCM);
-            cmbFormat.Items.Add(SOUND_TYPE.USER); // Represents uncompressed PCM.
-            cmbFormat.SelectedIndex = 0;
+            cmbFormat.Items.Clear();
 
-            // Enable custom drawing to display "PCM" instead of "USER".
+            // Enable custom drawing to display "PCM" instead of "USER" and to show preserved CELT/legacy values.
             cmbFormat.DrawMode = DrawMode.OwnerDrawFixed;
             cmbFormat.DrawItem += CmbFormat_DrawItem;
             cmbFormat.SelectedIndexChanged += CmbFormat_SelectedIndexChanged;
 
-            // FSB5 CELT is rebuilt by splicing the source codec; fsbankcl cannot encode it, so make the fixed
-            // codec explicit instead of letting the user believe Vorbis/FADPCM/PCM will be written.
-            if (_isFsb5CeltSource)
+            if (_formatProfile.CanSelectFormat)
             {
+                int defaultIndex = 0;
+                foreach (SOUND_TYPE format in _formatProfile.AllowedFormats)
+                {
+                    cmbFormat.Items.Add(new FormatChoice(format, GetFormatDisplayName(format)));
+                    if (format == _formatProfile.DefaultFormat)
+                    {
+                        defaultIndex = cmbFormat.Items.Count - 1;
+                    }
+                }
+
+                cmbFormat.SelectedIndex = defaultIndex;
+                cmbFormat.Enabled = true;
+                grpEncoding.Text = "Encoding Options";
+                lblFmt.Text = "Target:";
+            }
+            else
+            {
+                cmbFormat.Items.Add(new FormatChoice(
+                    _formatProfile.DefaultFormat,
+                    string.IsNullOrEmpty(_formatProfile.FixedFormatLabel) ? "Unavailable" : _formatProfile.FixedFormatLabel));
+                cmbFormat.SelectedIndex = 0;
                 cmbFormat.Enabled = false;
+                grpEncoding.Text = _formatProfile.Kind == RebuildFormatKind.Legacy
+                    ? "Encoding Options (preserved)"
+                    : _formatProfile.Kind == RebuildFormatKind.Fsb5Celt
+                        ? "Encoding Options (fixed)"
+                        : "Encoding Options (unavailable)";
+                lblFmt.Text = "Source:";
+            }
+
+            btnStart.Enabled = _formatProfile.CanRebuild;
+            UpdateFormatInfo();
+        }
+
+        /// <summary>
+        /// Returns the user-facing name of a selectable FSB5 target format.
+        /// </summary>
+        /// <param name="format">The FMOD sound type used by the rebuild pipeline.</param>
+        /// <returns>The label shown in the format combo box.</returns>
+        private static string GetFormatDisplayName(SOUND_TYPE format)
+        {
+            if (format == SOUND_TYPE.USER)
+            {
+                return "PCM";
+            }
+
+            if (format == SOUND_TYPE.VORBIS)
+            {
+                return "Vorbis";
+            }
+
+            if (format == SOUND_TYPE.FADPCM)
+            {
+                return "FADPCM";
+            }
+
+            return format.ToString();
+        }
+
+        #endregion
+        #region Format Explanation Text
+        /// <summary>
+        /// Refreshes the format explanation for the current profile and selected target.
+        /// </summary>
+        private void UpdateFormatInfo()
+        {
+            if (_formatProfile.Kind == RebuildFormatKind.Legacy)
+            {
+                lblFormatInfo.ForeColor = SystemColors.ControlText;
+                lblFormatInfo.Text = _formatProfile.SourceFormatLabel +
+                    " is preserved. Legacy containers are patched in place, so the target format is not used.";
+                return;
+            }
+
+            if (_formatProfile.Kind == RebuildFormatKind.Fsb5Celt)
+            {
                 lblFormatInfo.ForeColor = ColorTextWarningLoop;
                 lblFormatInfo.Text = GetCeltFormatText();
                 return;
             }
 
-            // Trigger the event handler to set the initial info label text.
-            CmbFormat_SelectedIndexChanged(null, null);
+            if (_formatProfile.Kind == RebuildFormatKind.Unsupported)
+            {
+                lblFormatInfo.ForeColor = ColorTextError;
+                lblFormatInfo.Text = _formatProfile.Reason;
+                return;
+            }
+
+            FormatChoice choice = cmbFormat.SelectedItem as FormatChoice;
+            if (choice == null)
+            {
+                lblFormatInfo.ForeColor = SystemColors.ControlText;
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel + ".";
+                return;
+            }
+
+            lblFormatInfo.ForeColor = SystemColors.ControlText;
+            if (choice.Format == SOUND_TYPE.VORBIS)
+            {
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
+                    ". Target: Vorbis. Quality is fitted automatically. (Recommended)";
+            }
+            else if (choice.Format == SOUND_TYPE.FADPCM)
+            {
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
+                    ". Target: FADPCM. Fast fixed-quality encoding; size and quality differ from Vorbis.";
+            }
+            else
+            {
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
+                    ". Target: PCM. WARNING: the rebuilt file will be much larger.";
+            }
         }
 
-        #endregion
-        #region Format Explanation Text
         /// <summary>
         /// Builds the format-panel explanation for an FSB5 CELT source, including the detected revision or the
         /// notice that Start will ask the user to choose 0.6.1 or 0.11.0 when the probe was inconclusive.

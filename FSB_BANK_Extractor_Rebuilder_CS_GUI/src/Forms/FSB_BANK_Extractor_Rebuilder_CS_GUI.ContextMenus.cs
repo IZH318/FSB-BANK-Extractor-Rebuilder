@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -457,13 +457,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Check external tool availability only for generic FSB5 rebuilds.
-                // Legacy FSB (FSB3/FSB4) and FSB5 CELT containers use internal managed encoders and do not require fsbankcl.exe.
-                bool isLegacy = (fsbVersion == '3' || fsbVersion == '4');
-                bool isFsb5Celt = (fsbVersion == '5' && Utilities.ReadFsb5Codec(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset) == Utilities.Fsb5CodecCelt);
-                bool requiresFsBank = !isLegacy && !isFsb5Celt;
+                // Resolve the same capability profile the Rebuild Manager uses, so the tool check and the format
+                // selector cannot disagree about which service path will run.
+                RebuildFormatProfile formatProfile = RebuildFormatProfile.Create(audioList);
+                if (!formatProfile.CanRebuild)
+                {
+                    MessageBox.Show(
+                        formatProfile.Reason,
+                        UiConstants.MsgUnsupportedFormat,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return;
+                }
 
-                if (requiresFsBank && !Utilities.IsFsBankAvailable())
+                if (formatProfile.RequiresFsBank && !Utilities.IsFsBankAvailable())
                 {
                     MessageBox.Show(
                         $"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}",

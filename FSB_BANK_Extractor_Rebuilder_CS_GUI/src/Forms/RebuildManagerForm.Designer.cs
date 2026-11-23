@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-24
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -257,6 +257,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.lblFormatInfo.ForeColor = System.Drawing.SystemColors.ControlText;
             this.lblFormatInfo.Location = new System.Drawing.Point(3, 49);
             this.lblFormatInfo.Name = "lblFormatInfo";
+            this.lblFormatInfo.Padding = new System.Windows.Forms.Padding(9, 2, 6, 1);
             this.lblFormatInfo.Size = new System.Drawing.Size(371, 33);
             this.lblFormatInfo.TabIndex = 2;
             this.lblFormatInfo.Text = "...";
@@ -267,7 +268,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.cmbFormat.FormattingEnabled = true;
             this.cmbFormat.Location = new System.Drawing.Point(64, 21);
             this.cmbFormat.Name = "cmbFormat";
-            this.cmbFormat.Size = new System.Drawing.Size(121, 20);
+            this.cmbFormat.Size = new System.Drawing.Size(170, 20);
             this.cmbFormat.TabIndex = 1;
             // 
             // lblFmt

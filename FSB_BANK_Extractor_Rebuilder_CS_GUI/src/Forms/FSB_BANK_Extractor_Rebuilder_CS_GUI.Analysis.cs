@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -67,12 +67,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
-                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                string selectedPath = FolderPicker.ShowDialog(this.Handle, "Open Folder");
+                if (!string.IsNullOrEmpty(selectedPath))
                 {
-                    if (fbd.ShowDialog() == DialogResult.OK)
-                    {
-                        await LoadContextAsync(new string[] { fbd.SelectedPath });
-                    }
+                    await LoadContextAsync(new string[] { selectedPath });
                 }
             }
             catch (Exception ex)

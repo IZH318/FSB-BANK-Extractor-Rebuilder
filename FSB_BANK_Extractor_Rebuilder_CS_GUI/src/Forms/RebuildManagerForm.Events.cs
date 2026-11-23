@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -538,8 +538,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             ResultBatchItems.Clear();
-            // FSB5 CELT sources keep their source codec; RebuildService.Fsb5Celt ignores this value for them.
-            ResultOptions.EncodingFormat = (SOUND_TYPE)cmbFormat.SelectedItem;
+            // The fixed entries (legacy, CELT, IMA ADPCM, GC-ADPCM or an unsupported source) offer no target format,
+            // and their service paths ignore EncodingFormat. The generic FSB5 path receives the actual target
+            // selected in the combo box.
+            FormatChoice selectedFormat = cmbFormat.SelectedItem as FormatChoice;
+            ResultOptions.EncodingFormat = selectedFormat != null
+                ? selectedFormat.Format
+                : _formatProfile.DefaultFormat;
             ResultOptions.Quality = 100; // Quality is determined by the binary search later.
             int longWarningCount = 0;
             int errorCount = 0;
@@ -605,16 +610,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Provide the final confirmation that carries the backup reminder. The rebuild writes a separate output
-            // file and RebuildService refuses an output path that equals the loaded source container, so the original
-            // file is not overwritten; only the file at the chosen output path can be.
-            if (MessageBox.Show(MSG_BACKUP_WARNING, "Final Confirmation: Backup Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
-            {
-                this.DialogResult = DialogResult.None;
-                return;
-            }
-
             // Every check passed, so the dialog is closing to build: the configuration is being consumed, not discarded.
+            // The rebuild writes a separate output file; the loaded source container is never overwritten.
             _buildStarted = true;
         }
 
@@ -632,27 +629,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // A locked CELT source keeps the source codec; never let a selection event replace the explanation.
-            if (_isFsb5CeltSource)
-            {
-                lblFormatInfo.Text = GetCeltFormatText();
-                return;
-            }
-
-            SOUND_TYPE type = (SOUND_TYPE)cmbFormat.SelectedItem;
-
-            if (type == SOUND_TYPE.VORBIS)
-            {
-                lblFormatInfo.Text = "Quality will be automatically adjusted to fit within the original file size limits. (Recommended)";
-            }
-            else if (type == SOUND_TYPE.FADPCM)
-            {
-                lblFormatInfo.Text = "Uses fixed-quality compression (FADPCM). Faster encoding, but may have lower quality than Vorbis.";
-            }
-            else
-            {
-                lblFormatInfo.Text = "Uncompressed PCM data. WARNING: File size will be very large. Use only if necessary.";
-            }
+            // A locked entry (legacy, CELT, IMA ADPCM, GC-ADPCM or unsupported) keeps its source codec;
+            // UpdateFormatInfo ignores the choice for those profiles and renders the fixed source description instead.
+            UpdateFormatInfo();
         }
 
         /// <summary>
@@ -666,10 +645,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             e.DrawBackground();
             if (e.Index >= 0)
             {
-                SOUND_TYPE type = (SOUND_TYPE)cmbFormat.Items[e.Index];
-                string text = _isFsb5CeltSource && e.Index == cmbFormat.SelectedIndex
-                    ? "CELT (source)"
-                    : type == SOUND_TYPE.USER ? "PCM" : type.ToString();
+                FormatChoice choice = cmbFormat.Items[e.Index] as FormatChoice;
+                string text = choice != null
+                    ? choice.DisplayName
+                    : cmbFormat.Items[e.Index].ToString();
                 using (Brush brush = new SolidBrush(e.ForeColor))
                 {
                     e.Graphics.DrawString(text, e.Font, brush, e.Bounds);

@@ -84,6 +84,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="src\DetailsViewController.cs" />
+    <Compile Include="src\FolderPicker.cs" />
     <Compile Include="src\Forms\AudioAnalyzerForm.cs">
       <SubType>Form</SubType>
     </Compile>

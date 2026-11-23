@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -171,8 +171,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // are refused by the IsFormWorking guard at the top of dgvItems_CellContentClick instead.
             btnAutoMatch.Enabled = isIdle;
             btnClearAll.Enabled = isIdle;
-            btnStart.Enabled = isIdle;
-            cmbFormat.Enabled = isIdle && !_isFsb5CeltSource;
+            btnStart.Enabled = isIdle && _formatProfile.CanRebuild;
+            cmbFormat.Enabled = isIdle && _formatProfile.CanSelectFormat;
 
             // Cancel is how the user interrupts the running operation, so it must stay reachable while working.
             btnCancel.Enabled = true;
