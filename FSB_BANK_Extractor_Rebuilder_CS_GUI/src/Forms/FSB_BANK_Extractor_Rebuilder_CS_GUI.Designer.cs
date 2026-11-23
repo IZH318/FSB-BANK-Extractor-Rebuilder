@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -21,7 +21,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null)) components.Dispose();
+            if (disposing)
+            {
+                CleanupResources(true);
+                if (components != null)
+                {
+                    components.Dispose();
+                }
+            }
             base.Dispose(disposing);
         }
 

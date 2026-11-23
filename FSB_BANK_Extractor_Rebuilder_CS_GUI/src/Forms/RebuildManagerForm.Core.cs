@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -187,6 +187,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Returns whether a row can still be written: the form and grid are alive, the row still belongs to the
+        /// grid, and the dialog was not cancelled while the update was awaiting.
+        /// </summary>
+        /// <param name="row">The row that is about to be updated.</param>
+        /// <returns><c>true</c> when writing the row is safe.</returns>
+        /// <remarks>
+        /// Closing the dialog cancels <see cref="_cts"/> and clears the grid. Continuations posted before that run
+        /// afterwards on the UI thread, and writing <c>row.Cells[...]</c> of a detached row or a cleared column
+        /// throws (NullReferenceException or ArgumentException) out of an <c>async void</c> handler.
+        /// </remarks>
+        private bool CanWriteRowState(DataGridViewRow row)
+        {
+            if (IsDisposed || Disposing || row == null || dgvItems == null || dgvItems.IsDisposed)
+            {
+                return false;
+            }
+
+            if (row.DataGridView == null)
+            {
+                return false;
+            }
+
+            return _cts == null || !_cts.IsCancellationRequested;
+        }
+
+        /// <summary>
         /// Asynchronously updates the state and visual appearance of a DataGridView row based on a replacement file.
         /// </summary>
         /// <param name="row">The <see cref="DataGridViewRow"/> to update.</param>
@@ -196,6 +222,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A second update of the row takes the next version, so the completion of an older one cannot overwrite
             // the state the newer one has already written.
             int version = BeginRowStateUpdate(row);
+
+            if (!CanWriteRowState(row))
+            {
+                EndRowStateUpdate(row, version);
+                return;
+            }
 
             // Handle the case where the replacement is reset to the original.
             if (string.IsNullOrEmpty(newPath))
@@ -244,7 +276,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // A newer update of the same row may have started while this check was awaiting; it owns the row now, so
-            // this older completion must not write its result over the newer one.
+            // this older completion must not write its result over the newer one. The row may also have been
+            // detached when the dialog was closed, so it is rechecked before any cell is touched.
+            if (!CanWriteRowState(row))
+            {
+                EndRowStateUpdate(row, version);
+                return;
+            }
+
             if (!EndRowStateUpdate(row, version))
             {
                 return;

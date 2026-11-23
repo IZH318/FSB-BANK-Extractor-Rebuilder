@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -34,6 +34,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Per-sample mode bit (FSOUND_LOOP_OFF) marking a non-looping sample.
         /// </summary>
         private const uint LEGACY_MODE_LOOP_OFF = 0x00000001;
+
+        /// <summary>
+        /// Per-sample mode bit (FSOUND_LOOP_BIDI) marking a bidirectional loop.
+        /// </summary>
+        private const uint LEGACY_MODE_LOOP_BIDI = 0x00000004;
+
+        /// <summary>
+        /// Bitmask covering all mutual-exclusive legacy loop mode flags (OFF, NORMAL, BIDI).
+        /// </summary>
+        private const uint LEGACY_MODE_LOOP_MASK = LEGACY_MODE_LOOP_OFF | LEGACY_MODE_LOOP_NORMAL | LEGACY_MODE_LOOP_BIDI;
 
         /// <summary>
         /// Writes the requested loop points into the sample headers of a rebuilt FSB3/4 container.
@@ -168,8 +178,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                     fs.Seek(entry + 0x30, SeekOrigin.Begin);
                                     uint mode = reader.ReadUInt32();
-                                    mode |= LEGACY_MODE_LOOP_NORMAL;
-                                    mode &= ~LEGACY_MODE_LOOP_OFF;
+                                    mode = (mode & ~LEGACY_MODE_LOOP_MASK) | LEGACY_MODE_LOOP_NORMAL;
                                     fs.Seek(entry + 0x30, SeekOrigin.Begin);
                                     writer.Write(mode);
                                     patched++;

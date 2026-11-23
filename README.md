@@ -616,6 +616,9 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
     ├─ mp3/
     │   ├─ x86/
     │   └─ x64/
+    ├─ opus/
+    │   ├─ x86/    <-- (32비트 libopus, FMOD `api\fsbank\lib\x86`에서 복사)
+    │   └─ x64/    <-- (64비트 libopus, FMOD `api\fsbank\lib\x64`에서 복사)
     └─ vorbis/
         ├─ x86/
         └─ x64/
@@ -670,6 +673,9 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
     ├─ mp3/
     │   ├─ x86/
     │   └─ x64/
+    ├─ opus/
+    │   ├─ x86/    <-- (32비트 libopus, FMOD `api\fsbank\lib\x86`에서 복사)
+    │   └─ x64/    <-- (64비트 libopus, FMOD `api\fsbank\lib\x64`에서 복사)
     └─ vorbis/
         ├─ x86/
         └─ x64/

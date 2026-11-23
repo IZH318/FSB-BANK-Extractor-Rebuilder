@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: LibAtrac9
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -209,26 +209,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             int frames = framesToWrite;
             int bytes = frames * channels * 2;
-            byte[] pcm = new byte[bytes];
-            int offset = 0;
+            int rate = config.SampleRate > 0 ? config.SampleRate : info.Frequency;
+
+            // Keep the container's loop points: without the smpl chunk a rebuilt ATRAC9 sound plays once and stops.
+            ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(bytes, rate, channels, 16, false, loopStart, loopEnd);
+            byte[] wav = new byte[header.Length + bytes];
+            Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+
+            int offset = header.Length;
             for (int frameIndex = 0; frameIndex < frames; frameIndex++)
             {
                 for (int channel = 0; channel < channels; channel++)
                 {
                     short sample = output[channel][frameIndex];
-                    pcm[offset++] = (byte)(sample & 0xFF);
-                    pcm[offset++] = (byte)((sample >> 8) & 0xFF);
+                    wav[offset++] = (byte)(sample & 0xFF);
+                    wav[offset++] = (byte)((sample >> 8) & 0xFF);
                 }
             }
 
-            int rate = config.SampleRate > 0 ? config.SampleRate : info.Frequency;
-
-            // Keep the container's loop points: without the smpl chunk a rebuilt ATRAC9 sound plays once and stops.
-            ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
-            byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
-            byte[] wav = new byte[header.Length + pcm.Length];
-            Buffer.BlockCopy(header, 0, wav, 0, header.Length);
-            Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
             return wav;
         }
 

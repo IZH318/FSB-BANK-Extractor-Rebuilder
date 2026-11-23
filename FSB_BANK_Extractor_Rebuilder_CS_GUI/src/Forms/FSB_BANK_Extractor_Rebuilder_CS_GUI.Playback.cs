@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -453,9 +453,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // ItemCheck fires BEFORE the ListView applies the new state, so e.NewValue is the
             // authoritative value here (ListViewItem.Checked is still the old one).
-            if (lvSearchResults.Items[e.Index].Tag is TreeNode node && node.Checked != (e.NewValue == CheckState.Checked))
+            if (lvSearchResults.Items[e.Index].Tag is TreeNode node)
             {
-                node.Checked = e.NewValue == CheckState.Checked;
+                bool newChecked = e.NewValue == CheckState.Checked;
+                if (node.Checked != newChecked)
+                {
+                    // The clicked row is written first so a leaf row is already correct when the node write below
+                    // raises AfterCheck. That handler runs synchronously: it propagates the state to the node's
+                    // children and then calls SyncCheckedFromNodes, which still regenerates the whole list (and
+                    // resets the selection and the details panel) from inside the ItemCheck event whenever a child
+                    // row now differs from its node.
+                    _searchController?.SyncCheckedFromNode(node, newChecked);
+                    node.Checked = newChecked;
+                }
             }
         }
 

@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -57,6 +57,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <see cref="VECTORSCOPE_WINDOW_FRAMES"/> are published per snapshot.
             /// </summary>
             public const int FFT_WINDOW_SIZE = 4096;
+
+            /// <summary>
+            /// Peak level that counts as a clip. PCM16's positive full scale is 32767/32768 (0.99997), so a
+            /// threshold of exactly 1.0 missed every positive-side clip.
+            /// </summary>
+            public const float CLIP_THRESHOLD = 32767f / 32768f;
 
             /// <summary>
             /// The threshold in decibels below which the signal is considered silent.
@@ -653,11 +659,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <param name="frames">The number of valid frames in <paramref name="pcm"/>.</param>
             /// <param name="channels">The number of interleaved channels per frame.</param>
             /// <param name="bufferIndex">The index of the triple-buffer slot that holds <paramref name="pcm"/>, or <c>-1</c> when the buffer does not come from that pool.</param>
-            public VectorscopeSnapshot(float[] pcm, int frames, int channels)
+            public VectorscopeSnapshot(float[] pcm, int frames, int channels, int bufferIndex = -1)
             {
                 Pcm = pcm;
                 Frames = frames;
                 Channels = channels;
+                BufferIndex = bufferIndex;
             }
 
             /// <summary>Gets the interleaved frames.</summary>
@@ -668,21 +675,50 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             /// <summary>Gets the number of interleaved channels per frame.</summary>
             public int Channels { get; }
+
+            /// <summary>Gets the buffer index in the triple buffer pool.</summary>
+            public int BufferIndex { get; }
         }
 
         #endregion
         #region Vectorscope Snapshot & Buffer Pool
         /// <summary>
-        /// The interleaved L/R window published to the paint code. The reader fills the back buffer and publishes it
-        /// with <see cref="Interlocked.Exchange{T}(ref T, T)"/>, so the paint path always reads an array that is not
-        /// being written and never sees a half updated window.
+        /// The interleaved L/R window published to the paint code. The reader fills an unconsumed buffer from a
+        /// triple-buffered pool and publishes it under a lock, so the paint path always reads an array that is not
+        /// being written and never sees a half updated window or torn frames.
         /// </summary>
         private VectorscopeSnapshot _vectorscopeSnapshot;
 
-        /// <summary>
-        /// The buffer the reader fills before publishing it; it is never the buffer the published snapshot holds.
-        /// </summary>
-        private float[] _vectorscopePcmBack;
+        private readonly object _vectorscopeLock = new object();
+        private float[][] _vectorscopeBuffers;
+        private int _vectorscopeConsumerIndex = -1;
+        private int _vectorscopePublishedIndex = -1;
+
+        private VectorscopeSnapshot AcquireVectorscopeSnapshot()
+        {
+            if (!_vectorscopeReaderEnabled)
+            {
+                return null;
+            }
+
+            lock (_vectorscopeLock)
+            {
+                VectorscopeSnapshot snapshot = _vectorscopeSnapshot;
+                if (snapshot != null)
+                {
+                    _vectorscopeConsumerIndex = snapshot.BufferIndex;
+                }
+                return snapshot;
+            }
+        }
+
+        private void ReleaseVectorscopeSnapshot()
+        {
+            lock (_vectorscopeLock)
+            {
+                _vectorscopeConsumerIndex = -1;
+            }
+        }
 
         #endregion
         #region Vectorscope Roll Buffers & Reader Runtime State

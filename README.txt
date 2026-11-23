@@ -38,6 +38,11 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
    - Qt6Network.dll
    - Qt6Widgets.dll
 
+C. [Opus 디코딩용 - 32비트(x86) 전용] - FMOD Engine 설치 폴더의 'api\fsbank\lib\x86'에서 복사하세요.
+   - 대상: runtime\opus\x86
+   - opus.dll
+   - 64비트(x64)는 'runtime\fmod\fsbank\opus.dll'을 그대로 사용할 수 있습니다. (필요 시 'api\fsbank\lib\x64'의 파일을 `runtime\opus\x64`에 넣어도 됩니다.)
+
 
 --- 사용 방법 (설치 순서) ---
 
@@ -58,6 +63,10 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
 
    [리빌드용 파일]
    - 'bin' 폴더에서 'fsbankcl.exe' 및 위에 명시된 모든 관련 DLL들을 복사해 `runtime\fmod\fsbank`에 넣습니다.
+
+   [Opus 디코딩용 파일 (32비트 전용)]
+   - 32비트(x86)로 실행하려면 'api\fsbank\lib\x86'의 'opus.dll'을 `runtime\opus\x86`에 넣습니다.
+   - 64비트(x64)는 `runtime\fmod\fsbank\opus.dll`을 그대로 사용할 수 있습니다.
 
 4. 폴더 구조 확인:
    - 파일을 다 넣었을 때 아래와 같은 구조가 되어야 합니다.
@@ -95,6 +104,9 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
            +-- fsbank\    <-- (리빌드 기능 사용 시 fsbankcl.exe 및 관련 DLL)
        +-- mp2\
        +-- mp3\
+       +-- opus\
+           +-- x86\   <-- (32비트 opus.dll)
+           +-- x64\   <-- (64비트 opus.dll)
        +-- vorbis\
 
 5. 프로그램 실행:
@@ -113,6 +125,10 @@ B. [리빌드 기능용] - FMOD Engine 설치 폴더의 'bin' 경로에서 복�
 3. 윈도우 보안 차단 해제:
    - 외부에서 가져온 DLL 파일을 윈도우가 차단할 수 있습니다.
    - 각 DLL 파일 우클릭 -> 속성 -> 하단 '차단 해제' 체크 후 적용해 보세요.
+
+4. Opus 오디오 추출 실패 (32비트):
+   - `runtime\opus\x86`에 'opus.dll'이 없으면 FSB5 Opus를 디코딩할 수 없습니다.
+   - FMOD Engine 설치 폴더의 'api\fsbank\lib\x86'에서 'opus.dll'을 복사해 넣으세요.
 
 
 --- 저작권 및 출처 ---
@@ -163,6 +179,11 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
    - Qt6Network.dll
    - Qt6Widgets.dll
 
+C. [For Opus Decoding - 32-bit (x86) only] - Copy from 'api\fsbank\lib\x86' in your FMOD Engine folder:
+   - Target: runtime\opus\x86
+   - opus.dll
+   - 64-bit (x64) builds can keep using 'runtime\fmod\fsbank\opus.dll'. (Optionally copy 'api\fsbank\lib\x64\opus.dll' to `runtime\opus\x64`.)
+
 
 --- How to Use (Installation Steps) ---
 
@@ -183,6 +204,10 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
 
    [For Rebuilding]
    - Go to the 'bin' folder and copy 'fsbankcl.exe' and all other related DLLs listed above into `runtime\fmod\fsbank`.
+
+   [For Opus Decoding (32-bit only)]
+   - To run the 32-bit (x86) build, copy 'opus.dll' from 'api\fsbank\lib\x86' into `runtime\opus\x86`.
+   - The 64-bit (x64) build can keep using `runtime\fmod\fsbank\opus.dll`.
 
 4. Verify Folder Structure:
    - After copying, your folder should look like this:
@@ -220,6 +245,9 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
            +-- fsbank\    <-- (fsbankcl.exe and related DLLs for rebuilding)
        +-- mp2\
        +-- mp3\
+       +-- opus\
+           +-- x86\   <-- (32-bit opus.dll)
+           +-- x64\   <-- (64-bit opus.dll)
        +-- vorbis\
 
 5. Run the Program:
@@ -238,6 +266,10 @@ B. [For Rebuilding Feature] - Copy from the 'bin' path in your FMOD Engine folde
 3. Unblock Files:
    - Windows might block copied DLL files.
    - Right-click each DLL -> Properties -> Check 'Unblock' at the bottom -> Apply.
+
+4. Opus extraction fails (32-bit):
+   - Without 'opus.dll' in `runtime\opus\x86`, FSB5 Opus cannot be decoded.
+   - Copy 'opus.dll' from 'api\fsbank\lib\x86' in your FMOD Engine installation.
 
 
 --- Credits & Copyright ---

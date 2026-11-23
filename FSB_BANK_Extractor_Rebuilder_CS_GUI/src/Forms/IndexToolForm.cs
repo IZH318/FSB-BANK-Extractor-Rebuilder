@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -63,6 +63,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// index (see <see cref="txtInput_TextChanged"/> and <see cref="btnOk_Click"/>).
         /// </remarks>
         public bool IsJumpMode { get; private set; }
+
+        /// <summary>
+        /// Whether the current Select mode was chosen automatically for a range input. When the input becomes a
+        /// single index again the mode returns to Jump; a Select choice made while this flag was already clear is
+        /// left alone.
+        /// </summary>
+        private bool _autoSwitchedToSelect;
 
         #endregion
 
@@ -112,7 +119,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // while that flag was already clear is kept.
             if (isMultiRange)
             {
-                rdoSelect.Checked = true;
+                if (!rdoSelect.Checked)
+                {
+                    rdoSelect.Checked = true;
+                    _autoSwitchedToSelect = true;
+                }
+            }
+            else if (_autoSwitchedToSelect)
+            {
+                // The input is a single index again: Select was only switched on by the range input, so the mode
+                // returns to Jump.
+                _autoSwitchedToSelect = false;
+                if (!rdoJump.Checked)
+                {
+                    rdoJump.Checked = true;
+                }
             }
         }
 

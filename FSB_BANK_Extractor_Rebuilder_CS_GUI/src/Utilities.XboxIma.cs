@@ -6,11 +6,11 @@
  * One part of the partial <c>Utilities</c> class. FSB3/4 mark IMA ADPCM with FSOUND_IMAADPCM, but the
  * payload layout depends on the channel count:
  *
- *  - 1-2 channels with no FSOUND_MULTICHANNEL flag use the Xbox IMA layout: one 0x24-byte frame per
+ *  - 1-2 channels (and no FSOUND_MULTICHANNEL flag) use the Xbox IMA layout: one 0x24-byte frame per
  *    channel, holding an int16 predictor, a step index, a reserved byte and 32 data bytes. The header
- *    sample is written to the output and the last nibble of the frame is unused. The non-interleaved
- *    flag is not tested, so a 1-2 channel non-interleaved sample also takes this Xbox IMA path.
- *  - More than two channels or the multichannel flag use the interleaved-header FSB IMA layout that
+ *    sample is written to the output and the last nibble of the frame is unused.
+ *  - More than two channels, the multichannel flag, or the non-interleaved flag, use the
+ *    interleaved-header FSB IMA layout that
  *    <see cref="Utilities.Ima"/> already handles.
  *
  * The Xbox layout differs from the FSB layout only in how the data bytes are grouped: for stereo, a
@@ -22,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -53,7 +53,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static bool UsesFsbImaLayout(AudioInfo info)
         {
-            return info.Channels > 2 || ((uint)info.Mode & (uint)FsbModeFlags.Multichannel) != 0;
+            return info.Channels > 2 || ((uint)info.Mode & (uint)FsbModeFlags.Multichannel) != 0 || info.NonInterleaved;
         }
 
         /// <summary>

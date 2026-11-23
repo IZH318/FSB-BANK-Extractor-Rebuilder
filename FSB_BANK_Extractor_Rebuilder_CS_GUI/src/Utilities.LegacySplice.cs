@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -143,8 +143,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
                         if ((reader.ReadUInt32() & LEGACY_MODE_DUPLICATE) != 0)
                         {
-                            reason = "The sub-sound is a duplicate (FSOUND_DUPLICATE) that shares the previous sample's data, so it cannot be replaced.";
-                            return false;
+                            // A duplicate owns no payload of its own. The previous sample's data is the real
+                            // target, so leave this entry unchanged instead of failing the whole container.
+                            // Surface the link so the caller can tell the user which source sub-sound controls it.
+                            int linkedIndex = info.Index > 0 ? info.Index - 1 : 0;
+                            reason = string.Format(
+                                "FSOUND_DUPLICATE: sub-sound {0} shares data with previous sub-sound {1}; modify sub-sound {1} to change both.",
+                                info.Index, linkedIndex);
+                            return true;
                         }
                     }
 
@@ -187,14 +193,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
                         uint mode = reader.ReadUInt32();
+                        mode &= ~LEGACY_MODE_LOOP_MASK;
                         if (loopEnd > loopStart)
                         {
                             mode |= LEGACY_MODE_LOOP_NORMAL;
-                            mode &= ~LEGACY_MODE_LOOP_OFF;
                         }
                         else
                         {
-                            mode &= ~LEGACY_MODE_LOOP_NORMAL;
                             mode |= LEGACY_MODE_LOOP_OFF;
                         }
 

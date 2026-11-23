@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -106,6 +106,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Tracks the current operational state of the application (e.g., Idle, Loading).
         /// </summary>
         private ApplicationState _currentState = ApplicationState.Idle;
+
         /// <summary>
         /// A flag that indicates the application is in the process of closing, used to gracefully terminate background tasks.
         /// </summary>
@@ -176,9 +177,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lvSearchResults.ContextMenuStrip = null;
 
             // Initialize core services and controllers to delegate application logic.
-            _detailsViewController = new DetailsViewController(listViewDetails);
-            _searchController = new SearchController();
+            // The manager is created first so its lock can be handed to the details controller: GetDetails reads
+            // Studio objects and must be serialised with the background playback thread.
             _fmodManager = new FmodManager();
+            _detailsViewController = new DetailsViewController(listViewDetails, _fmodManager.SyncLock);
+            _searchController = new SearchController();
 
             // A failed initialization used to be ignored: the window opened normally and every later operation then
             // failed at an unrelated place. Report why instead, and say which native module is missing when the loader
@@ -358,14 +361,53 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // to run its own continuation; waiting without it would simply freeze the window for the whole timeout.
             bool jobsDrained = WaitForJobsToFinish(TimeSpan.FromSeconds(5));
 
+            CleanupResources(jobsDrained);
+
+            // Drain-timeout path only: return so the normal message loop ends. Application.Run returns, Main returns
+            // and the process exits on its own; no Process.Kill() is issued, so an in-flight write is never truncated
+            // by the shutdown path itself and no orphaned child process is left behind.
+        }
+
+        #endregion
+        #region Idempotent Resource Cleanup
+        private bool _resourcesDisposed = false;
+        private bool _fmodDisposed = false;
+
+        /// <summary>
+        /// Set when the job drain timed out: the abandoned worker keeps the native handles it is using, and the
+        /// FMOD manager's Dispose() in <see cref="CleanupResources"/> is skipped for the rest of the run. The flag
+        /// is checked only at that Dispose() call, so <see cref="Dispose(bool)"/> still runs
+        /// <see cref="CleanupResources"/> after <see cref="OnFormClosing"/> and repeats the teardown, including the
+        /// native stop, before the check is reached.
+        /// </summary>
+        private bool _fmodReleaseForbidden = false;
+
+        /// <summary>
+        /// Releases all managed and unmanaged resources held by the form in an idempotent manner.
+        /// Can be called from both OnFormClosing and Dispose(bool).
+        /// </summary>
+        /// <param name="disposeFmod">Whether to dispose FMOD native resources (only safe when jobs have drained or no jobs are running).</param>
+        private void CleanupResources(bool disposeFmod = true)
+        {
+            if (_resourcesDisposed && _fmodDisposed)
+            {
+                return;
+            }
+
+            // A drain failure is permanent for this process: the abandoned worker keeps the handles it is using,
+            // so the FMOD manager's Dispose() is skipped for the rest of the run. The later Dispose(bool) call still
+            // runs this method and repeats the teardown up to that point.
+            if (!disposeFmod)
+            {
+                _fmodReleaseForbidden = true;
+            }
+
             try
             {
-                // Step 2: Request cancellation of the running job before any resource is released.
-                // Stop playback and cancel its pending tasks.
+                // Stop playback and cancel pending playback tasks
                 _fmodManager?.Stop();
 
-                // Step 3: Close and dispose the owned analyzer window while the shared FMOD systems are still
-                // alive, so its render timer and background reader stop before their FMOD handles are released.
+                // Close and dispose analyzer window
                 if (_audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
                 {
                     try
@@ -374,27 +416,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch
                     {
-                        // Ignore errors while closing the child window; shutdown must still proceed.
                     }
+                    _audioAnalyzer = null;
                 }
 
-                // Step 4: Dispose of FMOD resources to prevent audio driver locks. A worker that outlived the
-                // deadline still holds a copy of the native system handles, so releasing them underneath it would
-                // free handles it may enter next. In that case the native objects are left to process teardown.
-                if (_fmodManager != null && jobsDrained)
+                // Dispose FMOD if requested and not already disposed
+                if (_fmodManager != null && disposeFmod && !_fmodReleaseForbidden && !_fmodDisposed)
                 {
                     _fmodManager.Dispose();
+                    _fmodDisposed = true;
                 }
 
-                // Dispose of other managed resources.
-                _searchController?.Dispose();
+                if (!_resourcesDisposed)
+                {
+                    // Dispose search controller and timers
+                    _searchController?.Dispose();
 
-                // Stop and dispose timers.
-                _mainUpdateTimer?.Stop();
-                _mainUpdateTimer?.Dispose();
+                    _mainUpdateTimer?.Stop();
+                    _mainUpdateTimer?.Dispose();
 
-                _autoPlayDebounceTimer?.Stop();
-                _autoPlayDebounceTimer?.Dispose();
+                    _autoPlayDebounceTimer?.Stop();
+                    _autoPlayDebounceTimer?.Dispose();
+
+                    try
+                    {
+                        _jobCancellation?.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                    _jobCancellation = null;
+
+                    try
+                    {
+                        _loadCancellation?.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                    _loadCancellation = null;
+
+                    _resourcesDisposed = true;
+                }
             }
             catch
             {
@@ -407,10 +470,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     Utilities.OwnerForm = null;
                 }
             }
-
-            // Drain-timeout path only: return so the normal message loop ends. Application.Run returns, Main returns
-            // and the process exits on its own; no Process.Kill() is issued, so an in-flight write is never truncated
-            // by the shutdown path itself and no orphaned child process is left behind.
         }
 
         #endregion
@@ -428,11 +487,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private bool WaitForJobsToFinish(TimeSpan timeout)
         {
-            Task[] pending = { _loadTask, _jobTask };
             DateTime deadline = DateTime.UtcNow + timeout;
 
             while (DateTime.UtcNow < deadline)
             {
+                Task[] pending = { _loadTask, _jobTask };
                 bool allCompleted = true;
                 foreach (Task task in pending)
                 {
@@ -450,11 +509,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // A re-entrant close request is refused in OnFormClosing, so pumping here cannot start a second
                 // shutdown; it only lets the in-flight continuations run.
-                Application.DoEvents();
+                try
+                {
+                    Application.DoEvents();
+                }
+                catch
+                {
+                    // Ignore pump errors during teardown
+                }
+
                 System.Threading.Thread.Sleep(10);
             }
 
-            return false;
+            return (_loadTask == null || _loadTask.IsCompleted) &&
+                   (_jobTask == null || _jobTask.IsCompleted);
         }
 
         #endregion
@@ -510,15 +578,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Creates the cancellation source for a new job and shows the Cancel button.
         /// </summary>
         /// <returns>The token the job must observe.</returns>
-        private CancellationToken BeginCancellableJob()
+        private CancellationToken BeginCancellableJob(bool showCancelButton = true)
         {
             _jobCancellation?.Dispose();
             _jobCancellation = new CancellationTokenSource();
 
             if (_cancelButton != null)
             {
-                _cancelButton.Visible = true;
-                _cancelButton.Enabled = true;
+                _cancelButton.Visible = showCancelButton;
+                _cancelButton.Enabled = showCancelButton;
             }
 
             return _jobCancellation.Token;

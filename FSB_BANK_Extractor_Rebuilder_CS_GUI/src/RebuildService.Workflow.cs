@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -143,6 +143,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     OnLogReceived?.Invoke($"[WARNING] The previous workspace could not be deleted; continuing in '{workspacePath}'.");
                 }
             }
+            _activeWorkspacePath = workspacePath;
             Directory.CreateDirectory(workspacePath);
 
             string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
@@ -215,12 +216,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 finalManifest.BuildFormat = buildType;
 
-                // FMOD only opens FSB5 containers, so an FSB3/4 source yields no sub-sounds through it. Those
-                // containers are enumerated with the application's own legacy parser instead, which keeps the
-                // build list populated instead of producing an empty soundbank.
-                if (totalNumSubSounds == 0)
+                // If there are no sub-sounds in the container, return the empty manifest.
+                if (totalNumSubSounds <= 0)
                 {
-                    TryBuildLegacyWorkspace(tempFsbPath, audioSourcePath, progress, finalManifest, finalPaths, cancellationToken);
                     return new { Manifest = finalManifest, Paths = finalPaths };
                 }
 
@@ -383,10 +381,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string combined = Path.GetFullPath(Path.Combine(baseDirectory, fileName));
             string root = Path.GetFullPath(baseDirectory);
 
+            // Normalize trailing separator on root to prevent duplicate separators (e.g., "C:\dir\\")
+            // which causes false positive traversal detection when baseDirectory has a trailing slash or is a drive root.
+            string rootWithSeparator = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string rootWithoutSeparator = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
             // The comparison has to include the trailing separator, otherwise "C:\work" would also accept
             // "C:\workspace-escape".
-            if (!combined.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(combined, root, StringComparison.OrdinalIgnoreCase))
+            if (!combined.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(combined, rootWithoutSeparator, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(combined, rootWithSeparator, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException(
                     $"The rebuild manifest references '{fileName}', which resolves outside the workspace.");
@@ -491,7 +495,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         tempInfo = Utilities.GetAudioInfo(newSound, 0, item.NewFilePath, 0);
                         Utilities.SafeRelease(ref newSound);
                     }
-                    await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath, null, true, cancellationToken);
+
+                    // Replacements produced by this application are already canonical WAV files. Re-decoding one
+                    // through FMOD is unnecessary and can deadlock for large multichannel samples, so copy it
+                    // directly into the workspace. Non-WAV replacements keep the decoding path.
+                    if (string.Equals(Path.GetExtension(item.NewFilePath), ".wav", StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Copy(item.NewFilePath, targetWavPath, true);
+                    }
+                    else
+                    {
+                        await _extractionService.ExtractSingleWavAsync(tempInfo, targetWavPath, null, true, cancellationToken);
+                    }
 
                     // The decoder writes a plain WAV header, so the original loop has to be re-applied; otherwise a
                     // replaced looping sub-sound would silently lose its loop. Prefer the sample-accurate points the
@@ -587,131 +602,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
-        #region Legacy FSB3/4 Workspace Extraction
-        /// <summary>
-        /// Enumerates and extracts the sub-sounds of an FSB3/4 container that FMOD cannot open, filling the manifest
-        /// and the build list with one WAV per sub-sound.
-        /// </summary>
-        /// <param name="fsbPath">The extracted source FSB chunk. Must not be null.</param>
-        /// <param name="audioSourcePath">The workspace folder that receives the extracted WAVs. Must not be null.</param>
-        /// <param name="progress">The progress reporter. Can be null.</param>
-        /// <param name="manifest">The manifest to fill. Must not be null.</param>
-        /// <param name="paths">The build list to fill. Must not be null.</param>
-        /// <param name="cancellationToken">Cancels the extraction between sub-sounds. Can be default.</param>
-        /// <returns><c>true</c> when at least one sub-sound was extracted; otherwise <c>false</c>.</returns>
-        /// <remarks>
-        /// Loop points are restored from the sample-accurate values kept by the legacy parser. A loop that would
-        /// reach past the decoded audio is clamped to the last sample, and one that leaves no range is dropped, so a
-        /// rebuilt container never points outside its own audio.
-        /// </remarks>
-        private bool TryBuildLegacyWorkspace(string fsbPath, string audioSourcePath, IProgress<ProgressReport> progress,
-            FsbManifest manifest, List<string> paths, CancellationToken cancellationToken = default(CancellationToken))
-        {
-            char version;
-            using (FileStream probe = new FileStream(fsbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                if (probe.Length < 4)
-                {
-                    return false;
-                }
-
-                byte[] signature = new byte[4];
-                if (probe.Read(signature, 0, signature.Length) < signature.Length)
-                {
-                    return false;
-                }
-
-                version = (char)signature[3];
-            }
-
-            if (version != '3' && version != '4')
-            {
-                return false;
-            }
-
-            System.Windows.Forms.TreeNode root = new System.Windows.Forms.TreeNode(Path.GetFileName(fsbPath));
-            if (!AssetLoader.ParseLegacyFsb(fsbPath, 0, root, version, (message, percent) => { }))
-            {
-                return false;
-            }
-
-            List<AudioInfo> infos = new List<AudioInfo>();
-            foreach (System.Windows.Forms.TreeNode node in root.Nodes)
-            {
-                if (node.Tag is AudioDataNode data)
-                {
-                    infos.Add(data.CachedAudio);
-                }
-            }
-
-            if (infos.Count == 0)
-            {
-                return false;
-            }
-
-            for (int i = 0; i < infos.Count; i++)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException("Rebuild cancelled by user.", cancellationToken);
-                }
-
-                AudioInfo info = infos[i];
-                string indexFolder = info.Index.ToString("D3");
-                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
-                Directory.CreateDirectory(subDirectoryPath);
-
-                string fileNameOnly = Utilities.SanitizeFileName(info.Name) + EXTENSION_WAV;
-                string wavPath = Path.Combine(subDirectoryPath, fileNameOnly);
-
-                long written = _extractionService.ExtractSingleWavAsync(info, wavPath, null, true, cancellationToken).GetAwaiter().GetResult();
-                if (written <= 0)
-                {
-                    continue;
-                }
-
-                bool looping = info.LoopStartSamples != 0 || info.LoopEndSamples != 0;
-                if (looping)
-                {
-                    uint loopEnd = info.LoopEndSamples;
-                    if (info.LengthPcm > 0 && loopEnd >= info.LengthPcm)
-                    {
-                        loopEnd = info.LengthPcm - 1;
-                    }
-
-                    if (info.LoopStartSamples >= loopEnd)
-                    {
-                        looping = false;
-                    }
-                    else
-                    {
-                        Utilities.ApplyLoopToWavFile(wavPath, info.LoopStartSamples, loopEnd);
-                    }
-                }
-
-                manifest.SubSounds.Add(new SubSoundManifestInfo
-                {
-                    Index = info.Index,
-                    Name = info.Name,
-                    OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
-                    Looping = looping,
-                    LoopStartSamples = info.LoopStartSamples,
-                    LoopEndSamples = info.LoopEndSamples
-                });
-                paths.Add(wavPath);
-
-                progress?.Report(new ProgressReport(
-                    string.Format("Extracting original sound {0}/{1}...", i + 1, infos.Count),
-                    15 + (int)((i + 1) / (float)infos.Count * 80)));
-            }
-
-            return paths.Count > 0;
-        }
-
-        #endregion
         #region Loop Validation & WAV Sample Helpers
-        // Canonical 44-byte PCM WAV layout written by the extraction service and produced by
-        // Utilities.ApplyLoopToWavFile: RIFF(4) + size(4) + WAVE(4) + "fmt "(4) + size(4) + fmt(16) + "data"(4) + size(4).
+        // The plain 44-byte PCM WAV layout the extraction service writes and Utilities.ApplyLoopToWavFile produces:
+        // RIFF(4) + size(4) + WAVE(4) + "fmt "(4) + size(4) + fmt(16) + "data"(4) + size(4). The loop reader no longer
+        // relies on this layout - TryGetCanonicalWavSampleCount takes its sample count from
+        // Utilities.TryReadWavDataLayout, which walks the chunks - so only WAV_RIFF_SIGNATURE is still referenced
+        // (by PatchRiffSizes) and the six other constants below are unused.
         private const int WAV_CANONICAL_HEADER_SIZE = 44;
         private const int WAV_BLOCK_ALIGN_OFFSET = 32;
         private const int WAV_DATA_SIZE_OFFSET = 40;
@@ -823,48 +719,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static bool TryGetCanonicalWavSampleCount(string wavPath, out uint lengthSamples)
         {
             lengthSamples = 0;
-            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            if (!Utilities.TryReadWavDataLayout(wavPath, out Utilities.WavDataLayout layout)
+                || layout.BlockAlign <= 0
+                || layout.DataLength <= 0)
             {
                 return false;
             }
 
-            try
-            {
-                byte[] header = new byte[WAV_CANONICAL_HEADER_SIZE];
-                long fileLength;
-                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    fileLength = fs.Length;
-                    if (fileLength < WAV_CANONICAL_HEADER_SIZE || fs.Read(header, 0, header.Length) < WAV_CANONICAL_HEADER_SIZE)
-                    {
-                        return false;
-                    }
-                }
-
-                // Only the exact canonical layout ApplyLoopToWavFile rewrites is accepted, so its fields are read here.
-                if (Encoding.ASCII.GetString(header, 0, 4) != WAV_RIFF_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 8, 4) != WAV_WAVE_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 12, 4) != WAV_FMT_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 36, 4) != WAV_DATA_SIGNATURE)
-                {
-                    return false;
-                }
-
-                int blockAlign = BitConverter.ToInt16(header, WAV_BLOCK_ALIGN_OFFSET);
-                int dataLength = BitConverter.ToInt32(header, WAV_DATA_SIZE_OFFSET);
-                if (blockAlign <= 0 || dataLength <= 0 || dataLength != fileLength - WAV_CANONICAL_HEADER_SIZE)
-                {
-                    return false;
-                }
-
-                lengthSamples = (uint)(dataLength / blockAlign);
-                return true;
-            }
-            catch (Exception)
-            {
-                // Any read error leaves the loop unwritten, which the caller reports.
-                return false;
-            }
+            lengthSamples = (uint)(layout.DataLength / layout.BlockAlign);
+            return true;
         }
 
         #endregion
@@ -893,7 +756,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool forceOversize,
             Utilities.Fsb5LoopInfo[] originalLoops,
             CancellationToken cancellationToken = default(CancellationToken),
-            bool isIntermediateChunk = false)
+            bool isIntermediateChunk = false,
+            bool stripNameTable = false)
         {
             // Check the tool once up front: a build without the bundled FSBank executable would otherwise report
             // the same failure for every quality trial of the search.
@@ -922,7 +786,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string detailedStatus = $"Building with fixed format: {report.Status}";
                     progress?.Report(new ProgressReport(detailedStatus, report.Percentage));
                 });
-                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress, cancellationToken);
+                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress, cancellationToken, stripNameTable);
 
                 if (newSize == -1)
                 {
@@ -1021,7 +885,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
                     });
 
-                    long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken);
+                    long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken, stripNameTable);
 
                     if (currentSize != -1 && currentSize <= searchTargetSize)
                     {
@@ -1161,7 +1025,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             Directory.CreateDirectory(finalDirectory);
 
-            string tempPath = Path.Combine(finalDirectory, Path.GetFileName(finalSavePath) + EXTENSION_TEMP);
+            string tempPath = Path.Combine(finalDirectory,
+                Path.GetFileName(finalSavePath) + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + EXTENSION_TEMP);
 
             long oldFsbLength = 0;
             long newFsbLength = 0;
@@ -1188,7 +1053,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // bytes are copied over verbatim, so a longer payload would overwrite them with audio data instead
                     // of extending the container. When the chunk ends the file there is nothing to protect, which is
                     // the standalone case where saving a larger rebuild is deliberately allowed.
-                    if (newFsbFs.Length > oldFsbLength && fsbOffset + oldFsbLength < sourceFs.Length)
+                    if (newFsbFs.Length > oldFsbLength && HasDataAfterChunk(sourceFs, fsbOffset + oldFsbLength, oldFsbLength))
                     {
                         throw new InvalidDataException(
                             $"The rebuilt FSB is {newFsbFs.Length} bytes but the chunk it replaces holds {oldFsbLength} bytes; the container was left unchanged.");
@@ -1427,30 +1292,52 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="tempPath">The path of the fully written temporary file. Must exist.</param>
         /// <param name="finalPath">The destination path. Must not be null.</param>
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existingFileName, string newFileName, uint flags);
+
+        private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+        private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
+
         private static void ReplaceOutputFile(string tempPath, string finalPath)
         {
-            if (File.Exists(finalPath))
+            if (!File.Exists(finalPath))
             {
-                try
-                {
-                    File.Replace(tempPath, finalPath, null);
-                    return;
-                }
-                catch (IOException)
-                {
-                    // Some volumes cannot replace a file in place (network shares, removable media). The copy below
-                    // keeps the publish working there, without the atomic swap.
-                }
-                catch (PlatformNotSupportedException)
-                {
-                }
-
-                File.Copy(tempPath, finalPath, true);
-                Utilities.TryDeleteFile(tempPath);
+                File.Move(tempPath, finalPath);
                 return;
             }
 
-            File.Move(tempPath, finalPath);
+            try
+            {
+                File.Replace(tempPath, finalPath, null);
+                return;
+            }
+            catch (IOException)
+            {
+                // Some volumes cannot replace a file in place (network shares, removable media).
+            }
+            catch (PlatformNotSupportedException)
+            {
+            }
+
+            // Stage a complete copy first. Copying directly over the destination truncates it before the new bytes
+            // are written, so an interrupted copy destroyed the previous good build; a failed move now leaves the
+            // old file untouched and reports the Win32 error instead.
+            string stagedPath = finalPath + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + EXTENSION_GOOD;
+            try
+            {
+                File.Copy(tempPath, stagedPath, true);
+                if (!MoveFileEx(stagedPath, finalPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                {
+                    throw new IOException(
+                        $"The rebuilt file could not be moved into place (Win32 error {Marshal.GetLastWin32Error()}). The previous file was left unchanged.");
+                }
+            }
+            finally
+            {
+                Utilities.TryDeleteFile(stagedPath);
+            }
+
+            Utilities.TryDeleteFile(tempPath);
         }
 
         #endregion

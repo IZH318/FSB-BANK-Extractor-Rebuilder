@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -61,17 +61,64 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
-                // The read is taken under the shared lock; the reaction below stays outside it.
-                float currentVolume;
-                RESULT volumeResult;
+                float currentVolume = 1.0f;
+                RESULT volumeResult = RESULT.ERR_INVALID_HANDLE;
+                bool hasMetering = false;
+                bool hasFft = false;
+                bool hasLoudness = false;
+
+                // Consolidate all FMOD DSP and Channel queries into a single snapshot block under the lock.
                 lock (_fmodLock ?? _fmodFallbackLock)
                 {
-                    volumeResult = _activeChannel.getVolume(out currentVolume);
+                    if (_activeChannel.hasHandle())
+                    {
+                        volumeResult = _activeChannel.getVolume(out currentVolume);
+                    }
+
+                    if (_loudnessDsp.hasHandle())
+                    {
+                        _loudnessDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
+                        hasMetering = true;
+
+                        IntPtr loudnessPtr;
+                        uint loudnessLen;
+                        _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out loudnessPtr, out loudnessLen);
+                        if (loudnessPtr != IntPtr.Zero)
+                        {
+                            _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(loudnessPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
+                            hasLoudness = true;
+                        }
+                    }
+
+                    if (_fftDsp.hasHandle())
+                    {
+                        IntPtr fftPtr;
+                        uint fftLen;
+                        _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out fftPtr, out fftLen);
+                        if (fftPtr != IntPtr.Zero && fftLen > 0)
+                        {
+                            _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(fftPtr, typeof(DSP_PARAMETER_FFT));
+                            if (_fftData.numchannels > 0 && _fftData.length > 0)
+                            {
+                                int binCount = _fftData.length;
+                                if (_spectrumSnapshot == null || _spectrumSnapshot.Length != binCount)
+                                {
+                                    _spectrumSnapshot = new float[binCount];
+                                }
+                                float[] currentSpectrum = _spectrumSnapshot;
+                                _fftData.getSpectrum(0, ref currentSpectrum);
+
+                                _spectrumSnapshotLength = Math.Min(binCount, currentSpectrum.Length);
+                                _spectrumSnapshotVersion++;
+                                hasFft = true;
+                            }
+                        }
+                    }
                 }
+
+                // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
                 if (volumeResult == RESULT.OK)
                 {
-                    // If the volume has changed significantly, reset the loudness analysis.
                     if (Math.Abs(currentVolume - _lastKnownVolume) > 0.001f)
                     {
                         _lastKnownVolume = currentVolume;
@@ -79,13 +126,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Retrieve RMS and Peak levels from the Loudness DSP and apply smoothing.
-                if (_loudnessDsp.hasHandle())
+                // Process RMS and Peak levels from the Loudness DSP and apply smoothing.
+                if (hasMetering)
                 {
-                    lock (_fmodLock ?? _fmodFallbackLock)
-                    {
-                        _loudnessDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
-                    }
                     if (_meteringOutput.numchannels > 0)
                     {
                         _lastChannelCount = _meteringOutput.numchannels;
@@ -139,7 +182,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Detect digital clipping (0dBFS) and set the clip hold timer.
-                        if (rawPeak >= 1.0f)
+                        if (rawPeak >= AnalysisSettings.CLIP_THRESHOLD)
                         {
                             _statClipCount[i]++;
                             _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * TimeSpan.TicksPerMillisecond);
@@ -157,37 +200,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Retrieve FFT spectrum data and publish the newest snapshot for the spectrum and spectrogram.
-                if (_fftDsp.hasHandle())
+                if (hasFft || _fftDsp.hasHandle())
                 {
-                    lock (_fmodLock ?? _fmodFallbackLock)
-                    {
-                        IntPtr dataPtr;
-                        uint length;
-                        _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out dataPtr, out length);
-                        if (dataPtr != IntPtr.Zero && length > 0)
-                        {
-                            _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
-                            if (_fftData.numchannels > 0 && _fftData.length > 0)
-                            {
-                                // --- Frequency Data for Spectrum & Spectrogram ---
-                                // One buffer is reused for every snapshot: the two consumers only ever read the newest
-                                // one, so a history of 512 arrays per second of playback served no purpose.
-                                int binCount = _fftData.length;
-                                if (_spectrumSnapshot == null || _spectrumSnapshot.Length != binCount)
-                                {
-                                    _spectrumSnapshot = new float[binCount];
-                                }
-                                float[] currentSpectrum = _spectrumSnapshot;
-                                _fftData.getSpectrum(0, ref currentSpectrum);
-
-                                // Publish the bin count first and the version last, so the paint path never reads a
-                                // version that does not belong to the data it sees.
-                                _spectrumSnapshotLength = Math.Min(binCount, currentSpectrum.Length);
-                                _spectrumSnapshotVersion++;
-                            }
-                        }
-                    }
-
                     // The true signed mean of the PCM window. The DC bin of the FFT is an unnormalised
                     // magnitude, so it could never tell a negative offset from a positive one.
                     _statDcOffset = CalculateDcOffset();
@@ -199,31 +213,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Retrieve and track integrated loudness and true peak data.
-                if (_loudnessDsp.hasHandle())
+                if (hasLoudness)
                 {
-                    lock (_fmodLock ?? _fmodFallbackLock)
+                    // Update session maximums for loudness metrics.
+                    if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
                     {
-                        IntPtr dataPtr;
-                        uint length;
-                        _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out dataPtr, out length);
-                        if (dataPtr != IntPtr.Zero)
-                        {
-                            _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
-
-                            // Update session maximums for loudness metrics.
-                            if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
-                            {
-                                _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
-                            }
-                            if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
-                            {
-                                _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
-                            }
-                            if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
-                            {
-                                _statMaxTruePeak = _loudnessInfo.maxtruepeak;
-                            }
-                        }
+                        _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
+                    }
+                    if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
+                    {
+                        _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
+                    }
+                    if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
+                    {
+                        _statMaxTruePeak = _loudnessInfo.maxtruepeak;
                     }
                 }
 
@@ -257,32 +260,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The mean sample value in the range -1.0 to 1.0, or zero while no PCM window is available.</returns>
         private float CalculateDcOffset()
         {
-            VectorscopeSnapshot snapshot = _vectorscopeSnapshot;
-            if (snapshot == null || snapshot.Pcm == null || snapshot.Frames < 1 || snapshot.Channels < 1)
+            VectorscopeSnapshot snapshot = AcquireVectorscopeSnapshot();
+            try
             {
-                return 0.0f;
-            }
-
-            float[] samples = snapshot.Pcm;
-            int channels = snapshot.Channels;
-            int frames = Math.Min(snapshot.Frames, samples.Length / channels);
-            if (frames < 1)
-            {
-                return 0.0f;
-            }
-
-            // Averaged over every channel and frame of the window, so a single channel offset is still visible.
-            double sum = 0.0;
-            for (int frame = 0; frame < frames; frame++)
-            {
-                int baseIndex = frame * channels;
-                for (int channel = 0; channel < channels; channel++)
+                if (snapshot == null || snapshot.Pcm == null || snapshot.Frames < 1 || snapshot.Channels < 1)
                 {
-                    sum += samples[baseIndex + channel];
+                    return 0.0f;
                 }
-            }
 
-            return (float)(sum / ((double)frames * channels));
+                float[] samples = snapshot.Pcm;
+                int channels = snapshot.Channels;
+                int frames = Math.Min(snapshot.Frames, samples.Length / channels);
+                if (frames < 1)
+                {
+                    return 0.0f;
+                }
+
+                // Averaged over every channel and frame of the window, so a single channel offset is still visible.
+                double sum = 0.0;
+                for (int frame = 0; frame < frames; frame++)
+                {
+                    int baseIndex = frame * channels;
+                    for (int channel = 0; channel < channels; channel++)
+                    {
+                        sum += samples[baseIndex + channel];
+                    }
+                }
+
+                return (float)(sum / ((double)frames * channels));
+            }
+            finally
+            {
+                ReleaseVectorscopeSnapshot();
+            }
         }
 
         #endregion
@@ -427,52 +437,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // as they were while the lock still covered the whole sound.
             long totalSamples = lengthBytes / (uint)bytesPerFrame;
             int samplesPerPixel = (int)Math.Max(1, totalSamples / width);
+            long sampleStrideBytes = (long)samplesPerPixel * bytesPerFrame;
 
-            // One sample per pixel plus the sample the last pixel reads, capped to the whole sound.
-            long neededBytes = (long)(width - 1) * samplesPerPixel * bytesPerFrame + bytesPerSample;
-            if (neededBytes > lengthBytes)
-            {
-                neededBytes = lengthBytes;
-            }
-
-            // Only the range the drawing reads is locked, with one frame of slack.
-            long lockBytes = Math.Min((long)lengthBytes, neededBytes + bytesPerFrame);
-            int pcmCapacity = (int)lockBytes;
-
-            // The managed copy that receives the locked bytes. It is allocated before the sound is locked,
-            // so nothing is allocated while the lock is held.
-            byte[] pcm = new byte[pcmCapacity];
-
-            uint len1 = 0;
-            long copiedBytes = 0;
-            lock (syncLock)
-            {
-                RESULT res = sound.@lock(0, (uint)lockBytes, out IntPtr ptr1, out IntPtr ptr2, out len1, out uint len2);
-                if (res != RESULT.OK)
-                {
-                    return null;
-                }
-
-                // Cap the copy to what was locked and to the copy's capacity.
-                if (neededBytes > len1)
-                {
-                    neededBytes = len1;
-                }
-                if (neededBytes > pcmCapacity)
-                {
-                    neededBytes = pcmCapacity;
-                }
-
-                // Copy the locked bytes into the managed buffer while the pointer is still valid. The
-                // pointer is never touched again after the unlock below.
-                if (neededBytes > 0)
-                {
-                    Marshal.Copy(ptr1, pcm, 0, (int)neededBytes);
-                    copiedBytes = neededBytes;
-                }
-
-                sound.unlock(ptr1, ptr2, len1, len2);
-            }
+            // The sound is read in bounded chunks. The previous version locked and copied almost the whole sound
+            // in one call, which held the global FMOD lock for the whole file and allocated a buffer the size of
+            // the audio; a chunked walk keeps both costs fixed regardless of the sound length.
+            const int ChunkBytes = 1 << 20;
+            int chunkSize = Math.Max(bytesPerFrame, ChunkBytes - (ChunkBytes % bytesPerFrame));
+            byte[] pcm = new byte[chunkSize];
 
             Bitmap bmp = new Bitmap(width, height);
 
@@ -484,56 +456,103 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 float yCenter = height / 2f;
                 float yScale = height / 2f;
 
-                // Iterate through each horizontal pixel of the bitmap, reading the managed copy only.
-                for (int x = 0; x < width; x++)
+                for (long chunkStart = 0; chunkStart < lengthBytes; chunkStart += chunkSize)
                 {
-                    long offsetBytes = (long)x * samplesPerPixel * bytesPerFrame;
-                    if (offsetBytes >= len1 || offsetBytes + bytesPerSample > copiedBytes)
-                    {
-                        break;
-                    }
+                    uint request = (uint)Math.Min(chunkSize, lengthBytes - chunkStart);
+                    uint len1;
+                    uint len2;
+                    long copied;
 
-                    // Read a single sample value from the copied buffer.
-                    float sampleVal = 0.0f;
-                    int readOffset = (int)offsetBytes;
-
-                    // Decode the sample based on its format.
-                    try
+                    lock (syncLock)
                     {
-                        switch (format)
+                        RESULT res = sound.@lock((uint)chunkStart, request, out IntPtr ptr1, out IntPtr ptr2, out len1, out len2);
+                        if (res != RESULT.OK)
                         {
-                            case SOUND_FORMAT.PCM8:
-                                sampleVal = (pcm[readOffset] - 128) / 128f;
-                                break;
-                            case SOUND_FORMAT.PCM16:
-                                sampleVal = BitConverter.ToInt16(pcm, readOffset) / 32768f;
-                                break;
-                            case SOUND_FORMAT.PCM24:
-                                int val24 = (pcm[readOffset] | (pcm[readOffset + 1] << 8) | (pcm[readOffset + 2] << 16));
-
-                                // Sign extend the 24-bit value to a 32-bit integer.
-                                if ((val24 & 0x800000) != 0)
-                                {
-                                    val24 |= unchecked((int)0xFF000000);
-                                }
-                                sampleVal = val24 / 8388608f;
-                                break;
-                            case SOUND_FORMAT.PCM32:
-                                sampleVal = BitConverter.ToInt32(pcm, readOffset) / 2147483648f;
-                                break;
-                            case SOUND_FORMAT.PCMFLOAT:
-                                sampleVal = BitConverter.ToSingle(pcm, readOffset);
-                                break;
+                            bmp.Dispose();
+                            return null;
                         }
+
+                        copied = (long)len1 + len2;
+                        if (len1 > 0)
+                        {
+                            Marshal.Copy(ptr1, pcm, 0, (int)len1);
+                        }
+                        if (len2 > 0)
+                        {
+                            Marshal.Copy(ptr2, pcm, (int)len1, (int)len2);
+                        }
+
+                        sound.unlock(ptr1, ptr2, len1, len2);
                     }
-                    catch
+
+                    if (copied <= 0)
                     {
-                        // Break on any decoding error (e.g., end of the copied buffer).
                         break;
                     }
 
-                    // Draw a vertical line representing the sample's amplitude.
-                    g.DrawLine(pen, x, yCenter, x, yCenter + (sampleVal * yScale));
+                    // Draw the pixels whose sample falls inside this chunk. A sample that straddles the boundary
+                    // is skipped here and drawn from the next chunk, so no pixel is drawn twice.
+                    int firstPixel = (int)(chunkStart / sampleStrideBytes);
+                    if (firstPixel < 0)
+                    {
+                        firstPixel = 0;
+                    }
+
+                    int lastPixel = (int)Math.Min(width, (chunkStart + copied) / sampleStrideBytes + 1);
+                    for (int x = firstPixel; x < lastPixel; x++)
+                    {
+                        long relative = x * sampleStrideBytes - chunkStart;
+                        if (relative < 0 || relative + bytesPerSample > copied)
+                        {
+                            continue;
+                        }
+
+                        int readOffset = (int)relative;
+                        float sampleVal = 0.0f;
+
+                        // Decode the sample based on its format.
+                        try
+                        {
+                            switch (format)
+                            {
+                                case SOUND_FORMAT.PCM8:
+                                    sampleVal = (pcm[readOffset] - 128) / 128f;
+                                    break;
+                                case SOUND_FORMAT.PCM16:
+                                    sampleVal = BitConverter.ToInt16(pcm, readOffset) / 32768f;
+                                    break;
+                                case SOUND_FORMAT.PCM24:
+                                    int val24 = (pcm[readOffset] | (pcm[readOffset + 1] << 8) | (pcm[readOffset + 2] << 16));
+
+                                    // Sign extend the 24-bit value to a 32-bit integer.
+                                    if ((val24 & 0x800000) != 0)
+                                    {
+                                        val24 |= unchecked((int)0xFF000000);
+                                    }
+                                    sampleVal = val24 / 8388608f;
+                                    break;
+                                case SOUND_FORMAT.PCM32:
+                                    sampleVal = BitConverter.ToInt32(pcm, readOffset) / 2147483648f;
+                                    break;
+                                case SOUND_FORMAT.PCMFLOAT:
+                                    sampleVal = BitConverter.ToSingle(pcm, readOffset);
+                                    break;
+                            }
+                        }
+                        catch
+                        {
+                            // A sample that does not fit the copied bytes is skipped; later pixels still draw.
+                            continue;
+                        }
+
+                        // Draw a vertical line representing the sample's amplitude.
+                        g.DrawLine(pen, x, yCenter, x, yCenter + (sampleVal * yScale));
+                    }
+
+                    if (lastPixel >= width)
+                    {
+                        break;
+                    }
                 }
             }
 

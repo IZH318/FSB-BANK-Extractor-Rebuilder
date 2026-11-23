@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -241,7 +241,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     if (node.Tag is BankNode data)
                     {
-                        AnalyzeBankLogic(data.ExtraInfo, node);
+                        // One bank whose Studio metadata cannot be read must not discard the analysis of every
+                        // other file: the failure is recorded for this bank and the loop continues.
+                        try
+                        {
+                            AnalyzeBankLogic(data.ExtraInfo, node);
+                        }
+                        catch (Exception ex)
+                        {
+                            failedFiles.Add((data.ExtraInfo,
+                                new InvalidOperationException("Bank metadata analysis failed: " + ex.Message, ex)));
+                        }
                     }
                 }
 

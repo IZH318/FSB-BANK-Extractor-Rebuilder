@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -586,6 +586,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // value the details panel and the CSV export showed before this walk existed.
                     info.Type = SOUND_TYPE.WAV;
                     info.Format = SOUND_FORMAT.PCM16;
+                    info.Bits = 16;
                     info.LengthPcm = (uint)Math.Max(0, entry.SampleCount);
                     break;
 
@@ -1085,11 +1086,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             "[WARNING] Unsupported legacy FSB layout (GC-ADPCM / XMA compact extras); parsing aborted to avoid incorrect output.";
 
         #endregion
-        #region Legacy FSB Parse & Node Attachment
+        #region Legacy FSB Sample-Header Parsing
+        /// <summary>
+        /// Parses the sample information of a legacy FSB (FSB1-FSB4) into domain AudioInfo models.
+        /// </summary>
+        /// <param name="path">The full path to the legacy .fsb file.</param>
+        /// <param name="offset">Byte offset of the FSB chunk.</param>
         /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
+        /// <param name="outSamples">Receives the parsed sub-sound information.</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
         /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
-        internal static bool ParseLegacyFsb(string path, long offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        internal static bool ParseLegacyFsbSamples(string path, long offset, char version, List<AudioInfo> outSamples, Action<string, int> progressReporter)
         {
             try
             {
@@ -1188,7 +1195,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // on top of that. This turns a crafted "NumSamples = 100000000" into an immediate false
                     // instead of an unbounded loop that re-parses the same bytes.
                     int minEntrySize = hasBasicHeaders ? FsbSpecs.CompactSampleHeaderSize : SampleHeaderMinSize_Short;
-                    if (shdrSize <= 0 || numSamples > shdrSize / minEntrySize || numSamples > LegacyMaxSampleCount)
+                    if (shdrSize <= 0 || numSamples <= 0 || numSamples > shdrSize / minEntrySize || numSamples > LegacyMaxSampleCount)
                     {
                         return false;
                     }
@@ -1248,7 +1255,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Legacy formats store all headers contiguously before the audio data block.
                     // Samples were collected locally and published only after the whole table has been parsed, so
                     // a rejected header or a mid-loop error never leaves partial results.
-                    List<TreeNode> newNodes = new List<TreeNode>();
+                    // The declared count is only bounded by the header geometry, so a forged file can still ask
+                    // for up to LegacyMaxSampleCount entries. Preallocating that many AudioInfo structs (~168 B
+                    // each) multiplied by the parallel workers was an easy way to exhaust a 32-bit process; the
+                    // list grows on demand instead.
+                    var parsedSamples = new List<AudioInfo>(Math.Min(numSamples, 4096));
                     for (int i = 0; i < numSamples; i++)
                     {
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
@@ -1462,6 +1473,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             sampleDataLength = (uint)clampedLength;
                         }
 
+                        bool isLooping = (mode & ((uint)FsbModeFlags.LoopNormal | (uint)FsbModeFlags.LoopBidi)) != 0;
+
                         var info = new AudioInfo
                         {
                             Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
@@ -1482,10 +1495,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Format = SOUND_FORMAT.NONE,
                             Mode = (MODE)mode,
                             ModeIsFsbSample = true,
-                            LoopStart = loopStart,
-                            LoopEnd = loopEnd > lengthSamples ? lengthSamples : loopEnd,
-                            LoopStartSamples = loopStart,
-                            LoopEndSamples = loopEnd
+                            LoopStart = isLooping ? loopStart : 0,
+                            LoopEnd = isLooping ? (loopEnd > lengthSamples ? lengthSamples : loopEnd) : 0,
+                            LoopStartSamples = isLooping ? loopStart : 0,
+                            LoopEndSamples = isLooping ? loopEnd : 0
                         };
 
                         // Decode flag bits to determine audio properties.
@@ -1503,7 +1516,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         // Convert loop points from samples to milliseconds for consistency.
-                        if (info.Frequency > 0)
+                        if (isLooping && info.Frequency > 0)
                         {
                             info.LoopStart = (uint)(info.LoopStart * 1000.0 / info.Frequency);
                             info.LoopEnd = (uint)(info.LoopEnd * 1000.0 / info.Frequency);
@@ -1567,11 +1580,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
                         }
 
-                        var node = new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
-                        {
-                            Tag = new AudioDataNode(info, offset, path)
-                        };
-                        newNodes.Add(node);
+                        parsedSamples.Add(info);
 
                         // Advance pointers for the next iteration. Compressed sample data is contiguous with no
                         // padding by default; MPEG_PADDED4 pads each sample's block end up to a 0x20 boundary, and a
@@ -1594,8 +1603,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    // Publish the nodes only once every header has been validated and converted.
-                    parentNode.Nodes.AddRange(newNodes.ToArray());
+                    // Publish the samples only once every header has been validated and converted.
+                    outSamples.AddRange(parsedSamples);
                 }
 
                 progressReporter($"Manually parsed FSB{version}.", 100);
@@ -1606,9 +1615,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Surface the cause instead of failing silently: the caller still reports the generic
                 // failure, but the exception message is preserved here for diagnostics.
                 System.Diagnostics.Debug.WriteLine($"[FSB{version}] Legacy parse failed: {ex.Message}");
-                progressReporter($"[ERROR] Legacy FSB{version} parse exception: {ex.Message}", 100);
                 return false;
             }
+        }
+
+        #endregion
+        #region Legacy FSB Parse & Node Attachment
+        /// <summary>
+        /// Parses a legacy FSB container and attaches resulting TreeNodes to the specified parent.
+        /// (UI presentation adapter for ParseLegacyFsbSamples).
+        /// </summary>
+        internal static bool ParseLegacyFsb(string path, long offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
+        {
+            var samples = new List<AudioInfo>();
+            if (!ParseLegacyFsbSamples(path, offset, version, samples, progressReporter))
+            {
+                return false;
+            }
+
+            var newNodes = new List<TreeNode>(samples.Count);
+            foreach (var info in samples)
+            {
+                var node = new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
+                {
+                    Tag = new AudioDataNode(info, offset, path)
+                };
+                newNodes.Add(node);
+            }
+
+            parentNode.Nodes.AddRange(newNodes.ToArray());
+            return true;
         }
 
         #endregion

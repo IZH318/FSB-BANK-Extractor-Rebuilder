@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -195,6 +195,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static byte[] TryDecodeWithVgmstream(AudioInfo info, CancellationToken token = default(CancellationToken))
         {
+            if (token.IsCancellationRequested)
+            {
+                return null;
+            }
+
             string toolPath = GetVgmstreamToolPath();
             if (!File.Exists(toolPath) || !File.Exists(info.SourcePath))
             {
@@ -227,14 +232,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (info.FileOffset > 0)
                 {
                     // The sub-sound belongs to an embedded FSB chunk; vgmstream only inspects the start of the file,
-                    // so the file is copied from the chunk offset to the end of the file. No chunk length is read
-                    // from the container, so any bytes stored after the chunk are copied along with it.
+                    // so the chunk is copied from its offset to the end of that chunk (or of the file when the size is unknown).
                     containerPath = Path.Combine(tempRoot, "chunk.fsb");
                     using (FileStream source = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                     using (FileStream target = new FileStream(containerPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
+                        long chunkLength = CalculateFsbChunkLength(source, info.FileOffset);
                         source.Seek(info.FileOffset, SeekOrigin.Begin);
-                        source.CopyTo(target);
+                        CopyStreamSegment(source, target, chunkLength);
                     }
                     carved = true;
                 }
@@ -266,23 +271,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     System.Threading.Tasks.Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
                     System.Threading.Tasks.Task<string> stderrTask = process.StandardError.ReadToEndAsync();
 
-                    if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS))
+                    using (token.Register(() =>
                     {
-                        try { process.Kill(); } catch (Exception) { }
-
-                        // The readers are given a moment to end before the process is disposed, so they cannot fault
-                        // against a stream that is being closed under them.
                         try
                         {
-                            System.Threading.Tasks.Task.WaitAll(
-                                new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 2000);
+                            if (!process.HasExited)
+                            {
+                                process.Kill();
+                            }
                         }
-                        catch (Exception)
+                        catch
                         {
-                            // A reader that ends with an error after the kill has nothing left to report.
+                        }
+                    }))
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            try { if (!process.HasExited) process.Kill(); } catch { }
+                            return null;
                         }
 
-                        System.Diagnostics.Debug.WriteLine($"vgmstream timed out decoding '{info.Name}'.");
+                        if (!process.WaitForExit(EXTERNAL_DECODE_TIMEOUT_MS))
+                        {
+                            try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
+
+                            // The readers are given a moment to end before the process is disposed, so they cannot fault
+                            // against a stream that is being closed under them.
+                            try
+                            {
+                                System.Threading.Tasks.Task.WaitAll(
+                                    new System.Threading.Tasks.Task[] { stdoutTask, stderrTask }, 2000);
+                            }
+                            catch (Exception)
+                            {
+                                // A reader that ends with an error after the kill has nothing left to report.
+                            }
+
+                            System.Diagnostics.Debug.WriteLine($"vgmstream timed out decoding '{info.Name}'.");
+                            return null;
+                        }
+                    }
+
+                    if (token.IsCancellationRequested)
+                    {
                         return null;
                     }
 
@@ -366,6 +397,115 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             wavBytes = File.ReadAllBytes(decodedPath);
             return wavBytes.Length > 44;
+        }
+
+        /// <summary>
+        /// Reads the FSB header at the specified offset to determine the container chunk length.
+        /// Returns the exact chunk size if valid, or the remaining stream length if unknown.
+        /// </summary>
+        internal static long CalculateFsbChunkLength(Stream stream, long offset)
+        {
+            long remaining = stream.Length - offset;
+            if (remaining < 16)
+            {
+                return Math.Max(0, remaining);
+            }
+
+            long originalPos = stream.Position;
+            try
+            {
+                stream.Seek(offset, SeekOrigin.Begin);
+                byte[] header = new byte[64];
+                int bytesRead = stream.Read(header, 0, (int)Math.Min(header.Length, remaining));
+                if (bytesRead < 16)
+                {
+                    return Math.Max(0, remaining);
+                }
+
+                if (header[0] == 'F' && header[1] == 'S' && header[2] == 'B')
+                {
+                    byte ver = header[3];
+                    if (ver == '5' && bytesRead >= 0x18)
+                    {
+                        uint version = BitConverter.ToUInt32(header, 4);
+                        int headerSize = FsbSpecs.GetFsb5HeaderSize(version);
+                        uint sampleHeadersSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C);
+                        uint nameTableSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x10);
+                        uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
+                        long totalSize = (long)headerSize + sampleHeadersSize + nameTableSize + dataSize;
+                        if (totalSize > 0 && totalSize <= remaining)
+                        {
+                            return totalSize;
+                        }
+                    }
+                    else if (ver == '4' && bytesRead >= 0x10)
+                    {
+                        uint shdrSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_FSB4_SHdrSize);
+                        uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_FSB4_DataSize);
+                        long totalSize = (long)FsbSpecs.HeaderSize_FSB4 + shdrSize + dataSize;
+                        if (totalSize > 0 && totalSize <= remaining)
+                        {
+                            return totalSize;
+                        }
+                    }
+                    else if (ver == '3' && bytesRead >= 0x10)
+                    {
+                        uint shdrSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_FSB3_SHdrSize);
+                        uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_FSB3_DataSize);
+                        long totalSize = (long)FsbSpecs.HeaderSize_FSB3 + shdrSize + dataSize;
+                        if (totalSize > 0 && totalSize <= remaining)
+                        {
+                            return totalSize;
+                        }
+                    }
+                    else if (ver == '2' && bytesRead >= 16)
+                    {
+                        uint shdrSize = BitConverter.ToUInt32(header, 8);
+                        uint dataSize = BitConverter.ToUInt32(header, 12);
+                        long totalSize = (long)FsbSpecs.HeaderSize_FSB2 + shdrSize + dataSize;
+                        if (totalSize > 0 && totalSize <= remaining)
+                        {
+                            return totalSize;
+                        }
+                    }
+                    else if (ver == '1' && bytesRead >= 12)
+                    {
+                        int numSamples = BitConverter.ToInt32(header, 4);
+                        uint dataSize = BitConverter.ToUInt32(header, 8);
+                        if (numSamples > 0)
+                        {
+                            long totalSize = (long)FsbSpecs.HeaderSize_FSB1 + (long)numSamples * FsbSpecs.Fsb1SampleHeaderSize + dataSize;
+                            if (totalSize > 0 && totalSize <= remaining)
+                            {
+                                return totalSize;
+                            }
+                        }
+                    }
+                }
+
+                return Math.Max(0, remaining);
+            }
+            finally
+            {
+                stream.Seek(originalPos, SeekOrigin.Begin);
+            }
+        }
+
+        internal static void CopyStreamSegment(Stream source, Stream destination, long length)
+        {
+            byte[] buffer = new byte[81920];
+            long remaining = length;
+            while (remaining > 0)
+            {
+                int toRead = (int)Math.Min(buffer.Length, remaining);
+                int read = source.Read(buffer, 0, toRead);
+                if (read <= 0)
+                {
+                    break;
+                }
+                destination.Write(buffer, 0, read);
+                remaining -= read;
+            }
         }
         #endregion
     }

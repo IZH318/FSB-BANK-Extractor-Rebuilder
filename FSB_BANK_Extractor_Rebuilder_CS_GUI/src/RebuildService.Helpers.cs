@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -47,7 +47,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Maximum time a single fsbankcl.exe build may run before it is terminated. A hung build would otherwise
         /// leave the whole rebuild waiting on an exit that never arrives.
         /// </summary>
-        private const int FSBANKCL_TIMEOUT_MS = 10 * 60 * 1000;
+        private const int FSBANKCL_TIMEOUT_MS = 30 * 60 * 1000;
 
         #endregion
         #region Per-Run Warning State
@@ -70,6 +70,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// instead of ending as an unqualified success.
         /// </remarks>
         private int _skippedUnmappedTargets;
+
+        #endregion
+        #region Active Workspace Tracking
+        /// <summary>
+        /// The workspace actually created for the run in flight. <see cref="SetupWorkspaceAsync"/> can pick a
+        /// GUID-suffixed sibling when the old folder cannot be deleted; a failure after that point must report the
+        /// real folder so the caller deletes it instead of the unsuffixed path.
+        /// </summary>
+        private string _activeWorkspacePath;
 
         #endregion
         #region Loop Restoration
@@ -151,7 +160,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="cancellationToken">Cancels the build when the tool was terminated by a user cancel. Can be default.</param>
         /// <param name="stripNameTable">Indicates whether the FSB5 name table must be stripped after the build.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The result carries the output size in bytes (or -1 when the build fails) and the strip failure when a strip attempt failed.</returns>
-        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress, CancellationToken cancellationToken = default(CancellationToken))
+        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress, CancellationToken cancellationToken = default(CancellationToken), bool stripNameTable = false)
         {
             var tempOptions = new RebuildOptions
             {
@@ -162,6 +171,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress, cancellationToken);
             if (success && File.Exists(outputPath))
             {
+                if (stripNameTable)
+                {
+                    Utilities.StripFsb5NameTable(outputPath);
+                }
                 return new FileInfo(outputPath).Length;
             }
             return -1;
@@ -561,6 +574,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // If no subsequent "FSB5" header is found, assume this chunk extends to the end of the file.
             return stream.Length - startOffset;
+        }
+
+        /// <summary>
+        /// Returns whether real data follows a chunk, ignoring the single RIFF alignment pad byte.
+        /// </summary>
+        /// <param name="stream">The file that holds the chunk.</param>
+        /// <param name="chunkEnd">The offset immediately after the chunk.</param>
+        /// <param name="chunkLength">The declared chunk length, used to recognise an odd-length pad.</param>
+        /// <returns><c>true</c> when something other than padding follows the chunk.</returns>
+        /// <remarks>
+        /// A RIFF chunk of odd length is followed by one pad byte. Treating that byte as "data after the chunk"
+        /// marked the last embedded FSB as intermediate, so a legitimate size increase was rejected without ever
+        /// offering the oversize confirmation.
+        /// </remarks>
+        internal static bool HasDataAfterChunk(FileStream stream, long chunkEnd, long chunkLength)
+        {
+            long trailing = stream.Length - chunkEnd;
+            if (trailing <= 0)
+            {
+                return false;
+            }
+
+            if (trailing == 1 && (chunkLength & 1) != 0)
+            {
+                long savedPosition = stream.Position;
+                try
+                {
+                    stream.Seek(chunkEnd, SeekOrigin.Begin);
+                    int value = stream.ReadByte();
+                    return value > 0;
+                }
+                finally
+                {
+                    stream.Seek(savedPosition, SeekOrigin.Begin);
+                }
+            }
+
+            return true;
         }
 
         #endregion

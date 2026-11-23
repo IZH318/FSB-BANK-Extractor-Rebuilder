@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -48,8 +48,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Disarm until the item is known to be one that can be read from its own handle.
             _vectorscopeReaderEnabled = false;
 
-            // An FMOD event, an empty item or a missing lock has no addressable source for the reader.
-            if (string.IsNullOrEmpty(_sourcePath) || _fmodLock == null || _lastChannelCount < 1)
+            // An FMOD event, an empty item, a missing lock, or an offset beyond 4 GB has no addressable source for the streaming reader.
+            if (string.IsNullOrEmpty(_sourcePath) || _fmodLock == null || _lastChannelCount < 1 || _containerOffset < 0 || _containerOffset > uint.MaxValue)
             {
                 return;
             }
@@ -163,7 +163,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Drop the published window so a stale figure is never drawn for the next item.
-            Interlocked.Exchange(ref _vectorscopeSnapshot, null);
+            lock (_vectorscopeLock)
+            {
+                _vectorscopeSnapshot = null;
+                _vectorscopeConsumerIndex = -1;
+                _vectorscopePublishedIndex = -1;
+            }
         }
 
         #endregion
@@ -232,6 +237,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
+                if (_containerOffset < 0 || _containerOffset > uint.MaxValue)
+                {
+                    DisableVectorscopeReaderIfCurrent(generation);
+                    return;
+                }
+
                 // Open the dedicated stream handle exactly once for the whole reader lifetime. This is the
                 // expensive call on a large container and must never run per cycle.
                 CREATESOUNDEXINFO exinfo = new CREATESOUNDEXINFO
@@ -781,11 +792,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int requiredLength = AnalysisSettings.VECTORSCOPE_WINDOW_FRAMES * 2;
-            float[] pcm = _vectorscopePcmBack;
-            if (pcm == null || pcm.Length < requiredLength)
+            int writeIndex;
+            float[] pcm;
+
+            lock (_vectorscopeLock)
             {
-                // The snapshot size is bounded and the two buffers then alternate, so this happens twice per item at most.
-                pcm = new float[requiredLength];
+                if (_vectorscopeBuffers == null)
+                {
+                    _vectorscopeBuffers = new float[3][]
+                    {
+                        new float[requiredLength],
+                        new float[requiredLength],
+                        new float[requiredLength]
+                    };
+                }
+
+                // Pick an unconsumed buffer that is neither currently held by the consumer nor the active published snapshot.
+                writeIndex = 0;
+                while (writeIndex < 3 && (writeIndex == _vectorscopeConsumerIndex || writeIndex == _vectorscopePublishedIndex))
+                {
+                    writeIndex++;
+                }
+
+                if (writeIndex >= 3)
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        if (i != _vectorscopeConsumerIndex)
+                        {
+                            writeIndex = i;
+                            break;
+                        }
+                    }
+                }
+
+                pcm = _vectorscopeBuffers[writeIndex];
             }
 
             float[] roll = _vectorscopeRollBuffer;
@@ -815,10 +856,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // The buffer that was published until now becomes the back buffer of the next cycle: the paint side may
-            // still hold the previous snapshot, so the next publish can overwrite the array it is reading.
-            VectorscopeSnapshot previous = Interlocked.Exchange(ref _vectorscopeSnapshot, new VectorscopeSnapshot(pcm, framesToPublish, 2));
-            _vectorscopePcmBack = previous?.Pcm;
+            lock (_vectorscopeLock)
+            {
+                _vectorscopePublishedIndex = writeIndex;
+                _vectorscopeSnapshot = new VectorscopeSnapshot(pcm, framesToPublish, 2, writeIndex);
+            }
 
             RequestVectorscopeRepaint();
         }

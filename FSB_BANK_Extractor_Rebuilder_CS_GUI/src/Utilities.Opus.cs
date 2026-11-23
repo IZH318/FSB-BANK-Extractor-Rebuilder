@@ -4,13 +4,14 @@
  *
  * @details
  * FSB5 stores Opus as a sequence of 2-byte little-endian packet lengths followed by the packet payload, so the
- * packets can be handed straight to libopus. The bundled FSBank tool ships libopus (runtime\fmod\fsbank\opus.dll),
- * which exports the decoder entry points alongside the encoder, so the decoder is loaded from there at runtime.
+ * packets can be handed straight to libopus. The architecture-specific copy is preferred
+ * (runtime\opus\<arch>\opus.dll) because the FSBank tool only ships an x64 library; the FSBank copy
+ * (runtime\fmod\fsbank\opus.dll) remains as a fallback for x64 builds.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -55,6 +56,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private static IntPtr _opusModule;
         private static bool _opusProbed;
+        private static readonly object OpusLibraryLock = new object();
         private static OpusDecoderCreate _opusCreate;
         private static OpusDecode _opusDecode;
         private static OpusDecoderDestroy _opusDestroy;
@@ -203,12 +205,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 int position = layout.HeaderBytes;
                 int silentFrameSamples = Math.Min(OpusMaxFrameSamples, sampleRate * OpusDefaultFrameMilliseconds / 1000);
+                int invalidPackets = 0;
                 while (position + 2 <= payload.Length && samples.Count < sampleCeiling)
                 {
                     int packetLength = payload[position] | (payload[position + 1] << 8);
                     position += 2;
                     if (position + packetLength > payload.Length)
                     {
+                        // The declared packet runs past the payload: the stream is truncated, not a clean end.
+                        invalidPackets++;
                         break;
                     }
 
@@ -244,6 +249,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int decoded = decode(decoder, packet, packetLength, frame, OpusMaxFrameSamples, 0);
                     if (decoded <= 0)
                     {
+                        // A decoder error means the rest of the stream cannot be trusted; the partial buffer must
+                        // not be returned as a successful WAV (CELT applies the same rule).
+                        invalidPackets++;
                         break;
                     }
 
@@ -255,6 +263,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         samples.Add(frame[i]);
                     }
+                }
+
+                if (invalidPackets > 0)
+                {
+                    RecordDiagnostic(string.Format(
+                        "Opus decode stopped after {0} invalid packet(s) for '{1}'; the WAV was not written.",
+                        invalidPackets,
+                        info.Name));
+                    return null;
                 }
 
                 if (samples.Count == 0)
@@ -291,12 +308,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 ResolveWavLoopSamples(loopInfo, frames, out uint? loopStart, out uint? loopEnd);
 
                 short[] pcmSamples = samples.ToArray();
-                byte[] pcm = new byte[pcmSamples.Length * 2];
-                Buffer.BlockCopy(pcmSamples, 0, pcm, 0, pcm.Length);
-                byte[] header = CreateWavHeader(pcm.Length, sampleRate, channels, 16, false, loopStart, loopEnd);
-                byte[] wav = new byte[header.Length + pcm.Length];
+                int pcmBytesLength = pcmSamples.Length * 2;
+                byte[] header = CreateWavHeader(pcmBytesLength, sampleRate, channels, 16, false, loopStart, loopEnd);
+                byte[] wav = new byte[header.Length + pcmBytesLength];
                 Buffer.BlockCopy(header, 0, wav, 0, header.Length);
-                Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
+                Buffer.BlockCopy(pcmSamples, 0, wav, header.Length, pcmBytesLength);
                 return wav;
             }
             catch (Exception)
@@ -559,68 +575,147 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Loads libopus and resolves its decoder entry points, once per process.
         /// </summary>
         /// <returns><c>true</c> when the decoder is available.</returns>
+        /// <remarks>
+        /// The architecture-specific folder is tried first: the FSBank tool ships an x64 library only, and a
+        /// 32-bit process cannot load it (LoadLibraryW fails with ERROR_BAD_EXE_FORMAT). A candidate whose PE
+        /// header declares the other bitness is skipped with a diagnostic instead of being handed to the loader.
+        /// </remarks>
         private static bool EnsureOpusDecoder()
         {
-            if (_opusProbed)
+            // Two worker threads can decode the first Opus sub-sound at the same time; without the lock one of
+            // them can observe _opusProbed set but the delegates still null and report the decoder as missing.
+            lock (OpusLibraryLock)
             {
-                return _opusCreate != null;
+                if (_opusProbed)
+                {
+                    return _opusCreate != null;
+                }
+
+                _opusProbed = true;
+
+                string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                string archFolder = ArchFolderNameForOpus();
+                string[] candidates =
+                {
+                    Path.Combine(baseDirectory, "runtime", "opus", archFolder, "opus.dll"),
+                    Path.Combine(baseDirectory, "runtime", "fmod", "fsbank", "opus.dll"),
+                    Path.Combine(baseDirectory, "runtime", "fsbank", "opus.dll"),
+                    Path.Combine(baseDirectory, "opus.dll")
+                };
+
+                bool sawForeignArchitecture = false;
+                foreach (string candidate in candidates)
+                {
+                    if (!File.Exists(candidate))
+                    {
+                        continue;
+                    }
+
+                    if (!IsOpusLibraryArchitectureCompatible(candidate))
+                    {
+                        sawForeignArchitecture = true;
+                        System.Diagnostics.Debug.WriteLine(
+                            $"Opus: '{candidate}' does not match the {archFolder} process and is skipped.");
+                        continue;
+                    }
+
+                    _opusModule = LoadLibraryW(candidate);
+                    if (_opusModule == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    IntPtr createPtr = GetProcAddress(_opusModule, "opus_decoder_create");
+                    IntPtr decodePtr = GetProcAddress(_opusModule, "opus_decode");
+                    IntPtr destroyPtr = GetProcAddress(_opusModule, "opus_decoder_destroy");
+                    if (createPtr == IntPtr.Zero || decodePtr == IntPtr.Zero || destroyPtr == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    _opusCreate = (OpusDecoderCreate)Marshal.GetDelegateForFunctionPointer(createPtr, typeof(OpusDecoderCreate));
+                    _opusDecode = (OpusDecode)Marshal.GetDelegateForFunctionPointer(decodePtr, typeof(OpusDecode));
+                    _opusDestroy = (OpusDecoderDestroy)Marshal.GetDelegateForFunctionPointer(destroyPtr, typeof(OpusDecoderDestroy));
+
+                    // The multistream entry points are optional: without them the caller reports a diagnostic for a
+                    // multichannel payload instead of decoding it as if it were one or two streams.
+                    IntPtr multistreamCreatePtr = GetProcAddress(_opusModule, "opus_multistream_decoder_create");
+                    IntPtr multistreamDecodePtr = GetProcAddress(_opusModule, "opus_multistream_decode");
+                    IntPtr multistreamDestroyPtr = GetProcAddress(_opusModule, "opus_multistream_decoder_destroy");
+                    if (multistreamCreatePtr != IntPtr.Zero && multistreamDecodePtr != IntPtr.Zero && multistreamDestroyPtr != IntPtr.Zero)
+                    {
+                        _opusMultistreamCreate = (OpusMultistreamDecoderCreate)Marshal.GetDelegateForFunctionPointer(
+                            multistreamCreatePtr, typeof(OpusMultistreamDecoderCreate));
+                        _opusMultistreamDecode = (OpusDecode)Marshal.GetDelegateForFunctionPointer(
+                            multistreamDecodePtr, typeof(OpusDecode));
+                        _opusMultistreamDestroy = (OpusDecoderDestroy)Marshal.GetDelegateForFunctionPointer(
+                            multistreamDestroyPtr, typeof(OpusDecoderDestroy));
+                    }
+
+                    return true;
+                }
+
+                // A missing or mismatched library is reported instead of surfacing later as a generic decode
+                // failure: the caller shows this in the extraction failure list.
+                RecordDiagnostic(string.Format(
+                    "libopus could not be loaded: no {0} opus.dll was found. Place it at runtime\\opus\\{0}\\opus.dll " +
+                    "(FMOD install: api\\fsbank\\lib\\{0}\\opus.dll).{1}",
+                    archFolder,
+                    sawForeignArchitecture ? " A candidate was present but targeted the other architecture." : string.Empty));
+                return false;
             }
+        }
 
-            _opusProbed = true;
-
-            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
-            string[] candidates =
+        #endregion
+        #region Library Architecture Compatibility
+        /// <summary>
+        /// Returns whether a native library's PE header matches the bitness of this process.
+        /// </summary>
+        /// <param name="path">The candidate library.</param>
+        /// <returns>
+        /// <c>false</c> only when the file is a PE image whose machine field declares the other architecture;
+        /// a file that cannot be read as a PE image is left to <c>LoadLibraryW</c> to judge.
+        /// </returns>
+        private static bool IsOpusLibraryArchitectureCompatible(string path)
+        {
+            try
             {
-                Path.Combine(baseDirectory, "runtime", "fmod", "fsbank", "opus.dll"),
-                Path.Combine(baseDirectory, "runtime", "fsbank", "opus.dll"),
-                Path.Combine(baseDirectory, "runtime", "opus", ArchFolderNameForOpus(), "opus.dll"),
-                Path.Combine(baseDirectory, "opus.dll")
-            };
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader reader = new BinaryReader(fs))
+                {
+                    if (fs.Length < 0x40)
+                    {
+                        return true;
+                    }
 
-            foreach (string candidate in candidates)
+                    fs.Position = 0x3C;
+                    int peOffset = reader.ReadInt32();
+                    if (peOffset <= 0 || peOffset + 6 > fs.Length)
+                    {
+                        return true;
+                    }
+
+                    fs.Position = peOffset;
+                    if (reader.ReadUInt32() != 0x00004550) // "PE\0\0"
+                    {
+                        return true;
+                    }
+
+                    ushort machine = reader.ReadUInt16();
+                    bool libraryIs64Bit = machine == 0x8664 || machine == 0xAA64; // AMD64 / ARM64
+                    bool libraryIs32Bit = machine == 0x014C;                     // I386
+                    if (!libraryIs64Bit && !libraryIs32Bit)
+                    {
+                        return true;
+                    }
+
+                    return libraryIs64Bit == Environment.Is64BitProcess;
+                }
+            }
+            catch (Exception)
             {
-                if (!File.Exists(candidate))
-                {
-                    continue;
-                }
-
-                _opusModule = LoadLibraryW(candidate);
-                if (_opusModule == IntPtr.Zero)
-                {
-                    continue;
-                }
-
-                IntPtr createPtr = GetProcAddress(_opusModule, "opus_decoder_create");
-                IntPtr decodePtr = GetProcAddress(_opusModule, "opus_decode");
-                IntPtr destroyPtr = GetProcAddress(_opusModule, "opus_decoder_destroy");
-                if (createPtr == IntPtr.Zero || decodePtr == IntPtr.Zero || destroyPtr == IntPtr.Zero)
-                {
-                    continue;
-                }
-
-                _opusCreate = (OpusDecoderCreate)Marshal.GetDelegateForFunctionPointer(createPtr, typeof(OpusDecoderCreate));
-                _opusDecode = (OpusDecode)Marshal.GetDelegateForFunctionPointer(decodePtr, typeof(OpusDecode));
-                _opusDestroy = (OpusDecoderDestroy)Marshal.GetDelegateForFunctionPointer(destroyPtr, typeof(OpusDecoderDestroy));
-
-                // The multistream entry points are optional: without them the caller reports a diagnostic for a
-                // multichannel payload instead of decoding it as if it were one or two streams.
-                IntPtr multistreamCreatePtr = GetProcAddress(_opusModule, "opus_multistream_decoder_create");
-                IntPtr multistreamDecodePtr = GetProcAddress(_opusModule, "opus_multistream_decode");
-                IntPtr multistreamDestroyPtr = GetProcAddress(_opusModule, "opus_multistream_decoder_destroy");
-                if (multistreamCreatePtr != IntPtr.Zero && multistreamDecodePtr != IntPtr.Zero && multistreamDestroyPtr != IntPtr.Zero)
-                {
-                    _opusMultistreamCreate = (OpusMultistreamDecoderCreate)Marshal.GetDelegateForFunctionPointer(
-                        multistreamCreatePtr, typeof(OpusMultistreamDecoderCreate));
-                    _opusMultistreamDecode = (OpusDecode)Marshal.GetDelegateForFunctionPointer(
-                        multistreamDecodePtr, typeof(OpusDecode));
-                    _opusMultistreamDestroy = (OpusDecoderDestroy)Marshal.GetDelegateForFunctionPointer(
-                        multistreamDestroyPtr, typeof(OpusDecoderDestroy));
-                }
-
                 return true;
             }
-
-            return false;
         }
 
         #endregion

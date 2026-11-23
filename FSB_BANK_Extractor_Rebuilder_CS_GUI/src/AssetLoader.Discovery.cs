@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -302,44 +302,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progressReporter("[ANALYZING] Scanning for embedded FSB chunks...", 10);
             var fsbOffsets = ScanFileForFsbOffsets(path);
 
+            // A bank can mix plaintext FSB chunks with encrypted ones. The encrypted chunk hides its signature, so
+            // the scan above cannot find it: ask for a key whenever any SND chunk is not plaintext, then add the
+            // chunks that were not already visible in the original file.
+            bool hasPlaintextChunks = fsbOffsets.Count > 0;
+            string decryptedPath = null;
+            bool hasDecryptedCopy = Utilities.HasEncryptedPayload(path)
+                && Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath);
+
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
-            if (fsbOffsets.Count == 0)
+            if (!hasPlaintextChunks)
             {
-                // An encrypted FSB payload hides even the signature, so the scan above finds nothing. Try the
-                // session key once and parse the decrypted container when one is produced.
-                string decryptedPath;
-                if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath))
+                if (hasDecryptedCopy)
                 {
-                    // The decrypted copy is the whole bank, so the FSB chunk keeps its original offset.
-                    var decryptedOffsets = ScanFileForFsbOffsets(decryptedPath);
-
-                    int index = 0;
-                    foreach (long offset in decryptedOffsets)
-                    {
-                        string baseName = decryptedOffsets.Count > 1
-                            ? Path.GetFileNameWithoutExtension(path) + "_" + offset.ToString("X") + FilePatterns.FsbExtension
-                            : Path.GetFileNameWithoutExtension(path) + "_decrypted" + FilePatterns.FsbExtension;
-                        TreeNode decryptedNode = new TreeNode(baseName,
-                            FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder,
-                            FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
-                        {
-                            Tag = new FsbFileNode(decryptedPath, offset)
-                        };
-                        root.Nodes.Add(decryptedNode);
-
-                        ParseFsbFromSource(decryptedPath, offset, decryptedNode, progressReporter);
-                        if (decryptedNode.Nodes.Count == 0)
-                        {
-                            AddUnparsedPlaceholder(decryptedNode, Utilities.GetFsbVersion(decryptedPath, offset));
-                        }
-
-                        index++;
-                    }
-
-                    if (index == 0)
-                    {
-                        progressReporter("[ANALYZING] The decrypted bank holds no FSB chunk.", 60);
-                    }
+                    AppendDecryptedFsbNodes(decryptedPath, root, null, progressReporter);
                 }
 
                 return;
@@ -405,6 +381,66 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     AddUnparsedPlaceholder(fsbNode, Utilities.GetFsbVersion(path, offset));
                 }
+            }
+
+            if (hasDecryptedCopy)
+            {
+                // Only the chunks that were not already visible in the original file are added; the decrypted
+                // copy contains the plaintext chunks verbatim, so they would otherwise appear twice.
+                AppendDecryptedFsbNodes(decryptedPath, root, fsbOffsets, progressReporter);
+            }
+        }
+
+        #endregion
+        #region Decrypted Bank Chunk Nodes
+        /// <summary>
+        /// Adds the FSB chunks of a decrypted bank copy, skipping offsets already parsed from the original file.
+        /// </summary>
+        /// <param name="decryptedPath">The decrypted bank copy.</param>
+        /// <param name="root">The bank node that receives the chunk nodes.</param>
+        /// <param name="skipOffsets">Chunk offsets already present from the original file, or <c>null</c>.</param>
+        /// <param name="progressReporter">Progress reporter for the parse steps.</param>
+        private void AppendDecryptedFsbNodes(string decryptedPath, TreeNode root, List<long> skipOffsets,
+            Action<string, int> progressReporter)
+        {
+            var decryptedOffsets = ScanFileForFsbOffsets(decryptedPath);
+            int index = 0;
+            foreach (long offset in decryptedOffsets)
+            {
+                if (_isClosing)
+                {
+                    return;
+                }
+
+                if (skipOffsets != null && skipOffsets.Contains(offset))
+                {
+                    continue;
+                }
+
+                string baseStem = Path.GetFileNameWithoutExtension(root.Text);
+                string baseName = decryptedOffsets.Count > 1
+                    ? baseStem + "_" + offset.ToString("X") + FilePatterns.FsbExtension
+                    : baseStem + "_decrypted" + FilePatterns.FsbExtension;
+                TreeNode decryptedNode = new TreeNode(baseName,
+                    FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder,
+                    FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
+                {
+                    Tag = new FsbFileNode(decryptedPath, offset)
+                };
+                root.Nodes.Add(decryptedNode);
+
+                ParseFsbFromSource(decryptedPath, offset, decryptedNode, progressReporter);
+                if (decryptedNode.Nodes.Count == 0)
+                {
+                    AddUnparsedPlaceholder(decryptedNode, Utilities.GetFsbVersion(decryptedPath, offset));
+                }
+
+                index++;
+            }
+
+            if (index == 0)
+            {
+                progressReporter("[ANALYZING] The decrypted bank holds no new FSB chunk.", 60);
             }
         }
 
@@ -545,13 +581,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
             root.Tag = new FsbFileNode(path, 0);
-            ParseFsbFromSource(path, 0, root, progressReporter);
+
+            // A standalone .fsb can still be a concatenation of several containers (older console bundles).
+            // The scan is bounded so a multi-GB file is not read twice before anything is shown.
+            const long MultiContainerScanLimit = 64L * 1024 * 1024;
+            List<long> offsets = null;
+            try
+            {
+                if (new FileInfo(path).Length <= MultiContainerScanLimit)
+                {
+                    offsets = ScanFileForFsbOffsets(path);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"AnalyzeFsbFile: scan failed for '{path}': {ex.Message}");
+            }
+
+            if (offsets != null && offsets.Count > 1)
+            {
+                string baseName = Path.GetFileNameWithoutExtension(path);
+                foreach (long offset in offsets)
+                {
+                    if (_isClosing)
+                    {
+                        return;
+                    }
+
+                    var chunkNode = new TreeNode(
+                        $"{baseName}_{offset:X}{FilePatterns.FsbExtension}",
+                        FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder,
+                        FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder)
+                    {
+                        Tag = new FsbFileNode(path, offset)
+                    };
+                    root.Nodes.Add(chunkNode);
+
+                    ParseFsbFromSource(path, offset, chunkNode, progressReporter);
+                    if (chunkNode.Nodes.Count == 0)
+                    {
+                        AddUnparsedPlaceholder(chunkNode, Utilities.GetFsbVersion(path, offset));
+                    }
+                }
+
+                return;
+            }
+
+            long singleOffset = offsets != null && offsets.Count == 1 ? offsets[0] : 0;
+            if (singleOffset != 0)
+            {
+                root.Tag = new FsbFileNode(path, singleOffset);
+            }
+
+            ParseFsbFromSource(path, singleOffset, root, progressReporter);
 
             // A container that produced no sub-sounds would otherwise appear as an empty node with no explanation;
             // the placeholder makes the failure visible in the tree.
             if (root.Nodes.Count == 0)
             {
-                AddUnparsedPlaceholder(root, Utilities.GetFsbVersion(path, 0));
+                AddUnparsedPlaceholder(root, Utilities.GetFsbVersion(path, singleOffset));
             }
         }
 

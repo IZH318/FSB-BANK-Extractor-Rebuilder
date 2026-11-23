@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -155,6 +155,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // The table holds sample counts; convert them with this sound's own rate, exactly
                         // as the legacy FSB parser converts its loop points.
+                        info.LoopStartSamples = loopInfos[index].LoopStartSample;
+                        info.LoopEndSamples = loopInfos[index].LoopEndSample;
                         info.LoopStart = SamplesToMs(loopInfos[index].LoopStartSample, info.Frequency);
                         info.LoopEnd = SamplesToMs(loopInfos[index].LoopEndSample, info.Frequency);
                     }
@@ -163,6 +165,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // No type-3 flag for this sub-sound: it truly does not loop, so the phantom API range is cleared.
                         info.LoopStart = 0;
                         info.LoopEnd = 0;
+                        info.LoopStartSamples = 0;
+                        info.LoopEndSamples = 0;
                     }
                 }
             }
@@ -218,6 +222,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Retrieve loop points if defined.
             sub.getLoopPoints(out info.LoopStart, TIMEUNIT.MS, out info.LoopEnd, TIMEUNIT.MS);
+            sub.getLoopPoints(out info.LoopStartSamples, TIMEUNIT.PCM, out info.LoopEndSamples, TIMEUNIT.PCM);
 
             // Retrieve 3D spatialization settings.
             sub.get3DMinMaxDistance(out info.MinDistance3D, out info.MaxDistance3D);
@@ -382,7 +387,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return cached;
             }
 
-            (uint Offset, uint Length) window = ParseFsbHeaderAndGetSampleInfo(path, (uint)fsbChunkOffset, sampleIndex);
+            (uint Offset, uint Length) window = ParseFsbHeaderAndGetSampleInfo(path, fsbChunkOffset, sampleIndex);
             _sampleWindowCache[sampleIndex] = window;
             return window;
         }
@@ -439,7 +444,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return _fsb5LoopCache;
             }
 
-            Fsb5LoopInfo[] loopInfos = GetFsb5LoopInfos(path, (uint)fsbChunkOffset);
+            Fsb5LoopInfo[] loopInfos = GetFsb5LoopInfos(path, fsbChunkOffset);
             _fsb5LoopCachePath = path;
             _fsb5LoopCacheOffset = fsbChunkOffset;
             _fsb5LoopCacheLength = length;

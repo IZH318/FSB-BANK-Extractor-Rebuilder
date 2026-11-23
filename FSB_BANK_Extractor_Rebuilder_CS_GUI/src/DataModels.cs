@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -335,6 +335,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Indicates that the sound loops normally.
         /// </summary>
         LoopNormal = 0x00000002,
+
+        /// <summary>
+        /// Indicates that the sound loops bi-directionally (ping-pong).
+        /// </summary>
+        LoopBidi = 0x00000004,
 
         /// <summary>
         /// Indicates 8-bit audio data.

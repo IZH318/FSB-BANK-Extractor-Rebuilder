@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -1207,8 +1207,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
                 }
 
-                int size = BitConverter.ToInt32(chunk, 4);
-                if (size <= 0 || position + 8 + size > stream.Length)
+                long size = BitConverter.ToUInt32(chunk, 4);
+                if (size == 0 || position + 8 + size > stream.Length)
                 {
                     break;
                 }

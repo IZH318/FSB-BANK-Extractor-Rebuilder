@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -172,17 +172,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 written += VAG_SAMPLES_PER_BLOCK;
             }
 
-            byte[] pcmBytes = new byte[totalFrames * channels * 2];
-            Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
-
+            int pcmBytesLength = totalFrames * channels * 2;
             int rate = info.Frequency > 0 ? info.Frequency : 44100;
             // Keep the loop in the WAV: fsbankcl converts a smpl chunk back into the container's loop flags, so a
             // missing chunk silently dropped the loop of every rebuilt VAG sample.
             ResolveWavLoopSamples(info, totalFrames, out uint? loopStart, out uint? loopEnd);
-            byte[] header = CreateWavHeader(pcmBytes.Length, rate, channels, 16, false, loopStart, loopEnd);
-            byte[] wav = new byte[header.Length + pcmBytes.Length];
+            byte[] header = CreateWavHeader(pcmBytesLength, rate, channels, 16, false, loopStart, loopEnd);
+            byte[] wav = new byte[header.Length + pcmBytesLength];
             Buffer.BlockCopy(header, 0, wav, 0, header.Length);
-            Buffer.BlockCopy(pcmBytes, 0, wav, header.Length, pcmBytes.Length);
+            Buffer.BlockCopy(pcm, 0, wav, header.Length, pcmBytesLength);
             return wav;
         }
 
@@ -242,10 +240,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (decodeSamples)
                     {
                         // The reference decoders scale the nibble into a 20-bit range and mix the prediction at
-                        // 1/256 precision, which reproduces the hardware's fixed-point arithmetic.
-                        sample = nibble << shiftFactor;
-                        sample += ClampVagPrediction((coefficient1 * history1 + coefficient2 * history2) * 256.0f);
-                        sample >>= 8;
+                        // 1/256 precision, which reproduces the hardware's fixed-point arithmetic. The sum is
+                        // accumulated in 64 bits: the prediction can reach int.MaxValue and adding the nibble term
+                        // in an int wrapped it negative, turning positive saturation into a sign-flipped click.
+                        long combined = (long)(nibble << shiftFactor)
+                            + ClampVagPrediction((coefficient1 * history1 + coefficient2 * history2) * 256.0f);
+                        combined >>= 8;
+                        sample = combined > int.MaxValue ? int.MaxValue
+                            : combined < int.MinValue ? int.MinValue
+                            : (int)combined;
                     }
 
                     int clamped = sample;

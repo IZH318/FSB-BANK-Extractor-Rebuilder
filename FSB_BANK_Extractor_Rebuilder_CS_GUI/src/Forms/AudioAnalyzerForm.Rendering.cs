@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -798,67 +798,74 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Draw the waveform from the real PCM window that the dedicated reader publishes. The FFT DSP block
                 // holds frequency magnitudes only, so it cannot supply a time-domain trace.
-                VectorscopeSnapshot snapshot = _vectorscopeReaderEnabled ? _vectorscopeSnapshot : null;
-                if (snapshot == null || snapshot.Channels < 1 || snapshot.Frames < 2 || snapshot.Pcm == null)
+                VectorscopeSnapshot snapshot = AcquireVectorscopeSnapshot();
+                try
                 {
-                    return;
+                    if (snapshot == null || snapshot.Channels < 1 || snapshot.Frames < 2 || snapshot.Pcm == null)
+                    {
+                        return;
+                    }
+
+                    // Bound the readable frames by the buffer, which the snapshot carries with its frame count.
+                    float[] samples = snapshot.Pcm;
+                    int sourceChannels = snapshot.Channels;
+                    int samplesPerChannel = Math.Min(snapshot.Frames, samples.Length / sourceChannels);
+
+                    // One pixel column stands for the whole stride of frames it covers, so the trace represents the
+                    // entire window instead of the first few milliseconds of it.
+                    int stride = Math.Max(1, samplesPerChannel / graphRect.Width);
+                    float yCenter = graphRect.Top + graphRect.Height / 2.0f;
+                    float yScale = graphRect.Height / 2.0f;
+
+                    for (int x = 0; x < graphRect.Width; x++)
+                    {
+                        int startFrame = x * stride;
+                        if (startFrame >= samplesPerChannel)
+                        {
+                            break;
+                        }
+
+                        int endFrame = Math.Min(startFrame + stride, samplesPerChannel);
+
+                        // The minimum and maximum of the column are drawn as one vertical line, which keeps a dense
+                        // trace visible without stroking a thousand segment polyline per frame.
+                        float min = float.MaxValue;
+                        float max = float.MinValue;
+                        for (int frame = startFrame; frame < endFrame; frame++)
+                        {
+                            // Read the sample value from the interleaved window (L, R, L, R...).
+                            // We only visualize the first channel for simplicity.
+                            float sample = samples[frame * sourceChannels];
+                            if (sample < min)
+                            {
+                                min = sample;
+                            }
+                            if (sample > max)
+                            {
+                                max = sample;
+                            }
+                        }
+
+                        if (min > max)
+                        {
+                            continue;
+                        }
+
+                        // Invert Y-axis for screen coordinates (0,0 is top-left).
+                        int yTop = (int)(yCenter - (max * yScale));
+                        int yBottom = (int)(yCenter - (min * yScale));
+                        if (yTop == yBottom)
+                        {
+                            // A single sample still has to leave one visible pixel.
+                            yBottom = yTop + 1;
+                        }
+
+                        g.DrawLine(_palette.Oscilloscope, graphRect.Left + x, yTop, graphRect.Left + x, yBottom);
+                    }
                 }
-
-                // Bound the readable frames by the buffer, which the snapshot carries with its frame count.
-                float[] samples = snapshot.Pcm;
-                int sourceChannels = snapshot.Channels;
-                int samplesPerChannel = Math.Min(snapshot.Frames, samples.Length / sourceChannels);
-
-                // One pixel column stands for the whole stride of frames it covers, so the trace represents the
-                // entire window instead of the first few milliseconds of it.
-                int stride = Math.Max(1, samplesPerChannel / graphRect.Width);
-                float yCenter = graphRect.Top + graphRect.Height / 2.0f;
-                float yScale = graphRect.Height / 2.0f;
-
-                for (int x = 0; x < graphRect.Width; x++)
+                finally
                 {
-                    int startFrame = x * stride;
-                    if (startFrame >= samplesPerChannel)
-                    {
-                        break;
-                    }
-
-                    int endFrame = Math.Min(startFrame + stride, samplesPerChannel);
-
-                    // The minimum and maximum of the column are drawn as one vertical line, which keeps a dense
-                    // trace visible without stroking a thousand segment polyline per frame.
-                    float min = float.MaxValue;
-                    float max = float.MinValue;
-                    for (int frame = startFrame; frame < endFrame; frame++)
-                    {
-                        // Read the sample value from the interleaved window (L, R, L, R...).
-                        // We only visualize the first channel for simplicity.
-                        float sample = samples[frame * sourceChannels];
-                        if (sample < min)
-                        {
-                            min = sample;
-                        }
-                        if (sample > max)
-                        {
-                            max = sample;
-                        }
-                    }
-
-                    if (min > max)
-                    {
-                        continue;
-                    }
-
-                    // Invert Y-axis for screen coordinates (0,0 is top-left).
-                    int yTop = (int)(yCenter - (max * yScale));
-                    int yBottom = (int)(yCenter - (min * yScale));
-                    if (yTop == yBottom)
-                    {
-                        // A single sample still has to leave one visible pixel.
-                        yBottom = yTop + 1;
-                    }
-
-                    g.DrawLine(_palette.Oscilloscope, graphRect.Left + x, yTop, graphRect.Left + x, yBottom);
+                    ReleaseVectorscopeSnapshot();
                 }
             }
         }
@@ -911,75 +918,81 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Choose the L/R source for the Lissajous figure. Only the dedicated vectorscope reader supplies real
                 // time-domain L/R pairs, so the figure stays empty while the reader is disabled (for example on a
                 // legacy FSB3/4 container that FMOD cannot open).
-                VectorscopeSnapshot snapshot = _vectorscopeReaderEnabled ? _vectorscopeSnapshot : null;
-
-                if (_lastChannelCount >= 2 && snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
+                VectorscopeSnapshot snapshot = AcquireVectorscopeSnapshot();
+                try
                 {
-                    // The snapshot carries its frame count, so the readable frames are bounded without a torn read.
-                    float[] scopeSamples = snapshot.Pcm;
-                    int scopeChannels = snapshot.Channels;
-                    int availableFrames = Math.Min(snapshot.Frames, scopeSamples.Length / scopeChannels);
-                    int pointsToDraw = Math.Min(512, availableFrames); // Limit points for performance.
-
-                    // Reuse one point buffer so the paint path does not allocate per frame.
-                    if (_vectorscopePoints == null || _vectorscopePoints.Length != pointsToDraw)
+                    if (_lastChannelCount >= 2 && snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
                     {
-                        _vectorscopePoints = new PointF[pointsToDraw];
-                    }
-                    PointF[] points = _vectorscopePoints;
+                        // The snapshot carries its frame count, so the readable frames are bounded without a torn read.
+                        float[] scopeSamples = snapshot.Pcm;
+                        int scopeChannels = snapshot.Channels;
+                        int availableFrames = Math.Min(snapshot.Frames, scopeSamples.Length / scopeChannels);
+                        int pointsToDraw = Math.Min(512, availableFrames); // Limit points for performance.
 
-                    // Scale the figure to the panel radius so the trace fills the circle.
-                    // This amplifies the signal to ensure it's visible even at low volumes.
-                    float scale = radius * 2.0f;
-
-                    // Create points for the vectorscope plot.
-                    for (int i = 0; i < pointsToDraw; i++)
-                    {
-                        // Get left and right samples from the interleaved buffer.
-                        int leftIndex = i * scopeChannels;
-                        int rightIndex = leftIndex + 1;
-
-                        float l = scopeSamples[leftIndex];
-                        float r = scopeSamples[rightIndex];
-
-                        // Standard goniometer calculation to map L/R to X/Y.
-                        // Side channel (L-R)
-                        float x_raw = (l - r) * 0.7071f;
-
-                        // Mid channel (L+R)
-                        float y_raw = (l + r) * 0.7071f;
-
-                        // Apply scale.
-                        float x_scaled = x_raw * scale;
-                        float y_scaled = y_raw * scale;
-
-                        // Clamp the values to the radius to prevent drawing outside the circle.
-                        float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
-                        if (magnitude > radius)
+                        // Reuse one point buffer so the paint path does not allocate per frame.
+                        if (_vectorscopePoints == null || _vectorscopePoints.Length != pointsToDraw)
                         {
-                            x_scaled = (x_scaled / magnitude) * radius;
-                            y_scaled = (y_scaled / magnitude) * radius;
+                            _vectorscopePoints = new PointF[pointsToDraw];
+                        }
+                        PointF[] points = _vectorscopePoints;
+
+                        // Scale the figure to the panel radius so the trace fills the circle.
+                        // This amplifies the signal to ensure it's visible even at low volumes.
+                        float scale = radius * 2.0f;
+
+                        // Create points for the vectorscope plot.
+                        for (int i = 0; i < pointsToDraw; i++)
+                        {
+                            // Get left and right samples from the interleaved buffer.
+                            int leftIndex = i * scopeChannels;
+                            int rightIndex = leftIndex + 1;
+
+                            float l = scopeSamples[leftIndex];
+                            float r = scopeSamples[rightIndex];
+
+                            // Standard goniometer calculation to map L/R to X/Y.
+                            // Side channel (L-R)
+                            float x_raw = (l - r) * 0.7071f;
+
+                            // Mid channel (L+R)
+                            float y_raw = (l + r) * 0.7071f;
+
+                            // Apply scale.
+                            float x_scaled = x_raw * scale;
+                            float y_scaled = y_raw * scale;
+
+                            // Clamp the values to the radius to prevent drawing outside the circle.
+                            float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
+                            if (magnitude > radius)
+                            {
+                                x_scaled = (x_scaled / magnitude) * radius;
+                                y_scaled = (y_scaled / magnitude) * radius;
+                            }
+
+                            // Y is inverted for screen coordinates.
+                            points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled);
                         }
 
-                        // Y is inverted for screen coordinates.
-                        points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled);
+                        // Draw the resulting shape.
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.DrawLines(_palette.Vectorscope, points);
+                        g.SmoothingMode = SmoothingMode.Default;
                     }
-
-                    // Draw the resulting shape.
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.DrawLines(_palette.Vectorscope, points);
-                    g.SmoothingMode = SmoothingMode.Default;
+                    else if (_vectorscopeReaderEnabled && _lastChannelCount >= 2)
+                    {
+                        // The reader is armed but has published no frames yet (a paused or rewound stream), so the
+                        // figure is empty rather than missing: say so instead of drawing nothing at all.
+                        g.DrawString("No Signal", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
+                    }
+                    else if (_lastChannelCount < 2)
+                    {
+                        // Display a message if the audio is not stereo.
+                        g.DrawString("Stereo Required", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
+                    }
                 }
-                else if (_vectorscopeReaderEnabled && _lastChannelCount >= 2)
+                finally
                 {
-                    // The reader is armed but has published no frames yet (a paused or rewound stream), so the
-                    // figure is empty rather than missing: say so instead of drawing nothing at all.
-                    g.DrawString("No Signal", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
-                }
-                else if (_lastChannelCount < 2)
-                {
-                    // Display a message if the audio is not stereo.
-                    g.DrawString("Stereo Required", _fontAxis, _palette.Label, graphRect, _palette.CenterMiddle);
+                    ReleaseVectorscopeSnapshot();
                 }
             }
         }

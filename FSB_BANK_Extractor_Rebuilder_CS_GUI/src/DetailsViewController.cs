@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -63,6 +63,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private readonly ListView _detailsListView;
 
         /// <summary>
+        /// The lock that serialises native FMOD calls. <see cref="NodeData.GetDetails"/> reads Studio objects and
+        /// can run while a background playback thread is calling the same API; both must use this lock.
+        /// </summary>
+        private readonly object _syncLock;
+
+        /// <summary>
         /// The group instances created for the current selection, keyed by category name. Reusing them keeps the
         /// per-selection repopulation from destroying and re-creating the same headers again.
         /// </summary>
@@ -76,9 +82,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Initializes a new instance of the <see cref="DetailsViewController"/> class.
         /// </summary>
         /// <param name="detailsListView">The ListView control where details will be displayed. Must not be <c>null</c>.</param>
-        public DetailsViewController(ListView detailsListView)
+        /// <param name="syncLock">The lock that serialises native FMOD calls. Can be <c>null</c> for non-FMOD data.</param>
+        public DetailsViewController(ListView detailsListView, object syncLock = null)
         {
             _detailsListView = detailsListView ?? throw new ArgumentNullException(nameof(detailsListView));
+            _syncLock = syncLock;
 
             // The list is repopulated on every selection, which flickers visibly without double buffering. The
             // property is protected, so it is set through reflection the same way the analyzer window does it.
@@ -128,8 +136,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Groups are rebuilt lazily: only the categories the selection actually produces get a header.
                 _groups.Clear();
 
-                // Retrieve the structured details key-value pairs from the selected data node.
-                List<KeyValuePair<string, string>> details = selection.GetDetails();
+                // Retrieve the structured details key-value pairs from the selected data node. Studio-backed nodes
+                // call the native API here, so the read is serialised with background playback and analysis.
+                List<KeyValuePair<string, string>> details;
+                if (_syncLock != null)
+                {
+                    lock (_syncLock)
+                    {
+                        details = selection.GetDetails();
+                    }
+                }
+                else
+                {
+                    details = selection.GetDetails();
+                }
 
                 // Iterate through the details and format them for display in the ListView.
                 foreach (var detail in details)

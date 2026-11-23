@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -39,6 +39,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int DSP_COEFS_PER_CHANNEL = 16;
 
         /// <summary>
+        /// Maximum audio channels supported for GC-ADPCM (Nintendo DSP) decoding.
+        /// </summary>
+        private const int DSP_MAX_CHANNELS = 8;
+
+        /// <summary>
         /// Decodes a GC-ADPCM payload into a PCM16 WAV file.
         /// </summary>
         /// <param name="rawData">Raw DSP frames of one sub-sound.</param>
@@ -52,7 +57,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int channels = info.Channels;
-            if (channels < 1 || channels > 2)
+            if (channels < 1 || channels > DSP_MAX_CHANNELS)
             {
                 return null;
             }

@@ -329,6 +329,15 @@
     <Content Include="runtime\celt\x64\libcelt-0110.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- libopus builds for the in-house FSB5 Opus decoder. The FSBank copy is x64 only, so each architecture
+         carries its own library here; the process loads the folder that matches its bitness. Optional: a source
+         tree without the library must still build, and the user can add it later (see README.txt). -->
+    <Content Include="runtime\opus\x86\opus.dll" Condition="Exists('runtime\opus\x86\opus.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\opus\x64\opus.dll" Condition="Exists('runtime\opus\x64\opus.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="runtime\mp3\x86\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\mp3\x64\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <Content Include="runtime\vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>

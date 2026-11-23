@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -206,7 +206,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             DrawStatDataRow(g, startX, startY + (rowH * 1), totalW, "Max RMS", maxRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 2), totalW, "Min RMS", minRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 3), totalW, "Current RMS", currentRmsVals);
-            DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clipped Samples", clipVals, clipCounts: _statClipCount);
+            DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clip Events", clipVals, clipCounts: _statClipCount);
             DrawStatRowDynamic(g, y: startY + (rowH * 5),
                 cols: new[] { startX, startX + (int)(totalW * 0.45f) },
                 vals: new[] { "DC Offset", $"{_statDcOffset * 100:F4}%" });
@@ -268,7 +268,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // Determine the color from the numeric value, never from the formatted string.
                 Brush valBrush = _palette.ValueNormal;
-                if (peakLevels != null && i < peakLevels.Length && peakLevels[i] >= 1.0f)
+                if (peakLevels != null && i < peakLevels.Length && peakLevels[i] >= AnalysisSettings.CLIP_THRESHOLD)
                 {
                     valBrush = _palette.ValueDanger;
                 }

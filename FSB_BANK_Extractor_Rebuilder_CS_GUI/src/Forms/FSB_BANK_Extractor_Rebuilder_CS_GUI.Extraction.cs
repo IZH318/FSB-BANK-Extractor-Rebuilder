@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -42,6 +42,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void exportCsvToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (_currentState != ApplicationState.Idle || _isClosing)
+            {
+                return;
+            }
+
             try
             {
                 if (treeViewInfo.Nodes.Count == 0)
@@ -59,21 +64,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (sfd.ShowDialog() == DialogResult.OK)
                     {
-                        // Delegate the export task to the ExtractionService.
-                        // The CSV is written as UTF-8 with a byte order mark so Excel detects the encoding and
-                        // shows Korean or Japanese names correctly instead of mojibake.
-                        await _extractionService.ExportToCsvAsync(treeViewInfo.Nodes, sfd.FileName, Encoding.UTF8);
+                        SetApplicationState(ApplicationState.Extracting);
+                        CancellationToken token = BeginCancellableJob();
 
-                        // Show a detailed success message with the standardized format.
-                        string successMessage = $"CSV Export Complete!\n\nSaved to: {sfd.FileName}";
-                        MessageBox.Show(successMessage, UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        try
+                        {
+                            // Delegate the export task to the ExtractionService.
+                            // The CSV is written as UTF-8 with a byte order mark so Excel detects the encoding and
+                            // shows Korean or Japanese names correctly instead of mojibake.
+                            _jobTask = _extractionService.ExportToCsvAsync(treeViewInfo.Nodes, sfd.FileName, Encoding.UTF8, token);
+                            await _jobTask;
+
+                            // Show a detailed success message with the standardized format.
+                            if (!_isClosing && !IsDisposed)
+                            {
+                                string successMessage = $"CSV Export Complete!\n\nSaved to: {sfd.FileName}";
+                                MessageBox.Show(successMessage, UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+                        }
+                        finally
+                        {
+                            EndCancellableJob();
+                        }
                     }
                 }
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"An unexpected error occurred while exporting to CSV: {ex.Message}", UiConstants.MsgExportError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!_isClosing && !IsDisposed)
+                {
+                    MessageBox.Show(this, $"An unexpected error occurred while exporting to CSV: {ex.Message}", UiConstants.MsgExportError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
                 RestoreUiAfterError();
+            }
+            finally
+            {
+                if (_currentState == ApplicationState.Extracting)
+                {
+                    SetApplicationState(ApplicationState.Idle);
+                }
             }
         }
 
@@ -282,6 +314,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (extractList.Count == 0)
                 {
+                    if (_isClosing || IsDisposed) return;
                     MessageBox.Show("No audio items selected for extraction.", UiConstants.MsgInfo, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -344,6 +377,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     );
 
                     // Step 5: Finalize process and report results.
+                    if (_isClosing || IsDisposed)
+                    {
+                        return;
+                    }
+
                     progressBar.Value = progressBar.Maximum;
                     SetApplicationState(ApplicationState.Idle);
 
@@ -382,6 +420,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
+                    if (_isClosing || IsDisposed)
+                    {
+                        return;
+                    }
+
                     MessageBoxIcon icon = failCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
                     MessageBox.Show(this, reportMessage, UiConstants.TitleExtractionReport, MessageBoxButtons.OK, icon);
                 }
@@ -392,6 +435,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                if (_isClosing || IsDisposed)
+                {
+                    return;
+                }
+
                 // An exception here used to escape an async void call and reached the application-level handler, which
                 // announced that the program would close although it keeps running.
                 lblStatus.Text = $"[ERROR] {ex.Message}";

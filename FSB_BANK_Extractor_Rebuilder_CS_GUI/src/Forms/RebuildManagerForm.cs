@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -234,6 +234,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region DPI & Layout Scaling
+        /// <summary>
+        /// Re-applies the DPI-dependent sizes after the window moves to a monitor with a different scale factor.
+        /// </summary>
+        /// <param name="e">The DPI change event data.</param>
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            ApplyWarningLabelCaps();
+            ApplyColumnWidths();
+        }
+
+        #endregion
         #region Accessibility Metadata
         /// <summary>
         /// Gives the main controls the names and descriptions assistive technology reads out.
@@ -317,6 +330,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     dgvItems.Rows.Clear();
                     dgvItems.Columns.Clear();
                 }
+
+                // In-flight row updates may still complete after this; dropping their version entries also drops
+                // the last references to the rows that just left the grid.
+                _rowStateVersions.Clear();
 
                 if (components != null)
                 {
@@ -464,6 +481,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetColumnWidth(COL_BTN_FIND, COL_WIDTH_BUTTON);
             SetColumnWidth(COL_STATE, COL_WIDTH_STATE);
             SetColumnWidth(COL_BTN_RESET, COL_WIDTH_BUTTON);
+
+            // The designer value is a fixed 96-DPI pixel height, which clips the header text at 125% and above.
+            dgvItems.ColumnHeadersHeight = this.LogicalToDeviceUnits(25);
         }
 
         /// <summary>

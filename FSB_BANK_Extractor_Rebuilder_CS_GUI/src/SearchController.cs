@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -227,6 +227,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (changed)
             {
                 OnResultsUpdated?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Applies one node's checked state to its result row without raising <see cref="OnResultsUpdated"/>.
+        /// </summary>
+        /// <param name="node">The tree node whose row is to be updated.</param>
+        /// <param name="isChecked">The new checked state.</param>
+        /// <remarks>
+        /// A check made on a search row updates only that one row before the node is written. The node write
+        /// raises AfterCheck, which propagates the state to any child nodes and then calls
+        /// <see cref="SyncCheckedFromNodes"/>; for a row whose node has children the child rows still differ from
+        /// their nodes, so the list is rebuilt (which also resets the selection and the details panel) from inside
+        /// the click. Only a leaf row sees no difference and avoids the rebuild.
+        /// </remarks>
+        public void SyncCheckedFromNode(TreeNode node, bool isChecked)
+        {
+            if (node == null)
+            {
+                return;
+            }
+
+            foreach (SearchResultItem item in Results)
+            {
+                if (ReferenceEquals(item.Tag, node))
+                {
+                    item.Checked = isChecked;
+                    return;
+                }
             }
         }
 

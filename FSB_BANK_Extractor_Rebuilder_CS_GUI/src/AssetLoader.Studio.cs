@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -56,22 +56,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Handle cases where the bank is already loaded in memory (e.g., as a strings bank).
             if (res == RESULT.ERR_EVENT_ALREADY_LOADED)
             {
+                Bank[] loaded = null;
+                RESULT listResult;
                 lock (_fmodLock)
                 {
-                    _studioSystem.getBankList(out Bank[] loaded);
-                    foreach (var b in loaded)
-                    {
-                        b.getPath(out string p);
+                    listResult = _studioSystem.getBankList(out loaded);
+                }
 
-                        // The full path is compared case-insensitively. Comparing file names only, ordinally, never
-                        // matched two banks that differ just in case on Windows (their events silently went missing)
-                        // and matched the wrong bank when two folders held the same file name.
-                        if (PathsEqual(p, path))
-                        {
-                            bank = b;
-                            res = RESULT.OK;
-                            break;
-                        }
+                // The wrapper leaves the array null on failure; dereferencing it here threw out of the whole
+                // post-processing loop and discarded every file that had already been analysed.
+                if (listResult != RESULT.OK || loaded == null)
+                {
+                    Utilities.RecordDiagnostic(
+                        $"Studio bank list could not be read for '{Path.GetFileName(path)}': {listResult}.");
+                    return;
+                }
+
+                foreach (var b in loaded)
+                {
+                    string p;
+                    lock (_fmodLock)
+                    {
+                        b.getPath(out p);
+                    }
+
+                    // The full path is compared case-insensitively. Comparing file names only, ordinally, never
+                    // matched two banks that differ just in case on Windows (their events silently went missing)
+                    // and matched the wrong bank when two folders held the same file name.
+                    if (PathsEqual(p, path))
+                    {
+                        bank = b;
+                        res = RESULT.OK;
+                        break;
                     }
                 }
             }
@@ -92,14 +108,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Populate event nodes if events are present.
                 if (evtCount > 0)
                 {
-                    var evtGroup = new TreeNode($"Events ({evtCount})", FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder);
-                    root.Nodes.Insert(0, evtGroup);
-
-                    EventDescription[] events;
+                    EventDescription[] events = null;
+                    RESULT eventResult;
                     lock (_fmodLock)
                     {
-                        bank.getEventList(out events);
+                        eventResult = bank.getEventList(out events);
                     }
+
+                    // Both the result and the array are checked: the wrapper returns null on failure, and the
+                    // foreach below used to throw for the whole analysis result in that case.
+                    if (eventResult != RESULT.OK || events == null)
+                    {
+                        Utilities.RecordDiagnostic(
+                            $"Studio event list could not be read for '{Path.GetFileName(path)}': {eventResult}.");
+                        return;
+                    }
+
+                    var evtGroup = new TreeNode($"Events ({evtCount})", FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Folder);
+                    root.Nodes.Insert(0, evtGroup);
 
                     foreach (var evt in events)
                     {

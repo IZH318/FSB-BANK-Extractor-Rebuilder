@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -223,6 +223,319 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Multichannel MPEG Streams
+        /// <summary>
+        /// Decodes an FSB4 MPEG sample that interleaves one stereo MPEG frame per channel pair (any even
+        /// channel count of 4 or more) into a single interleaved WAV. The frames are demultiplexed first, each
+        /// pair is decoded independently, and the PCM frames are interleaved in pair order so the channel
+        /// count is preserved.
+        /// </summary>
+        private static byte[] TryDecodeMultichannelMpegWav(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
+        {
+            int channels = info.Channels;
+            if (channels < 4 || (channels & 1) != 0)
+            {
+                return null;
+            }
+
+            int streamCount = channels / 2;
+            long dataStart = info.FileOffset + info.DataOffset;
+            byte[] rawAudioData;
+            try
+            {
+                using (var fs = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    long available = Math.Min((long)info.DataLength, fs.Length - dataStart);
+                    if (available <= 0 || available > int.MaxValue)
+                    {
+                        return null;
+                    }
+
+                    fs.Seek(dataStart, SeekOrigin.Begin);
+                    rawAudioData = new byte[available];
+                    int totalRead = 0;
+                    while (totalRead < rawAudioData.Length)
+                    {
+                        int read = fs.Read(rawAudioData, totalRead, rawAudioData.Length - totalRead);
+                        if (read <= 0)
+                        {
+                            return null;
+                        }
+                        totalRead += read;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            byte[][] stereoStreams;
+            if (!TryDemuxMultichannelMpeg(rawAudioData, streamCount, out stereoStreams))
+            {
+                RecordDiagnostic("Multichannel MPEG demux failed for '" + info.Name + "' (" + channels + " channels, " + rawAudioData.Length + " bytes).");
+                return null;
+            }
+
+            var streamWavs = new byte[streamCount][];
+            var dataOffsets = new int[streamCount];
+            int frames = int.MaxValue;
+
+            for (int stream = 0; stream < streamCount; stream++)
+            {
+                byte[] wav = TryDecodeMpegToWav(stereoStreams[stream], info);
+                if (wav == null)
+                {
+                    RecordDiagnostic("Multichannel MPEG pair " + stream + " decode failed for '" + info.Name + "' (" + stereoStreams[stream].Length + " bytes).");
+                    return null;
+                }
+
+                int dataOffset;
+                int dataLength;
+                if (!TryFindWavData(wav, out dataOffset, out dataLength) || dataLength < 4)
+                {
+                    RecordDiagnostic("Multichannel MPEG pair " + stream + " WAV has no data chunk for '" + info.Name + "'.");
+                    return null;
+                }
+
+                streamWavs[stream] = wav;
+                dataOffsets[stream] = dataOffset;
+                frames = Math.Min(frames, dataLength / 4);
+            }
+
+            if (frames <= 0 || frames == int.MaxValue)
+            {
+                return null;
+            }
+
+            int outputDataLength = frames * channels * 2;
+            byte[] output = new byte[outputDataLength];
+            for (int frame = 0; frame < frames; frame++)
+            {
+                int outputFrame = frame * channels * 2;
+                for (int stream = 0; stream < streamCount; stream++)
+                {
+                    int source = dataOffsets[stream] + frame * 4;
+                    int destination = outputFrame + stream * 4;
+                    output[destination] = streamWavs[stream][source];
+                    output[destination + 1] = streamWavs[stream][source + 1];
+                    output[destination + 2] = streamWavs[stream][source + 2];
+                    output[destination + 3] = streamWavs[stream][source + 3];
+                }
+            }
+
+            ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
+            byte[] header = CreateWavHeader(outputDataLength, info.Frequency, channels, 16, false, loopStart, loopEnd);
+            byte[] result = new byte[header.Length + output.Length];
+            Buffer.BlockCopy(header, 0, result, 0, header.Length);
+            Buffer.BlockCopy(output, 0, result, header.Length, output.Length);
+            return result;
+        }
+
+        /// <summary>
+        /// Demultiplexes the round-robin MPEG frames of a multichannel FSB4 sample into one payload per
+        /// stereo pair. FSB4 pads multichannel MPEG frames to 16-byte boundaries, so the scan skips that
+        /// padding before reading the next frame header.
+        /// </summary>
+        private static bool TryDemuxMultichannelMpeg(byte[] raw, int streamCount, out byte[][] streams)
+        {
+            streams = null;
+            if (raw == null || raw.Length < 8 || streamCount < 2)
+            {
+                return false;
+            }
+
+            var outputs = new MemoryStream[streamCount];
+            for (int i = 0; i < streamCount; i++)
+            {
+                outputs[i] = new MemoryStream(raw.Length / streamCount);
+            }
+
+            int position = 0;
+            int frameIndex = 0;
+            try
+            {
+                while (position + 4 <= raw.Length)
+                {
+                    if (raw[position] != 0xFF || (raw[position + 1] & 0xE0) != 0xE0)
+                    {
+                        int sync = FindMpegSync(raw, position, 16);
+                        if (sync < 0)
+                        {
+                            break;
+                        }
+                        position = sync;
+                    }
+
+                    int frameLength;
+                    if (!TryGetMpegFrameLength(raw, position, out frameLength) || position + frameLength > raw.Length)
+                    {
+                        return false;
+                    }
+
+                    outputs[frameIndex % streamCount].Write(raw, position, frameLength);
+                    frameIndex++;
+                    position += frameLength;
+
+                    // Multichannel MPEG frames are padded to the next 16-byte boundary. Advancing by the
+                    // alignment instead of scanning for the next sync avoids matching an 0xFF byte at the
+                    // tail of the current frame's payload.
+                    int aligned = (position + 15) & ~15;
+                    if (aligned + 4 <= raw.Length && raw[aligned] == 0xFF && (raw[aligned + 1] & 0xE0) == 0xE0)
+                    {
+                        position = aligned;
+                    }
+                    else
+                    {
+                        int next = FindMpegSync(raw, position + frameLength, 16);
+                        if (next < 0)
+                        {
+                            break;
+                        }
+                        position = next;
+                    }
+                }
+
+                if (frameIndex == 0)
+                {
+                    return false;
+                }
+
+                streams = new byte[streamCount][];
+                for (int i = 0; i < streamCount; i++)
+                {
+                    streams[i] = outputs[i].ToArray();
+                }
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                for (int i = 0; i < outputs.Length; i++)
+                {
+                    outputs[i].Dispose();
+                }
+            }
+        }
+
+        #endregion
+        #region MPEG Frame & WAV Chunk Parsing
+        private static int FindMpegSync(byte[] data, int start, int window)
+        {
+            int end = Math.Min(data.Length - 1, start + window);
+            for (int i = start; i < end; i++)
+            {
+                if (data[i] == 0xFF && (data[i + 1] & 0xE0) == 0xE0)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static bool TryGetMpegFrameLength(byte[] data, int offset, out int frameLength)
+        {
+            frameLength = 0;
+            if (offset + 4 > data.Length || data[offset] != 0xFF || (data[offset + 1] & 0xE0) != 0xE0)
+            {
+                return false;
+            }
+
+            int version = (data[offset + 1] >> 3) & 3;
+            int layer = (data[offset + 1] >> 1) & 3;
+            int bitrateIndex = (data[offset + 2] >> 4) & 0xF;
+            int sampleRateIndex = (data[offset + 2] >> 2) & 3;
+            int padding = (data[offset + 2] >> 1) & 1;
+            if (version == 1 || layer == 0 || bitrateIndex == 0 || bitrateIndex == 15 || sampleRateIndex == 3)
+            {
+                return false;
+            }
+
+            int[] bitrates = GetMpegBitrates(version, layer);
+            int[] sampleRates = GetMpegSampleRates(version);
+            int bitrate = bitrates[bitrateIndex];
+            int sampleRate = sampleRates[sampleRateIndex];
+            if (bitrate <= 0 || sampleRate <= 0)
+            {
+                return false;
+            }
+
+            if (layer == 3)
+            {
+                frameLength = (12 * bitrate * 1000 / sampleRate + padding) * 4;
+            }
+            else if (layer == 2)
+            {
+                frameLength = 144 * bitrate * 1000 / sampleRate + padding;
+            }
+            else
+            {
+                frameLength = (version == 3 ? 144 : 72) * bitrate * 1000 / sampleRate + padding;
+            }
+
+            return frameLength > 4;
+        }
+
+        private static int[] GetMpegBitrates(int version, int layer)
+        {
+            if (version == 3)
+            {
+                if (layer == 3) return new[] { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 };
+                if (layer == 2) return new[] { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 };
+                return new[] { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 };
+            }
+
+            if (layer == 3) return new[] { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 };
+            if (layer == 2) return new[] { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+            return new[] { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+        }
+
+        private static int[] GetMpegSampleRates(int version)
+        {
+            if (version == 3) return new[] { 44100, 48000, 32000 };
+            if (version == 2) return new[] { 22050, 24000, 16000 };
+            return new[] { 11025, 12000, 8000 };
+        }
+
+        /// <summary>
+        /// Finds the RIFF data chunk in a WAV byte array.
+        /// </summary>
+        private static bool TryFindWavData(byte[] wav, out int dataOffset, out int dataLength)
+        {
+            dataOffset = 0;
+            dataLength = 0;
+            if (wav == null || wav.Length < 12)
+            {
+                return false;
+            }
+
+            int position = 12;
+            while (position + 8 <= wav.Length)
+            {
+                int chunkSize = BitConverter.ToInt32(wav, position + 4);
+                if (chunkSize < 0)
+                {
+                    return false;
+                }
+
+                if (wav[position] == (byte)'d' && wav[position + 1] == (byte)'a'
+                    && wav[position + 2] == (byte)'t' && wav[position + 3] == (byte)'a')
+                {
+                    dataOffset = position + 8;
+                    dataLength = Math.Min(chunkSize, wav.Length - dataOffset);
+                    return dataLength > 0;
+                }
+
+                position += 8 + chunkSize + (chunkSize & 1);
+            }
+
+            return false;
+        }
+
+        #endregion
         #region Managed FMOD Decode Core
         private static byte[] GetDecodedWavBytesCore(FMOD.System coreSystem, object coreSystemLock, AudioInfo info)
         {
@@ -290,6 +603,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
+                // Step 2: Decode FSB4 multichannel MPEG as one stereo stream per channel pair. FMOD exposes the
+                // concatenated streams as separate subsounds, and taking only subsound 0 used to drop every
+                // channel after the first pair.
+                if (info.Type == SOUND_TYPE.MPEG && info.Channels > 2)
+                {
+                    byte[] multichannelWav = TryDecodeMultichannelMpegWav(coreSystem, coreSystemLock, info);
+                    if (multichannelWav != null)
+                    {
+                        return multichannelWav;
+                    }
+
+                    System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: multichannel MPEG decode failed for '{info.Name}' ({info.Channels} channels).");
+                    return null;
+                }
+
                 // Step 2: Decode IMA ADPCM directly when FMOD cannot.
                 // FMOD rejects the synthetic IMA-ADPCM WAV header built below with ERR_FORMAT for a sample that
                 // uses the interleaved-header FSB layout: more than two channels, the multichannel flag, or a
@@ -301,11 +629,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // directly. Routing it through FMOD's in-memory stream used to fail for FSB3 containers (their raw
                 // memory streams are not a container FMOD accepts), which made every PCM sub-sound of such files
                 // unextractable even though its layout was parsed correctly.
-                if (!isImaAdpcm
-                    && info.Type == SOUND_TYPE.RAW
-                    && (info.Format == SOUND_FORMAT.PCM8 || info.Format == SOUND_FORMAT.PCM16))
+                bool isDirectPcm = !isImaAdpcm
+                    && (info.Type == SOUND_TYPE.RAW || info.Type == SOUND_TYPE.WAV)
+                    && (info.Format == SOUND_FORMAT.PCM8
+                        || info.Format == SOUND_FORMAT.PCM16
+                        || info.Format == SOUND_FORMAT.PCM24
+                        || info.Format == SOUND_FORMAT.PCM32
+                        || info.Format == SOUND_FORMAT.PCMFLOAT);
+
+                if (isDirectPcm)
                 {
-                    int bitsPerSample = info.Format == SOUND_FORMAT.PCM8 ? 8 : 16;
+                    int bitsPerSample;
+                    bool isFloat = false;
+
+                    switch (info.Format)
+                    {
+                        case SOUND_FORMAT.PCM8:
+                            bitsPerSample = 8;
+                            break;
+                        case SOUND_FORMAT.PCM16:
+                            bitsPerSample = 16;
+                            break;
+                        case SOUND_FORMAT.PCM24:
+                            bitsPerSample = 24;
+                            break;
+                        case SOUND_FORMAT.PCM32:
+                            bitsPerSample = 32;
+                            break;
+                        case SOUND_FORMAT.PCMFLOAT:
+                            bitsPerSample = 32;
+                            isFloat = true;
+                            break;
+                        default:
+                            bitsPerSample = info.Bits > 0 ? info.Bits : 16;
+                            break;
+                    }
 
                     // RIFF 8-bit PCM is always unsigned, while an FSB payload may store it signed. The sign bit is
                     // therefore flipped for a payload that is not already unsigned; an unsigned payload is written
@@ -322,14 +680,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int frameSize = info.Channels * bytesPerSample;
                     int frameCount = frameSize > 0 ? rawAudioData.Length / frameSize : 0;
                     ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
-                    byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, false, loopStart, loopEnd);
+                    byte[] pcmHeader = CreateWavHeader(rawAudioData.Length, info.Frequency, info.Channels, bitsPerSample, isFloat, loopStart, loopEnd);
                     byte[] pcmWav = new byte[pcmHeader.Length + rawAudioData.Length];
                     Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
                     Buffer.BlockCopy(rawAudioData, 0, pcmWav, pcmHeader.Length, rawAudioData.Length);
                     return pcmWav;
                 }
 
-                if (isImaAdpcm && info.Channels > 2)
+                if (isImaAdpcm && (info.Channels > 2 || info.NonInterleaved || UsesFsbImaLayout(info)))
                 {
                     return DecodeMultichannelImaToWav(rawAudioData, info);
                 }
@@ -400,7 +758,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Provide format hints if it's raw PCM data and the payload is neither IMA ADPCM nor an Ogg stream.
                 // An Ogg payload is a self-describing container, so the raw hints would only confuse the decoder.
                 bool isOggVorbis = IsOggVorbisPayload(rawAudioData);
-                if (!isImaAdpcm && !isOggVorbis && info.Type == SOUND_TYPE.RAW)
+                if (!isImaAdpcm && !isOggVorbis && (info.Type == SOUND_TYPE.RAW || info.Type == SOUND_TYPE.WAV))
                 {
                     ex.defaultfrequency = info.Frequency;
                     ex.numchannels = info.Channels;
@@ -464,7 +822,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     ex.defaultfrequency = info.Frequency;
                     ex.numchannels = info.Channels;
-                    ex.format = SOUND_FORMAT.PCM16;
+                    SOUND_FORMAT rawFormat = info.Format;
+                    if (rawFormat != SOUND_FORMAT.PCM8
+                        && rawFormat != SOUND_FORMAT.PCM16
+                        && rawFormat != SOUND_FORMAT.PCM24
+                        && rawFormat != SOUND_FORMAT.PCM32
+                        && rawFormat != SOUND_FORMAT.PCMFLOAT)
+                    {
+                        rawFormat = SOUND_FORMAT.PCM16;
+                    }
+                    ex.format = rawFormat;
                     lock (coreSystemLock)
                     {
                         res = coreSystem.createSound(ptrRawData, MODE.OPENMEMORY_POINT | MODE.OPENRAW | MODE.CREATESAMPLE | MODE.IGNORETAGS, ref ex, out s);
@@ -702,7 +1069,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                byte[] pcm = new byte[samples.Length * 2];
+                int pcmLength = samples.Length * 2;
+                ResolveWavLoopSamples(info, samples.Length / channels, out uint? loopStart, out uint? loopEnd);
+                byte[] pcmHeader = CreateWavHeader(pcmLength, rate, channels, 16, false, loopStart, loopEnd);
+                byte[] pcmWav = new byte[pcmHeader.Length + pcmLength];
+                Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
+
+                int offset = pcmHeader.Length;
                 for (int i = 0; i < samples.Length; i++)
                 {
                     int value = (int)Math.Round(samples[i] * 32767.0);
@@ -715,15 +1088,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         value = short.MinValue;
                     }
 
-                    pcm[i * 2] = (byte)(value & 0xFF);
-                    pcm[i * 2 + 1] = (byte)((value >> 8) & 0xFF);
+                    pcmWav[offset++] = (byte)(value & 0xFF);
+                    pcmWav[offset++] = (byte)((value >> 8) & 0xFF);
                 }
 
-                ResolveWavLoopSamples(info, samples.Length / channels, out uint? loopStart, out uint? loopEnd);
-                byte[] pcmHeader = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
-                byte[] pcmWav = new byte[pcmHeader.Length + pcm.Length];
-                Buffer.BlockCopy(pcmHeader, 0, pcmWav, 0, pcmHeader.Length);
-                Buffer.BlockCopy(pcm, 0, pcmWav, pcmHeader.Length, pcm.Length);
                 return pcmWav;
             }
             catch (Exception ex)
@@ -991,18 +1359,149 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region WAV Data Layout Probe
+        /// <summary>
+        /// Describes the RIFF format and data chunks needed to rebuild a canonical WAV header.
+        /// </summary>
+        internal struct WavDataLayout
+        {
+            public int Rate;
+            public int Channels;
+            public int Bits;
+            public bool IsFloat;
+            public int BlockAlign;
+            public long DataOffset;
+            public long DataLength;
+        }
+
+        /// <summary>
+        /// Reads the format and data chunks of a RIFF/WAVE file, allowing chunks other than fmt/data.
+        /// </summary>
+        /// <param name="wavPath">The WAV file to inspect.</param>
+        /// <param name="layout">Receives the parsed layout when the file is a usable PCM WAV.</param>
+        /// <returns><c>true</c> when both a valid fmt chunk and a non-empty data chunk were found.</returns>
+        /// <remarks>
+        /// Replacement WAVs are not necessarily the 44-byte layout this application writes: a file with loop
+        /// metadata carries an <c>smpl</c> chunk before <c>data</c>, and other tools add LIST/JUNK/fact chunks.
+        /// Walking the chunk list keeps the sample count and loop rewrite correct for those files as well.
+        /// </remarks>
+        internal static bool TryReadWavDataLayout(string wavPath, out WavDataLayout layout)
+        {
+            layout = default(WavDataLayout);
+            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    long fileLength = fs.Length;
+                    if (fileLength < 12)
+                    {
+                        return false;
+                    }
+
+                    byte[] riff = new byte[12];
+                    if (fs.Read(riff, 0, riff.Length) < riff.Length
+                        || Encoding.ASCII.GetString(riff, 0, 4) != RIFF_SIGNATURE
+                        || Encoding.ASCII.GetString(riff, 8, 4) != WAVE_SIGNATURE)
+                    {
+                        return false;
+                    }
+
+                    bool hasFormat = false;
+                    bool hasData = false;
+                    long position = 12;
+                    while (position + 8 <= fileLength)
+                    {
+                        fs.Seek(position, SeekOrigin.Begin);
+                        byte[] chunkHeader = new byte[8];
+                        if (fs.Read(chunkHeader, 0, chunkHeader.Length) < chunkHeader.Length)
+                        {
+                            break;
+                        }
+
+                        long chunkSize = BitConverter.ToUInt32(chunkHeader, 4);
+                        long chunkData = position + 8;
+                        if (chunkSize > fileLength - chunkData)
+                        {
+                            return false;
+                        }
+
+                        string chunkId = Encoding.ASCII.GetString(chunkHeader, 0, 4);
+                        if (chunkId == FMT_SIGNATURE)
+                        {
+                            if (chunkSize < 16)
+                            {
+                                return false;
+                            }
+
+                            byte[] format = new byte[16];
+                            fs.Seek(chunkData, SeekOrigin.Begin);
+                            if (fs.Read(format, 0, format.Length) < format.Length)
+                            {
+                                return false;
+                            }
+
+                            ushort formatCode = BitConverter.ToUInt16(format, 0);
+                            layout.Channels = BitConverter.ToUInt16(format, 2);
+                            layout.Rate = BitConverter.ToInt32(format, 4);
+                            layout.BlockAlign = BitConverter.ToUInt16(format, 12);
+                            layout.Bits = BitConverter.ToUInt16(format, 14);
+                            layout.IsFloat = formatCode == WAV_FORMAT_FLOAT;
+                            hasFormat = true;
+                        }
+                        else if (chunkId == DATA_SIGNATURE)
+                        {
+                            layout.DataOffset = chunkData;
+                            layout.DataLength = chunkSize;
+                            hasData = true;
+                        }
+
+                        if (hasFormat && hasData)
+                        {
+                            break;
+                        }
+
+                        position = chunkData + chunkSize + (chunkSize & 1);
+                    }
+
+                    if (!hasFormat || !hasData || layout.Channels <= 0 || layout.Rate <= 0 || layout.Bits <= 0)
+                    {
+                        return false;
+                    }
+
+                    if (layout.BlockAlign <= 0)
+                    {
+                        layout.BlockAlign = Math.Max(1, layout.Channels * layout.Bits / 8);
+                    }
+
+                    return layout.DataLength > 0 && layout.DataOffset + layout.DataLength <= fileLength;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        #endregion
         #region WAV Loop Chunk Editing
         /// <summary>
-        /// Re-writes a canonical 44-byte-header PCM WAV file so that it carries a <c>smpl</c> chunk for one loop.
+        /// Re-writes a PCM WAV file so that it carries a <c>smpl</c> chunk for one loop.
         /// </summary>
         /// <param name="wavPath">The WAV file to update in place. Must not be <c>null</c>.</param>
         /// <param name="loopStartSample">The loop start point in PCM samples.</param>
         /// <param name="loopEndSample">The loop end point in PCM samples.</param>
-        /// <returns><c>true</c> when the loop was written; <c>false</c> when the file is not a canonical WAV.</returns>
+        /// <returns><c>true</c> when the loop was written; <c>false</c> when the file is not a usable PCM WAV.</returns>
         /// <remarks>
-        /// Replacement audio is decoded to a plain 44-byte-header WAV by the extraction service, which is outside
-        /// this file's scope to change. This prepends a loop-aware header to that file instead, streaming the audio
-        /// data through untouched so loops survive a file replacement the same way they survive the initial build.
+        /// Replacement audio is decoded by the extraction service, but it can also come from a file the user
+        /// already looped. The format and data chunks are located by walking the RIFF chunk list, so an existing
+        /// <c>smpl</c> or unrelated metadata does not hide the PCM data. The output is a canonical WAV containing
+        /// the new header and only the data payload; other chunks are intentionally dropped because this file is
+        /// only an encoder input.
         /// </remarks>
         public static bool ApplyLoopToWavFile(string wavPath, uint loopStartSample, uint loopEndSample)
         {
@@ -1011,55 +1510,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
+            if (!TryReadWavDataLayout(wavPath, out WavDataLayout layout) || layout.DataLength > int.MaxValue)
+            {
+                return false;
+            }
+
             string tempPath = wavPath + INJECT_TEMP_SUFFIX;
             try
             {
-                byte[] header = new byte[CANONICAL_WAV_HEADER_SIZE];
-                long fileLength;
-                using (FileStream fs = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    fileLength = fs.Length;
-                    if (fileLength < CANONICAL_WAV_HEADER_SIZE)
-                    {
-                        return false;
-                    }
-
-                    int read = fs.Read(header, 0, header.Length);
-                    if (read < CANONICAL_WAV_HEADER_SIZE)
-                    {
-                        return false;
-                    }
-                }
-
-                // Only touch the exact canonical layout produced by CreateWavHeader, so an unexpected file is left alone.
-                if (Encoding.ASCII.GetString(header, 0, 4) != RIFF_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 8, 4) != WAVE_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 12, 4) != FMT_SIGNATURE
-                    || Encoding.ASCII.GetString(header, 36, 4) != DATA_SIGNATURE)
-                {
-                    return false;
-                }
-
-                ushort formatCode = BitConverter.ToUInt16(header, 20);
-                short channels = BitConverter.ToInt16(header, 22);
-                int rate = BitConverter.ToInt32(header, 24);
-                short bits = BitConverter.ToInt16(header, 34);
-                int dataLength = BitConverter.ToInt32(header, 40);
-
-                long actualDataLength = fileLength - CANONICAL_WAV_HEADER_SIZE;
-                if (dataLength <= 0 || dataLength != actualDataLength)
-                {
-                    return false;
-                }
-
-                byte[] newHeader = CreateWavHeader(dataLength, rate, channels, bits, formatCode == WAV_FORMAT_FLOAT, loopStartSample, loopEndSample);
+                byte[] newHeader = CreateWavHeader(
+                    (int)layout.DataLength,
+                    layout.Rate,
+                    layout.Channels,
+                    layout.Bits,
+                    layout.IsFloat,
+                    loopStartSample,
+                    loopEndSample);
 
                 using (FileStream src = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     dst.Write(newHeader, 0, newHeader.Length);
-                    src.Seek(CANONICAL_WAV_HEADER_SIZE, SeekOrigin.Begin);
-                    src.CopyTo(dst);
+                    src.Seek(layout.DataOffset, SeekOrigin.Begin);
+
+                    byte[] buffer = new byte[128 * 1024];
+                    long remaining = layout.DataLength;
+                    while (remaining > 0)
+                    {
+                        int toRead = (int)Math.Min(buffer.Length, remaining);
+                        int read = src.Read(buffer, 0, toRead);
+                        if (read <= 0)
+                        {
+                            return false;
+                        }
+
+                        dst.Write(buffer, 0, read);
+                        remaining -= read;
+                    }
                 }
 
                 // Replace atomically so an interrupted write never leaves a truncated WAV behind.

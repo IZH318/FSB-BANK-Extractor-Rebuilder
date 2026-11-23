@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: vgmstream-cli
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -51,8 +51,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     using (FileStream source = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                     using (FileStream target = new FileStream(containerPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
+                        long chunkLength = CalculateFsbChunkLength(source, info.FileOffset);
                         source.Seek(info.FileOffset, SeekOrigin.Begin);
-                        source.CopyTo(target);
+                        CopyStreamSegment(source, target, chunkLength);
                     }
                 }
 

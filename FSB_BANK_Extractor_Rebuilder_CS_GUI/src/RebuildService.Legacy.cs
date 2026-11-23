@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -75,16 +75,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return LegacyFailure("The FSB chunk offset is outside the supported range.");
             }
 
-            var root = new TreeNode(Path.GetFileName(container.SourcePath));
+            var samples = new List<AudioInfo>();
         #endregion
             #region Legacy FSB Structure Parsing & Sample Collection
-            if (!AssetLoader.ParseLegacyFsb(container.SourcePath, (uint)targetNode.FsbChunkOffset, root, version, (message, percent) => { }))
+            if (!AssetLoader.ParseLegacyFsbSamples(container.SourcePath, (uint)targetNode.FsbChunkOffset, version, samples, (message, percent) => { }))
             {
                 return LegacyFailure("The legacy FSB structure could not be parsed.");
             }
-
-            var samples = new List<AudioInfo>();
-            CollectLegacySamples(root, samples);
             if (samples.Count == 0)
             {
                 return LegacyFailure("No sub-sound was found.");
@@ -176,6 +173,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!Utilities.TryEncodeLegacyPayload(target, prepared, preparedChannels, target.Frequency, (int)target.DataLength,
                             out Utilities.LegacyEncodedPayload encoded, out string encodeReason))
                     {
+                        if (encodeReason != null && encodeReason.IndexOf("does not fit", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            OnLogReceived?.Invoke(string.Format("[legacy] keeping original '{0}': {1}", target.Name, encodeReason));
+                            continue;
+                        }
                         return LegacyFailure(string.Format("The encoding of '{0}' failed: {1}", target.Name, encodeReason));
                     }
 
@@ -198,6 +200,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return LegacyFailure(string.Format("Patching '{0}' failed: {1}", target.Name, spliceReason));
                     }
 
+                    if (!string.IsNullOrEmpty(spliceReason))
+                    {
+                        OnLogReceived?.Invoke("[legacy] " + spliceReason);
+                    }
+
                     replaced++;
                 }
 
@@ -205,7 +212,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 #region Completion Check & Result
                 if (replaced == 0)
                 {
-                    return LegacyFailure("The sub-sound to replace was not found.");
+                    return LegacyNoChangesResult(container.SourcePath, finalSavePath);
                 }
 
                 try

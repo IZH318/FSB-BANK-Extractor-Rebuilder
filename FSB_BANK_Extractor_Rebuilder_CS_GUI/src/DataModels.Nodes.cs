@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-23
  */
 
 using System.Collections.Generic;
@@ -563,6 +563,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
             return details;
+        }
+    }
+
+    #endregion
+    #region Audio Node Lookup Info
+    /// <summary>
+    /// Immutable snapshot of tree hierarchy and audio metadata created on the UI thread
+    /// before passing to background extraction worker threads.
+    /// </summary>
+    public sealed class AudioNodeInfo
+    {
+        public AudioDataNode AudioNode { get; }
+        public AudioInfo Audio => AudioNode.CachedAudio;
+        public bool IsStandaloneFsb { get; }
+        public string BankNodeText { get; }
+        public string FsbNodeText { get; }
+
+        public AudioNodeInfo(AudioDataNode audioNode, bool isStandaloneFsb, string bankNodeText, string fsbNodeText)
+        {
+            AudioNode = audioNode ?? throw new System.ArgumentNullException(nameof(audioNode));
+            IsStandaloneFsb = isStandaloneFsb;
+            BankNodeText = bankNodeText ?? string.Empty;
+            FsbNodeText = fsbNodeText ?? string.Empty;
+        }
+
+        public static AudioNodeInfo FromTreeNode(System.Windows.Forms.TreeNode node)
+        {
+            if (node == null) return null;
+            if (!(node.Tag is AudioDataNode audioNode)) return null;
+
+            bool isStandalone = node.Parent?.Parent == null;
+            string bankText = node.Parent?.Parent?.Text;
+            string fsbText = node.Parent?.Text;
+
+            return new AudioNodeInfo(audioNode, isStandalone, bankText, fsbText);
         }
     }
 

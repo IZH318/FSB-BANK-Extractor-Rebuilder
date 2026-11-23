@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -286,10 +286,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _loadCancellation = new CancellationTokenSource();
                 var cts = _loadCancellation;
 
-                // The load is routed through the shared cancel button as well, so a huge folder can be escaped without
-                // killing the process. The button's token is registered onto the load's own source rather than used
-                // directly, so the close path keeps cancelling through the single field it already knows.
-                CancellationToken jobToken = BeginCancellableJob();
+                // The load takes its token from BeginCancellableJob(false), so the status-bar Cancel button stays hidden
+                // and a huge folder can only be escaped by closing the window; killing the process is not needed for
+                // that. The token is registered onto the load's own source rather than used directly, so the close path
+                // keeps cancelling through the single field it already knows.
+                CancellationToken jobToken = BeginCancellableJob(false);
                 cancellableJobStarted = true;
                 using (jobToken.Register(() =>
                 {
@@ -434,8 +435,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         if (_fmodManager.StudioSystem.isValid())
                         {
-                            // Load the bank file into the FMOD Studio system.
-                            RESULT res = _fmodManager.StudioSystem.loadBankFile(ofd.FileName, LOAD_BANK_FLAGS.NORMAL, out Bank sb);
+                            // Load the bank file into the FMOD Studio system under SyncLock to prevent data races.
+                            RESULT res;
+                            lock (_fmodManager.SyncLock)
+                            {
+                                res = _fmodManager.StudioSystem.loadBankFile(ofd.FileName, LOAD_BANK_FLAGS.NORMAL, out Bank sb);
+                            }
+
                             if (res == RESULT.OK || res == RESULT.ERR_EVENT_ALREADY_LOADED)
                             {
                                 // Refresh the names of all nodes in the TreeView.
@@ -479,7 +485,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Attempt to get the path/name from the FMOD object.
                     if (data is EventNode eventNode && eventNode.EventObject.isValid())
                     {
-                        eventNode.EventObject.getPath(out string p);
+                        string p;
+                        lock (_fmodManager.SyncLock)
+                        {
+                            eventNode.EventObject.getPath(out p);
+                        }
+
                         if (!string.IsNullOrEmpty(p))
                         {
                             newName = p.Substring(p.LastIndexOf('/') + 1);
@@ -487,7 +498,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else if (data is BankNode bankNode && bankNode.BankObject.isValid())
                     {
-                        bankNode.BankObject.getPath(out string p);
+                        string p;
+                        lock (_fmodManager.SyncLock)
+                        {
+                            bankNode.BankObject.getPath(out p);
+                        }
+
                         if (!string.IsNullOrEmpty(p))
                         {
                             newName = Path.GetFileName(p);
@@ -495,7 +511,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     else if (data is BusNode busNode && busNode.BusObject.isValid())
                     {
-                        busNode.BusObject.getPath(out string p);
+                        string p;
+                        lock (_fmodManager.SyncLock)
+                        {
+                            busNode.BusObject.getPath(out p);
+                        }
+
                         if (!string.IsNullOrEmpty(p))
                         {
                             newName = p.Substring(p.LastIndexOf('/') + 1);

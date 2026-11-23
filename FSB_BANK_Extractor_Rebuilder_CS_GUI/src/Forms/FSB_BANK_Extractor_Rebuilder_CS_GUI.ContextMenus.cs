@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -148,6 +148,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void extractContextMenuItem_Click(object sender, EventArgs e)
         {
+            if (_currentState != ApplicationState.Idle || _isClosing)
+            {
+                return;
+            }
+
             // Initialize core variables for the single file extraction session.
             var selectedNode = treeViewInfo.SelectedNode;
             string finalFilePath = string.Empty;
@@ -243,6 +248,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                             Stopwatch sw = Stopwatch.StartNew();
 
+                            if (_isClosing || IsDisposed)
+                            {
+                                return;
+                            }
+
                             // The typed reference keeps the byte count the await below needs, while the field - declared
                             // as a plain Task - is what the close path waits on.
                             Task<long> singleExtractionTask = _extractionService.ExtractSingleWavAsync(data.CachedAudio, finalFilePath, progressHandler, true, cancellationToken);
@@ -301,11 +311,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 finalStatus = $"[COMPLETE] {soundName} | {fileSizeMb:F2} MB saved in {sw.Elapsed.TotalSeconds:F2}s";
                                 lblStatus.Text = finalStatus;
 
+                                if (_isClosing || IsDisposed)
+                                {
+                                    return;
+                                }
+
                                 // Show a modal completion message to the user.
                                 MessageBox.Show($"File successfully saved to:\n{finalFilePath}", "Extraction Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             else
                             {
+                                if (_isClosing || IsDisposed)
+                                {
+                                    return;
+                                }
+
                                 // Update status and notify the user on failure.
                                 finalStatus = $"[ERROR] Failed to extract: {soundName}";
                                 lblStatus.Text = finalStatus;
@@ -321,6 +341,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (localLogger != null)
                 {
                     localLogger.WriteRaw($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
+                }
+
+                if (_isClosing || IsDisposed)
+                {
+                    return;
                 }
 
                 string context = $"Single file extraction of '{(selectedNode != null ? selectedNode.FullPath : "Unknown")}' to '{(string.IsNullOrEmpty(finalFilePath) ? "N/A" : finalFilePath)}'";
@@ -364,13 +389,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 TreeNode selectedNode = treeViewInfo.SelectedNode;
                 if (selectedNode == null)
                 {
-                    return;
-                }
-
-                // Check if the required external tool exists.
-                if (!Utilities.IsFsBankAvailable())
-                {
-                    MessageBox.Show($"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}", UiConstants.MsgToolNotFound, MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
 
@@ -427,11 +445,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Rebuilding is only supported for FSB5 format.
+                // Rebuilding is supported for FSB3, FSB4, and FSB5 formats.
                 char fsbVersion = Utilities.GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
-                if (fsbVersion != '5')
+                if (fsbVersion != '3' && fsbVersion != '4' && fsbVersion != '5')
                 {
-                    MessageBox.Show($"Rebuilding is only supported for FSB5 format files.\nThe selected container appears to be FSB version '{fsbVersion}'.", UiConstants.MsgUnsupportedFormat, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(
+                        $"Rebuilding is only supported for FSB3, FSB4, and FSB5 format files.\nThe selected container appears to be FSB version '{(fsbVersion == Utilities.INVALID_FSB_VERSION_CHAR ? "Unknown" : fsbVersion.ToString())}'.",
+                        UiConstants.MsgUnsupportedFormat,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return;
+                }
+
+                // Check external tool availability only for generic FSB5 rebuilds.
+                // Legacy FSB (FSB3/FSB4) and FSB5 CELT containers use internal managed encoders and do not require fsbankcl.exe.
+                bool isLegacy = (fsbVersion == '3' || fsbVersion == '4');
+                bool isFsb5Celt = (fsbVersion == '5' && Utilities.ReadFsb5Codec(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset) == Utilities.Fsb5CodecCelt);
+                bool requiresFsBank = !isLegacy && !isFsb5Celt;
+
+                if (requiresFsBank && !Utilities.IsFsBankAvailable())
+                {
+                    MessageBox.Show(
+                        $"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}",
+                        UiConstants.MsgToolNotFound,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
                     return;
                 }
 
@@ -459,10 +497,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         var batchList = mgr.ResultBatchItems;
                         var options = mgr.ResultOptions;
 
-                        if (batchList.Count == 0)
-                        {
-                            return;
-                        }
+                        // An empty batch is a deliberate "re-encode the originals with the selected format" request;
+                        // the manager already confirmed it. The service handles it: the generic FSB5 path re-encodes
+                        // the extracted originals in the selected format, while the legacy, CELT, IMA ADPCM, GC-ADPCM
+                        // and MPEG paths deliver an unchanged copy; an unsupported codec returns a concrete reason.
 
                         // Prompt for save location and execute the rebuild process.
                         using (SaveFileDialog sfd = new SaveFileDialog { Filter = FileConstants.FilterFmodFiles, FileName = bankName })
@@ -584,6 +622,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string formattedMessage = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {msg}";
                     _logger.WriteRawNoTimestamp(formattedMessage);
                 }
+
+                // Interactive GUI builds surface the duplicate warning to the user. Automated probes call
+                // RebuildService without this form, so they continue to receive the same message as a log only.
+                if (msg.IndexOf("FSOUND_DUPLICATE", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                if (!IsDisposed)
+                                {
+                                    MessageBox.Show(this, msg, "Duplicate Sub-sound",
+                                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                }
+                            }));
+                        }
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                }
             };
 
             // Subscribe to the log event to capture detailed logs from the service.
@@ -671,6 +732,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                if (_isClosing || IsDisposed)
+                {
+                    return;
+                }
+
                 // Catch any critical exceptions during the rebuild process and log the error.
                 string logFile = await LogOperationErrorAsync("Rebuild Process", new[] { ("Batch Operation", ex) });
                 MessageBox.Show($"A critical error occurred during the rebuild process.\n\nDetails have been saved to:\n{logFile}", UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -740,7 +806,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 GC.WaitForPendingFinalizers();
 
                 // Show the final success message only after all cleanup and UI updates are complete.
-                if (success)
+                if (success && !_isClosing && !IsDisposed)
                 {
                     // A rebuild can succeed while reporting something the user has to know about - a rejected loop
                     // patch, a skipped sub-sound, or how many sub-sounds a same-codec splice replaced. An oversized
@@ -826,11 +892,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     else
                     {
                         // Select multiple items based on a range string.
-                        HashSet<int> targets = ParseRangeString(input);
+                        bool tooLarge;
+                        HashSet<int> targets = ParseRangeString(input, out tooLarge);
                         if (targets == null)
                         {
+                            string message = tooLarge
+                                ? $"The range expands to more than {ControlConstants.MaxIndexSelectionCount:N0} indices.\n\nPlease narrow the range."
+                                : "Invalid range format. Use numbers and ranges such as: 1, 3, 5-10";
                             MessageBox.Show(
-                                $"The range expands to more than {ControlConstants.MaxIndexSelectionCount:N0} indices.\n\nPlease narrow the range.",
+                                message,
                                 UiConstants.MsgInvalidSelection,
                                 MessageBoxButtons.OK,
                                 MessageBoxIcon.Warning);

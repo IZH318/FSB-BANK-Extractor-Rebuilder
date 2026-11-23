@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -41,11 +41,114 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int FSB_SIGNATURE_SIZE = 4;
 
         #endregion
+        #region Key Prompt Provider Contract
+        /// <summary>
+        /// Provider for user prompts and notifications during FSB decryption,
+        /// decoupling crypto utilities from direct WinForms modal dialog references.
+        /// </summary>
+        public interface IFsbKeyPromptProvider
+        {
+            Dictionary<string, string> PromptEncryptionBatch(List<string> pending, List<string> rejected);
+            void NotifyEncryptedContainerFailed(string message, string sourcePath);
+        }
+
+        #endregion
         #region Owner Window Access
+        private static Form _ownerForm;
+
         /// <summary>
         /// Gets or sets the primary UI owner form for thread-safe dialog dispatch.
+        /// (Retained for backward compatibility; sets KeyPromptProvider).
         /// </summary>
-        public static Form OwnerForm { get; set; }
+        public static Form OwnerForm
+        {
+            get => _ownerForm;
+            set
+            {
+                _ownerForm = value;
+                if (value != null)
+                {
+                    KeyPromptProvider = new WinFormsKeyPromptProvider(value);
+                }
+                else if (KeyPromptProvider is WinFormsKeyPromptProvider)
+                {
+                    KeyPromptProvider = null;
+                }
+            }
+        }
+
+        #endregion
+        #region Key Prompt Provider & Owner Form Helper
+        /// <summary>
+        /// Gets or sets the provider for encryption prompts and failure notifications.
+        /// </summary>
+        public static IFsbKeyPromptProvider KeyPromptProvider { get; set; }
+
+        private sealed class WinFormsKeyPromptProvider : IFsbKeyPromptProvider
+        {
+            private readonly Form _form;
+
+            public WinFormsKeyPromptProvider(Form form)
+            {
+                _form = form;
+            }
+
+            public Dictionary<string, string> PromptEncryptionBatch(List<string> pending, List<string> rejected)
+            {
+                if (_form == null || _form.IsDisposed || !_form.IsHandleCreated)
+                {
+                    return null;
+                }
+
+                Dictionary<string, string> result = null;
+                try
+                {
+                    _form.Invoke((Action)(() =>
+                    {
+                        using (var form = new FsbEncryptionBatchForm(pending, rejected))
+                        {
+                            if (_form.Icon != null)
+                            {
+                                form.Icon = _form.Icon;
+                            }
+                            if (form.ShowDialog(_form) == DialogResult.OK)
+                            {
+                                result = form.Keys;
+                            }
+                        }
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("PromptEncryptionBatch failed: " + ex.Message);
+                    return null;
+                }
+                return result;
+            }
+
+            public void NotifyEncryptedContainerFailed(string message, string sourcePath)
+            {
+                if (_form == null || _form.IsDisposed || !_form.IsHandleCreated)
+                {
+                    System.Diagnostics.Debug.WriteLine("Encrypted container could not be opened: " + sourcePath);
+                    return;
+                }
+
+                try
+                {
+                    _form.Invoke((Action)(() =>
+                    {
+                        MessageBox.Show(_form, message,
+                            "Encrypted container could not be opened",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }));
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
 
         /// <summary>
         /// Safely retrieves an owner form for UI marshaling without cross-thread collection access.
@@ -1216,6 +1319,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Storage Failure Classification & Formatting
+        /// <summary>
+        /// Returns whether an exception came from writing the decrypted copy rather than from a wrong keyword.
+        /// </summary>
+        /// <param name="ex">The exception to classify.</param>
+        /// <returns><c>true</c> for file-system failures that must not be reported as a rejected key.</returns>
+        private static bool IsDecryptionStorageFailure(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException || ex is PathTooLongException;
+        }
+
+        /// <summary>
+        /// Records a storage failure so the caller can report it instead of treating the key as wrong.
+        /// </summary>
+        /// <param name="sourcePath">The container whose copy could not be written.</param>
+        /// <param name="ex">The failure that occurred.</param>
+        private static void NoteDecryptionStorageFailure(string sourcePath, Exception ex)
+        {
+            _decryptionStorageFailure = string.Format(
+                "Could not write the decrypted copy of '{0}': {1}",
+                Path.GetFileName(sourcePath),
+                ex.Message);
+            System.Diagnostics.Debug.WriteLine("FsbCrypt: " + _decryptionStorageFailure);
+        }
+
+        #endregion
         #region Whole-File Decryption Flow
         /// <summary>
         /// Decrypts a whole container with one algorithm into a temporary file and validates the copy.
@@ -1257,6 +1386,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                // A storage failure is not a rejected keyword: report it separately so the caller can stop and
+                // tell the user what actually happened instead of asking for the password again.
+                if (IsDecryptionStorageFailure(ex))
+                {
+                    NoteDecryptionStorageFailure(sourcePath, ex);
+                }
+
                 System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot decrypt '{sourcePath}': {ex.Message}");
                 TryDeleteFile(decryptedFile);
                 return null;
@@ -1740,6 +1876,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             long payloadEnd = chunkDataStart + size;
                             long payloadStart = chunkDataStart;
 
+                            // A mixed bank can carry plaintext FSB chunks alongside the encrypted one. Skip the
+                            // plaintext chunks: feeding one to the decryptor made every such bank fail.
+                            fs.Seek(chunkDataStart, SeekOrigin.Begin);
+                            byte[] chunkSignature = reader.ReadBytes(4);
+                            if (chunkSignature.Length == 4
+                                && chunkSignature[0] == (byte)'F'
+                                && chunkSignature[1] == (byte)'S'
+                                && chunkSignature[2] == (byte)'B'
+                                && chunkSignature[3] >= (byte)'1'
+                                && chunkSignature[3] <= (byte)'5')
+                            {
+                                offset += 8 + size + (size & 1);
+                                continue;
+                            }
+
                             const int ZeroScanChunkSize = 4096;
                             byte[] zeroBuffer = new byte[ZeroScanChunkSize];
                             bool foundNonZero = false;
@@ -1855,6 +2006,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     }
                                     catch (Exception ex)
                                     {
+                                        // Disk full/quota/ACL is not a wrong keyword; keep it for the caller.
+                                        if (IsDecryptionStorageFailure(ex))
+                                        {
+                                            NoteDecryptionStorageFailure(sourcePath, ex);
+                                        }
+
                                         System.Diagnostics.Debug.WriteLine($"TryDecryptBankPayloadStreaming error: {ex.Message}");
                                         streamSuccess = false;
                                     }
@@ -1995,6 +2152,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Serialises keyword acquisition so parallel file analysis cannot open several dialogs.</summary>
         private static readonly object PasswordLock = new object();
 
+        #endregion
+        #region Session State
+        /// <summary>
+        /// The last storage failure (disk full, quota, ACL, path limit) seen while writing a decrypted copy. It is
+        /// kept separate from "wrong keyword" so the caller reports the real cause instead of asking for the
+        /// password again.
+        /// </summary>
+        private static string _decryptionStorageFailure;
+
+        /// <summary>Gets the last storage failure message, or <c>null</c> when no copy failed for that reason.</summary>
+        internal static string LastDecryptionStorageFailure
+        {
+            get { return _decryptionStorageFailure; }
+        }
+
         /// <summary>Whether the current <see cref="FsbPassword"/> actually opened a container already.</summary>
         private static bool _passwordConfirmed;
 
@@ -2074,6 +2246,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 _batchDone = false;
                 _passwordConfirmed = false;
+                _decryptionStorageFailure = null;
                 BatchKeys.Clear();
                 BatchAttempted.Clear();
                 FsbPassword = null;
@@ -2449,56 +2622,61 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static Dictionary<string, string> AskEncryptionBatch(List<string> pending, List<string> rejected,
             CancellationToken token)
         {
-            var owner = GetSafeOwnerForm();
-            if (owner == null)
+            if (KeyPromptProvider != null)
             {
-                // Headless callers have no window, so the automatic search stands in for the dialog.
-                var automatic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string file in pending)
-                {
-                    if (token.IsCancellationRequested)
-                    {
-                        return automatic;
-                    }
+                // A null result is the user cancelling the dialog. Returning it here stops the batch; falling
+                // through to the headless search below would ignore the cancel and scan the whole folder.
+                return KeyPromptProvider.PromptEncryptionBatch(pending, rejected);
+            }
 
-                    string keyword;
-                    if (TryFindKeyword(file, token, out keyword)
-                        || TryFindKeywordWithFolder(file, token, out keyword))
+            var owner = GetSafeOwnerForm();
+            if (owner != null)
+            {
+                Dictionary<string, string> result = null;
+                try
+                {
+                    owner.Invoke((Action)(() =>
                     {
-                        automatic[file] = keyword;
-                    }
+                        using (var form = new FsbEncryptionBatchForm(pending, rejected))
+                        {
+                            if (owner.Icon != null)
+                            {
+                                form.Icon = owner.Icon;
+                            }
+
+                            if (form.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
+                            {
+                                result = form.Keys;
+                            }
+                        }
+                    }));
+                    return result;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("AskEncryptionBatch: dialog failed: " + ex.Message);
+                    return null;
+                }
+            }
+
+            // Headless callers have no window, so the automatic search stands in for the dialog.
+            var automatic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in pending)
+            {
+                if (token.IsCancellationRequested)
+                {
+                    return automatic;
                 }
 
-                return automatic;
-            }
-
-            Dictionary<string, string> result = null;
-            try
-            {
-                owner.Invoke((Action)(() =>
+                string keyword;
+                if (TryFindKeyword(file, token, out keyword)
+                    || TryFindKeywordWithFolder(file, token, out keyword))
                 {
-                    using (var form = new FsbEncryptionBatchForm(pending, rejected))
-                    {
-                        // Keep the window icon identical to the main window instead of the generic default.
-                        if (owner.Icon != null)
-                        {
-                            form.Icon = owner.Icon;
-                        }
-
-                        if (form.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK)
-                        {
-                            result = form.Keys;
-                        }
-                    }
-                }));
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine("AskEncryptionBatch: dialog failed: " + ex.Message);
-                return null;
+                    automatic[file] = keyword;
+                }
             }
 
-            return result;
+            return automatic;
         }
 
         /// <summary>
@@ -2550,6 +2728,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Applying one keyword decrypts a whole container, so a cancelled load stops here too.
                     if (token.IsCancellationRequested)
                     {
+                        return;
+                    }
+
+                    // A storage failure makes every remaining attempt fail the same way; stop the batch and let
+                    // the real cause reach the caller instead of marking these files as rejected keywords.
+                    if (!string.IsNullOrEmpty(LastDecryptionStorageFailure))
+                    {
+                        Utilities.RecordDiagnostic(LastDecryptionStorageFailure);
                         return;
                     }
 
@@ -2677,6 +2863,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "If the automatic search still fails, this container uses a variant the program does not implement.\n" +
                 "Please report it here:\n" +
                 "https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues";
+
+            if (KeyPromptProvider != null)
+            {
+                KeyPromptProvider.NotifyEncryptedContainerFailed(message, sourcePath);
+                return;
+            }
 
             try
             {
@@ -3098,6 +3290,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return true;
             }
 
+            // A copy that could not be written is reported as itself, not as a rejected keyword: the user would
+            // otherwise keep retrying a correct password while the disk is full.
+            string storageFailure = LastDecryptionStorageFailure;
+            if (!string.IsNullOrEmpty(storageFailure))
+            {
+                Utilities.RecordDiagnostic(storageFailure);
+                progressReporter?.Invoke("[ERROR] " + storageFailure, 100);
+                return false;
+            }
+
             progressReporter?.Invoke(
                 $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but no supplied keyword decrypted it.", 100);
             return false;
@@ -3160,7 +3362,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A chunk whose payload is blank for the whole probe window decides nothing: the scan moves on to the
         /// next chunk, so a bank whose chunks all stay blank is reported as carrying no encrypted payload.
         /// </remarks>
-        private static bool HasEncryptedPayload(string path)
+        internal static bool HasEncryptedPayload(string path)
         {
             try
             {
@@ -3190,8 +3392,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             break;
                         }
 
-                        int size = BitConverter.ToInt32(chunk, 4);
-                        if (size <= 0 || offset + 8 + size > fs.Length)
+                        long size = BitConverter.ToUInt32(chunk, 4);
+                        if (size == 0 || offset + 8 + size > fs.Length)
                         {
                             break;
                         }
@@ -3200,17 +3402,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             && chunk[2] == (byte)'D' && chunk[3] == (byte)' ')
                         {
                             // The chunk is read in probe-sized windows, because leading zero padding may precede
-                            // the payload. A plaintext payload answers with its own signature; a blank window
-                            // decides nothing and the next one is read.
+                            // the payload. A plaintext payload answers with its own signature and the scan moves on
+                            // to the next chunk: a bank can mix plaintext and encrypted chunks, so the first
+                            // plaintext chunk must not decide the whole file. A blank window decides nothing.
                             long payloadStart = offset + 8;
                             long chunkEnd = offset + 8 + size;
-                            while (payloadStart < chunkEnd)
+                            // The decision is made from the leading bytes only: a zero-padded chunk must not make
+                            // this probe walk the whole payload.
+                            const long MaxPayloadProbeScan = 64 * 1024;
+                            long probeLimit = Math.Min(chunkEnd, payloadStart + MaxPayloadProbeScan);
+                            while (payloadStart < probeLimit)
                             {
                                 fs.Seek(payloadStart, SeekOrigin.Begin);
                                 byte[] probe = reader.ReadBytes(KeyProbeBytes);
                                 if (probe.Length == 0)
                                 {
-                                    return false;
+                                    break;
                                 }
 
                                 int zeroes = 0;
@@ -3221,15 +3428,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                 if (zeroes < probe.Length)
                                 {
-                                    // A plaintext payload states its container straight away, so nothing has to be
-                                    // decrypted and no keyword is needed for this bank. Anything else is encrypted.
-                                    return !LooksLikeFsbContainer(probe, zeroes, false);
+                                    // Anything that is not a plaintext container is treated as encrypted and left
+                                    // to the structural validators.
+                                    if (!LooksLikeFsbContainer(probe, zeroes, false))
+                                    {
+                                        return true;
+                                    }
+
+                                    break;
                                 }
 
                                 payloadStart += probe.Length;
                             }
-
-                            return false;
                         }
 
                         offset += 8 + size + (size & 1);

@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -204,6 +204,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // outside the lock on purpose: the UI thread's 33 ms timer takes the same lock to refresh the
                         // playback state, so holding it here is what froze the window while a sample was prepared.
                         bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
+
+                        // FMOD's fileoffset field is 32-bit, so containers beyond 4 GiB wrap and cannot be streamed from disk.
+                        // Route containers beyond 4 GiB to in-memory decoding.
+                        if (!useInMemoryFallback && (info.FileOffset < 0 || info.FileOffset > uint.MaxValue))
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Sub-sound '{info.Name}' sits beyond 4 GB (offset 0x{info.FileOffset:X}); routing to in-memory decode.");
+                            useInMemoryFallback = true;
+                        }
+
                         bool isStandaloneWav = false;
                         RESULT res = RESULT.ERR_FORMAT;
 
@@ -323,6 +332,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (newSession.Channel.hasHandle())
                                 {
                                     newSession.Channel.setVolume(volume);
+                                    newSession.Channel.setPan(0.0f);
                                     ApplyLoopMode(newSession.Channel, newSession.SourceInfo, isLooping);
                                 }
                             }

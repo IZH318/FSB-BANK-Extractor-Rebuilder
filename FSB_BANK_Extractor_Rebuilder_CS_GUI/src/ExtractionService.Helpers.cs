@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -71,6 +71,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     rate = info.Frequency;
                 }
 
+                // RIFF 8-bit PCM is always unsigned while an FSB payload may store it signed. The in-memory
+                // direct-PCM path already applies this sign flip; the streaming path wrote the raw bytes, so the
+                // same sample changed polarity depending on which path produced it.
+                bool flipPcm8 = bits == 8 && !info.Pcm8Unsigned;
+
                 // The WAV header carries the data length in a signed 32-bit field and counts 36 of its bytes in the RIFF
                 // chunk size, so 'int.MaxValue - 36' is the largest PCM length a header can describe. A longer sound
                 // would make '36 + lenBytes' wrap and publish a file whose declared sizes are bogus, so it is refused
@@ -91,6 +96,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 progress?.Report(new ProgressReport("Writing to disk...", 0));
 
+                int originalHeaderLength = 0;
+                bool rebuildHeader = false;
+                byte[] rebuiltHeader = null;
+                long rebuiltDataLength = 0;
+
                 using (FileStream fs = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
                 {
                     // Create and write the WAV header first.
@@ -99,6 +109,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int frameCount = frameSize > 0 ? (int)(lenBytes / frameSize) : 0;
                     Utilities.ResolveWavLoopSamples(info, frameCount, out uint? loopStart, out uint? loopEnd);
                     byte[] header = Utilities.CreateWavHeader((int)lenBytes, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT, loopStart, loopEnd);
+                    originalHeaderLength = header.Length;
                     await fs.WriteAsync(header, 0, header.Length);
 
                     // Reset the read position to the start of the sub-sound's data.
@@ -138,6 +149,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             break;
                         }
 
+                        if (flipPcm8)
+                        {
+                            for (int i = 0; i < (int)read; i++)
+                            {
+                                buf[i] ^= 0x80;
+                            }
+                        }
+
                         await fs.WriteAsync(buf, 0, (int)read);
                         totalRead += read;
 
@@ -151,16 +170,50 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    // A short read means the stream ended before the declared PCM length, so the WAV
-                    // would overstate its data chunk; report the failure so the caller can fall back.
+                    // A short read means the stream ended before the declared PCM length.
+                    // If bytes were written, update the WAV header with actual data length so the file
+                    // is canonical and valid rather than failing over to in-memory fallback.
                     if (totalRead < lenBytes)
                     {
-                        return -1;
+                        if (totalRead == 0)
+                        {
+                            return -1;
+                        }
+
+                        int newFrameCount = frameSize > 0 ? (int)(totalRead / frameSize) : 0;
+                        Utilities.ResolveWavLoopSamples(info, newFrameCount, out uint? updatedLoopStart, out uint? updatedLoopEnd);
+                        byte[] updatedHeader = Utilities.CreateWavHeader((int)totalRead, (int)rate, ch, bits > 0 ? bits : 16, fmt == SOUND_FORMAT.PCMFLOAT, updatedLoopStart, updatedLoopEnd);
+
+                        if (updatedHeader.Length == header.Length)
+                        {
+                            fs.Seek(0, SeekOrigin.Begin);
+                            await fs.WriteAsync(updatedHeader, 0, updatedHeader.Length);
+                            fs.SetLength(updatedHeader.Length + totalRead);
+                        }
+                        else
+                        {
+                            // The short read dropped the loop, so the replacement header is smaller (112 -> 44).
+                            // Overwriting it in place would leave the old smpl bytes in front of the PCM and cut
+                            // the tail, so the file is rebuilt after this stream is closed.
+                            rebuildHeader = true;
+                            rebuiltHeader = updatedHeader;
+                            rebuiltDataLength = totalRead;
+                        }
                     }
 
                     // Flush to the device before publishing, so the moved file is never a partially written one.
                     fs.Flush(true);
                     bytesWritten = fs.Length;
+                }
+
+                if (rebuildHeader)
+                {
+                    bytesWritten = await RewriteWavWithHeaderAsync(
+                        partialPath, originalHeaderLength, rebuiltDataLength, rebuiltHeader, cancellationToken).ConfigureAwait(false);
+                    if (bytesWritten < 0)
+                    {
+                        return -1;
+                    }
                 }
 
                 // A request cancelled during the decode is not published: the destination keeps whatever it held
@@ -186,6 +239,71 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // A failed or short decode leaves the scratch file behind; the destination is untouched.
                 Utilities.TryDeleteFile(partialPath);
+            }
+        }
+
+        #endregion
+        #region WAV Header Rewrite
+        /// <summary>
+        /// Rewrites a scratch WAV with a new header, streaming the PCM data through unchanged.
+        /// </summary>
+        /// <param name="path">The scratch WAV whose header is being replaced.</param>
+        /// <param name="oldHeaderLength">The length of the header currently in front of the PCM data.</param>
+        /// <param name="dataLength">The number of PCM bytes to carry over.</param>
+        /// <param name="newHeader">The replacement header. Its length may differ from <paramref name="oldHeaderLength"/>.</param>
+        /// <param name="cancellationToken">Cancels the copy.</param>
+        /// <returns>The new file length, or -1 when the rewrite failed or was cancelled.</returns>
+        /// <remarks>
+        /// A short read can drop the loop, which makes the replacement header smaller. Overwriting the old header
+        /// in place would leave the old <c>smpl</c> bytes in front of the PCM and truncate the tail, so the data is
+        /// moved to its new offset in a separate file and published atomically.
+        /// </remarks>
+        private static async Task<long> RewriteWavWithHeaderAsync(string path, long oldHeaderLength, long dataLength,
+            byte[] newHeader, CancellationToken cancellationToken)
+        {
+            string rebuiltPath = path + ".hdr";
+            try
+            {
+                using (FileStream src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
+                using (FileStream dst = new FileStream(rebuiltPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeLarge, FileOptions.Asynchronous))
+                {
+                    await dst.WriteAsync(newHeader, 0, newHeader.Length).ConfigureAwait(false);
+                    src.Seek(oldHeaderLength, SeekOrigin.Begin);
+
+                    byte[] buffer = new byte[AppConstants.BufferSizeLarge];
+                    long remaining = dataLength;
+                    while (remaining > 0)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            return -1;
+                        }
+
+                        int toRead = (int)Math.Min(buffer.Length, remaining);
+                        int read = await src.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
+                        if (read <= 0)
+                        {
+                            return -1;
+                        }
+
+                        await dst.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+                        remaining -= read;
+                    }
+
+                    dst.Flush(true);
+                }
+
+                Utilities.ReplaceFileAtomic(rebuiltPath, path);
+                return new FileInfo(path).Length;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"RewriteWavWithHeaderAsync failed: {ex.Message}");
+                return -1;
+            }
+            finally
+            {
+                Utilities.TryDeleteFile(rebuiltPath);
             }
         }
 
@@ -287,7 +405,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region 6. CSV Export & Disk-Full Detection
 
-        #region CSV Export Entry
+        #region CSV Row Model
         /// <summary>
         /// Asynchronously exports the structure of all loaded nodes to a CSV file using the supplied encoding.
         /// </summary>
@@ -303,35 +421,74 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the encoding and mangles Korean and Japanese names. The BOM-less overload that manifest writers use
         /// is left untouched.
         /// </remarks>
-        public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath, Encoding encoding)
+        private sealed class CsvNodeRecord
         {
-            var sb = new StringBuilder();
-            sb.AppendLine(CSV_HEADER);
-            ExportNodesRecursive(nodes, sb, "");
-            await Utilities.WriteAllTextAsync(filePath, sb.ToString(), encoding);
+            public string CurrentPath;
+            public string NodeText;
+            public NodeData Data;
         }
 
         #endregion
-        #region CSV Row Builder (Recursive)
-        /// <summary>
-        /// Recursively traverses a collection of TreeNodes and appends their data to a StringBuilder for CSV export.
-        /// </summary>
-        /// <param name="nodes">The collection of TreeNodes to process.</param>
-        /// <param name="sb">The StringBuilder to append CSV lines to. Must not be null.</param>
-        /// <param name="path">The current hierarchical path string, used to build the full path for the current node.</param>
-        private void ExportNodesRecursive(TreeNodeCollection nodes, StringBuilder sb, string path)
+        #region CSV Export Entry
+        public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath, Encoding encoding, CancellationToken cancellationToken = default(CancellationToken))
         {
+            var records = new List<CsvNodeRecord>();
+            SnapshotNodesForCsv(nodes, records, "");
+
+            await Task.Run(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sb = new StringBuilder();
+                sb.AppendLine(CSV_HEADER);
+                foreach (var record in records)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    AppendCsvRecord(record, sb);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                await Utilities.WriteAllTextAsync(filePath, sb.ToString(), encoding);
+            }, cancellationToken);
+        }
+
+        #endregion
+        #region CSV Row Snapshot & Building
+        private static void SnapshotNodesForCsv(TreeNodeCollection nodes, List<CsvNodeRecord> records, string path)
+        {
+            if (nodes == null)
+            {
+                return;
+            }
+
             foreach (TreeNode node in nodes)
             {
                 string currentPath = string.IsNullOrEmpty(path) ? node.Text : $"{path}/{node.Text}";
                 if (node.Tag is NodeData data)
                 {
-                    var fields = new List<string>(26);
+                    records.Add(new CsvNodeRecord
+                    {
+                        CurrentPath = currentPath,
+                        NodeText = node.Text,
+                        Data = data
+                    });
+                }
+                if (node.Nodes.Count > 0)
+                {
+                    SnapshotNodesForCsv(node.Nodes, records, currentPath);
+                }
+            }
+        }
 
-                    // Common fields.
-                    fields.Add(data.Type.ToString());
-                    fields.Add(Utilities.SanitizeCsvField(currentPath));
-                    fields.Add(Utilities.SanitizeCsvField(node.Text));
+        private void AppendCsvRecord(CsvNodeRecord record, StringBuilder sb)
+        {
+            string currentPath = record.CurrentPath;
+            string nodeText = record.NodeText;
+            NodeData data = record.Data;
+            var fields = new List<string>(26);
+
+            // Common fields.
+            fields.Add(data.Type.ToString());
+            fields.Add(Utilities.SanitizeCsvField(currentPath));
+            fields.Add(Utilities.SanitizeCsvField(nodeText));
 
                     if (data is AudioDataNode audioNode)
                     {
@@ -414,12 +571,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         fields.Add(guid); // GUID
                     }
                     sb.AppendLine(string.Join(",", fields));
-                }
-                if (node.Nodes.Count > 0)
-                {
-                    ExportNodesRecursive(node.Nodes, sb, currentPath);
-                }
-            }
         }
 
         #endregion

@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -53,12 +53,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Parses a string containing numbers and ranges (e.g., "1, 3, 5-10") into a set of integers.
         /// </summary>
         /// <param name="input">The string to parse.</param>
+        /// <param name="tooLarge">Receives <c>true</c> when the input was well formed but exceeded the limit.</param>
         /// <returns>
         /// A <see cref="HashSet{T}"/> containing all parsed integers, or <c>null</c> when the input is malformed or
         /// would expand to more than <c>MaxIndexSelectionCount</c> indices in total.
         /// </returns>
-        private HashSet<int> ParseRangeString(string input)
+        private HashSet<int> ParseRangeString(string input, out bool tooLarge)
         {
+            tooLarge = false;
             HashSet<int> result = new HashSet<int>();
             string[] parts = input.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
 
@@ -90,6 +92,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long count = (long)max - min + 1;
                     if (count > ControlConstants.MaxIndexSelectionCount)
                     {
+                        tooLarge = true;
                         return null;
                     }
 
@@ -101,6 +104,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The limit is on the whole selection, so several ranges cannot add up past it either.
                         if (result.Count > ControlConstants.MaxIndexSelectionCount)
                         {
+                            tooLarge = true;
                             return null;
                         }
                     }
@@ -116,6 +120,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     result.Add(val);
                     if (result.Count > ControlConstants.MaxIndexSelectionCount)
                     {
+                        tooLarge = true;
                         return null;
                     }
                 }

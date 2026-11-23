@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -72,7 +72,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Handle the click on the "Find" button to select a replacement file.
                 if (colName == COL_BTN_FIND)
                 {
-                    using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Audio Files|*.wav;*.ogg;*.mp3;*.flac" })
+                    using (OpenFileDialog ofd = new OpenFileDialog { Filter = BuildReplacementFileFilter() })
                     {
                         if (ofd.ShowDialog() == DialogResult.OK)
                         {

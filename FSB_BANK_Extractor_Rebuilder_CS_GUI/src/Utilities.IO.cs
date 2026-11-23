@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -368,21 +368,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             sanitized = sb.ToString();
 
-            // Check against reserved OS file names (e.g., CON, PRN, LPT1).
-            // If matched, prepend an underscore to make it valid.
-            string nameWithoutExtension = Path.GetFileNameWithoutExtension(sanitized);
-            if (FileSystemDefs.ReservedFileNames.Contains(nameWithoutExtension))
-            {
-                sanitized = SANITIZATION_REPLACEMENT_CHAR + sanitized;
-            }
-
-            // Windows drops trailing dots and spaces from a name, and a name that consists of nothing else collapses
-            // to "." or "..", which makes the caller resolve a path outside the folder it was given. A container can
-            // supply such a name, so it is neutralised here instead of being trusted at every call site.
+            // Strip trailing dots and spaces first. Windows drops trailing dots and spaces from a name,
+            // and a name that consists of nothing else collapses to empty, "." or "..", which makes
+            // the caller resolve a path outside the folder it was given.
             sanitized = sanitized.TrimEnd('.', ' ');
             if (sanitized.Length == 0 || sanitized == "." || sanitized == "..")
             {
                 return SANITIZATION_REPLACEMENT_CHAR.ToString();
+            }
+
+            // Separate extension (stem before first '.') and check stem against reserved OS file names (e.g., CON, PRN, LPT1).
+            // If matched, wrap stem in underscores to make it valid.
+            int dotIndex = sanitized.IndexOf('.');
+            string stem = dotIndex >= 0 ? sanitized.Substring(0, dotIndex) : sanitized;
+            string extension = dotIndex >= 0 ? sanitized.Substring(dotIndex) : string.Empty;
+
+            string stemToCheck = stem.TrimEnd('.', ' ');
+            if (FileSystemDefs.ReservedFileNames.Contains(stemToCheck))
+            {
+                sanitized = SANITIZATION_REPLACEMENT_CHAR + stemToCheck + SANITIZATION_REPLACEMENT_CHAR + extension;
             }
 
             return sanitized;

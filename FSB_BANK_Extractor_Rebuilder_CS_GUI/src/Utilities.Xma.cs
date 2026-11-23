@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -79,8 +79,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return null;
                 }
 
-                byte[] pcm = new byte[frames * channels * 2];
-                int offset = 0;
+                int bytes = frames * channels * 2;
+                int rate = info.Frequency > 0 ? info.Frequency : 48000;
+
+                // Keep the container's loop points so a rebuilt XMA sound still loops.
+                ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
+                byte[] header = CreateWavHeader(bytes, rate, channels, 16, false, loopStart, loopEnd);
+                byte[] wav = new byte[header.Length + bytes];
+                Buffer.BlockCopy(header, 0, wav, 0, header.Length);
+
+                int offset = header.Length;
                 for (int frame = 0; frame < frames; frame++)
                 {
                     for (int channel = 0; channel < channels; channel++)
@@ -89,19 +97,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         int sample = (int)Math.Round(value);
                         if (sample > short.MaxValue) sample = short.MaxValue;
                         if (sample < short.MinValue) sample = short.MinValue;
-                        pcm[offset++] = (byte)(sample & 0xFF);
-                        pcm[offset++] = (byte)((sample >> 8) & 0xFF);
+                        wav[offset++] = (byte)(sample & 0xFF);
+                        wav[offset++] = (byte)((sample >> 8) & 0xFF);
                     }
                 }
 
-                int rate = info.Frequency > 0 ? info.Frequency : 48000;
-
-                // Keep the container's loop points so a rebuilt XMA sound still loops.
-                ResolveWavLoopSamples(info, frames, out uint? loopStart, out uint? loopEnd);
-                byte[] header = CreateWavHeader(pcm.Length, rate, channels, 16, false, loopStart, loopEnd);
-                byte[] wav = new byte[header.Length + pcm.Length];
-                Buffer.BlockCopy(header, 0, wav, 0, header.Length);
-                Buffer.BlockCopy(pcm, 0, wav, header.Length, pcm.Length);
                 return wav;
             }
             catch (Exception ex)

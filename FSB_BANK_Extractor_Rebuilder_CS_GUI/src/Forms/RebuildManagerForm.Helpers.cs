@@ -13,10 +13,11 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-23
  */
 
 using System;
+using System.Text;
 using System.Windows.Forms;
 using FMOD; // Core API
 
@@ -25,6 +26,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     public partial class RebuildManagerForm
     {
         #region 6. UI Helper Methods
+
+        /// <summary>
+        /// Builds the replacement-file dialog filter from the same extensions auto-match accepts.
+        /// </summary>
+        /// <returns>A filter string for <see cref="OpenFileDialog"/>.</returns>
+        /// <remarks>
+        /// Auto-match can assign .aif, .aiff and .m4a, but the manual dialog used to list only four extensions, so
+        /// a file the matcher had chosen could not be inspected or reselected.
+        /// </remarks>
+        internal static string BuildReplacementFileFilter()
+        {
+            var patterns = new StringBuilder();
+            foreach (string extension in SupportedExtensions)
+            {
+                if (patterns.Length > 0)
+                {
+                    patterns.Append(';');
+                }
+
+                patterns.Append('*').Append(extension);
+            }
+
+            patterns.Append("|All files|*.*");
+            return "Audio Files|" + patterns;
+        }
 
         /// <summary>
         /// The nesting depth of <see cref="SetWorkingState"/>. The handlers refuse a second operation while one is

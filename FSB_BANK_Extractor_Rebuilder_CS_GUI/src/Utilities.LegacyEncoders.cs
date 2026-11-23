@@ -15,10 +15,11 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using FMOD;
 using System.Runtime.InteropServices;
@@ -449,16 +450,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (channels > 2)
                 {
-                    reason = "MPEG supports 1 to 2 channels only.";
-                    return false;
+                    bool mpegOk = TryEncodeMultichannelMpeg(info, pcm, channels, sampleRate, maxBytes,
+                        out payload, out sampleCount, out reason);
+                    if (!mpegOk)
+                    {
+                        return false;
+                    }
                 }
-
-                bool mpegOk = DetectMpegLayer(info) == 1
-                    ? TryEncodeMp3(pcm, channels, sampleRate, maxBytes, out payload, out sampleCount, out reason)
-                    : TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason);
-                if (!mpegOk)
+                else
                 {
-                    return false;
+                    bool mpegOk = DetectMpegLayer(info) == 1
+                        ? TryEncodeMp3(pcm, channels, sampleRate, maxBytes, out payload, out sampleCount, out reason)
+                        : TryEncodeMp2(pcm, channels, sampleRate, info.LengthPcm, maxBytes, out payload, out sampleCount, out reason);
+                    if (!mpegOk)
+                    {
+                        return false;
+                    }
                 }
             }
             else
@@ -1717,6 +1724,161 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static bool IsTwoLameAvailable()
         {
             return GetTwoLameModule() != IntPtr.Zero;
+        }
+
+        #endregion
+        #region Multichannel MPEG Assembly
+        /// <summary>
+        /// Encodes PCM with an even channel count of at least 4, one stereo MPEG frame per channel
+        /// pair, interleaved frame by frame
+        /// with the 16-byte padding FSB4 uses for multichannel MPEG samples.
+        /// </summary>
+        private static bool TryEncodeMultichannelMpeg(AudioInfo info, short[] pcm, int channels, int sampleRate,
+            int maxBytes, out byte[] payload, out uint sampleCount, out string reason)
+        {
+            payload = null;
+            sampleCount = 0;
+            reason = null;
+
+            if ((channels & 1) != 0 || channels < 4)
+            {
+                reason = "Multichannel MPEG requires an even channel count of at least 4.";
+                return false;
+            }
+
+            int streamCount = channels / 2;
+            int frames = pcm.Length / channels;
+            if (frames <= 0 || maxBytes < streamCount)
+            {
+                reason = "The replacement audio is empty or too small for the multichannel MPEG layout.";
+                return false;
+            }
+
+            // Leave 64 KiB of headroom per stream (maxBytes / streamCount - 65536) for the 16-byte frame
+            // padding, which is part of the container payload but not of the encoder's byte budget.
+            int perStreamMax = Math.Max(1, maxBytes / streamCount - 65536);
+            int layer = DetectMpegLayer(info);
+            var pair = new short[frames * 2];
+            var pairFrames = new List<byte[]>[streamCount];
+            int minFrames = int.MaxValue;
+
+            for (int stream = 0; stream < streamCount; stream++)
+            {
+                for (int frame = 0; frame < frames; frame++)
+                {
+                    pair[frame * 2] = pcm[frame * channels + stream * 2];
+                    pair[frame * 2 + 1] = pcm[frame * channels + stream * 2 + 1];
+                }
+
+                byte[] streamPayload;
+                uint streamSampleCount;
+                string streamReason;
+                bool ok = layer == 1
+                    ? TryEncodeMp3(pair, 2, sampleRate, perStreamMax, out streamPayload, out streamSampleCount, out streamReason)
+                    : TryEncodeMp2(pair, 2, sampleRate, (uint)frames, perStreamMax, out streamPayload, out streamSampleCount, out streamReason);
+                if (!ok)
+                {
+                    reason = "MPEG stream " + stream + " could not be encoded: " + streamReason;
+                    return false;
+                }
+
+                List<byte[]> framesForPair = SplitMpegFrames(streamPayload);
+                if (framesForPair == null || framesForPair.Count == 0)
+                {
+                    reason = "MPEG stream " + stream + " produced no readable frames.";
+                    return false;
+                }
+
+                pairFrames[stream] = framesForPair;
+                minFrames = Math.Min(minFrames, framesForPair.Count);
+                if (stream == 0)
+                {
+                    sampleCount = streamSampleCount;
+                }
+            }
+
+            if (minFrames <= 0 || minFrames == int.MaxValue)
+            {
+                reason = "The multichannel MPEG streams have no common frames.";
+                return false;
+            }
+
+            // The per-stream reserve of 64 KiB already covers the 16-byte frame
+            // padding, which is part of the container payload but not of the encoder's byte budget. If the
+            // assembled payload still exceeds the original, trailing frame sets are dropped until the padded
+            // stream fits; the source layout specifies that the shortest pair wins, and a few milliseconds at the
+            // tail are preferable to rejecting the whole sample.
+            int outputFrames = minFrames;
+            byte[] builtPayload = BuildMultichannelMpegPayload(pairFrames, outputFrames, streamCount);
+            while (builtPayload.Length > maxBytes && outputFrames > 1)
+            {
+                outputFrames--;
+                builtPayload = BuildMultichannelMpegPayload(pairFrames, outputFrames, streamCount);
+            }
+
+            payload = builtPayload;
+            sampleCount = (uint)(outputFrames * 1152);
+            if (payload.Length > maxBytes)
+            {
+                reason = string.Format("The encoded multichannel result is larger than the original ({0} > {1} bytes).", payload.Length, maxBytes);
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Builds the round-robin MPEG payload from the per-pair frame lists, padding every frame to the
+        /// 16-byte boundary used by multichannel FSB4 MPEG.
+        /// </summary>
+        private static byte[] BuildMultichannelMpegPayload(List<byte[]>[] pairFrames, int frameCount, int streamCount)
+        {
+            using (var output = new MemoryStream())
+            {
+                for (int frame = 0; frame < frameCount; frame++)
+                {
+                    for (int stream = 0; stream < streamCount; stream++)
+                    {
+                        byte[] frameBytes = pairFrames[stream][frame];
+                        output.Write(frameBytes, 0, frameBytes.Length);
+                        while ((output.Length & 15) != 0)
+                        {
+                            output.WriteByte(0);
+                        }
+                    }
+                }
+
+                return output.ToArray();
+            }
+        }
+
+        /// <summary>
+        /// Splits a contiguous MPEG payload into its individual frames.
+        /// </summary>
+        private static List<byte[]> SplitMpegFrames(byte[] payload)
+        {
+            var frames = new List<byte[]>();
+            int position = 0;
+            while (position + 4 <= payload.Length)
+            {
+                if (payload[position] != 0xFF || (payload[position + 1] & 0xE0) != 0xE0)
+                {
+                    return null;
+                }
+
+                int frameLength;
+                if (!TryGetMpegFrameLength(payload, position, out frameLength) || position + frameLength > payload.Length)
+                {
+                    return null;
+                }
+
+                byte[] frame = new byte[frameLength];
+                Buffer.BlockCopy(payload, position, frame, 0, frameLength);
+                frames.Add(frame);
+                position += frameLength;
+            }
+
+            return position == payload.Length ? frames : null;
         }
 
         #endregion

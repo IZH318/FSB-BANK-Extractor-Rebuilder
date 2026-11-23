@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -58,7 +58,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string DiagnosticFailureContext = "External decoder";
 
         #endregion
-        #region Batch Extraction Session Pipeline
+        #region Batch Extraction Node Entry
         /// <summary>
         /// Extracts a list of audio nodes asynchronously to the specified location.
         /// </summary>
@@ -82,11 +82,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </param>
         /// <returns>
         /// A task that represents the asynchronous operation. The task result contains the count of successful
-        /// extractions, the count of entries in the failure list (including diagnostic fallback lines that are not
-        /// extractions), the total bytes written to disk, and one line per failure entry with its context and cause.
+        /// extractions, the count of failed extractions, the total bytes written to disk, and one line per failure
+        /// naming the item and the cause.
         /// </returns>
-        public async Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
+        public Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
             List<TreeNode> extractList,
+            string userSelectedPath,
+            bool enableVerboseLog,
+            IProgress<ProgressReport> progress,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            var snapshotItems = extractList?
+                .Select(AudioNodeInfo.FromTreeNode)
+                .Where(dto => dto != null)
+                .ToList() ?? new List<AudioNodeInfo>();
+
+            return ExtractAsync(snapshotItems, userSelectedPath, enableVerboseLog, progress, cancellationToken);
+        }
+
+        #endregion
+        #region Batch Extraction Session Pipeline
+        public async Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
+            IReadOnlyList<AudioNodeInfo> extractList,
             string userSelectedPath,
             bool enableVerboseLog,
             IProgress<ProgressReport> progress,
@@ -104,16 +121,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int totalFiles = extractList.Count;
             int processedCount = 0;
 
-            // Step 1: Group nodes by their source FSB container to enable reuse.
+            // Group snapshot items by their source FSB container to enable reuse.
             // This is a key optimization: by opening a container once, we avoid repeated file I/O
             // and header parsing for every single sub-sound within it.
             var groupedNodes = extractList
-                .Where(n => n.Tag is AudioDataNode)
-                .GroupBy(n =>
-                {
-                    var data = (AudioDataNode)n.Tag;
-                    return (SourcePath: data.CachedAudio.SourcePath, Offset: data.CachedAudio.FileOffset);
-                })
+                .GroupBy(dto => (SourcePath: dto.Audio.SourcePath, Offset: dto.Audio.FileOffset))
                 .ToList();
 
             try
@@ -159,7 +171,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // so they bypass parent container loading and delegate directly to individual in-memory extraction.
                         if (containerOffset < 0)
                         {
-                            foreach (TreeNode skipped in group)
+                            foreach (AudioNodeInfo skipped in group)
                             {
                                 failedExtractions.Add((containerPath,
                                     new ArgumentOutOfRangeException(nameof(containerOffset), $"Container offset {containerOffset} is negative.")));
@@ -196,7 +208,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             }
 
                             // Iterate through all items belonging to this container.
-                            foreach (var treeNode in group)
+                            foreach (AudioNodeInfo item in group)
                             {
                                 // A cancelled run skips this and every remaining item of the shard.
                                 if (cancellationToken.IsCancellationRequested)
@@ -205,8 +217,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     continue;
                                 }
 
-                                var audioNode = (AudioDataNode)treeNode.Tag;
-                                var audioInfo = audioNode.CachedAudio;
+                                var audioNode = item.AudioNode;
+                                var audioInfo = item.Audio;
                                 int currentFileIndex = Interlocked.Increment(ref processedCount);
 
                                 // Declared outside the try so the failure handler can address the one log writer that
@@ -217,7 +229,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 {
                                     // Step 4: For each audio item, determine output path and initialize logger.
                                     string finalDir;
-                                    bool isStandaloneFsb = treeNode.Parent?.Parent == null;
+                                    bool isStandaloneFsb = item.IsStandaloneFsb;
 
                                     // Determine the final output directory and log file path based on user settings.
                                     if (userSelectedPath == PATH_FLAG_SAME_AS_SOURCE)
@@ -231,8 +243,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         }
                                         else
                                         {
-                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(treeNode.Parent.Parent.Text));
-                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(treeNode.Parent.Text));
+                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.BankNodeText));
+                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.FsbNodeText));
                                             string bankFolder = Path.Combine(sourceDir, bankFileName);
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
                                             logDirectory = bankFolder;
@@ -248,8 +260,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         }
                                         else
                                         {
-                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(treeNode.Parent.Parent.Text));
-                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(treeNode.Parent.Text));
+                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.BankNodeText));
+                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.FsbNodeText));
                                             string bankFolder = Path.Combine(userSelectedPath, bankFileName);
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
                                             logDirectory = bankFolder;
@@ -483,12 +495,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 .OrderBy(line => line, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            int failCount = failures.Count;
-
             // A diagnostic is a reported fallback, not an item: counting it as a failed item made the success count
             // report fewer extractions than were written. Diagnostics are still part of the failure list so the reason
-            // reaches the user, but only entries that name a real item reduce the success count.
+            // reaches the user, but only entries that name a real item reduce the success count. The reported failure
+            // count uses the same item count, so Success + Failed + Cancelled + Skipped always adds up to Total.
             int failedItems = failedExtractions.Count(f => f.Context != DiagnosticFailureContext);
+            int failCount = failedItems;
 
             // Success is what was actually processed: the items skipped between items and between groups were counted
             // as cancellations above, so an abandoned run never reports its unvisited items as successes.
@@ -527,6 +539,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public async Task<long> ExtractSingleWavAsync(AudioInfo info, string outputPath, IProgress<ProgressReport> progress = null, bool overwriteExisting = true, CancellationToken cancellationToken = default(CancellationToken))
         {
             long bytesWritten = -1;
+            Exception lastException = null;
 
             // A request that is already cancelled is not started at all: nothing is decoded and nothing is published.
             if (cancellationToken.IsCancellationRequested)
@@ -596,6 +609,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             throw;
                         }
 
+                        lastException = ex;
                         // Log the failure and allow the process to continue to the fallback method.
                         System.Diagnostics.Debug.WriteLine($"Synchronous extraction failed: {ex.Message}");
                         streamSuccess = false;
@@ -658,6 +672,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch (Exception ex)
                     {
+                        if (IsDiskFullException(ex))
+                        {
+                            throw;
+                        }
+
+                        lastException = ex;
                         System.Diagnostics.Debug.WriteLine($"Fallback extraction failed: {ex.Message}");
                         bytesWritten = -1;
                     }
@@ -676,9 +696,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (bytesWritten <= 0)
             {
                 string truncation = Utilities.DescribeTruncatedFsb5(info);
-                throw new Exception(truncation == null
+                string message = truncation == null
                     ? $"Failed to extract audio: {info.Name}"
-                    : $"Failed to extract audio: {info.Name} ({truncation})");
+                    : $"Failed to extract audio: {info.Name} ({truncation})";
+                throw new Exception(message, lastException);
             }
             return bytesWritten;
         }

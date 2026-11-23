@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-23
  */
 
 using System;
@@ -185,7 +185,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Legacy FSB1/2/3/4 containers must keep their own format to stay loadable by the game's FMOD build, so
                 // they are patched in place instead of going through the FSB5 pipeline below.
-                RebuildResult legacyResult = TryRebuildLegacyContainer(targetNode, batchReplacements, finalSavePath, progress, cancellationToken);
+                RebuildResult legacyResult = await Task.Run(
+                    () => TryRebuildLegacyContainer(targetNode, batchReplacements, finalSavePath, progress, cancellationToken),
+                    cancellationToken);
                 if (legacyResult != null)
                 {
                     return legacyResult;
@@ -194,7 +196,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // FSB5 CELT also keeps its own container: the bundled fsbankcl has no CELT encoder and FMOD cannot
                 // enumerate the bank, so the generic FSB5 workspace would be empty. The payload is the same framed
                 // libcelt stream used by FSB3/4, so it is re-encoded and spliced in place instead.
-                RebuildResult fsb5CeltResult = TryRebuildFsb5CeltContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken);
+                RebuildResult fsb5CeltResult = await Task.Run(
+                    () => TryRebuildFsb5CeltContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken),
+                    cancellationToken);
                 if (fsb5CeltResult != null)
                 {
                     return fsb5CeltResult;
@@ -213,7 +217,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 using (var fs = new FileStream(targetNode.CachedAudio.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
                 {
                     originalFsbSize = await CalculateFsbLengthAsync(fs, targetNode.FsbChunkOffset);
-                    isIntermediateChunk = (targetNode.FsbChunkOffset + originalFsbSize < fs.Length);
+                    isIntermediateChunk = HasDataAfterChunk(fs, targetNode.FsbChunkOffset + originalFsbSize, originalFsbSize);
                 }
 
                 // Step 2: Initialize workspace and build, or reuse a previous result.
@@ -281,6 +285,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         LogAndReport(phaseStatus, overallProgress);
                     });
 
+                    string sourceFsbPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
+                    bool isFsb5 = Utilities.GetFsbVersion(sourceFsbPath, 0) == '5';
+                    bool originalHadNameTable = isFsb5 && Utilities.HasFsb5NameTable(sourceFsbPath, 0);
+                    bool stripNameTable = isFsb5 && !originalHadNameTable;
+
                     var buildResult = await RunFsBankClWithSizeModeAsync_BinarySearch(
                         buildListPath,
                         rebuiltFsbPath,
@@ -290,7 +299,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         forceOversize,
                         effectiveLoops,
                         cancellationToken,
-                        isIntermediateChunk
+                        isIntermediateChunk,
+                        stripNameTable
                     );
 
                     buildResult.WorkspacePath = workspacePath;
@@ -363,12 +373,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 LogAndReport(cancelled ? "[CANCELLED] Rebuild cancelled by user." : $"[ERROR] {failureMessage}", 100);
 
-                // SetupWorkspaceAsync may have failed after creating (and partly filling) the workspace, in which
-                // case 'workspacePath' still holds the previous value. Recomputing it here lets the caller delete the
-                // leftovers instead of leaving gigabytes behind in the temp folder.
+                // SetupWorkspaceAsync may have failed after creating (and partly filling) the workspace. The local
+                // variable is only assigned when the method returns, so the path the method actually created is
+                // kept in a field; it can be the GUID-suffixed sibling chosen when the old folder was locked.
                 if (string.IsNullOrEmpty(workspacePath))
                 {
-                    workspacePath = GetWorkspacePath(targetNode.CachedAudio.SourcePath, targetNode.FsbChunkOffset);
+                    workspacePath = _activeWorkspacePath ?? GetWorkspacePath(targetNode.CachedAudio.SourcePath, targetNode.FsbChunkOffset);
                 }
 
                 if (cancelled)
@@ -377,6 +387,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = failureMessage, WorkspacePath = workspacePath };
+            }
+            finally
+            {
+                _activeWorkspacePath = null;
             }
         }
 
