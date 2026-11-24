@@ -9,10 +9,15 @@
  * byte-interleaved per channel at two-byte granularity, which is the layout FSB writes by default; containers marked
  * as non-interleaved store each channel's frames in one contiguous run instead.
  *
+ * The frame layout, the 16-coefficient prediction and the channel interleave handled here were checked against
+ * vgmstream's GC-ADPCM (Nintendo DSP) decoder. That is a format and behaviour reference for an implementation
+ * written here, not copied source. vgmstream is distributed under the ISC license; see
+ * LICENSES\VGMSTREAM_LICENSE.txt.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -26,17 +31,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Size of one DSP-ADPCM frame in bytes.
         /// </summary>
-        private const int DSP_FRAME_SIZE = 8;
+        internal const int DSP_FRAME_SIZE = 8;
 
         /// <summary>
         /// Samples stored in one DSP frame.
         /// </summary>
-        private const int DSP_SAMPLES_PER_FRAME = 14;
+        internal const int DSP_SAMPLES_PER_FRAME = 14;
 
         /// <summary>
         /// Coefficients stored per channel.
         /// </summary>
-        private const int DSP_COEFS_PER_CHANNEL = 16;
+        internal const int DSP_COEFS_PER_CHANNEL = 16;
+
+        /// <summary>
+        /// Rounding bias added before the Q11 shift in the prediction accumulation, which rounds the
+        /// fixed-point result to nearest instead of truncating it.
+        /// </summary>
+        internal const int DSP_ROUNDING_BIAS = 1024;
 
         /// <summary>
         /// Maximum audio channels supported for GC-ADPCM (Nintendo DSP) decoding.
@@ -225,7 +236,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // coefficient table can push the products past int range and wrap silently in unchecked int
                 // arithmetic. Long keeps the output identical for valid input and bounded for the rest.
                 long accumulator = ((long)nibble * scale) << 11;
-                accumulator = (accumulator + 1024 + coefficient1 * (long)history1 + coefficient2 * (long)history2) >> 11;
+                accumulator = (accumulator + DSP_ROUNDING_BIAS + coefficient1 * (long)history1
+                    + coefficient2 * (long)history2) >> 11;
                 int sample = accumulator > int.MaxValue ? int.MaxValue
                     : accumulator < int.MinValue ? int.MinValue
                     : (int)accumulator;

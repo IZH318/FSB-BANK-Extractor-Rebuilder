@@ -10,10 +10,15 @@
  * Blocks of a stereo sample alternate between the channels (16-byte interleave), unless the container marks the
  * payload as non-interleaved, in which case each channel occupies one contiguous run.
  *
+ * The 16-byte block layout, the coefficient/shift header byte, the SPU flag handling and the channel interleave
+ * handled here were checked against vgmstream's PS-ADPCM (VAG) decoder. That is a format and behaviour reference for
+ * an implementation written here, not copied source. vgmstream is distributed under the ISC license; see
+ * LICENSES\VGMSTREAM_LICENSE.txt.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -27,7 +32,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Size of one ADPCM block in bytes: a shift/predictor byte, a flag byte, and 28 four-bit samples.
         /// </summary>
-        private const int VAG_BLOCK_SIZE = 16;
+        internal const int VAG_BLOCK_SIZE = 16;
 
         /// <summary>
         /// Offset of the first nibble byte inside a block: byte 0 is the header and byte 1 holds the SPU flag.
@@ -58,7 +63,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Samples stored in one ADPCM block.
         /// </summary>
-        private const int VAG_SAMPLES_PER_BLOCK = 28;
+        internal const int VAG_SAMPLES_PER_BLOCK = 28;
+
+        /// <summary>
+        /// Largest shift an ADPCM block header may carry; a bigger value is not encodable and is replaced
+        /// by <see cref="VAG_FALLBACK_SHIFT"/> the way the reference decoders do.
+        /// </summary>
+        internal const int VAG_MAX_SHIFT = 12;
+
+        /// <summary>
+        /// Shift substituted for an out-of-range header shift, which keeps a corrupt block decodable.
+        /// </summary>
+        internal const int VAG_FALLBACK_SHIFT = 9;
 
         /// <summary>
         /// Bounds the per-sample predictor history. A valid block keeps the history inside roughly 2^20, so 2^24
@@ -210,12 +226,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Byte 1 is the SPU flag, not audio. The end-marker flags mean the block decodes to silence, and a shift
-            // above 12 is not encodable, so it is replaced by 9 (not clamped to 12) the way the reference decoders do.
+            // above the encodable maximum is not representable, so it falls back the way the reference decoders do.
             int flag = data[offset + 1] & 0x0F;
             bool decodeSamples = !IsVagEndMarker(flag);
-            if (shift > 12)
+            if (shift > VAG_MAX_SHIFT)
             {
-                shift = 9;
+                shift = VAG_FALLBACK_SHIFT;
             }
 
             float coefficient1 = VagCoefficientsFloat[predictor][0];

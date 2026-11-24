@@ -19,10 +19,16 @@
  * layout therefore produces a stream FMOD decodes with swapped sample positions, which is why this
  * encoder exists.
  *
+ * The 0x24-byte Xbox IMA frame layout (header sample, step index, reserved byte, 32 data bytes) and
+ * the stereo four-byte group interleave were checked against Fmod5Sharp's published IMA layouts and
+ * vgmstream's Xbox IMA decoder. That is a format and behaviour reference for an implementation written
+ * here, not copied source. Fmod5Sharp is MIT licensed (LICENSES\FMOD5SHARP_LICENSE.txt); vgmstream is
+ * ISC licensed (LICENSES\VGMSTREAM_LICENSE.txt).
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -36,17 +42,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Bytes one Xbox IMA frame occupies per channel.
         /// </summary>
-        private const int XboxImaFrameBytes = 0x24;
+        internal const int XboxImaFrameBytes = 0x24;
 
         /// <summary>
         /// PCM frames one Xbox IMA frame yields per channel: the header sample plus 63 nibbles.
         /// </summary>
-        private const int XboxImaSamplesPerFrame = 64;
+        internal const int XboxImaSamplesPerFrame = 64;
 
         /// <summary>
         /// Nibbles decoded per frame per channel; the final nibble slot is unused.
         /// </summary>
-        private const int XboxImaNibblesPerFrame = XboxImaSamplesPerFrame - 1; // 63
+        internal const int XboxImaNibblesPerFrame = XboxImaSamplesPerFrame - 1; // 63
 
         /// <summary>
         /// Returns whether the sample uses the interleaved-header FSB IMA layout instead of Xbox IMA.

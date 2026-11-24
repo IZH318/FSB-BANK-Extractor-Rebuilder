@@ -13,10 +13,15 @@
  * bits 1..4 = rate index, bits 5..6 = channel-count index: 0 = 1, 1 = 2, 2 = 6, 3 = 8 channels), bits 7..33 hold the
  * data offset in 32-byte units and bits 34..63 hold the sample count.
  *
+ * The walk above and the metadata chunks it reads (channel count, sample rate, GC-ADPCM coefficients, ATRAC9
+ * configuration) were checked against vgmstream's FSB5 reader (src/meta/fsb5.c) and the FSB5 chunk table. That is a
+ * format and behaviour reference for an implementation written here, not copied source. vgmstream is distributed
+ * under the ISC license; see LICENSES\VGMSTREAM_LICENSE.txt.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -31,6 +36,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region FSB5 Sample Table
 
         #region Codec Identifier Constants
+        /// <summary>Codec identifier FSB5 uses for 8-bit PCM samples.</summary>
+        public const int Fsb5CodecPcm8 = 1;
+
+        /// <summary>Codec identifier FSB5 uses for 16-bit PCM samples.</summary>
+        public const int Fsb5CodecPcm16 = 2;
+
+        /// <summary>Codec identifier FSB5 uses for 24-bit PCM samples.</summary>
+        public const int Fsb5CodecPcm24 = 3;
+
+        /// <summary>Codec identifier FSB5 uses for 32-bit PCM samples.</summary>
+        public const int Fsb5CodecPcm32 = 4;
+
+        /// <summary>Codec identifier FSB5 uses for 32-bit floating point PCM samples.</summary>
+        public const int Fsb5CodecPcmFloat = 5;
+
         /// <summary>Codec identifier FSB5 uses for GameCube ADPCM samples.</summary>
         public const int Fsb5CodecGcadpcm = 6;
 
@@ -55,8 +75,64 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Codec identifier FSB5 uses for Vorbis samples.</summary>
         public const int Fsb5CodecVorbis = 15;
 
+        /// <summary>Codec identifier FSB5 uses for FADPCM samples.</summary>
+        public const int Fsb5CodecFadpcm = 16;
+
         /// <summary>Codec identifier FSB5 uses for Opus samples.</summary>
         public const int Fsb5CodecOpus = 17;
+
+        #endregion
+        #region Codec Labels
+        /// <summary>
+        /// Returns the display label of an FSB5 codec identifier.
+        /// </summary>
+        /// <param name="codec">The codec identifier from a container's main header.</param>
+        /// <returns>The label shown in progress messages, log lines, sub-sound names and rebuild format labels.</returns>
+        /// <remarks>
+        /// This is the single canonical codec-label map for the whole application; the callers keep no copy of it.
+        /// The label is display-only: it never selects a decoder, a target format or a rebuild path, so renaming a
+        /// label cannot change how a payload is parsed or decoded. An identifier that has no known label falls back to
+        /// <c>"codec {id}"</c> rather than to a real codec name, so an unknown bank can never be presented (or
+        /// diagnosed) as XMA.
+        /// </remarks>
+        internal static string GetFsb5CodecLabel(int codec)
+        {
+            switch (codec)
+            {
+                case Fsb5CodecPcm8:
+                    return "PCM8";
+                case Fsb5CodecPcm16:
+                    return "PCM16";
+                case Fsb5CodecPcm24:
+                    return "PCM24";
+                case Fsb5CodecPcm32:
+                    return "PCM32";
+                case Fsb5CodecPcmFloat:
+                    return "PCM Float";
+                case Fsb5CodecGcadpcm:
+                    return "GC-ADPCM";
+                case Fsb5CodecImaAdpcm:
+                    return "IMA ADPCM";
+                case Fsb5CodecVag:
+                    return "VAG";
+                case Fsb5CodecXma:
+                    return "XMA";
+                case Fsb5CodecMpeg:
+                    return "MPEG";
+                case Fsb5CodecCelt:
+                    return "CELT";
+                case Fsb5CodecAt9:
+                    return "ATRAC9";
+                case Fsb5CodecVorbis:
+                    return "Vorbis";
+                case Fsb5CodecFadpcm:
+                    return "FADPCM";
+                case Fsb5CodecOpus:
+                    return "Opus";
+                default:
+                    return "codec " + codec;
+            }
+        }
 
         #endregion
         #region Header & Codec Format Constants
@@ -122,7 +198,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int Channels;
 
             /// <summary>
-            /// Codec identifier of the container (6 GC-ADPCM, 7 IMA, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis, 17 Opus).
+            /// Codec identifier of the container (1 PCM8, 2 PCM16, 3 PCM24, 4 PCM32, 5 PCM float, 6 GC-ADPCM,
+            /// 7 IMA ADPCM, 8 VAG, 10 XMA, 11 MPEG, 12 CELT, 13 AT9, 15 Vorbis, 16 FADPCM, 17 Opus).
             /// </summary>
             public int Codec;
 

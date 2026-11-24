@@ -5,8 +5,9 @@
  * @details
  * One part of the partial <c>Utilities</c> class. XMA is the Xbox 360 audio codec: a WMA Pro core
  * wrapped in 2048-byte packets. The bundled FMOD build on Windows cannot decode it, so the decoder is
- * ported here from FFmpeg's wmaprodec.c (LGPL-2.1-or-later) using the trimmed Rust port as the
- * reference. Only the features XMA uses are implemented: 512 samples per frame, decode flags 0x10d6,
+ * ported here from FFmpeg's wmaprodec.c (LGPL-2.1-or-later, LICENSES\FFMPEG_XMA_LICENSE.txt) using
+ * echo000's xma2-rs Rust port (LGPL-2.1, LICENSES\XMA2_RS_LICENSE.txt) as the reference. Only the
+ * features XMA uses are implemented: 512 samples per frame, decode flags 0x10d6,
  * one or two channels per stream and the XMA packet header. XMA1 and XMA2 differ only in the first six
  * header bits; every other step is shared.
  *
@@ -15,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;

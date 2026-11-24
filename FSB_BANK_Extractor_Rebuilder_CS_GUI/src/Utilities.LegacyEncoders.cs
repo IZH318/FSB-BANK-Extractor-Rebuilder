@@ -12,10 +12,16 @@
  * Every encoder writes blocks in the exact layout the corresponding decoder expects, so an encoded payload can be
  * spliced into the original container without touching anything else.
  *
+ * The IMA, VAG and GC-ADPCM frame layouts written here were checked against vgmstream's corresponding
+ * decoders (r2168). That is a format and behaviour reference for an implementation written here, not copied
+ * source. vgmstream is ISC licensed (LICENSES\VGMSTREAM_LICENSE.txt). libcelt is covered by
+ * LICENSES\LIBCELT-0061_LICENSE.txt and LICENSES\LIBCELT-0110_LICENSE.txt; TwoLAME is LGPL-2.1-or-later
+ * (LICENSES\TWOLAME_LICENSE.txt).
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -151,7 +157,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
-                if (info.DspCoefficients == null || info.DspCoefficients.Length < info.Channels * 16)
+                if (info.DspCoefficients == null || info.DspCoefficients.Length < info.Channels * DSP_COEFS_PER_CHANNEL)
                 {
                     reason = "The GC-ADPCM coefficient table is missing, so it cannot be encoded.";
                     return false;
@@ -236,17 +242,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((sampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
-                return 36;
+                return IMA_HEADER_BYTES_PER_CHANNEL + IMA_DATA_BYTES_PER_BLOCK;
             }
 
             if ((sampleMode & (uint)FsbModeFlags.Vag) != 0)
             {
-                return 16;
+                return VAG_BLOCK_SIZE;
             }
 
             if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
-                return 8;
+                return DSP_FRAME_SIZE;
             }
 
             return 0;
@@ -268,17 +274,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if ((sampleMode & (uint)FsbModeFlags.ImaAdpcm) != 0)
             {
-                return (frames + 63) / 64;
+                return (frames + IMA_FRAMES_PER_BLOCK - 1) / IMA_FRAMES_PER_BLOCK;
             }
 
             if ((sampleMode & (uint)FsbModeFlags.Vag) != 0)
             {
-                return (frames + 27) / 28;
+                return (frames + VAG_SAMPLES_PER_BLOCK - 1) / VAG_SAMPLES_PER_BLOCK;
             }
 
             if ((sampleMode & (uint)FsbModeFlags.GcAdpcm) != 0)
             {
-                return (frames + 13) / 14;
+                return (frames + DSP_SAMPLES_PER_FRAME - 1) / DSP_SAMPLES_PER_FRAME;
             }
 
             return 0;
@@ -508,16 +514,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The encoded payload.</returns>
         private static byte[] EncodeImaAdpcm(short[] pcm, int channels, bool planar, byte[] originalPayload)
         {
+            // One block occupies the per-channel header area plus the per-channel data area, i.e. 36 bytes.
+            const int blockBytes = IMA_HEADER_BYTES_PER_CHANNEL + IMA_DATA_BYTES_PER_BLOCK;
             int frames = pcm.Length / channels;
-            int blocks = (frames + 63) / 64;
-            byte[] output = new byte[blocks * 36 * channels];
+            int blocks = (frames + IMA_FRAMES_PER_BLOCK - 1) / IMA_FRAMES_PER_BLOCK;
+            byte[] output = new byte[blocks * blockBytes * channels];
 
             int[] predictors = new int[channels];
             int[] stepIndexes = new int[channels];
 
             for (int block = 0; block < blocks; block++)
             {
-                int start = block * 64;
+                int start = block * IMA_FRAMES_PER_BLOCK;
 
                 // Slots the encoder does not write (the unused trailing nibble of each channel) keep the source
                 // value, which is what makes re-encoding byte-identical to the original payload. The copy runs once
@@ -526,10 +534,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (originalPayload != null)
                 {
                     int copyCount = planar ? channels : 1;
-                    int copyLength = planar ? 36 : 36 * channels;
+                    int copyLength = planar ? blockBytes : blockBytes * channels;
                     for (int copyIndex = 0; copyIndex < copyCount; copyIndex++)
                     {
-                        int copyBase = planar ? copyIndex * (blocks * 36) + block * 36 : block * 36 * channels;
+                        int copyBase = planar ? copyIndex * (blocks * blockBytes) + block * blockBytes : block * blockBytes * channels;
                         for (int k = 0; k < copyLength; k++)
                         {
                             int sourceIndex = copyBase + k;
@@ -543,14 +551,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int channel = 0; channel < channels; channel++)
                 {
-                    int blockBase = planar ? channel * (blocks * 36) + block * 36 : block * 36 * channels;
+                    int blockBase = planar ? channel * (blocks * blockBytes) + block * blockBytes : block * blockBytes * channels;
                     // The interleaved (multi-channel) form keeps the same planar header as the planar form:
                     // every channel's predictor first, then every channel's step index. The decoder reads it that
                     // way (see Utilities.Ima.DecodeImaBlock), so an encoder that wrote one 4-byte slot per channel
                     // produced a stream no decoder could read back.
                     int predictorOffset = planar ? blockBase : blockBase + channel * 2;
                     int headerIndexOffset = planar ? blockBase + 2 : blockBase + channel * 2 + 2 * channels;
-                    int dataBase = blockBase + (planar ? 4 : 4 * channels);
+                    int dataBase = blockBase + (planar ? IMA_HEADER_BYTES_PER_CHANNEL : IMA_HEADER_BYTES_PER_CHANNEL * channels);
 
                     // The header holds each channel's first sample and the data area holds the following 63 deltas
                     // per channel in four-nibble groups, which is the layout the decoder (and FMOD) expects.
@@ -562,7 +570,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (originalPayload != null && headerIndexOffset < originalPayload.Length)
                     {
                         int originalSeed = originalPayload[headerIndexOffset];
-                        stepIndexes[channel] = originalSeed > 88 ? 88 : originalSeed;
+                        stepIndexes[channel] = originalSeed > IMA_MAX_STEP_INDEX ? IMA_MAX_STEP_INDEX : originalSeed;
                     }
 
                     int predictor = predictors[channel];
@@ -572,7 +580,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     output[predictorOffset + 1] = (byte)((predictor >> 8) & 0xFF);
                     output[headerIndexOffset] = (byte)stepIndex;
 
-                    for (int i = 0; i < 63; i++)
+                    for (int i = 0; i < IMA_FRAMES_PER_BLOCK - 1; i++)
                     {
                         int frame = start + 1 + i;
                         int target = frame < frames ? pcm[frame * channels + channel] : 0;
@@ -635,7 +643,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         predictor = bestSample;
                         stepIndex += ImaIndexTable[bestNibble];
                         if (stepIndex < 0) stepIndex = 0;
-                        if (stepIndex > 88) stepIndex = 88;
+                        if (stepIndex > IMA_MAX_STEP_INDEX) stepIndex = IMA_MAX_STEP_INDEX;
 
                         if ((i & 1) == 0)
                         {
@@ -722,20 +730,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static byte[] EncodeVag(short[] pcm, int channels, bool planar)
         {
             int frames = pcm.Length / channels;
-            int blocks = (frames + 27) / 28;
-            byte[] output = new byte[blocks * 16 * channels];
-            int[] nibbles = new int[28];
-            int[] bestNibbles = new int[28];
+            int blocks = (frames + VAG_SAMPLES_PER_BLOCK - 1) / VAG_SAMPLES_PER_BLOCK;
+            byte[] output = new byte[blocks * VAG_BLOCK_SIZE * channels];
+            int[] nibbles = new int[VAG_SAMPLES_PER_BLOCK];
+            int[] bestNibbles = new int[VAG_SAMPLES_PER_BLOCK];
 
             for (int channel = 0; channel < channels; channel++)
             {
                 double history1 = 0;
                 double history2 = 0;
-                int outPos = planar ? channel * (blocks * 16) : channel * 16;
+                int outPos = planar ? channel * (blocks * VAG_BLOCK_SIZE) : channel * VAG_BLOCK_SIZE;
 
                 for (int block = 0; block < blocks; block++)
                 {
-                    int start = block * 28;
+                    int start = block * VAG_SAMPLES_PER_BLOCK;
                     int bestPredictor = 0;
                     int bestShift = 0;
                     long bestError = long.MaxValue;
@@ -745,17 +753,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         double c1 = VagCoefficients[predictor, 0];
                         double c2 = VagCoefficients[predictor, 1];
 
-                        for (int shift = 0; shift <= 12; shift++)
+                        for (int shift = 0; shift <= VAG_MAX_SHIFT; shift++)
                         {
                             // The decoder builds the sample in a 20-bit domain: (nibble << (20 - shift) + pred * 256)
                             // then shifts back down by 8. The step seen by the quantiser is 2^(12 - shift).
-                            int stepShift = 12 - shift;
+                            int stepShift = VAG_MAX_SHIFT - shift;
                             int sampleShift = 20 - shift;
                             double h1 = history1;
                             double h2 = history2;
                             long error = 0;
 
-                            for (int i = 0; i < 28; i++)
+                            for (int i = 0; i < VAG_SAMPLES_PER_BLOCK; i++)
                             {
                                 int frame = start + i;
                                 int target = frame < frames ? pcm[frame * channels + channel] : 0;
@@ -799,7 +807,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // length already delimits the payload.
                     output[outPos + 1] = 0x00;
 
-                    for (int i = 0; i < 28; i++)
+                    for (int i = 0; i < VAG_SAMPLES_PER_BLOCK; i++)
                     {
                         int nibble = bestNibbles[i];
                         if ((i & 1) == 0)
@@ -820,7 +828,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     history1 = outH1;
                     history2 = outH2;
-                    outPos += planar ? 16 : 16 * channels;
+                    outPos += planar ? VAG_BLOCK_SIZE : VAG_BLOCK_SIZE * channels;
                 }
             }
 
@@ -919,20 +927,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static byte[] EncodeGcAdpcm(AudioInfo info, short[] pcm, int channels, bool planar)
         {
             int frames = pcm.Length / channels;
-            int frameCount = (frames + 13) / 14;
-            byte[] output = new byte[frameCount * 8 * channels];
-            int[] nibbles = new int[14];
-            int[] bestNibbles = new int[14];
+            int frameCount = (frames + DSP_SAMPLES_PER_FRAME - 1) / DSP_SAMPLES_PER_FRAME;
+            byte[] output = new byte[frameCount * DSP_FRAME_SIZE * channels];
+            int[] nibbles = new int[DSP_SAMPLES_PER_FRAME];
+            int[] bestNibbles = new int[DSP_SAMPLES_PER_FRAME];
 
             for (int channel = 0; channel < channels; channel++)
             {
                 int history1 = 0;
                 int history2 = 0;
-                int coefBase = channel * 16;
+                int coefBase = channel * DSP_COEFS_PER_CHANNEL;
 
                 for (int frame = 0; frame < frameCount; frame++)
                 {
-                    int start = frame * 14;
+                    int start = frame * DSP_SAMPLES_PER_FRAME;
                     long bestError = long.MaxValue;
                     int bestCoef = 0;
                     int bestScale = 0;
@@ -951,16 +959,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             int h2 = history2;
                             long error = 0;
 
-                            for (int i = 0; i < 14; i++)
+                            for (int i = 0; i < DSP_SAMPLES_PER_FRAME; i++)
                             {
                                 int absolute = start + i;
                                 int target = absolute < frames ? pcm[absolute * channels + channel] : 0;
                                 long predicted = (long)c1 * h1 + (long)c2 * h2;
-                                int nibble = (int)Math.Round((target - (predicted + 1024) / 2048.0) / scale);
+                                int nibble = (int)Math.Round((target - (predicted + DSP_ROUNDING_BIAS) / 2048.0) / scale);
                                 if (nibble > 7) nibble = 7;
                                 if (nibble < -8) nibble = -8;
 
-                                long reconstructed = (((long)nibble * scale) << 11) + 1024 + predicted;
+                                long reconstructed = (((long)nibble * scale) << 11) + DSP_ROUNDING_BIAS + predicted;
                                 reconstructed >>= 11;
                                 if (reconstructed > short.MaxValue) reconstructed = short.MaxValue;
                                 if (reconstructed < short.MinValue) reconstructed = short.MinValue;
@@ -987,9 +995,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (planar)
                     {
                         // One contiguous run per channel.
-                        int planarPos = channel * (frameCount * 8) + frame * 8;
+                        int planarPos = channel * (frameCount * DSP_FRAME_SIZE) + frame * DSP_FRAME_SIZE;
                         output[planarPos] = (byte)((bestCoef << 4) | bestScale);
-                        for (int i = 0; i < 14; i++)
+                        for (int i = 0; i < DSP_SAMPLES_PER_FRAME; i++)
                         {
                             int byteIndex = planarPos + 1 + i / 2;
                             if ((i & 1) == 0)
@@ -1007,8 +1015,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The interleaved layout alternates two-byte units between the channels
                         // (see Utilities.TryExtractInterleavedFrame), so byte b of this channel's frame lives at
                         // (frame * 8 * channels) + ((b / 2) * 2 * channels) + (channel * 2) + (b % 2).
-                        int frameBase = frame * 8 * channels;
-                        for (int b = 0; b < 8; b++)
+                        int frameBase = frame * DSP_FRAME_SIZE * channels;
+                        for (int b = 0; b < DSP_FRAME_SIZE; b++)
                         {
                             int target = frameBase + ((b / 2) * 2 * channels) + (channel * 2) + (b % 2);
 
@@ -1292,11 +1300,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return false;
                     }
 
-                    // FSB stores CELT as a big-endian frame marker, a little-endian size and the frame itself.
-                    output.WriteByte(0x17);
-                    output.WriteByte(0xC3);
-                    output.WriteByte(0x0D);
-                    output.WriteByte(0xF3);
+                    // FSB stores CELT as a big-endian frame marker, a little-endian size and the frame itself. The
+                    // marker is CELT_FRAME_MAGIC, written most significant byte first.
+                    output.WriteByte((byte)((CELT_FRAME_MAGIC >> 24) & 0xFF));
+                    output.WriteByte((byte)((CELT_FRAME_MAGIC >> 16) & 0xFF));
+                    output.WriteByte((byte)((CELT_FRAME_MAGIC >> 8) & 0xFF));
+                    output.WriteByte((byte)(CELT_FRAME_MAGIC & 0xFF));
                     output.Write(BitConverter.GetBytes(written), 0, 4);
                     output.Write(frameBytes, 0, written);
                 }
@@ -1956,8 +1965,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The per-frame sample count comes from the first pair's first frame, but not from its first byte: the
             // header is located instead of assumed to start at offset 0. A frame that holds no readable header (the
-            // helper reports -1) keeps the 1152 default rather than reading the count out of unrelated bytes.
-            int samplesPerFrame = 1152;
+            // helper reports -1) keeps the Layer II length (1152) rather than reading the count out of unrelated
+            // bytes.
+            int samplesPerFrame = MPEG_LAYER2_FRAME_SAMPLES;
             if (pairFrames[0].Count > 0)
             {
                 int headerOffset = FindMpegHeaderOffset(pairFrames[0][0]);
@@ -1997,7 +2007,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         byte[] frameBytes = pairFrames[stream][frame];
                         output.Write(frameBytes, 0, frameBytes.Length);
-                        while ((output.Length & 15) != 0)
+                        while ((output.Length % MPEG_FRAME_ALIGNMENT) != 0)
                         {
                             output.WriteByte(0);
                         }
@@ -2017,7 +2027,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int position = 0;
             while (position + 4 <= payload.Length)
             {
-                if (payload[position] != 0xFF || (payload[position + 1] & 0xE0) != 0xE0)
+                if (payload[position] != 0xFF || (payload[position + 1] & MPEG_SYNC_MASK) != MPEG_SYNC_MASK)
                 {
                     return null;
                 }
@@ -2059,7 +2069,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             for (int offset = 0; offset + 4 <= frame.Length; offset++)
             {
-                if (frame[offset] != 0xFF || (frame[offset + 1] & 0xE0) != 0xE0)
+                if (frame[offset] != 0xFF || (frame[offset + 1] & MPEG_SYNC_MASK) != MPEG_SYNC_MASK)
                 {
                     continue;
                 }

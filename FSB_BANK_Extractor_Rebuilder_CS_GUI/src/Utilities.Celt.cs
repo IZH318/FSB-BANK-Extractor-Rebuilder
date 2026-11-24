@@ -14,10 +14,16 @@
  * codec id 12, so its revision is identified once per container by bounded trial decoding:
  * 0x80000009 = libcelt 0.6.1, 0x80000010 = libcelt 0.11.0.
  *
+ * The framed stream layout (marker 0x17C30DF3, 512-sample blocks, revision words
+ * 0x80000009/0x80000010) was checked against vgmstream r2168. That is a format and behaviour
+ * reference for an implementation written here, not copied source. vgmstream is distributed under
+ * the ISC license (LICENSES\VGMSTREAM_LICENSE.txt); libcelt is covered by
+ * LICENSES\LIBCELT-0061_LICENSE.txt and LICENSES\LIBCELT-0110_LICENSE.txt.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -36,19 +42,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Frame marker (big-endian) that precedes every libcelt block of a legacy FSB CELT stream.
         /// </summary>
-        private const uint CELT_FRAME_MAGIC = 0x17C30DF3;
+        internal const uint CELT_FRAME_MAGIC = 0x17C30DF3;
 
         /// <summary>
         /// Samples produced by one libcelt block. The libcelt mode is created at the container's declared rate
         /// (32-96 kHz), or at CELT_INTERNAL_RATE when the container declares none.
         /// </summary>
-        private const int CELT_FRAME_SAMPLES = 512;
+        internal const int CELT_FRAME_SAMPLES = 512;
+
+        /// <summary>
+        /// Smallest complete framed block: the 8-byte frame header (marker plus length) and at least one payload
+        /// byte. A payload of this length therefore holds at most one CELT frame.
+        /// </summary>
+        internal const int CELT_MIN_FRAME_BYTES = 9;
 
         /// <summary>
         /// Rate used for the libcelt mode when the container declares no rate; otherwise the container's own rate
         /// is used for both the decode mode and the WAV header.
         /// </summary>
         private const int CELT_INTERNAL_RATE = 44100;
+
+        /// <summary>
+        /// Lowest sample rate a libcelt mode can be created at; anything below it is not a CELT stream.
+        /// </summary>
+        internal const int CELT_MIN_SAMPLE_RATE = 32000;
+
+        /// <summary>
+        /// Highest sample rate a libcelt mode can be created at; anything above it is not a CELT stream.
+        /// </summary>
+        internal const int CELT_MAX_SAMPLE_RATE = 96000;
 
         /// <summary>
         /// Largest block seen in practice; a length field beyond this means the stream is not a CELT stream.
@@ -68,12 +90,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// libcelt bitstream version 0.6.1 (older FSB4 containers).
         /// </summary>
-        private const uint CELT_LIB_VERSION_0_6_1 = 0x80000009;
+        internal const uint CELT_LIB_VERSION_0_6_1 = 0x80000009;
 
         /// <summary>
         /// libcelt bitstream version 0.11.0 (newer FSB4 containers and FSB5).
         /// </summary>
-        private const uint CELT_LIB_VERSION_0_11_0 = 0x80000010;
+        internal const uint CELT_LIB_VERSION_0_11_0 = 0x80000010;
+
+        /// <summary>
+        /// Frames one revision probe decodes per candidate before it decides; bounds the trial decode of a payload
+        /// whose revision the container does not store.
+        /// </summary>
+        internal const int CELT_PROBE_MAX_FRAMES = 64;
 
         #endregion
         #region Decode Statistics & Revision Helpers
@@ -264,7 +292,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"GetDecodedWavBytes: in-house CELT decode failed for '{info.Name}': {ex.Message}");
+                Debug.WriteLine($"TryDecodeLegacyCeltToWav: in-house CELT decode failed for '{info.Name}': {ex.Message}");
                 return null;
             }
         }
@@ -293,12 +321,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             string reason;
             bool conclusive;
-            uint detected = DetectCeltLibVersion(info, 64, out reason, out conclusive);
+            uint detected = DetectCeltLibVersion(info, CELT_PROBE_MAX_FRAMES, out reason, out conclusive);
             if (conclusive && (detected == CELT_LIB_VERSION_0_6_1 || detected == CELT_LIB_VERSION_0_11_0))
             {
                 if (detected != stated)
                 {
-                    Debug.WriteLine($"GetDecodedWavBytes: CELT revision corrected from 0x{stated:X8} to " +
+                    Debug.WriteLine($"ResolveCeltDecodeVersion: CELT revision corrected from 0x{stated:X8} to " +
                         $"0x{detected:X8}: {reason}");
                 }
 
@@ -376,7 +404,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int sampleRate, int maxFrames, out CeltDecodeStats stats)
         {
             stats = default(CeltDecodeStats);
-            if (sampleRate < 32000 || sampleRate > 96000)
+            if (sampleRate < CELT_MIN_SAMPLE_RATE || sampleRate > CELT_MAX_SAMPLE_RATE)
             {
                 return null;
             }
@@ -410,7 +438,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (plainBuildIs0110 != isNewLibrary)
                 {
                     string arityProblem = string.Format(
-                        "GetDecodedWavBytes: the plain libcelt build exposes the {0} celt_mode_create arity but the " +
+                        "DecodeCeltFrames: the plain libcelt build exposes the {0} celt_mode_create arity but the " +
                         "container declares bitstream version 0x{1:X8}; refusing the mismatched call.",
                         plainBuildIs0110 ? "0.11.0" : "0.6.1", version);
                     Debug.WriteLine(arityProblem);
@@ -476,17 +504,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // The payload is the only real bound on the stream: one framed block carries an 8-byte header plus
-                // at least one payload byte, and every block yields CELT_FRAME_SAMPLES sample frames. A declared
-                // length of 0 (unknown) or one above that ceiling therefore bounds nothing and is replaced by the
-                // ceiling itself, which is always finite - the decode loop is never left unbounded.
-                long payloadFrames = ((long)payload.Length / 9 + 1) * CELT_FRAME_SAMPLES;
+                // at least one payload byte (CELT_MIN_FRAME_BYTES), and every block yields CELT_FRAME_SAMPLES sample
+                // frames. A declared length of 0 (unknown) or one above that ceiling therefore bounds nothing and is
+                // replaced by the ceiling itself, which is always finite - the decode loop is never left unbounded.
+                long payloadFrames = ((long)payload.Length / CELT_MIN_FRAME_BYTES + 1) * CELT_FRAME_SAMPLES;
                 long boundedFrames = declaredFrames > 0 ? Math.Min(declaredFrames, payloadFrames) : payloadFrames;
                 long memoryCapFrames = CELT_MAX_OUTPUT_BYTES / (2L * channels * CELT_FRAME_SAMPLES);
                 if (boundedFrames > memoryCapFrames)
                 {
                     // A 64 MiB payload can claim gigabytes of PCM. Refusing is safer than a partial WAV that the
                     // decoder would report as failed anyway, and it keeps the x86 build away from OOM.
-                    Debug.WriteLine($"GetDecodedWavBytes: CELT payload implies {boundedFrames} frames " +
+                    Debug.WriteLine($"DecodeCeltFrames: CELT payload implies {boundedFrames} frames " +
                         $"(cap {memoryCapFrames} for {channels}ch/{CELT_MAX_OUTPUT_BYTES} bytes); refusing.");
                     return null;
                 }
@@ -520,7 +548,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         stats.ErrorFrames++;
-                        Debug.WriteLine("GetDecodedWavBytes: CELT frame marker missing at payload offset " + offset + ".");
+                        Debug.WriteLine("DecodeCeltFrames: CELT frame marker missing at payload offset " + offset + ".");
                         break;
                     }
 
@@ -528,7 +556,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (frameSize <= 0 || frameSize > CELT_MAX_FRAME_BYTES || offset + 8 + frameSize > payload.Length)
                     {
                         stats.ErrorFrames++;
-                        Debug.WriteLine("GetDecodedWavBytes: CELT block length " + frameSize + " is not usable at offset " + offset + ".");
+                        Debug.WriteLine("DecodeCeltFrames: CELT block length " + frameSize + " is not usable at offset " + offset + ".");
                         break;
                     }
 
@@ -542,7 +570,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (status != 0)
                     {
                         stats.ErrorFrames++;
-                        Debug.WriteLine("GetDecodedWavBytes: CELT block at offset " + offset + " failed to decode.");
+                        Debug.WriteLine("DecodeCeltFrames: CELT block at offset " + offset + " failed to decode.");
                         break;
                     }
 
@@ -638,7 +666,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int rate = info.Frequency > 0 ? info.Frequency : CELT_INTERNAL_RATE;
-            if (rate < 32000 || rate > 96000)
+            if (rate < CELT_MIN_SAMPLE_RATE || rate > CELT_MAX_SAMPLE_RATE)
             {
                 reason = "The CELT sample rate is outside the supported range: " + rate;
                 return fallback;
@@ -795,7 +823,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             LastCeltLoadProblem = candidate;
                         }
-                        Debug.WriteLine($"GetDecodedWavBytes: '{candidate}' is the wrong bitness for {NativeLibraryBitness.ProcessArchitectureName}.");
+                        Debug.WriteLine($"GetCeltModule: '{candidate}' is the wrong bitness for {NativeLibraryBitness.ProcessArchitectureName}.");
                         continue;
                     }
 
@@ -807,7 +835,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return module;
                     }
 
-                    Debug.WriteLine($"GetDecodedWavBytes: '{candidate}' could not be loaded ({Marshal.GetLastWin32Error()}).");
+                    Debug.WriteLine($"GetCeltModule: '{candidate}' could not be loaded ({Marshal.GetLastWin32Error()}).");
                 }
 
                 return IntPtr.Zero;

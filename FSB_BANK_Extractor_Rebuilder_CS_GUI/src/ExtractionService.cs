@@ -20,16 +20,17 @@
  *  - CSV Export: Dumps the entire hierarchical structure of loaded banks into a CSV file for analysis.
  *
  * @acknowledgements
- * The fallback decoding strategy for legacy formats like IMA ADPCM conceptually aligns with techniques
- * demonstrated in tools like 'fsbext' v0.3.5 by Luigi Auriemma, which also handles various compressed formats.
+ * The legacy FSB1-FSB4 header and sample-header layout is parsed in AssetLoader.Parsing.cs and follows
+ * fsbext v0.3.5 by Luigi Auriemma (GPL-2.0-or-later). This service only coordinates extraction;
+ * decoding is handled by FMOD or the in-house Utilities decoders.
  *
- *  - Legacy Parser Reference: Luigi Auriemma (http://aluigi.altervista.org/)
- *    - GitHub Mirror: https://github.com/gdawg/fsbext
+ *  - fsbext: https://github.com/gdawg/fsbext
+ *    - License: LICENSES\FSBEXT_LICENSE.txt
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-25
  */
 
 using System;

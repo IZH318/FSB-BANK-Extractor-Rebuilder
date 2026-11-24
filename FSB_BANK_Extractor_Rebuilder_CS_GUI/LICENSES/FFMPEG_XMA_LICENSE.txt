@@ -1,3 +1,23 @@
+FFmpeg XMA decoder - Attribution and Provenance
+===============================================
+
+Derived from FFmpeg sources (libavcodec):
+  - wmaprodec.c
+  - wmaprodata.h
+
+Copyright (c) FFmpeg developers
+License: LGPL-2.1-or-later.  FFmpeg is distributed under the GNU Lesser
+General Public License, version 2.1 or (at your option) any later version.
+
+C# port and derived tables in this project:
+  - src\Utilities.Xma.cs        (XMA decoder port)
+  - src\Utilities.XmaTables.cs  (tables derived from wmaprodata.h)
+
+These files are distributed under the same terms, LGPL-2.1-or-later.
+The full LGPL version 2.1 license text follows unchanged.
+
+--------------------------------------------------------------------------
+
                   GNU LESSER GENERAL PUBLIC LICENSE
                        Version 2.1, February 1999
 

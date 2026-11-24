@@ -4,13 +4,14 @@
  *
  * @details
  * Generated from the WMA Pro / XMA tables published in FFmpeg's wmaprodec.c/wmaprodata.h
- * (LGPL-2.1-or-later). The values are unchanged; only the representation (separate symbol and
- * length arrays) differs so the C# VLC builder can consume them directly.
+ * (LGPL-2.1-or-later, LICENSES\FFMPEG_XMA_LICENSE.txt). The values are unchanged; only the
+ * representation (separate symbol and length arrays) differs so the C# VLC builder can consume
+ * them directly.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-11-25
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI

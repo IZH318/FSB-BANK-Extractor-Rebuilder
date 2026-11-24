@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -450,6 +450,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region CSV Row Model
         /// <summary>
+        /// One flattened CSV row: the node's full path, its display text and its data payload.
+        /// </summary>
+        private sealed class CsvNodeRecord
+        {
+            public string CurrentPath;
+            public string NodeText;
+            public NodeData Data;
+        }
+
+        #endregion
+        #region CSV Export Entry
+        /// <summary>
         /// Asynchronously exports the structure of all loaded nodes to a CSV file using the supplied encoding.
         /// </summary>
         /// <param name="nodes">The root collection of TreeNodes to export. Must not be null.</param>
@@ -464,15 +476,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the encoding and mangles Korean and Japanese names. The BOM-less overload that manifest writers use
         /// is left untouched.
         /// </remarks>
-        private sealed class CsvNodeRecord
-        {
-            public string CurrentPath;
-            public string NodeText;
-            public NodeData Data;
-        }
-
-        #endregion
-        #region CSV Export Entry
         public async Task ExportToCsvAsync(TreeNodeCollection nodes, string filePath, Encoding encoding, CancellationToken cancellationToken = default(CancellationToken))
         {
             var records = new List<CsvNodeRecord>();
@@ -495,6 +498,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region CSV Row Snapshot & Building
+        /// <summary>
+        /// Flattens the node tree into CSV snapshot rows; this must be called on the UI thread.
+        /// </summary>
         private static void SnapshotNodesForCsv(TreeNodeCollection nodes, List<CsvNodeRecord> records, string path)
         {
             if (nodes == null)
@@ -521,6 +527,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Emits one CSV row, writing its fields in the exact column order defined by CSV_HEADER.
+        /// </summary>
         private void AppendCsvRecord(CsvNodeRecord record, StringBuilder sb)
         {
             string currentPath = record.CurrentPath;

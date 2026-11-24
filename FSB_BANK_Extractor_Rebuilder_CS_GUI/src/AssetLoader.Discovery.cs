@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -410,7 +410,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Action<string, int> progressReporter)
         {
             var decryptedOffsets = ScanFileForFsbOffsets(decryptedPath);
-            int index = 0;
+            int addedCount = 0;
             foreach (long offset in decryptedOffsets)
             {
                 if (_isClosing)
@@ -441,10 +441,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     AddUnparsedPlaceholder(decryptedNode, Utilities.GetFsbVersion(decryptedPath, offset));
                 }
 
-                index++;
+                addedCount++;
             }
 
-            if (index == 0)
+            if (addedCount == 0)
             {
                 progressReporter("[ANALYZING] The decrypted bank holds no new FSB chunk.", 60);
             }

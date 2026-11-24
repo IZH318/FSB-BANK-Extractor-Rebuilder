@@ -1,3 +1,27 @@
+fsbext - Attribution and Provenance
+===================================
+
+Upstream component: fsbext (FSB bank extractor)
+Copyright 2005-2016 Luigi Auriemma
+
+Upstream license: GPL-2.0-or-later.  fsbext is distributed upstream under
+the GNU General Public License, version 2 or (at your option) any later
+version.
+
+Note on the license body below: the text reproduced in this file is the
+GNU General Public License, version 2 (June 1991), included here as the
+reference text for GPL v2.  The "or later" option stated above still
+applies to fsbext and to the derivative files listed here.
+
+C# derivatives in this project, adapted from the fsbext source:
+  - src\Utilities.FsbCrypt.cs
+  - src\AssetLoader.Parsing.cs
+
+These files are distributed under the same terms, GPL-2.0-or-later.
+The full license text follows unchanged.
+
+--------------------------------------------------------------------------
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 2, June 1991
 

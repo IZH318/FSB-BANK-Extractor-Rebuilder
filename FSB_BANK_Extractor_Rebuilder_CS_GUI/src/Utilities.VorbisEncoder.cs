@@ -8,12 +8,13 @@
  * runtime\vorbis, which keeps x86 and x64 builds working with the same code.
  *
  * The encoder tries a descending quality ladder until the produced stream fits the original sample window, because
- * the container is patched in place and every following sample must stay where it is.
+ * the container is patched in place and every following sample must stay where it is. libvorbis and libogg are
+ * BSD 3-Clause; see LICENSES\LIBVORBIS_LICENSE.txt and LICENSES\LIBOGG_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;

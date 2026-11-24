@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -1803,16 +1803,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Output File Replacement & Cleanup
         /// <summary>
-        /// Moves a completed temporary file onto the final destination path.
+        /// Win32 <c>MoveFileEx</c> P/Invoke used as the atomic replace fallback.
         /// </summary>
-        /// <param name="tempPath">The path of the fully written temporary file. Must exist.</param>
-        /// <param name="finalPath">The destination path. Must not be null.</param>
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool MoveFileEx(string existingFileName, string newFileName, uint flags);
 
         private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
         private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
 
+        /// <summary>
+        /// Moves a completed temporary file onto the final destination path.
+        /// </summary>
+        /// <param name="tempPath">The path of the fully written temporary file. Must exist.</param>
+        /// <param name="finalPath">The destination path. Must not be null.</param>
         private static void ReplaceOutputFile(string tempPath, string finalPath)
         {
             if (!File.Exists(finalPath))

@@ -7,14 +7,14 @@
  * One part of the partial <c>Utilities</c> class. Legacy FSB3/4 payloads flagged as Ogg Vorbis or CELT have no
  * decoder in the FMOD build it links against; legacy CELT is decoded in-process with libcelt first, and
  * what that cannot cover is handed to the optional vgmstream command-line decoder next to the executable:
- *   vgmstream\vgmstream-cli.exe   (vgmstream r2168)
- *   ffmpeg\ffmpeg.exe             (FFmpeg 7.1.1 essentials build)
+ *   vgmstream\vgmstream-cli.exe   (vgmstream r2168, supplied separately)
+ * This part also resolves the bundled FSBank build tool:
  *   runtime\fmod\fsbank\fsbankcl.exe (FSBank build tool, shared by both architectures)
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core API, vgmstream-cli, ffmpeg
- *  - Last Update: 2026-11-23
+ *  - Key Dependencies: FMOD Core API, vgmstream-cli
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -43,21 +43,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// vgmstream release the application is prepared for.
         /// </summary>
         private const string VGMSTREAM_EXPECTED_VERSION = "r2168";
-
-        /// <summary>
-        /// Folder, next to the executable, that holds the bundled FFmpeg build.
-        /// </summary>
-        private const string FFMPEG_FOLDER_NAME = "ffmpeg";
-
-        /// <summary>
-        /// File name of the FFmpeg command-line encoder inside <see cref="FFMPEG_FOLDER_NAME"/>.
-        /// </summary>
-        private const string FFMPEG_EXE_NAME = "ffmpeg.exe";
-
-        /// <summary>
-        /// FFmpeg release the application is prepared for.
-        /// </summary>
-        private const string FFMPEG_EXPECTED_VERSION = "7.1.1";
 
         /// <summary>
         /// Sub-folder of <see cref="RUNTIME_FOLDER_NAME"/> that holds all FMOD-provided files.
@@ -125,20 +110,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Gets the full path of the bundled FFmpeg executable.
-        /// </summary>
-        /// <returns><c>&lt;application folder&gt;\ffmpeg\ffmpeg.exe</c>.</returns>
-        /// <remarks>
-        /// FFmpeg keeps its own folder because it is an independent backend, not a dependency of vgmstream: the
-        /// vgmstream build links its own FFmpeg libraries, and this executable is only used when this application
-        /// needs a decoder or encoder of its own.
-        /// </remarks>
-        public static string GetFfmpegToolPath()
-        {
-            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, FFMPEG_FOLDER_NAME, FFMPEG_EXE_NAME);
-        }
-
-        /// <summary>
         /// Reports whether the vgmstream decoder is present.
         /// </summary>
         /// <returns><c>true</c> when <c>vgmstream\vgmstream-cli.exe</c> exists next to the executable.</returns>
@@ -148,28 +119,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Reports whether the bundled FFmpeg executable is present.
+        /// Describes the expected external tool version, for diagnostics and user guidance.
         /// </summary>
-        /// <returns><c>true</c> when <c>ffmpeg\ffmpeg.exe</c> exists next to the executable.</returns>
-        public static bool IsFfmpegAvailable()
-        {
-            return File.Exists(GetFfmpegToolPath());
-        }
-
-        /// <summary>
-        /// Describes the expected external tool versions, for diagnostics and user guidance.
-        /// </summary>
-        /// <returns>A human readable summary of the tool folders, expected versions and whether they were found.</returns>
+        /// <returns>A human readable summary of the tool folder, expected version and whether it was found.</returns>
         public static string DescribeExternalTools()
         {
             return string.Format(
-                "vgmstream {0}: {1} ({2}); FFmpeg {3}: {4} ({5})",
+                "vgmstream {0}: {1} ({2})",
                 VGMSTREAM_EXPECTED_VERSION,
                 IsVgmstreamAvailable() ? "found" : "missing",
-                GetVgmstreamToolPath(),
-                FFMPEG_EXPECTED_VERSION,
-                IsFfmpegAvailable() ? "found" : "missing",
-                GetFfmpegToolPath());
+                GetVgmstreamToolPath());
         }
 
         /// <summary>

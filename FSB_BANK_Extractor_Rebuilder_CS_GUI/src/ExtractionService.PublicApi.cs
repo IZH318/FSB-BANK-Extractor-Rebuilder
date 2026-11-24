@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -303,20 +303,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
                                             string logFile = Path.Combine(path, logFileName);
                                             var newLogger = new LogWriter(logFile);
-                                            newLogger.WriteRaw(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteRaw($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                                            newLogger.WriteRaw(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteRaw($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
-                                            newLogger.WriteRaw($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
-                                            newLogger.WriteRaw($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
-                                            newLogger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                                            newLogger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                                            newLogger.WriteRaw($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
-                                            newLogger.WriteRaw($"[TARGET]  Output Root:     {path}");
-                                            newLogger.WriteRaw($"[QUEUE]   Total Files:     {_totalFilesForSession}");
-                                            newLogger.WriteRaw(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteRaw("");
-                                            newLogger.WriteRawNoTimestamp(LOG_TSV_HEADER);
+                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                            newLogger.WriteTimestamped($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                            newLogger.WriteTimestamped($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
+                                            newLogger.WriteTimestamped($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
+                                            newLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
+                                            newLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                            newLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                                            newLogger.WriteTimestamped($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
+                                            newLogger.WriteTimestamped($"[TARGET]  Output Root:     {path}");
+                                            newLogger.WriteTimestamped($"[QUEUE]   Total Files:     {_totalFilesForSession}");
+                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                            newLogger.WriteTimestamped("");
+                                            newLogger.WriteVerbatim(LOG_TSV_HEADER);
                                             return newLogger;
                                         });
                                     }

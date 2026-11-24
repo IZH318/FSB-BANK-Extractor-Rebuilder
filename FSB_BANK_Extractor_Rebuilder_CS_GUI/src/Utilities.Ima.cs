@@ -13,9 +13,10 @@
  * done here.
  *
  * Block layout (the IMA ADPCM multichannel layout, verified against the real 8-channel
- * bank): one block covers 36 * channels bytes and starts with a header area of 4 * channels
- * bytes -- every channel's int16 predictor first, then every channel's step index byte plus a
- * pad byte -- followed by 32 * channels data bytes interleaved in two-byte groups per
+ * bank): one block covers 36 * channels bytes and starts with a planar header area. The
+ * header holds every channel's int16 predictor (2 bytes each, so 2 * channels bytes), then
+ * every channel's step-index byte in its own two-byte slot (so another 2 * channels bytes). The remaining
+ * 32 * channels bytes are the data area. Data bytes are interleaved in two-byte groups per
  * channel (nibble n of channel c lives at 4 * channels + (n / 4) * 2 * channels + c * 2 +
  * ((n % 4) / 2)). Each block yields exactly 64 PCM frames per channel: the header predictor
  * plus the block's first 63 nibbles.
@@ -23,12 +24,15 @@
  * is why the previous per-channel 36-byte model matched FMOD on mono banks.
  *
  * The code is a standalone addition; the former single-file Utilities.cs and the other
- * partials are untouched by it.
+ * partials are untouched by it. The IMA block layout was checked against vgmstream's
+ * <c>decode_fsb_ima</c>; that is a format and behaviour reference for an implementation written
+ * here, not copied source. vgmstream is distributed under the ISC license; see
+ * LICENSES\VGMSTREAM_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -60,36 +64,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// The highest legal IMA ADPCM step index (the step table has 89 entries).
         /// </summary>
-        private const int IMA_MAX_STEP_INDEX = 88;
+        internal const int IMA_MAX_STEP_INDEX = 88;
 
         /// <summary>
         /// The upper bound on the channel count the managed decoder accepts, so a corrupt header can
         /// never make it size a buffer from an absurd channel count.
         /// </summary>
-        private const int IMA_MAX_CHANNELS = 32;
+        internal const int IMA_MAX_CHANNELS = 32;
+
+        /// <summary>
+        /// Header bytes one channel occupies at the start of a block: the int16 predictor plus the step-index
+        /// byte in its own two-byte slot.
+        /// </summary>
+        internal const int IMA_HEADER_BYTES_PER_CHANNEL = 4;
 
         /// <summary>
         /// The PCM frames one block yields per channel: the header predictor plus 63 decoded nibbles.
         /// </summary>
-        private const int IMA_FRAMES_PER_BLOCK = 64;
+        internal const int IMA_FRAMES_PER_BLOCK = 64;
 
         /// <summary>
         /// The number of nibbles decoded per block and channel (63 of the 64 nibbles in the 32 data bytes).
         /// </summary>
-        private const int IMA_NIBBLES_PER_BLOCK = IMA_FRAMES_PER_BLOCK - 1; // 63
+        internal const int IMA_NIBBLES_PER_BLOCK = IMA_FRAMES_PER_BLOCK - 1; // 63
 
         /// <summary>
         /// The data bytes one channel occupies inside a block.
         /// </summary>
-        private const int IMA_DATA_BYTES_PER_BLOCK = 32;
+        internal const int IMA_DATA_BYTES_PER_BLOCK = 32;
 
         /// <summary>
-        /// The number of bytes a block spans for the given channel count: a 4-byte header per channel
+        /// The number of bytes a block spans for the given channel count: the per-channel header bytes
         /// plus 32 data bytes per channel.
         /// </summary>
         private static int GetImaBlockSize(int channels)
         {
-            return 4 * channels + IMA_DATA_BYTES_PER_BLOCK * channels;
+            return IMA_HEADER_BYTES_PER_CHANNEL * channels + IMA_DATA_BYTES_PER_BLOCK * channels;
         }
 
         /// <summary>

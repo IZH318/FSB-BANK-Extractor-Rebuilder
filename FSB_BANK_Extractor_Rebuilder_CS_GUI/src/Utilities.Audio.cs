@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -31,6 +31,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Decoding Constants
         // A RIFF chunk always carries a 4-byte size field between its signature and its data.
         private const int CHUNK_SIZE_FIELD_SIZE = 4;
+
+        /// <summary>
+        /// MPEG audio frame sync mask: the top three bits of the second header byte must all be set. It doubles as
+        /// the value the mask has to produce, so a sync test compares <c>byte &amp; MPEG_SYNC_MASK</c> against it.
+        /// </summary>
+        internal const int MPEG_SYNC_MASK = 0xE0;
+
+        /// <summary>
+        /// Byte boundary every MPEG frame of a multichannel FSB sample is padded to.
+        /// </summary>
+        internal const int MPEG_FRAME_ALIGNMENT = 16;
+
+        /// <summary>
+        /// PCM samples one MPEG Layer I frame carries per channel (frame header rule: <c>layer == 3</c>).
+        /// </summary>
+        internal const int MPEG_LAYER1_FRAME_SAMPLES = 384;
+
+        /// <summary>
+        /// PCM samples one MPEG Layer II frame carries per channel (frame header rule: <c>layer == 2</c>).
+        /// </summary>
+        internal const int MPEG_LAYER2_FRAME_SAMPLES = 1152;
+
+        /// <summary>
+        /// PCM samples one MPEG-1 Layer III frame carries per channel (header rule: <c>layer == 1</c> and
+        /// <c>version == 3</c>). It is the Layer II length, which is why it is expressed through it.
+        /// </summary>
+        internal const int MPEG_LAYER3_MPEG1_FRAME_SAMPLES = MPEG_LAYER2_FRAME_SAMPLES;
+
+        /// <summary>
+        /// PCM samples one MPEG-2/2.5 Layer III frame carries per channel (header rule: <c>layer == 1</c> and
+        /// <c>version != 3</c>).
+        /// </summary>
+        internal const int MPEG_LAYER3_MPEG2_FRAME_SAMPLES = 576;
 
         #endregion
         #region In-Memory Decode Policy
@@ -378,9 +411,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 frames++;
 
                 // Multichannel MPEG frames are padded to the next 16-byte boundary in FSB containers.
-                int aligned = (sync + frameLength + 15) & ~15;
+                int aligned = (sync + frameLength + MPEG_FRAME_ALIGNMENT - 1) & ~(MPEG_FRAME_ALIGNMENT - 1);
                 if (info.Channels > 2 && aligned + 4 <= payload.Length
-                    && payload[aligned] == 0xFF && (payload[aligned + 1] & 0xE0) == 0xE0)
+                    && payload[aligned] == 0xFF && (payload[aligned + 1] & MPEG_SYNC_MASK) == MPEG_SYNC_MASK)
                 {
                     position = aligned;
                 }
@@ -701,7 +734,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 while (position + 4 <= raw.Length)
                 {
-                    if (raw[position] != 0xFF || (raw[position + 1] & 0xE0) != 0xE0)
+                    if (raw[position] != 0xFF || (raw[position + 1] & MPEG_SYNC_MASK) != MPEG_SYNC_MASK)
                     {
                         int sync = FindMpegSync(raw, position, 16);
                         if (sync < 0)
@@ -724,8 +757,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Multichannel MPEG frames are padded to the next 16-byte boundary. Advancing by the
                     // alignment instead of scanning for the next sync avoids matching an 0xFF byte at the
                     // tail of the current frame's payload.
-                    int aligned = (position + 15) & ~15;
-                    if (aligned + 4 <= raw.Length && raw[aligned] == 0xFF && (raw[aligned + 1] & 0xE0) == 0xE0)
+                    int aligned = (position + MPEG_FRAME_ALIGNMENT - 1) & ~(MPEG_FRAME_ALIGNMENT - 1);
+                    if (aligned + 4 <= raw.Length && raw[aligned] == 0xFF && (raw[aligned + 1] & MPEG_SYNC_MASK) == MPEG_SYNC_MASK)
                     {
                         position = aligned;
                     }
@@ -772,27 +805,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="header">Buffer containing the frame header.</param>
         /// <param name="offset">Offset of the sync word.</param>
-        /// <returns>384, 576 or 1152; 1152 when the header is too short to tell.</returns>
+        /// <returns>384, 576 or 1152; 1152 (the Layer II length) when the header is too short to tell.</returns>
         internal static int GetMpegFrameSamples(byte[] header, int offset)
         {
             if (header == null || offset < 0 || offset + 2 > header.Length)
             {
-                return 1152;
+                return MPEG_LAYER2_FRAME_SAMPLES;
             }
 
             int version = (header[offset + 1] >> 3) & 3;
             int layer = (header[offset + 1] >> 1) & 3;
             if (layer == 3)
             {
-                return 384;
+                return MPEG_LAYER1_FRAME_SAMPLES;
             }
 
             if (layer == 2)
             {
-                return 1152;
+                return MPEG_LAYER2_FRAME_SAMPLES;
             }
 
-            return version == 3 ? 1152 : 576;
+            return version == 3 ? MPEG_LAYER3_MPEG1_FRAME_SAMPLES : MPEG_LAYER3_MPEG2_FRAME_SAMPLES;
         }
 
         /// <summary>
@@ -820,7 +853,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int position = 0;
             while (position + 4 <= payload.Length)
             {
-                if (payload[position] != 0xFF || (payload[position + 1] & 0xE0) != 0xE0)
+                if (payload[position] != 0xFF || (payload[position + 1] & MPEG_SYNC_MASK) != MPEG_SYNC_MASK)
                 {
                     break;
                 }
@@ -848,7 +881,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int end = Math.Min(data.Length - 1, start + window);
             for (int i = start; i < end; i++)
             {
-                if (data[i] == 0xFF && (data[i + 1] & 0xE0) == 0xE0)
+                if (data[i] == 0xFF && (data[i + 1] & MPEG_SYNC_MASK) == MPEG_SYNC_MASK)
                 {
                     return i;
                 }
@@ -865,7 +898,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             frameLength = 0;
             freeFormat = false;
-            if (offset + 4 > data.Length || data[offset] != 0xFF || (data[offset + 1] & 0xE0) != 0xE0)
+            if (offset + 4 > data.Length || data[offset] != 0xFF || (data[offset + 1] & MPEG_SYNC_MASK) != MPEG_SYNC_MASK)
             {
                 return false;
             }

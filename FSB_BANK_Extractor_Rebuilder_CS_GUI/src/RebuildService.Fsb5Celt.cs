@@ -7,12 +7,13 @@
  * the container, so the rebuild workspace would contain no sub-sounds. The payload is the same framed libcelt
  * stream used by FSB3/4, so this path re-encodes each replacement with libcelt 0.6.1 or 0.11.0 and splices it into the
  * existing FSB5 data window. The original sample count is preserved by padding or trimming the replacement PCM,
- * which keeps the sample-table offsets and loop points valid without rewriting the table.
+ * which keeps the sample-table offsets and loop points valid without rewriting the table. libcelt covers both
+ * revisions; see LICENSES\LIBCELT-0061_LICENSE.txt and LICENSES\LIBCELT-0110_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -42,6 +43,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// gigabytes of memory even when the encoded data is small.
         /// </summary>
         private const long Fsb5CeltMaxPcmBytes = 1024L * 1024 * 1024;
+
+        /// <summary>
+        /// Size of the zero-filled buffer used to pad the remainder of a data window the re-encoded payload does not
+        /// fill, so a large window is not covered by one allocation.
+        /// </summary>
+        private const int Fsb5CeltZeroFillChunkBytes = 8192;
 
         #endregion
         #region CELT Container Rebuild
@@ -122,14 +129,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 celtVersion = options.ForcedCeltLibVersion;
                 OnLogReceived?.Invoke("[celt] Using the specified libcelt version: " +
-                    (celtVersion == 0x80000009 ? "0.6.1" : "0.11.0"));
+                    (celtVersion == Utilities.CELT_LIB_VERSION_0_6_1 ? "0.6.1" : "0.11.0"));
             }
             else if (hasProbeEntry)
             {
                 AudioInfo probeInfo = CreateFsb5CeltSampleInfo(probeEntry, container.SourcePath,
                     (uint)targetNode.FsbChunkOffset, loopInfos, Utilities.DefaultCeltLibVersion);
-                celtVersion = Utilities.DetectCeltLibVersion(probeInfo, 64, out string detectReason,
-                    out bool detectConclusive);
+                celtVersion = Utilities.DetectCeltLibVersion(probeInfo, Utilities.CELT_PROBE_MAX_FRAMES,
+                    out string detectReason, out bool detectConclusive);
                 OnLogReceived?.Invoke("[celt] " + detectReason);
 
                 // Encoding under the wrong revision silently mixes bitstreams and cannot be recovered by the
@@ -221,10 +228,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             entry.Name, entry.DataLength));
                     }
 
-                    // One CELT frame is an 8-byte header plus at least one data byte. A sample count that cannot
-                    // fit that many frames is a corrupt or hostile header; reject it before allocating PCM.
-                    long maxFrames = (entry.DataLength / 9L) + 1;
-                    if ((long)entry.SampleCount > maxFrames * 512L)
+                    // One CELT frame is an 8-byte header plus at least one data byte (CELT_MIN_FRAME_BYTES). A sample
+                    // count that cannot fit that many frames is a corrupt or hostile header; reject it before
+                    // allocating PCM.
+                    long maxFrames = (entry.DataLength / Utilities.CELT_MIN_FRAME_BYTES) + 1;
+                    if ((long)entry.SampleCount > maxFrames * Utilities.CELT_FRAME_SAMPLES)
                     {
                         return Fsb5CeltFailure(string.Format(
                             "The sample count of '{0}' ({1}) does not match the data length ({2} bytes).",
@@ -243,11 +251,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         (uint)targetNode.FsbChunkOffset, loopInfos, celtVersion);
 
                     int containerRate = entry.Frequency > 0 ? entry.Frequency : Fsb5CeltDefaultSampleRate;
-                    if (containerRate < 32000 || containerRate > 96000)
+                    if (containerRate < Utilities.CELT_MIN_SAMPLE_RATE || containerRate > Utilities.CELT_MAX_SAMPLE_RATE)
                     {
                         return Fsb5CeltFailure(string.Format(
-                            "'{0}' is {1} Hz CELT and cannot be rebuilt. The container rate range is 32000-96000 Hz.",
-                            target.Name, containerRate));
+                            "'{0}' is {1} Hz CELT and cannot be rebuilt. The container rate range is {2}-{3} Hz.",
+                            target.Name, containerRate, Utilities.CELT_MIN_SAMPLE_RATE, Utilities.CELT_MAX_SAMPLE_RATE));
                     }
 
                     progress?.Report(new ProgressReport(
@@ -309,8 +317,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (encoded.SampleCount != (uint)entry.SampleCount)
                     {
                         OnLogReceived?.Invoke(string.Format(
-                            "[celt] '{0}': header sample count {1}, encoded frame decode {2} samples (rounded up to 512).",
-                            target.Name, entry.SampleCount, encoded.SampleCount));
+                            "[celt] '{0}': header sample count {1}, encoded frame decode {2} samples (rounded up to {3}).",
+                            target.Name, entry.SampleCount, encoded.SampleCount, Utilities.CELT_FRAME_SAMPLES));
                     }
 
                     if (cancellationToken.IsCancellationRequested)
@@ -371,7 +379,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 progress?.Report(new ProgressReport("Completed", 100));
                 OnLogReceived?.Invoke(string.Format("[celt] {0}: rebuilt {1} sub-sounds as FSB5 CELT (libcelt {2}).",
                     Path.GetFileName(finalSavePath), replaced,
-                    celtVersion == 0x80000009 ? "0.6.1" : "0.11.0"));
+                    celtVersion == Utilities.CELT_LIB_VERSION_0_6_1 ? "0.6.1" : "0.11.0"));
 
                 return new RebuildResult
                 {
@@ -533,8 +541,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            if (payload.Length < 4 || payload[0] != 0x17 || payload[1] != 0xC3
-                || payload[2] != 0x0D || payload[3] != 0xF3)
+            // The framed stream starts with CELT_FRAME_MAGIC written big-endian, so its bytes are compared in that
+            // order instead of repeating the marker as four literals.
+            if (payload.Length < 4 || payload[0] != (byte)((Utilities.CELT_FRAME_MAGIC >> 24) & 0xFF)
+                || payload[1] != (byte)((Utilities.CELT_FRAME_MAGIC >> 16) & 0xFF)
+                || payload[2] != (byte)((Utilities.CELT_FRAME_MAGIC >> 8) & 0xFF)
+                || payload[3] != (byte)(Utilities.CELT_FRAME_MAGIC & 0xFF))
             {
                 reason = "The encoded CELT stream does not start with the frame magic.";
                 return false;
@@ -574,8 +586,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     stream.Seek(start, SeekOrigin.Begin);
                     byte[] marker = new byte[4];
                     int markerRead = stream.Read(marker, 0, marker.Length);
-                    if (markerRead != marker.Length || marker[0] != 0x17 || marker[1] != 0xC3
-                        || marker[2] != 0x0D || marker[3] != 0xF3)
+                    if (markerRead != marker.Length || marker[0] != (byte)((Utilities.CELT_FRAME_MAGIC >> 24) & 0xFF)
+                        || marker[1] != (byte)((Utilities.CELT_FRAME_MAGIC >> 16) & 0xFF)
+                        || marker[2] != (byte)((Utilities.CELT_FRAME_MAGIC >> 8) & 0xFF)
+                        || marker[3] != (byte)(Utilities.CELT_FRAME_MAGIC & 0xFF))
                     {
                         reason = "The original data window does not start with the CELT frame magic.";
                         return false;
@@ -586,7 +600,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (padding > 0)
                     {
-                        byte[] zeros = new byte[(int)Math.Min(8192L, padding)];
+                        byte[] zeros = new byte[(int)Math.Min((long)Fsb5CeltZeroFillChunkBytes, padding)];
                         while (padding > 0)
                         {
                             int count = (int)Math.Min(zeros.Length, padding);

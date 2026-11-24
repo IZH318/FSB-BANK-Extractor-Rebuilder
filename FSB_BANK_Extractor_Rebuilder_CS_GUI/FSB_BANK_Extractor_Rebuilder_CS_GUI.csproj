@@ -388,6 +388,12 @@
     <Content Include="runtime\mp2\x64\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="runtime\mp2\SOURCE\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\mp3\SOURCE\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <!-- Third-party license texts, kept in one place and copied to the output root. -->
     <Content Include="LICENSES\FMOD_LICENSE.TXT">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -425,10 +431,10 @@
     <Content Include="LICENSES\FSBEXT_LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="LICENSES\QT_LICENSE.txt">
+    <Content Include="LICENSES\GUESSFSB_LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="LICENSES\FFMPEG_EXE_LICENSE.txt">
+    <Content Include="LICENSES\QT_LICENSE.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="LICENSES\VGMSTREAM_LICENSE.txt">

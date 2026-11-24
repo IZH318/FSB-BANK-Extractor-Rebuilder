@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -117,9 +117,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private string _pendingQuery;
 
         /// <summary>
-        /// The original root TreeNodes exactly as the caller supplied them. Queries never walk this list: it is kept only so the flat index can be rebuilt from it, and every query runs against _index.
+        /// The original root nodes exactly as the caller supplied them. Queries never walk this list: it is kept
+        /// only so the flat index can be rebuilt from it, and every query runs against <see cref="_index"/>.
         /// </summary>
-        private List<TreeNode> _dataSource = new List<TreeNode>();
+        private List<TreeNode> _sourceNodes = new List<TreeNode>();
 
         /// <summary>
         /// A flat, pre-order snapshot of the data source. Every query is matched against this list instead of the
@@ -169,10 +170,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public void SetDataSource(List<TreeNode> originalNodes)
         {
-            _dataSource = originalNodes ?? new List<TreeNode>();
+            _sourceNodes = originalNodes ?? new List<TreeNode>();
 
             _index.Clear();
-            BuildIndexRecursive(_dataSource, _index);
+            BuildIndexRecursive(_sourceNodes, _index);
         }
 
         /// <summary>
@@ -190,7 +191,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _debounceTimer.Stop();
             _pendingQuery = null;
 
-            _dataSource = new List<TreeNode>();
+            _sourceNodes = new List<TreeNode>();
             _index.Clear();
             Results.Clear();
 

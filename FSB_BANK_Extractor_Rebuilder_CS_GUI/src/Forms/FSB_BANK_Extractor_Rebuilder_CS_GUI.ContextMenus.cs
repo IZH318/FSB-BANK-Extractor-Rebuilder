@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -205,22 +205,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 localLogger = new LogWriter(logFile);
 
                                 // Write the standard log header for session identification.
-                                localLogger.WriteRaw(LogConstants.SeparatorLine);
-                                localLogger.WriteRaw($"[SESSION] Single File Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                                localLogger.WriteRaw(LogConstants.SeparatorLine);
-                                localLogger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
-                                localLogger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
-                                localLogger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
-                                localLogger.WriteRaw($"[SOURCE]  File:        {data.CachedAudio.SourcePath}");
-                                localLogger.WriteRaw($"[SOURCE]  Sound:       {data.CachedAudio.Name} (Index: {data.CachedAudio.Index})");
-                                localLogger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                                localLogger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                                localLogger.WriteRaw($"[TARGET]  Output File:     {finalFilePath}");
-                                localLogger.WriteRaw(LogConstants.SeparatorLine);
-                                localLogger.WriteRaw("");
+                                localLogger.WriteTimestamped(LogConstants.SeparatorLine);
+                                localLogger.WriteTimestamped($"[SESSION] Single File Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                                localLogger.WriteTimestamped(LogConstants.SeparatorLine);
+                                localLogger.WriteTimestamped($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                                localLogger.WriteTimestamped($"[TOOL]    Developer:       {AppDeveloper}");
+                                localLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                                localLogger.WriteTimestamped($"[SOURCE]  File:        {data.CachedAudio.SourcePath}");
+                                localLogger.WriteTimestamped($"[SOURCE]  Sound:       {data.CachedAudio.Name} (Index: {data.CachedAudio.Index})");
+                                localLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                localLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                                localLogger.WriteTimestamped($"[TARGET]  Output File:     {finalFilePath}");
+                                localLogger.WriteTimestamped(LogConstants.SeparatorLine);
+                                localLogger.WriteTimestamped("");
                                 // The header is written without a timestamp so it lines up with the fifteen columns
-                                // LogTSV emits; WriteRaw would prepend "timestamp | " and add a bogus first column.
-                                localLogger.WriteRawNoTimestamp(ExtractionService.LOG_TSV_HEADER);
+                                // LogTSV emits; WriteTimestamped would prepend "timestamp | " and add a bogus first column.
+                                localLogger.WriteVerbatim(ExtractionService.LOG_TSV_HEADER);
                             }
 
                             // Define a progress reporter to provide rich real-time feedback on the status bar.
@@ -345,7 +345,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Step 6: Capture and log any unexpected errors during the process.
                 if (localLogger != null)
                 {
-                    localLogger.WriteRaw($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
+                    localLogger.WriteTimestamped($"[ERROR] An exception occurred: {ex.Message}\n{ex.StackTrace}");
                 }
 
                 if (_isClosing || IsDisposed)
@@ -660,22 +660,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _logger = new LogWriter(logPath);
 
                         // Write the standard log header to provide context and maintain a consistent log format.
-                        _logger.WriteRaw(LogConstants.SeparatorLine);
-                        _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                        _logger.WriteRaw(LogConstants.SeparatorLine);
-                        _logger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
-                        _logger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
-                        _logger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
-                        _logger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                        _logger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                        _logger.WriteRaw($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
-                        _logger.WriteRaw($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
-                        _logger.WriteRaw($"[TARGET]  Output File:     {savePath}");
-                        _logger.WriteRaw($"[CONFIG]  Format:          {options.EncodingFormat}");
-                        _logger.WriteRaw($"[CONFIG]  Quality:         {(options.EncodingFormat == SOUND_TYPE.VORBIS ? "Auto-Optimized" : "Fixed")}");
-                        _logger.WriteRaw($"[CONFIG]  Replacements:    {batchList.Count} files");
-                        _logger.WriteRaw(LogConstants.SeparatorLine);
-                        _logger.WriteRaw("");
+                        _logger.WriteTimestamped(LogConstants.SeparatorLine);
+                        _logger.WriteTimestamped($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                        _logger.WriteTimestamped(LogConstants.SeparatorLine);
+                        _logger.WriteTimestamped($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                        _logger.WriteTimestamped($"[TOOL]    Developer:       {AppDeveloper}");
+                        _logger.WriteTimestamped($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                        _logger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                        _logger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                        _logger.WriteTimestamped($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
+                        _logger.WriteTimestamped($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
+                        _logger.WriteTimestamped($"[TARGET]  Output File:     {savePath}");
+                        _logger.WriteTimestamped($"[CONFIG]  Format:          {options.EncodingFormat}");
+                        _logger.WriteTimestamped($"[CONFIG]  Quality:         {(options.EncodingFormat == SOUND_TYPE.VORBIS ? "Auto-Optimized" : "Fixed")}");
+                        _logger.WriteTimestamped($"[CONFIG]  Replacements:    {batchList.Count} files");
+                        _logger.WriteTimestamped(LogConstants.SeparatorLine);
+                        _logger.WriteTimestamped("");
                     }
                     catch (Exception ex)
                     {
@@ -691,7 +691,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (_logger != null)
                     {
                         string formattedMessage = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {msg}";
-                        _logger.WriteRawNoTimestamp(formattedMessage);
+                        _logger.WriteVerbatim(formattedMessage);
                     }
 
                     // Interactive GUI builds surface the duplicate warning to the user. Automated probes call
@@ -803,7 +803,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 success = result.Success;
                 if (!success && result.Status != RebuildStatus.CancelledByUser)
                 {
-                    _logger?.WriteRaw($"[ERROR] Rebuild failed. Reason: {result.Message}");
+                    _logger?.WriteTimestamped($"[ERROR] Rebuild failed. Reason: {result.Message}");
                     if (CanTouchUi)
                     {
                         lblStatus.Text = "[FAILED] " + result.Message;
@@ -868,7 +868,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Record the end of the rebuild in the log before the logger is released below.
                 if (_logger != null)
                 {
-                    _logger.WriteRaw("[INFO] Rebuild finished.");
+                    _logger.WriteTimestamped("[INFO] Rebuild finished.");
                 }
 
                 // Release the log file handle once all writes above are done, so the log is flushed and

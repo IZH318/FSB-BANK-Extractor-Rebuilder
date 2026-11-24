@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -72,20 +72,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                foreach (var b in loaded)
+                foreach (Bank loadedBank in loaded)
                 {
-                    string p;
+                    string bankPath;
                     lock (_fmodLock)
                     {
-                        b.getPath(out p);
+                        loadedBank.getPath(out bankPath);
                     }
 
                     // The full path is compared case-insensitively. Comparing file names only, ordinally, never
                     // matched two banks that differ just in case on Windows (their events silently went missing)
                     // and matched the wrong bank when two folders held the same file name.
-                    if (PathsEqual(p, path))
+                    if (PathsEqual(bankPath, path))
                     {
-                        bank = b;
+                        bank = loadedBank;
                         res = RESULT.OK;
                         break;
                     }
@@ -129,19 +129,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     foreach (var evt in events)
                     {
-                        string p;
+                        string eventPath;
                         GUID id;
 
                         // Only the event metadata read is guarded; the naming and node creation below are
                         // pure managed work and are left outside the lock window.
                         lock (_fmodLock)
                         {
-                            evt.getPath(out p);
+                            evt.getPath(out eventPath);
                             evt.getID(out id);
                         }
 
                         // Use the full path if available; otherwise fall back to the GUID string.
-                        string name = string.IsNullOrEmpty(p) ? Utilities.GuidToString(id) : p.Substring(p.LastIndexOf('/') + 1);
+                        string name = string.IsNullOrEmpty(eventPath) ? Utilities.GuidToString(id) : eventPath.Substring(eventPath.LastIndexOf('/') + 1);
 
                         var node = new TreeNode(name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Event, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Event)
                         {

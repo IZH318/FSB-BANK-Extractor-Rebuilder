@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -118,10 +118,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Writes a timestamped message to the log.
+        /// Writes a message to the log, prefixed with the current timestamp.
         /// </summary>
         /// <param name="message">The message to record.</param>
-        public void WriteRaw(string message)
+        public void WriteTimestamped(string message)
         {
             if (_writer == null)
             {
@@ -143,13 +143,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Writes a message to the log file without adding a new timestamp.
+        /// Writes a message to the log file verbatim, without adding a timestamp.
         /// </summary>
         /// <remarks>
         /// This is used when the message is already fully formatted, such as when relaying output from an external tool.
         /// </remarks>
         /// <param name="formattedMessage">The pre-formatted message to write directly to the log.</param>
-        public void WriteRawNoTimestamp(string formattedMessage)
+        public void WriteVerbatim(string formattedMessage)
         {
             if (_writer == null)
             {

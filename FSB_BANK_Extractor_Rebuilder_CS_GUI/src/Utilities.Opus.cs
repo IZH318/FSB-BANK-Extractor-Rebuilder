@@ -6,12 +6,13 @@
  * FSB5 stores Opus as a sequence of 2-byte little-endian packet lengths followed by the packet payload, so the
  * packets can be handed straight to libopus. The architecture-specific copy is preferred
  * (runtime\opus\<arch>\opus.dll) because the FSBank tool only ships an x64 library; the FSBank copy
- * (runtime\fmod\fsbank\opus.dll) remains as a fallback for x64 builds.
+ * (runtime\fmod\fsbank\opus.dll) remains as a fallback for x64 builds. libopus is BSD 3-Clause;
+ * see LICENSES\OPUS_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;

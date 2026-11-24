@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -44,12 +44,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// 8-byte compact header carrying only the two length fields.
         /// </summary>
         private const uint LegacyGlobalFlagBasicHeaders = 0x00000002;
-
-        /// <summary>
-        /// Per-sample flag (FSOUND_DUPLICATE) marking a sample that stores no data of its own: it reuses the previous
-        /// sample's payload, so its data window belongs to that other sub-sound.
-        /// </summary>
-        private const uint LEGACY_MODE_DUPLICATE = 0x00008000;
 
         /// <summary>
         /// Field offsets of a legacy sample header, which differ between FSB1 and the FSB2/3/4 family.
@@ -160,7 +154,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!target.Compact)
                     {
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
-                        if ((reader.ReadUInt32() & LEGACY_MODE_DUPLICATE) != 0)
+                        if ((reader.ReadUInt32() & LegacyFlagDuplicate) != 0)
                         {
                             // A duplicate owns no payload of its own. The previous sample's data is the real
                             // target, so leave this entry unchanged instead of failing the whole container.

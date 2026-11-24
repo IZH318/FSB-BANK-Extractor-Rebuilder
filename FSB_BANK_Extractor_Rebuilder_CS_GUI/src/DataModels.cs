@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -806,13 +806,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// </summary>
     public sealed class RebuildFormatProfile
     {
-        private const int Fsb5CodecPcm8 = 1;
-        private const int Fsb5CodecPcm16 = 2;
-        private const int Fsb5CodecPcm24 = 3;
-        private const int Fsb5CodecPcm32 = 4;
-        private const int Fsb5CodecPcmFloat = 5;
-        private const int Fsb5CodecFadpcm = 16;
-
         /// <summary>
         /// The source FSB version character, or <see cref="Utilities.INVALID_FSB_VERSION_CHAR"/> when unknown.
         /// </summary>
@@ -921,7 +914,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return Unsupported("The FSB5 codec identifier could not be read.", version, fsb5Codec);
             }
 
-            string codecLabel = GetFsb5CodecLabel(fsb5Codec);
+            string codecLabel = Utilities.GetFsb5CodecLabel(fsb5Codec);
             string sourceLabel = "FSB5 / " + codecLabel;
 
             if (fsb5Codec == Utilities.Fsb5CodecCelt)
@@ -977,7 +970,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 FsbVersion = version,
                 Kind = RebuildFormatKind.Unsupported,
                 Fsb5Codec = fsb5Codec,
-                SourceFormatLabel = fsb5Codec > 0 ? "FSB5 / " + GetFsb5CodecLabel(fsb5Codec) : "Unknown",
+                SourceFormatLabel = fsb5Codec > 0 ? "FSB5 / " + Utilities.GetFsb5CodecLabel(fsb5Codec) : "Unknown",
                 FixedFormatLabel = "Unavailable",
                 CanSelectFormat = false,
                 CanRebuild = false,
@@ -1011,45 +1004,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        private static string GetFsb5CodecLabel(int codec)
-        {
-            switch (codec)
-            {
-                case Fsb5CodecPcm8:
-                    return "PCM8";
-                case Fsb5CodecPcm16:
-                    return "PCM16";
-                case Fsb5CodecPcm24:
-                    return "PCM24";
-                case Fsb5CodecPcm32:
-                    return "PCM32";
-                case Fsb5CodecPcmFloat:
-                    return "PCM Float";
-                case Utilities.Fsb5CodecGcadpcm:
-                    return "GC-ADPCM";
-                case Utilities.Fsb5CodecImaAdpcm:
-                    return "IMA ADPCM";
-                case Utilities.Fsb5CodecVag:
-                    return "VAG";
-                case Utilities.Fsb5CodecXma:
-                    return "XMA";
-                case Utilities.Fsb5CodecMpeg:
-                    return "MPEG";
-                case Utilities.Fsb5CodecCelt:
-                    return "CELT";
-                case Utilities.Fsb5CodecAt9:
-                    return "ATRAC9";
-                case Utilities.Fsb5CodecVorbis:
-                    return "Vorbis";
-                case Utilities.Fsb5CodecOpus:
-                    return "Opus";
-                case Fsb5CodecFadpcm:
-                    return "FADPCM";
-                default:
-                    return "codec " + codec;
-            }
-        }
-
         private static bool IsUnsupportedFsb5Codec(int codec)
         {
             return codec == Utilities.Fsb5CodecGcadpcm
@@ -1064,13 +1018,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 case Utilities.Fsb5CodecVorbis:
                     return SOUND_TYPE.VORBIS;
-                case Fsb5CodecFadpcm:
+                case Utilities.Fsb5CodecFadpcm:
                     return SOUND_TYPE.FADPCM;
-                case Fsb5CodecPcm8:
-                case Fsb5CodecPcm16:
-                case Fsb5CodecPcm24:
-                case Fsb5CodecPcm32:
-                case Fsb5CodecPcmFloat:
+                case Utilities.Fsb5CodecPcm8:
+                case Utilities.Fsb5CodecPcm16:
+                case Utilities.Fsb5CodecPcm24:
+                case Utilities.Fsb5CodecPcm32:
+                case Utilities.Fsb5CodecPcmFloat:
                     return SOUND_TYPE.USER;
                 default:
                     return SOUND_TYPE.VORBIS;

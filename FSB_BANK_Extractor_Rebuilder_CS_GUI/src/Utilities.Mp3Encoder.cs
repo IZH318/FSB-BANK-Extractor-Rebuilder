@@ -19,12 +19,12 @@
  * LAME_STAGING_SHORTS_PER_CHANNEL); without the clear a mono stream depended on whatever the allocator or the previous
  * block left past the copied samples, and three runs of the unchanged code produced three different but equally valid
  * streams. The output buffer is unaffected by this, and a stereo stream reads only the copied block, so its bytes are
- * unchanged by the padding.
+ * unchanged by the padding. LAME 3.100 is LGPL-2.0-or-later; see LICENSES\LAME_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;

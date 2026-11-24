@@ -14,10 +14,14 @@
  * overall byte budget, with the candidate list capped and de-duplicated through a set, so a folder of hundreds
  * of banks stays quick.
  *
+ * Structure-based candidate validation follows the approach of hcs64's guessfsb (MIT,
+ * LICENSES\GUESSFSB_LICENSE.txt). No guessfsb source is copied; MatchesKeyProbe and the full
+ * TryDecryptFsbFile validation are implemented here.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -262,17 +266,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <summary>
             /// Adds a token when it is new and the list still has room.
             /// </summary>
-            /// <param name="value">Token to add.</param>
-            public void Add(string value)
+            /// <param name="token">Token to add.</param>
+            public void Add(string token)
             {
-                if (IsFull || string.IsNullOrEmpty(value) || value.Length > MaxTokenLength)
+                if (IsFull || string.IsNullOrEmpty(token) || token.Length > MaxTokenLength)
                 {
                     return;
                 }
 
-                if (_seen.Add(value))
+                if (_seen.Add(token))
                 {
-                    _list.Add(value);
+                    _list.Add(token);
                 }
             }
 
@@ -440,15 +444,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return keys;
             }
 
-            const int MinLength = MinTokenLength;
-            const int MaxLength = MaxTokenLength;
+            const int MinPasswordLength = MinTokenLength;
+            const int MaxPasswordLength = MaxTokenLength;
             int window = Math.Min(cipher.Length, 4096);
             var counts = new int[256];
 
             var permutedKeys = new List<string>();
             var plainKeys = new List<string>();
 
-            for (int length = MinLength; length <= MaxLength; length++)
+            for (int length = MinPasswordLength; length <= MaxPasswordLength; length++)
             {
                 // A plaintext zero byte leaves the password in the clear, and which ciphertext byte that shows up in
                 // depends on the algorithm. Algorithm 0 decrypts as the permutation applied after the XOR, so the

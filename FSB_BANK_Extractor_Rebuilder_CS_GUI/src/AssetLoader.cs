@@ -24,7 +24,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -93,7 +93,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Limiting this to the processor count avoids excessive context switching overhead, although I/O is often the bottleneck.
         /// This value is determined at startup and is not configurable at runtime.
         /// </remarks>
-        private static readonly int MAX_PARALLEL_FILES = Environment.ProcessorCount;
+        private static readonly int MaxParallelFiles = Environment.ProcessorCount;
 
         /// <summary>
         /// Defines the minimum number of bytes required to validate a potential FSB header.

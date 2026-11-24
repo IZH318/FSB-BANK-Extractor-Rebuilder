@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -141,8 +141,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("[ANALYZING] Starting parallel file analysis...", 10));
 
             var resultNodes = new ConcurrentBag<TreeNode>();
-            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MAX_PARALLEL_FILES, CancellationToken = token };
-            int processedFilesCount = 0;
+            var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = MaxParallelFiles, CancellationToken = token };
             int analyzedFiles = 0;
 
             // Step 4: Run the main analysis loop on a background thread using parallel processing.
@@ -155,11 +154,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         token.ThrowIfCancellationRequested();
 
-                        // Use an atomic operation for thread-safe counter incrementation.
-                        int currentFileIndex = Interlocked.Increment(ref processedFilesCount);
                         string fileName = Path.GetFileName(filePath);
 
-                        // With several files in flight, a per-file line only flickers between them and its index is
+                        // With several files in flight, a per-file line only flickers between them and would report
                         // the order the file was started, not finished. The list is therefore summarised by the
                         // finished count below, and the detail is shown only while a single file is being analysed.
                         Action<string, int> singleFileProgress = (subStatus, subProgress) =>

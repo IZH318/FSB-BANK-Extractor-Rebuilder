@@ -8,12 +8,15 @@
  * headers and sample headers and the nested <c>FSB5Header</c> and <c>Fsb5LoopInfo</c> types, the
  * loop-flag injection used to preserve loops across a rebuild, and the Name Table probe and strip
  * helpers.
- * The code is a verbatim move from the former single-file Utilities.cs.
+ * The code is a verbatim move from the former single-file Utilities.cs. The FSB5 header and
+ * sample-header fields were checked against vgmstream's FSB5 reader (src/meta/fsb5.c). That is a
+ * format and behaviour reference for an implementation written here, not copied source. vgmstream is
+ * distributed under the ISC license; see LICENSES\VGMSTREAM_LICENSE.txt.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -27,6 +30,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region FSB5 Header Parsing
 
+        #region FSB5 Sample Count Limit
+        /// <summary>
+        /// Hard cap on the sub-sound count an FSB5 header may declare. The count is header-controlled, so it is
+        /// validated against the sample header table first; this cap bounds a header that declares a huge count
+        /// alongside a huge table, before any per-sub-sound array is sized from it.
+        /// </summary>
+        internal const int MAX_FSB5_SAMPLE_COUNT = 1 << 20;
+
+        #endregion
         #region FSB5 Header Layout
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         private struct FSB5Header
@@ -267,7 +279,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // before anything is allocated for it. Every entry occupies at least one 8-byte sample-mode
                     // field, so a count larger than the table can hold is impossible; the hard cap limits a header
                     // that declares a huge count alongside a huge table.
-                    const int MAX_FSB5_SAMPLE_COUNT = 1 << 20;
                     long maxEntries = header.SampleHeadersSize / FSB5_SAMPLE_MODE_FIELD_SIZE;
                     if (header.NumSamples > maxEntries || header.NumSamples > MAX_FSB5_SAMPLE_COUNT)
                     {
@@ -577,7 +588,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // the per-sub-sound array is allocated. Every entry occupies at least one 8-byte sample-mode field,
             // so a count larger than the table can hold is impossible; the hard cap bounds a header that declares
             // a huge count alongside a huge table.
-            const int MAX_FSB5_SAMPLE_COUNT = 1 << 20;
             if (numSamples <= 0 || numSamples > table.Length / FSB5_SAMPLE_MODE_FIELD_SIZE || numSamples > MAX_FSB5_SAMPLE_COUNT)
             {
                 System.Diagnostics.Debug.WriteLine($"BuildPatchedSampleHeaderTable: declared sample count {numSamples} is out of range for a {table.Length}-byte sample header table; rejecting.");

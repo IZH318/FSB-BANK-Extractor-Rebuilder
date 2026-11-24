@@ -9,6 +9,10 @@
  * ones fsbext implements (Luigi Auriemma, GPL-2.0-or-later). Algorithm 0 applies the permutation after the XOR,
  * algorithm 1 before it.
  *
+ * The 8-bit permutation is the SwapByteBits transform introduced by Invo's Guitar Hero III FSB Decryptor
+ * and called from fsbext's fsbdec(); PermuteFsbByte is a C# reimplementation of it. fsbext is
+ * GPL-2.0-or-later (LICENSES\FSBEXT_LICENSE.txt).
+ *
  * The scheme is obfuscation, not encryption: there is no IV or key schedule, only decryption is exposed here, and the
  * key length is the period of the keystream. The transform is not its own inverse once a key is set: while both the
  * byte permutation and keystream XOR are involutions, they do not commute, so a second pass with a non-empty key does
@@ -18,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-11-25
  */
 
 using System;
@@ -378,10 +382,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The permuted byte.</returns>
         private static byte PermuteFsbByte(byte value)
         {
-            int t = value;
-            int high = (((((t & 64) | (t >> 2)) >> 2) | (t & 32)) >> 2) | (t & 16);
+            // Permutes the eight bits of the value: bit 0 becomes bit 7, bit 7 becomes bit 0, and the remaining bits
+            // follow the same reversal, which crosses the nibble boundary and is why two halves are computed below.
+            int sourceByte = value;
+            int high = (((((sourceByte & 64) | (sourceByte >> 2)) >> 2) | (sourceByte & 32)) >> 2) | (sourceByte & 16);
             high >>= 1;
-            int low = (((((t & 2) | (t << 2)) << 2) | (t & 4)) << 2) | (t & 8);
+            int low = (((((sourceByte & 2) | (sourceByte << 2)) << 2) | (sourceByte & 4)) << 2) | (sourceByte & 8);
             low <<= 1;
             return (byte)((high | low) & 0xFF);
         }

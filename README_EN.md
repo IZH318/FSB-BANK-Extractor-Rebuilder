@@ -1,11 +1,17 @@
 # FSB/BANK Extractor & Rebuilder
 
 <p align="center">
+  🌐 <b>Select Documentation Language (문서 언어 선택):</b><br>
+  <a href="README.md"><img src="https://img.shields.io/badge/🌐_한국어_README-(한국어_문서로_이동)-lightgrey?style=for-the-badge" alt="한국어 문서로 이동"></a>
+  <a href="README_EN.md"><img src="https://img.shields.io/badge/📖_English_README-(Current_Document)-blue?style=for-the-badge" alt="English README (Current Document)"></a>
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/Windows-7%2B-0078D6.svg?style=flat-square&logo=windows&logoColor=white" alt="OS: Windows 7+">
   <img src="https://img.shields.io/badge/.NET%20Framework-4.8-512BD4.svg?style=flat-square&logo=dotnet&logoColor=white" alt=".NET Framework 4.8">
   <img src="https://img.shields.io/badge/License-GPL%20v3-blue.svg?style=flat-square" alt="License: GPL v3">
   <img src="https://img.shields.io/badge/Powered%20by-FMOD-000000.svg?style=flat-square&logo=fmod&logoColor=white" alt="Powered by FMOD">
-</p> <BR>
+</p>
 
 <div align="center">
 
@@ -17,20 +23,12 @@
 
 <BR>
 
-This program analyzes audio streams from FMOD Sound Bank (`.fsb`) and Bank (`.bank`) files, allows navigation of their contents, and extracts them as Waveform Audio (`.wav`) files. It offers both a Command Line Interface (CLI) version and a Graphical User Interface (GUI) version. <BR> <BR>
+This program analyzes and navigates audio streams from FMOD Sound Bank (`.fsb`) and Bank (`.bank`) files, extracts them as Waveform Audio (`.wav`) files, and provides audio replacement and repackaging capabilities (**Rebuild**).
 
-**Starting with GUI v3.0.0**, the project has evolved beyond simple extraction to include a **'Rebuild' feature**, allowing users to replace specific audio files and repackage them. Accordingly, the project name has been changed to **FSB/BANK Extractor & Rebuilder**. <BR> <BR>
-
-⚠️ **Note:** This program is a project re-implemented in C++ and C#, inspired by the `fsb_aud_extr.exe` program written by id-daemon on the zenhax.com forum ([Post Link](https://zenhax.com/viewtopic.php@t=1901.html)). <BR> <BR>
-
----
-
-📢 **Development Status Notice** <BR>
-Development of the **C++ (CLI)** and **C# (CLI)** versions is currently **paused**. <BR>
-If you require usage in a CLI environment, please use the latest stable release **[v1.1.0](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/releases/tag/v1.1.0)**. <BR>
-We will provide an update via this README if development on the CLI versions resumes in the future. <BR>
-
----
+- **Project Notices & Information:**
+  - **Rebuild Support (GUI v3.0.0+):** Supports replacing audio streams with custom files and repackaging them back into containers.
+  - **CLI Development Status:** New feature development for the C++ and C# CLI versions is currently paused. If you require a CLI environment, please use the latest stable release **[v1.1.0](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/releases/tag/v1.1.0)**.
+  - **Credits & Origins:** Re-implemented in C++ and C# with expanded capabilities, inspired by id-daemon's `fsb_aud_extr.exe` ([FMOD FSB Files Extractor](https://zenhax.com/viewtopic.php@t=1901.html)) on the zenhax.com forum.
 
 <BR>
 
@@ -398,8 +396,8 @@ This update focused on preventing data loss during file extraction and significa
 <BR>
 
 ## 💾 Download <BR>
-**⚠️ To comply with copyright and licensing policies, this repository and distribution files do not contain FMOD API source code or binary files.** <BR> <BR>
-To **Develop (Dev)** or **Use (Build)** the program, you must manually copy the necessary files to the appropriate folders by referring to the table below. <BR>
+**⚠️ To comply with copyright and licensing policies, the distribution archive does not contain FMOD API source code or binary files. In the development tree, place the required files under `runtime\` according to `FMOD File Preparation` and the folder trees below.** <BR> <BR>
+To **Develop (Dev)** or **run the program (Build / Release)**, copy the required FMOD files into the appropriate folders according to the folder-tree notes below. <BR>
 
 | Program                                | URL                                                | Requirement | Note                                                                                           |
 |----------------------------------------|----------------------------------------------------|----------|------------------------------------------------------------------------------------------------|
@@ -409,34 +407,19 @@ To **Develop (Dev)** or **Use (Build)** the program, you must manually copy the 
 
 <BR>
 
-**[ FMOD File Placement Table ]**
-- **FMOD API Download Path:** `C:\Program Files (x86)\FMOD SoundSystem\FMOD Studio API Windows` (Default)
-- **O Mark:** Indicates that the user must manually copy the file for the environment to work properly.
-- **Architecture Selection (GUI v3.1.0 and later):** `CS_GUI` v3.1.0 and later is built for **AnyCPU**, supporting both 32-bit and 64-bit environments.
-  - The program's operating mode is automatically determined by the architecture of the FMOD libraries (`.dll`) that the user copies.
-  - **The table below is based on x64 (64-bit)**, and **to run in 32-bit mode, you must use the `.dll` files from the `api\...\lib\x86` folder**.
-
-| Filename | Source Path (Based on FMOD Install Folder) | `CS` | `CS_GUI` | `CS_GUI (Build / Release)` |
-|---|---|:---:|:---:|:---:|
-| **fmod.cs** | `api\core\inc` | O | O | |
-| **fmod_dsp.cs** | `api\core\inc` | O | O | |
-| **fmod_errors.cs** | `api\core\inc` | O | O | |
-| **fmod_studio.cs** | `api\studio\inc` | | O | |
-| **fmod.dll** | `api\core\lib\x64` | O | O | O |
-| **fmodL.dll** | `api\core\lib\x64` | O | | |
-| **fmodstudio.dll** | `api\studio\lib\x64` | | O | O |
-| **fsbankcl.exe** | `bin` | | O | O |
-| **libfsbvorbis64.dll** | `bin` | | O | O |
-| **opus.dll** | `bin` | | O | O |
-| **Qt6Core.dll** | `bin` | | O | O |
-| **Qt6Gui.dll** | `bin` | | O | O |
-| **Qt6Network.dll** | `bin` | | O | O |
-| **Qt6Widgets.dll** | `bin` | | O | O |
+### FMOD File Preparation
+- **FMOD Install Path:**
+  - 32-bit Windows default: `C:\Program Files\FMOD SoundSystem\FMOD Studio API Windows`
+  - 64-bit Windows default: `C:\Program Files (x86)\FMOD SoundSystem\FMOD Studio API Windows`
+- **FMOD file placement:**
+  - Copy files into `runtime\fmod` as shown in the folder trees below.
+  - Use x64 DLLs for the x64 executable and x86 DLLs for the x86 executable.
+  - FSBank tools (`fsbankcl.exe`, `Qt6*.dll`, `libfsbvorbis64.dll`, and the FSBank `opus.dll`) use the shared x64 bundle.
 
 <BR>
 
-**[ 1. Development Environment Folder Structure Example (Project) ]** <BR>
-This is the folder structure when configuring the `FSB_BANK_Extractor_Rebuilder_CS_GUI` project folder for modifying source code or building.
+- **1. Development Environment Folder Structure Example (Project):**
+  - This is the folder structure when configuring the `FSB_BANK_Extractor_Rebuilder_CS_GUI` project folder for modifying source code or building.
 
 ```text
 FSB_BANK_Extractor_Rebuilder_CS_GUI/
@@ -496,10 +479,9 @@ FSB_BANK_Extractor_Rebuilder_CS_GUI/
 
 <BR>
 
-**[ 2. Execution Environment Folder Structure Example (Build / Release) ]** <BR>
-This is the folder structure when downloading and actually using the program (after unzipping).
-Users must manually obtain and place the `dll` and `exe` files listed below.
-
+- **2. Execution Environment Folder Structure Example (Build / Release):**
+  - This is the folder structure when downloading and actually using the program (after unzipping).
+  - Users must manually obtain and place the `dll` and `exe` files listed below.
 ```text
 (User Defined Folder)/
 │
