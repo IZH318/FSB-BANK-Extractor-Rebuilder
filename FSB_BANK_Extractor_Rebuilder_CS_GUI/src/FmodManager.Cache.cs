@@ -12,12 +12,13 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-24
  */
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using FMOD; // Core API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -28,7 +29,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #region Cache Entry Types
         /// <summary>
-        /// A cached container handle together with the pin count that keeps it alive while a session borrows it.
+        /// A cached container handle together with the pin count that keeps it alive while a playback session or the
+        /// registering parser still uses it.
         /// </summary>
         /// <remarks>
         /// Every member is guarded by <see cref="SyncLock"/>. A playback session never owns a cached container, so
@@ -36,7 +38,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// is retired (removed from the dictionary but kept alive in <c>_retiredContainers</c>) and released by the
         /// session that drops the last pin.
         /// </remarks>
-        private sealed class CachedContainer
+        internal sealed class CachedContainer
         {
             /// <summary>
             /// Initializes a new instance of the <see cref="CachedContainer"/> class.
@@ -68,7 +70,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public Sound Sound { get; set; }
 
             /// <summary>
-            /// Gets or sets the number of playback sessions currently decoding from this container.
+            /// Gets or sets the number of playback sessions and parse leases currently using this container.
             /// </summary>
             public int PinCount { get; set; }
 
@@ -77,6 +79,55 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// releases it instead of the eviction path.
             /// </summary>
             public bool Retired { get; set; }
+        }
+
+        /// <summary>
+        /// Keeps a registered container pinned for as long as the caller that registered it still calls into the
+        /// native handle. Disposing the lease drops the pin exactly once.
+        /// </summary>
+        /// <remarks>
+        /// The parser registers an open container and then reads sub-sounds and metadata from the same handle outside
+        /// the registration lock. Without this pin, an eviction or a cache clear could release the handle while that
+        /// read was still in progress. The cache keeps its own ownership; the lease only adds the temporary pin that
+        /// makes the entry retire instead of release.
+        /// </remarks>
+        public sealed class ContainerLease : IDisposable
+        {
+            private FmodManager _owner;
+            private CachedContainer _entry;
+
+            /// <summary>
+            /// Initializes a new lease for one pinned cache entry.
+            /// </summary>
+            /// <param name="owner">The cache that owns the entry.</param>
+            /// <param name="entry">The pinned entry.</param>
+            internal ContainerLease(FmodManager owner, CachedContainer entry)
+            {
+                _owner = owner;
+                _entry = entry;
+            }
+
+            /// <summary>
+            /// Gets whether <see cref="Dispose"/> has not been called yet.
+            /// </summary>
+            public bool IsValid => Volatile.Read(ref _entry) != null;
+
+            /// <summary>
+            /// Drops the pin. Calling it twice is a no-op, and it is safe after the manager was disposed.
+            /// </summary>
+            public void Dispose()
+            {
+                // Cleared before unpinning, so a second call - or a call racing this one - cannot drop another
+                // holder's pin.
+                CachedContainer entry = Interlocked.Exchange(ref _entry, null);
+                if (entry == null)
+                {
+                    return;
+                }
+
+                FmodManager owner = Interlocked.Exchange(ref _owner, null);
+                owner?.UnpinCachedContainer(entry);
+            }
         }
 
         #endregion
@@ -92,15 +143,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The file offset, used as part of the cache key.</param>
         /// <param name="sound">The open FMOD Sound handle to cache. Must be a valid handle.</param>
         /// <returns>
-        /// <c>true</c> when the cache took ownership of <paramref name="sound"/>; <c>false</c> when the cache cannot
-        /// take it (invalid handle, no initialized system, or this exact file state is already cached), in which
-        /// case the caller still owns the handle and must release it.
+        /// A lease that keeps the entry pinned until it is disposed; <c>null</c> when the cache cannot take the
+        /// handle (invalid handle, no initialized system, or this exact file state is already cached), in which case
+        /// the caller still owns the handle and must release it.
         /// </returns>
-        public bool RegisterContainer(string path, long offset, Sound sound)
+        public ContainerLease RegisterContainer(string path, long offset, Sound sound)
         {
             if (!sound.hasHandle() || !_isInitialized)
             {
-                return false;
+                return null;
             }
 
             string lookupKey = BuildContainerLookupKey(path, offset);
@@ -115,7 +166,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     // A handle that loses the race never enters the cache, so nothing else would ever release it.
                     // Reporting the loss lets the caller release it once its sub-sound walk is done.
-                    return false;
+                    return null;
                 }
 
                 // A rebuilt or replaced file opens again from its new bytes, so any entry still holding the previous
@@ -124,15 +175,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // retired, when a session is still reading from it) instead of being left to the eviction bound.
                 RetirePreviousVersion(lookupKey, key);
 
-                // The same instance goes into the dictionary and the registration order, so the trim can tell a
-                // current entry from a slot that is already stale when it reaches the front of the queue.
-                var entry = new CachedContainer(lookupKey, key, sound);
-                _containerCache[key] = entry;
-                _containerCacheOrder.Enqueue(entry);
-                TrimContainerCache();
-            }
+                // Pinned before it becomes visible: from this point an eviction, a stale-key drop or a clear retires
+                // the entry instead of releasing the handle the registering caller is still reading from.
+                var entry = new CachedContainer(lookupKey, key, sound) { PinCount = 1 };
 
-            return true;
+                // Allocated before the entry is published, so a failure here leaves no pin behind.
+                var lease = new ContainerLease(this, entry);
+
+                try
+                {
+                    // The same instance goes into the dictionary and the registration order, so the trim can tell a
+                    // current entry from a slot that is already stale when it reaches the front of the queue.
+                    _containerCache[key] = entry;
+                    _containerCacheOrder.Enqueue(entry);
+                    TrimContainerCache();
+                }
+                catch
+                {
+                    // Publishing failed (extremely rare: allocation or a native release during the trim). The caller
+                    // never received the lease and still owns the handle, so withdraw the entry instead of leaving a
+                    // pinned, dangling handle in the cache.
+                    if (_containerCache.TryGetValue(key, out CachedContainer current) && ReferenceEquals(current, entry))
+                    {
+                        _containerCache.TryRemove(key, out _);
+                    }
+
+                    _retiredContainers.Remove(entry);
+
+                    if (_containerKeysByLookup.TryGetValue(lookupKey, out string mappedKey)
+                        && string.Equals(mappedKey, key, StringComparison.Ordinal))
+                    {
+                        _containerKeysByLookup.Remove(lookupKey);
+                    }
+
+                    entry.PinCount = 0;
+                    throw;
+                }
+
+                return lease;
+            }
         }
 
         /// <summary>
@@ -278,7 +359,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// The cache owns every container registered through <see cref="RegisterContainer"/> and is the only code
-        /// that releases them. Entries a playback session is still decoding from are retired instead of released:
+        /// that releases them. Entries a playback session or the registering parser still needs are retired instead of released:
         /// the session drops its pin while it disposes and that last unpin frees the handle, so clearing the cache
         /// for a new load cannot pull the stream out from under playback. The whole operation runs under
         /// <see cref="SyncLock"/> so it cannot interleave with the FMOD calls of a running playback or update: the

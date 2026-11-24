@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -148,12 +148,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             playbackInfo.Value.SourcePath,
                                             playbackInfo.Value.FileOffset,
                                             playbackInfo.Value.Index,
-                                            _fmodManager.SyncLock
+                                            _fmodManager.SyncLock,
+                                            _fmodManager.CreateSoundLivenessCheck(sound, channel)
                                         );
                                     }
                                     else
                                     {
-                                        _audioAnalyzer.AttachToAudio(core, channel, sound);
+                                        // Still pass the shared lock and the liveness check: without them the static
+                                        // waveform worker would have no way to tell that the session was torn down.
+                                        _audioAnalyzer.AttachToAudio(
+                                            core,
+                                            channel,
+                                            sound,
+                                            null,
+                                            0,
+                                            -1,
+                                            _fmodManager.SyncLock,
+                                            _fmodManager.CreateSoundLivenessCheck(sound, channel)
+                                        );
                                     }
                                 }
                             }));
@@ -169,6 +181,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Start playback via the FMOD manager.
                 await _fmodManager.PlaySelectionAsync(_currentSelection, targetVolume, isLooping, onPlaybackStart);
 
+                // A close that landed during the await may already have disposed the form.
+                if (_isClosing || IsDisposed || !IsHandleCreated)
+                {
+                    return;
+                }
+
                 // Update the status label with the name of the playing sound.
                 if (_currentSelection is AudioDataNode adn)
                 {
@@ -181,6 +199,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                if (_isClosing || IsDisposed || !IsHandleCreated)
+                {
+                    return;
+                }
+
                 lblStatus.Text = $"[ERROR] Playback failed: {ex.Message}";
             }
         }

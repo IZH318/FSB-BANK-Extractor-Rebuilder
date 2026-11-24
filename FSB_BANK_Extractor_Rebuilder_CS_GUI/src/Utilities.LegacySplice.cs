@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -84,7 +84,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static bool TrySpliceLegacySample(string path, AudioInfo info, byte[] newPayload, uint newSampleCount,
             uint loopStart, uint loopEnd, out string reason)
         {
+            return TrySpliceLegacySample(path, info, newPayload, newSampleCount, loopStart, loopEnd, out reason, out _);
+        }
+
+        /// <summary>
+        /// Replaces one sub-sound payload and reports whether the target was a duplicate that owns no data.
+        /// </summary>
+        /// <param name="path">Container to patch in place.</param>
+        /// <param name="info">Sub-sound being replaced.</param>
+        /// <param name="newPayload">Encoded replacement audio.</param>
+        /// <param name="newSampleCount">Sample count the replacement decodes to.</param>
+        /// <param name="loopStart">New loop start in samples, or 0 for no loop.</param>
+        /// <param name="loopEnd">New loop end in samples, or 0 for no loop.</param>
+        /// <param name="reason">Failure description or a success note.</param>
+        /// <param name="skippedDuplicate"><c>true</c> when the target shares its data with the previous sub-sound.</param>
+        /// <returns><c>true</c> when the container was patched or the duplicate was deliberately left unchanged.</returns>
+        public static bool TrySpliceLegacySample(string path, AudioInfo info, byte[] newPayload, uint newSampleCount,
+            uint loopStart, uint loopEnd, out string reason, out bool skippedDuplicate)
+        {
             reason = null;
+            skippedDuplicate = false;
             if (string.IsNullOrEmpty(path) || newPayload == null || newPayload.Length == 0)
             {
                 reason = "The arguments or the replacement payload are empty.";
@@ -150,6 +169,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             reason = string.Format(
                                 "FSOUND_DUPLICATE: sub-sound {0} shares data with previous sub-sound {1}; modify sub-sound {1} to change both.",
                                 info.Index, linkedIndex);
+                            skippedDuplicate = true;
                             return true;
                         }
                     }
@@ -193,14 +213,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);
                         uint mode = reader.ReadUInt32();
+                        uint originalLoopType = mode & LEGACY_MODE_LOOP_MASK;
+                        bool hadLoop = (originalLoopType & (LEGACY_MODE_LOOP_NORMAL | LEGACY_MODE_LOOP_BIDI)) != 0;
                         mode &= ~LEGACY_MODE_LOOP_MASK;
                         if (loopEnd > loopStart)
                         {
-                            mode |= LEGACY_MODE_LOOP_NORMAL;
+                            // BIDI is a playback direction: turning it into NORMAL changed the sound. Keep the
+                            // original direction whenever it had a loop.
+                            mode |= (originalLoopType & LEGACY_MODE_LOOP_BIDI) != 0
+                                ? LEGACY_MODE_LOOP_BIDI
+                                : LEGACY_MODE_LOOP_NORMAL;
+                            if (!hadLoop)
+                            {
+                                reason = string.Format(
+                                    "'{0}': the replacement now loops, although the original sub-sound did not.",
+                                    info.Name);
+                            }
                         }
                         else
                         {
                             mode |= LEGACY_MODE_LOOP_OFF;
+                            if (hadLoop)
+                            {
+                                reason = string.Format(
+                                    "'{0}': the loop of the original sub-sound was dropped because the replacement has no valid loop range.",
+                                    info.Name);
+                            }
                         }
 
                         fs.Seek(target.EntryOffset + target.ModeOffset, SeekOrigin.Begin);

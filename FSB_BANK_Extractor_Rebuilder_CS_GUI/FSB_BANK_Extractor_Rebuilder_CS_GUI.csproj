@@ -12,8 +12,8 @@
     <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
-    <!-- Do NOT lower this below 8.0 (e.g. to 7.3): the vendor FMOD wrapper fmod_dsp.cs uses C# 8 readonly members and the project would stop compiling. -->
-    <LangVersion>latest</LangVersion>
+    <!-- Do NOT lower this below 8.0 (e.g. to 7.3): the vendor FMOD wrapper fmod_dsp.cs uses C# 8 readonly members and the project would stop compiling. "latest" is compiler-dependent, so a syntax one contributor commits can silently break the documented VS2019 build. -->
+    <LangVersion>8.0</LangVersion>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
@@ -62,6 +62,38 @@
     <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI_x86</AssemblyName>
     <OutputPath>bin\Release\</OutputPath>
     <IntermediateOutputPath>obj\x86\Release\</IntermediateOutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <!-- R12-04: AnyCPU is not one of <Platforms> and is not a shipping configuration - the application is
+       architecture-pinned because it loads a native FMOD build - but Microsoft.Common.targets rejects every target,
+       Clean included, for a Configuration|Platform pair the project does not define ("The BaseOutputPath/OutputPath
+       property is not set"), so CleanCurrentPlatformOutput could never run for AnyCPU. These two groups define that
+       pair without adding it to the platform list: the solution and the IDE keep selecting only x64 and x86, while an
+       explicit AnyCPU build or clean evaluates and works. AnyCPU keeps its own obj folder and writes the un-suffixed
+       executable into the shared output folder, which is exactly what lets the clean target delete only that file. -->
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
+    <OutputPath>bin\Debug\</OutputPath>
+    <IntermediateOutputPath>obj\AnyCPU\Debug\</IntermediateOutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
+    <OutputPath>bin\Release\</OutputPath>
+    <IntermediateOutputPath>obj\AnyCPU\Release\</IntermediateOutputPath>
     <DefineConstants>TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
@@ -261,6 +293,7 @@
     <Compile Include="src\Utilities.Tools.cs" />
     <Compile Include="src\Utilities.ToolsBatch.cs" />
     <Compile Include="src\NativeFmod.cs" />
+    <Compile Include="src\NativeLibraryBitness.cs" />
     <EmbeddedResource Include="src\Forms\AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
       <SubType>Designer</SubType>
@@ -440,11 +473,97 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+  <!-- R12-04: the Clean target deletes what the tracked obj\<Platform>\<Configuration>\...FileListAbsolute.txt names,
+       and that log holds absolute paths from the machine that last built the tree. On a fresh clone every entry is
+       filtered out by the FindUnderPath calls in CoreClean, so Clean deletes nothing at all. The platform's own
+       outputs are therefore removed here by name; the log is not consulted and is excluded from the wildcard delete
+       so the tracked log itself is not rewritten by this target (an explicit Clean still removes the tracked build
+       outputs, which is what Clean means).
+
+       Every path this target deletes is derived from the properties of the configuration being cleaned -
+       $(TargetFileName) and $(IntermediateOutputPath) - and not from $(AssemblyName), which is what the first version
+       compared against the project name. That comparison only happened to be true for the two platform-pinned
+       configurations (they append _x64/_x86 to the assembly name), so an AnyCPU configuration skipped the target
+       entirely and its Clean left its own executable behind. AnyCPU is covered now: its TargetFileName carries no
+       architecture suffix, so it names one file in the shared output folder and cannot collide with the x64 or x86
+       executable, exactly like those two cannot collide with each other.
+
+       bin\Release and obj\<Platform>\Release are tracked in this repository. An explicit Clean deletes the current
+       platform's Release executable, symbols, config and intermediates by default, exactly as it deletes Debug ones;
+       set CleanTrackedReleaseOutput=false on a fresh tree to leave the tracked Release output alone. CoreClean alone
+       would still have deleted it from the tracked FileListAbsolute log, so the opt-out also points CleanFile at a skip
+       name under obj (see SkipTrackedFileListWhenReleaseCleanOptedOut below). The shared payload (runtime, LICENSES,
+       the reference assemblies and README) additionally requires CleanSharedPayload. -->
+  <PropertyGroup>
+    <CleanOutputForCurrentPlatform Condition="'$(CleanOutputForCurrentPlatform)' == ''">true</CleanOutputForCurrentPlatform>
+    <CleanSharedPayload Condition="'$(CleanSharedPayload)' == ''">false</CleanSharedPayload>
+    <CleanTrackedReleaseOutput Condition="'$(CleanTrackedReleaseOutput)' == ''">true</CleanTrackedReleaseOutput>
+  </PropertyGroup>
+  <Target Name="CleanCurrentPlatformOutput" AfterTargets="CoreClean"
+          Condition="'$(CleanOutputForCurrentPlatform)' == 'true' and '$(TargetFileName)' != ''">
+    <PropertyGroup>
+      <_CleanOutDir Condition="'$(OutDir)' != ''">$(OutDir)</_CleanOutDir>
+      <_CleanOutDir Condition="'$(_CleanOutDir)' == ''">$(OutputPath)</_CleanOutDir>
+      <_CleanIntermediateDir Condition="'$(IntermediateOutputPath)' != ''">$(IntermediateOutputPath)</_CleanIntermediateDir>
+      <_CleanIntermediateDir Condition="'$(_CleanIntermediateDir)' == ''">obj\$(Platform)\$(Configuration)\</_CleanIntermediateDir>
+      <!-- The wildcard below has to stay inside obj\: without the trailing separator it would widen to the whole
+           project, because it is expanded relative to the project directory. -->
+      <_CleanIntermediateDir Condition="!HasTrailingSlash('$(_CleanIntermediateDir)')">$(_CleanIntermediateDir)\</_CleanIntermediateDir>
+    </PropertyGroup>
+    <!-- Release output and intermediates of this project are tracked, so removing them is opt-in. -->
+    <PropertyGroup>
+      <_CleanTrackedRelease Condition="'$(Configuration)' == 'Release' and '$(CleanTrackedReleaseOutput)' != 'true'">false</_CleanTrackedRelease>
+      <_CleanTrackedRelease Condition="'$(_CleanTrackedRelease)' == ''">true</_CleanTrackedRelease>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_CleanTrackedRelease)' == 'true'">
+      <_CurrentPlatformOutput Include="$(_CleanOutDir)$(TargetFileName);$(_CleanOutDir)$(TargetName).pdb;$(_CleanOutDir)$(TargetFileName).config" />
+      <_CurrentPlatformIntermediate Include="$(_CleanIntermediateDir)**\*"
+                                   Exclude="$(_CleanIntermediateDir)$(MSBuildProjectFile).FileListAbsolute.txt;$(_CleanIntermediateDir)$(CleanFile)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(CleanSharedPayload)' == 'true' and '$(_CleanTrackedRelease)' == 'true'">
+      <_SharedPayload Include="$(_CleanOutDir)runtime\**\*;$(_CleanOutDir)LICENSES\**\*;$(_CleanOutDir)Newtonsoft.Json.dll;$(_CleanOutDir)Newtonsoft.Json.xml;$(_CleanOutDir)README.txt" />
+    </ItemGroup>
+    <Delete Files="@(_CurrentPlatformOutput);@(_CurrentPlatformIntermediate);@(_SharedPayload)" TreatErrorsAsWarnings="true" />
+  </Target>
+  <!-- R12-04: CleanTrackedReleaseOutput=false has to cover CoreClean as well. CoreClean deletes every file whose
+       absolute path the tracked FileListAbsolute log of this configuration records, so skipping
+       CleanCurrentPlatformOutput alone still removed the tracked Release outputs on any machine that had built the tree.
+       While the opt-out is active, CleanFile is pointed at a skip name that is never written; the file name resolves
+       against $(IntermediateOutputPath) exactly like the real log does in Microsoft.Common.CurrentVersion.targets
+       ("$(IntermediateOutputPath)$(CleanFile)"), so CoreClean reads no list and deletes nothing. The override happens in
+       a target rather than a property group because CleanFile is defined by the imported targets after this project's
+       own property groups. With the default true none of this runs and CleanCurrentPlatformOutput deletes the Release
+       outputs as before. -->
+  <Target Name="SkipTrackedFileListWhenReleaseCleanOptedOut" BeforeTargets="CoreClean"
+          Condition="'$(Configuration)' == 'Release' and '$(CleanTrackedReleaseOutput)' != 'true'">
+    <PropertyGroup>
+      <_CleanFileOptOutName>_clean-opt-out-$(Platform).txt</_CleanFileOptOutName>
+      <_CleanFileBeforeOptOut>$(CleanFile)</_CleanFileBeforeOptOut>
+      <CleanFile>$(_CleanFileOptOutName)</CleanFile>
+    </PropertyGroup>
+  </Target>
+  <!-- CoreClean ends by writing the remaining file list back to "$(IntermediateOutputPath)$(CleanFile)", which while the
+       opt-out is active is the skip file. That file is removed again and CleanFile is restored, so an opted-out Clean
+       leaves nothing behind under obj and a combined "/t:Clean;Build" run still records its file list in the tracked
+       log instead of the skip file. Both statements only ever touch the skip file: with the opt-out off the target is
+       skipped entirely. -->
+  <Target Name="RestoreCleanFileAfterOptedOutClean" AfterTargets="CoreClean"
+          Condition="'$(_CleanFileOptOutName)' != ''">
+    <PropertyGroup>
+      <CleanFile>$(_CleanFileBeforeOptOut)</CleanFile>
+    </PropertyGroup>
+    <Delete Files="$(IntermediateOutputPath)$(_CleanFileOptOutName)" TreatErrorsAsWarnings="true" />
+    <PropertyGroup>
+      <_CleanFileOptOutName></_CleanFileOptOutName>
+      <_CleanFileBeforeOptOut></_CleanFileBeforeOptOut>
+    </PropertyGroup>
+  </Target>
   <!-- Both architectures deliberately share one output folder, so the runtime folders and the license texts are
        owned by two projects' clean lists. Running Clean for one platform therefore removed the native libraries the
        other platform's executable loads, and that executable then failed at its first FMOD or codec call. The shared
        payload is restored right after a clean so a previously built architecture keeps working. -->
-  <Target Name="RestoreSharedOutputAfterClean" AfterTargets="Clean">
+  <Target Name="RestoreSharedOutputAfterClean" AfterTargets="Clean"
+          Condition="'$(CleanSharedPayload)' != 'true'">
     <!-- CopyLocal reference outputs belong to the same shared payload as the runtime folders: every build copies
          the reference, but a Clean for one platform deletes it from the shared output folder and the other
          platform executable needs it at startup. -->

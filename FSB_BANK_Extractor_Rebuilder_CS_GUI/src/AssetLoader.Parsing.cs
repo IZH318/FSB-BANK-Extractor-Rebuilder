@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using FMOD; // Core API
 
@@ -33,6 +34,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 5. FSB Parsing Methods
 
+        #region Load Cancellation State
+        /// <summary>
+        /// Cancellation token of the load the parsers in this file run inside, set when the load starts and left set
+        /// afterwards (the loader instance serves one load). The legacy walk checks it between samples, so a cancelled
+        /// load abandons the file it is on instead of finishing it, and reports the parse as failed without throwing.
+        /// </summary>
+        /// <remarks>
+        /// It is stored on the instance because the legacy parsers are static: the rebuild and decryption callers keep
+        /// passing <see cref="CancellationToken.None"/>, while the loader hands its own token to them.
+        /// </remarks>
+        private CancellationToken _loadToken = CancellationToken.None;
+
+        /// <summary>
+        /// Cancellation token of the load in progress, or <see cref="CancellationToken.None"/> before a load sets it.
+        /// </summary>
+        internal CancellationToken LoadToken
+        {
+            get { return _loadToken; }
+            set { _loadToken = value; }
+        }
+
+        #endregion
         #region Version Dispatch & Container Setup
         /// <summary>
         /// Determines the FSB version from the file header and dispatches to the appropriate parser.
@@ -43,7 +66,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="progressReporter">A delegate for reporting progress updates.</param>
         private void ParseFsbFromSource(string path, long offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
-            if (_isClosing)
+            // A load that was cancelled or closed parses nothing further: the containment walk reaches this method once
+            // per container and once per chunk of a bank, which is the granularity the caller can still act on.
+            if (_isClosing || _loadToken.IsCancellationRequested)
             {
                 return;
             }
@@ -137,8 +162,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 case FSB_VERSION_3:
                 case FSB_VERSION_4:
                     // Legacy versions (FSB1/2/3/4) are not opened by the modern FMOD API, so the custom binary
-                    // parser handles their headers and per-sample data offsets.
-                    bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter);
+                    // parser handles their headers and per-sample data offsets. It is handed the load's token so a
+                    // cancelled load stops at the next sample instead of parsing the rest of the table.
+                    bool success = ParseLegacyFsb(path, offset, parentNode, version, progressReporter, _loadToken);
                     if (!success)
                     {
                         progressReporter($"[ERROR] Failed to manually parse FSB version '{version}'.", 100);
@@ -175,7 +201,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Sound sound = new Sound();
             Sound subSound = new Sound();
             bool containerOpened = false;
-            bool cacheOwnsHandle = false;
+            FmodManager.ContainerLease containerLease = null;
 
             try
             {
@@ -199,7 +225,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The cache only takes ownership when it did not already hold this key; otherwise the
                         // handle stays with this method and is released in the finally block below.
                         containerOpened = true;
-                        cacheOwnsHandle = _fmodManager.RegisterContainer(path, offset, sound);
+                        // The lease pins the entry for as long as this method keeps calling into 'sound': from the
+                        // registration on, an eviction, a stale-key drop or a cache clear retires the entry instead of
+                        // releasing the handle read by the sub-sound walk below.
+                        containerLease = _fmodManager.RegisterContainer(path, offset, sound);
 
                         sound.getNumSubSounds(out numSub);
                     }
@@ -273,24 +302,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                // Only the cache's copy is retained for playback. When registration lost to an existing entry (or
-                // never happened), this handle is still owned here and must be released, under the shared lock like
-                // every other native call.
-                if (!cacheOwnsHandle)
+                try
                 {
-                    lock (_fmodLock)
+                    // Only the cache's copy is retained for playback. When registration lost to an existing entry (or
+                    // never happened), this handle is still owned here and must be released, under the shared lock like
+                    // every other native call.
+                    if (containerLease == null)
                     {
-                        Utilities.SafeRelease(ref sound);
+                        lock (_fmodLock)
+                        {
+                            Utilities.SafeRelease(ref sound);
+                        }
                     }
-                }
-                else
-                {
-                    // The cache owns it now; this wrapper must not keep pointing at the retained handle.
-                    Utilities.SafeClearHandle(ref sound);
-                }
+                    else
+                    {
+                        // The cache owns it now; this wrapper must not keep pointing at the retained handle.
+                        Utilities.SafeClearHandle(ref sound);
+                    }
 
-                // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
-                Utilities.SafeClearHandle(ref subSound);
+                    // 'subSound' is a borrowed child of 'sound', so it is never released - only its wrapper is cleared.
+                    Utilities.SafeClearHandle(ref subSound);
+                }
+                finally
+                {
+                    // Always dropped, even when a native release above throws: a leaked pin would keep the entry in
+                    // the retired list forever. This must be the last statement, after every use of the handle.
+                    containerLease?.Dispose();
+                }
             }
         }
 
@@ -343,9 +381,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// The sample table already carries the data window, sample count, rate, channel count and codec of every
         /// sub-sound, so one table walk replaces the getSubSound/GetAudioInfo pair per sub-sound - measured at about
-        /// 23 ms each, which is what made a 2,258-sub-sound bank take 46 s. Every container the table cannot describe
-        /// completely (a non-FSB5 chunk, an unreadable table, a codec this build has no representation for, an entry
-        /// without a payload, or a table whose entry count disagrees with the container) keeps the API walk unchanged.
+        /// 23 ms each, which is what made a 2,258-sub-sound bank take 46 s. Every container the table still cannot
+        /// describe (a non-FSB5 chunk, an unreadable table, a codec this build has no representation for, or a table
+        /// whose entry count disagrees with the container) keeps the API walk unchanged. An entry with a zero-length
+        /// data window is *not* one of those cases: it is described and published like any other entry, because a
+        /// single empty sub-sound used to send the whole bank - including the thousands of sub-sounds the table does
+        /// describe - through the API walk.
         /// </remarks>
         private bool TryAppendFsb5SampleTableNodes(string path, long offset, int numSub,
             Action<string, int> progressReporter, List<TreeNode> newNodes)
@@ -378,14 +419,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetCachedFsb5LoopInfos(path, offset);
 
             var nodes = new List<TreeNode>(entries.Count);
+            int noPayloadCount = 0;
             foreach (Utilities.Fsb5SampleEntry entry in entries)
             {
                 AudioInfo info;
-                if (!TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info))
+                Fsb5SampleInfoResult result = TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info);
+                if (result == Fsb5SampleInfoResult.UnsupportedCodec)
                 {
-                    // The table drops or rejects an entry the API still enumerates, so the API walk keeps the bank:
-                    // publishing the nodes collected so far would silently lose those sub-sounds.
+                    // The table drops an entry the API still enumerates, so the API walk keeps the bank: publishing
+                    // the nodes collected so far would silently lose those sub-sounds. A codec this build cannot
+                    // represent is a property of the container, so it is a different case from an empty entry.
                     return false;
+                }
+
+                // An entry with a zero-length data window keeps its node, named from the table index/name exactly like
+                // a populated one. Rejecting it here is what sent a whole bank through the API walk because of one
+                // empty sub-sound; the node still identifies the sub-sound and simply carries no payload.
+                if (result == Fsb5SampleInfoResult.NoPayload)
+                {
+                    noPayloadCount++;
                 }
 
                 nodes.Add(new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
@@ -394,8 +446,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 });
             }
 
+            if (nodes.Count == 0)
+            {
+                // Nothing was published, so the caller has to fall back rather than accept an empty bank.
+                return false;
+            }
+
             newNodes.AddRange(nodes);
             progressReporter($"Parsed FSB5 {GetFsb5CodecLabel(codec)} bank with {nodes.Count} sub-sound(s) from its sample table.", 100);
+
+            // One INFO line for the empty entries, so the bank still reports how many of its sub-sounds carry no data
+            // instead of leaving the user to find them one by one.
+            if (noPayloadCount > 0)
+            {
+                progressReporter(
+                    $"[INFO] FSB5 {GetFsb5CodecLabel(codec)} bank: {noPayloadCount} of {nodes.Count} sub-sound(s) have no payload (0 bytes) and are listed without data.",
+                    100);
+            }
+
             return true;
         }
 
@@ -444,6 +512,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Outcome of describing one FSB5 sample-table entry.
+        /// </summary>
+        /// <remarks>
+        /// The two failures are kept apart on purpose. <see cref="UnsupportedCodec"/> is a property of the container
+        /// and makes the caller fall back to the FMOD API walk, which may still enumerate the sub-sounds.
+        /// <see cref="NoPayload"/> is a property of one entry: the table describes it completely (index, name, rate,
+        /// channel count) and only its data window is empty, so the entry still becomes a node. Reporting both as
+        /// "false" is what made a single empty sub-sound abandon the whole table walk.
+        /// </remarks>
+        private enum Fsb5SampleInfoResult
+        {
+            /// <summary>The entry describes a sub-sound that carries payload bytes.</summary>
+            Ok,
+
+            /// <summary>The entry describes a sub-sound whose data window is empty (zero bytes).</summary>
+            NoPayload,
+
+            /// <summary>The container's codec has no representation in this build.</summary>
+            UnsupportedCodec
+        }
+
+        /// <summary>
         /// Builds the <see cref="AudioInfo"/> of one FSB5 sub-sound from its sample-table entry.
         /// </summary>
         /// <param name="entry">The sample-table entry that describes the sub-sound.</param>
@@ -451,25 +541,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The starting offset of the FSB5 data within the file.</param>
         /// <param name="codec">The codec identifier from the container's main header.</param>
         /// <param name="loopInfos">The container's loop table, or <c>null</c> when it could not be read.</param>
-        /// <param name="info">Receives the populated entry when the method returns <c>true</c>.</param>
+        /// <param name="info">
+        /// Receives the populated entry when the method returns <see cref="Fsb5SampleInfoResult.Ok"/> or
+        /// <see cref="Fsb5SampleInfoResult.NoPayload"/>, and the default value for
+        /// <see cref="Fsb5SampleInfoResult.UnsupportedCodec"/>.
+        /// </param>
         /// <returns>
-        /// <c>true</c> when the sub-sound was described; <c>false</c> when it carries no payload or the codec has no
-        /// representation in this build.
+        /// <see cref="Fsb5SampleInfoResult.Ok"/> when the sub-sound carries payload bytes,
+        /// <see cref="Fsb5SampleInfoResult.NoPayload"/> when it describes an entry with a zero-length data window, and
+        /// <see cref="Fsb5SampleInfoResult.UnsupportedCodec"/> when the codec has no representation in this build.
         /// </returns>
         /// <remarks>
         /// Shared by the FMOD-API walk and the in-house codec walk so both describe a sub-sound identically. Only the
         /// fields the sample table stores are filled: the priority, 3D, music, tag and sync-point fields are not part of
         /// it and keep their defaults on both paths.
         /// </remarks>
-        private static bool TryCreateFsb5SampleInfo(Utilities.Fsb5SampleEntry entry, string path, long offset,
+        private static Fsb5SampleInfoResult TryCreateFsb5SampleInfo(Utilities.Fsb5SampleEntry entry, string path, long offset,
             int codec, Utilities.Fsb5LoopInfo[] loopInfos, out AudioInfo info)
         {
             info = default(AudioInfo);
 
-            if (entry.DataLength == 0)
-            {
-                return false;
-            }
+            // A zero-length data window does not make the entry undescribable: the table still carries its index, name,
+            // rate and channel count, and the caller publishes a node for it. The flag is turned into the NoPayload
+            // result at the end, after the codec has been checked, so an empty entry of an unrepresentable codec still
+            // reports the container-level UnsupportedCodec.
+            bool hasPayload = entry.DataLength > 0;
 
             string codecLabel = GetFsb5CodecLabel(codec);
 
@@ -625,7 +721,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // (VAG, HEVAG, XWMA, or anything newer). Such an entry is rejected: a node for it would carry a
                     // wrong type and then be decoded with the wrong codec.
                     info = default(AudioInfo);
-                    return false;
+                    return Fsb5SampleInfoResult.UnsupportedCodec;
             }
 
             if (info.Frequency > 0)
@@ -633,7 +729,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 info.LengthMs = (uint)((long)info.LengthPcm * 1000 / info.Frequency);
             }
 
-            return true;
+            return hasPayload ? Fsb5SampleInfoResult.Ok : Fsb5SampleInfoResult.NoPayload;
         }
 
         #endregion
@@ -647,7 +743,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="offset">The starting offset of the FSB data.</param>
         /// <param name="parentNode">The parent node for the sub-sounds.</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
-        /// <returns><c>true</c> when at least one sub-sound was registered.</returns>
+        /// <returns>
+        /// <c>true</c> when at least one sub-sound was described and published, which includes the entries that carry no
+        /// payload; <c>false</c> when the table could not be read or produced no usable entry.
+        /// </returns>
         private bool ParseFsb5CeltFallback(string path, long offset, TreeNode parentNode, Action<string, int> progressReporter)
         {
             int codec = Utilities.ReadFsb5Codec(path, offset);
@@ -673,19 +772,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             uint celtVersion = Utilities.DefaultCeltLibVersion;
             bool celtVersionDetected = false;
             bool celtVersionConclusive = false;
+            int noPayloadCount = 0;
             foreach (Utilities.Fsb5SampleEntry entry in entries)
             {
-                AudioInfo info;
-                if (!TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info))
+                if (_isClosing)
                 {
-                    // A payload-less entry is skipped and a codec this build cannot represent is skipped as well; the
-                    // node for it would carry a wrong type and then be decoded with the wrong codec.
+                    break;
+                }
+
+                AudioInfo info;
+                Fsb5SampleInfoResult result = TryCreateFsb5SampleInfo(entry, path, offset, codec, loopInfos, out info);
+                if (result == Fsb5SampleInfoResult.UnsupportedCodec)
+                {
+                    // A codec this build cannot represent is skipped: the node for it would carry a wrong type and
+                    // then be decoded with the wrong codec.
                     continue;
+                }
+
+                // A payload-less entry is described and published like the others; it is only counted, so the bank
+                // reports how many of its sub-sounds are empty instead of silently dropping them.
+                bool hasPayload = result == Fsb5SampleInfoResult.Ok;
+                if (!hasPayload)
+                {
+                    noPayloadCount++;
                 }
 
                 if (codec == Utilities.Fsb5CodecCelt)
                 {
-                    if (!celtVersionDetected)
+                    // The revision is probed from a payload, so an empty entry neither starts nor influences the probe;
+                    // it simply carries the version the first payload-carrying entry established (or the default).
+                    if (!celtVersionDetected && hasPayload)
                     {
                         celtVersion = Utilities.DetectCeltLibVersion(info, 64, out string detectReason,
                             out bool detectConclusive);
@@ -697,7 +813,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     info.CeltLibVersion = celtVersion;
-                    info.CeltLibVersionConclusive = celtVersionConclusive;
+                    info.CeltLibVersionConclusive = celtVersionDetected && celtVersionConclusive;
                 }
 
                 nodes.Add(new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
@@ -706,6 +822,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 });
             }
 
+            // A bank whose entries all carry no payload still declares those entries, so it is published like any other:
+            // dropping it here is what made an all-empty CELT bank report itself as unparsed and take the API walk
+            // instead, which returns nothing for a codec the bundled FMOD build cannot open. Only a walk that produced
+            // no node at all - a table whose every entry is of an unsupported codec - keeps the failure and the fallback.
             if (nodes.Count == 0)
             {
                 return false;
@@ -713,6 +833,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             parentNode.Nodes.AddRange(nodes.ToArray());
             progressReporter($"[INFO] Parsed FSB5 {codecLabel} bank with {nodes.Count} sub-sound(s) in-house.", 100);
+
+            // One INFO line for the empty entries, matching what the table walk reports for the same bank.
+            if (noPayloadCount > 0)
+            {
+                progressReporter(
+                    $"[INFO] FSB5 {codecLabel} bank: {noPayloadCount} of {nodes.Count} sub-sound(s) have no payload (0 bytes) and are listed without data.",
+                    100);
+            }
+
             return true;
         }
 
@@ -1095,9 +1224,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
         /// <param name="outSamples">Receives the parsed sub-sound information.</param>
         /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <param name="token">
+        /// Cancels the walk between samples. A cancelled walk returns <c>false</c> with nothing added to
+        /// <paramref name="outSamples"/>; it never throws.
+        /// </param>
         /// <returns><c>true</c> if parsing was successful; otherwise, <c>false</c>.</returns>
-        internal static bool ParseLegacyFsbSamples(string path, long offset, char version, List<AudioInfo> outSamples, Action<string, int> progressReporter)
+        internal static bool ParseLegacyFsbSamples(string path, long offset, char version, List<AudioInfo> outSamples, Action<string, int> progressReporter, CancellationToken token = default(CancellationToken))
         {
+            // A load cancelled before the file was opened has nothing to read: report the parse as failed so the caller
+            // keeps its existing "could not parse" line instead of an empty container.
+            if (token.IsCancellationRequested)
+            {
+                return false;
+            }
+
             try
             {
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -1262,6 +1402,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var parsedSamples = new List<AudioInfo>(Math.Min(numSamples, 4096));
                     for (int i = 0; i < numSamples; i++)
                     {
+                        // Checked between samples: a cancelled load finishes the sample it is on and abandons the rest
+                        // of the table. The samples parsed so far stay in the local list, so the caller receives no
+                        // half-populated container and only its failure line.
+                        if (token.IsCancellationRequested)
+                        {
+                            return false;
+                        }
+
                         fs.Seek(sampleHeaderStart, SeekOrigin.Begin);
 
                         uint lengthSamples;
@@ -1625,17 +1773,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Parses a legacy FSB container and attaches resulting TreeNodes to the specified parent.
         /// (UI presentation adapter for ParseLegacyFsbSamples).
         /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <returns><c>true</c> when the container was parsed and its nodes were attached.</returns>
         internal static bool ParseLegacyFsb(string path, long offset, TreeNode parentNode, char version, Action<string, int> progressReporter)
         {
+            // Callers that have no cancellation to propagate keep the original signature and parse to the end; the
+            // decryption probe is one of them, and the loader's own walk uses the token overload below.
+            return ParseLegacyFsb(path, offset, parentNode, version, progressReporter, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Parses a legacy FSB container and attaches resulting TreeNodes to the specified parent, abandoning the walk
+        /// when the given token is cancelled.
+        /// </summary>
+        /// <param name="path">The path to the source file.</param>
+        /// <param name="offset">The starting offset of the FSB data.</param>
+        /// <param name="parentNode">The parent node for the sub-sounds.</param>
+        /// <param name="version">The FSB version character ('1', '2', '3', or '4').</param>
+        /// <param name="progressReporter">A delegate for reporting progress.</param>
+        /// <param name="token">Cancels the walk between samples; a cancelled walk adds no node and returns <c>false</c>.</param>
+        /// <returns><c>true</c> when the container was parsed and its nodes were attached.</returns>
+        internal static bool ParseLegacyFsb(string path, long offset, TreeNode parentNode, char version, Action<string, int> progressReporter, CancellationToken token)
+        {
             var samples = new List<AudioInfo>();
-            if (!ParseLegacyFsbSamples(path, offset, version, samples, progressReporter))
+            if (!ParseLegacyFsbSamples(path, offset, version, samples, progressReporter, token))
             {
                 return false;
             }
 
+            // Checked between samples of the presentation walk as well: the samples are already parsed, but a cancelling
+            // load must not spend the time to build and attach thousands of nodes it will never show.
             var newNodes = new List<TreeNode>(samples.Count);
             foreach (var info in samples)
             {
+                if (token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
                 var node = new TreeNode(info.Name, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio, FSB_BANK_Extractor_Rebuilder_CS_GUI.ImageIndex.Audio)
                 {
                     Tag = new AudioDataNode(info, offset, path)

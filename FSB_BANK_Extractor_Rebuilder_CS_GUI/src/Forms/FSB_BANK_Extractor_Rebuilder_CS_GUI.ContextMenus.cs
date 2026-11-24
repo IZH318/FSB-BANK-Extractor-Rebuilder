@@ -148,7 +148,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void extractContextMenuItem_Click(object sender, EventArgs e)
         {
-            if (_currentState != ApplicationState.Idle || _isClosing)
+            if (!CanTouchUi || _currentState != ApplicationState.Idle)
             {
                 return;
             }
@@ -158,6 +158,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string finalFilePath = string.Empty;
             LogWriter localLogger = null;
             bool cancellableJobStarted = false;
+            bool stateClaimed = false;
             string finalStatus = null;
 
             try
@@ -177,15 +178,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         sfd.InitialDirectory = GetInitialSaveDirectory(data);
 
                         // If the user confirms the save path.
-                        if (sfd.ShowDialog() == DialogResult.OK)
+                        if (sfd.ShowDialog(this) == DialogResult.OK && CanTouchUi)
                         {
                             finalFilePath = sfd.FileName;
                             string outputDir = Path.GetDirectoryName(finalFilePath);
                             string soundName = data.CachedAudio.Name;
 
-                            // Step 3: Transition the application to the Extracting state and initialize logging.
+                            // Step 3: Claim the Extracting state atomically, then initialize logging.
+                            if (!TryBeginOperation(ApplicationState.Extracting))
+                            {
+                                return;
+                            }
+                            stateClaimed = true;
                             _fmodManager.Stop();
-                            SetApplicationState(ApplicationState.Extracting);
 
                             // A single decode can still take minutes on a large stream, so it is routed through the same
                             // cancellable-job pair the batch runs use: the status bar gains its Cancel button and the
@@ -365,11 +370,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Reset the application to an Idle state and clean up the logger. The ready text is only restored when
                 // no terminal message was produced, so a "[COMPLETE]", "[ERROR]" or "[CANCELLED]" line set above is not
-                // erased by the reset.
-                SetApplicationState(ApplicationState.Idle, finalStatus == null);
-                if (finalStatus != null)
+                // erased by the reset. A claim that never succeeded leaves the previous state untouched.
+                if (stateClaimed && CanTouchUi)
                 {
-                    lblStatus.Text = finalStatus;
+                    SetApplicationState(ApplicationState.Idle, finalStatus == null);
+                    if (finalStatus != null)
+                    {
+                        lblStatus.Text = finalStatus;
+                    }
                 }
                 localLogger?.Dispose();
             }
@@ -384,6 +392,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void RebuildManagerContextMenuItem_Click(object sender, EventArgs e)
         {
+            if (!CanTouchUi || _currentState != ApplicationState.Idle)
+            {
+                return;
+            }
+
             try
             {
                 TreeNode selectedNode = treeViewInfo.SelectedNode;
@@ -501,6 +514,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (mgr.ShowDialog(this) == DialogResult.OK)
                     {
+                        if (!CanTouchUi)
+                        {
+                            return;
+                        }
+
                         var batchList = mgr.ResultBatchItems;
                         var options = mgr.ResultOptions;
 
@@ -539,6 +557,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     MessageBoxIcon.Warning);
                             }
 
+                            if (!CanTouchUi)
+                            {
+                                return;
+                            }
+
                             _jobTask = ExecuteBatchRebuild(refNodeData, batchList, selectedPath, options);
                             await _jobTask;
                         }
@@ -551,7 +574,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string logFile = await LogOperationErrorAsync("Rebuild Manager", new[] { (context, ex) });
                 string userMessage = "An unexpected error occurred while preparing or launching the rebuild manager.\n\n" +
                                      $"Technical details have been saved to:\n{Path.GetFileName(logFile)}";
-                MessageBox.Show(this, userMessage, UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (CanTouchUi)
+                {
+                    MessageBox.Show(this, userMessage, UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+
+                // The rebuild releases its own cancellable job in its finally, so this only covers a setup failure
+                // that happened before it was entered. The call is idempotent and never throws for a status strip the
+                // close path already disposed.
+                try
+                {
+                    EndCancellableJob();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                RestoreUiAfterError();
             }
         }
 
@@ -566,6 +604,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  2) Delegate rebuilding to RebuildService (first attempt).
         ///  3) Handle "Oversize" scenarios by prompting user and retrying if necessary.
         ///  4) Finalize operation, cleanup resources, and update UI.
+        /// The claim taken in step 1 is released by the single finally of this method, so a failure while the logger
+        /// or the cancellable job is set up leaves neither the Cancel button nor the Rebuilding state behind. Every UI
+        /// write is guarded by <c>CanTouchUi</c>, because a close that lands while the build is awaited disposes the
+        /// status strip under this method.
         /// </remarks>
         /// <param name="refNode">A reference audio node used to get source file information.</param>
         /// <param name="batchList">A list of items to be replaced.</param>
@@ -574,102 +616,120 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that completes when the rebuild finished, so the close path can wait for it.</returns>
         private async Task ExecuteBatchRebuild(AudioDataNode refNode, List<BatchItem> batchList, string savePath, RebuildOptions options)
         {
-            // Step 1: Initialize environment and logging.
-            // Stop playback and set state to Rebuilding to block other inputs.
-            _fmodManager.Stop();
-            SetApplicationState(ApplicationState.Rebuilding);
-            lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
-
-            // Drop any reference to a logger left behind by a previous run so that a verbose-off run
-            // cannot keep writing through a stale instance. Any live instance was already disposed in
-            // the finally block of this method.
-            _logger = null;
-
-            // If verbose logging is enabled, initialize the logger with a standard header.
-            if (chkVerboseLog.Checked)
+            // Step 1: Initialize environment and logging. The claim is atomic, so a second rebuild launched
+            // behind the manager/save dialogs cannot take the UI while this one runs.
+            if (!TryBeginOperation(ApplicationState.Rebuilding))
             {
-                try
-                {
-                    string outputDir = Path.GetDirectoryName(savePath);
-                    string logFileName = string.Format(FileConstants.NameFormatRebuildLog, DateTime.Now);
-                    string logPath = Path.Combine(outputDir, logFileName);
-                    _logger = new LogWriter(logPath);
-
-                    // Write the standard log header to provide context and maintain a consistent log format.
-                    _logger.WriteRaw(LogConstants.SeparatorLine);
-                    _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                    _logger.WriteRaw(LogConstants.SeparatorLine);
-                    _logger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
-                    _logger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
-                    _logger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
-                    _logger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                    _logger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                    _logger.WriteRaw($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
-                    _logger.WriteRaw($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
-                    _logger.WriteRaw($"[TARGET]  Output File:     {savePath}");
-                    _logger.WriteRaw($"[CONFIG]  Format:          {options.EncodingFormat}");
-                    _logger.WriteRaw($"[CONFIG]  Quality:         {(options.EncodingFormat == SOUND_TYPE.VORBIS ? "Auto-Optimized" : "Fixed")}");
-                    _logger.WriteRaw($"[CONFIG]  Replacements:    {batchList.Count} files");
-                    _logger.WriteRaw(LogConstants.SeparatorLine);
-                    _logger.WriteRaw("");
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Failed to initialize logger: {ex.Message}");
-                }
+                return;
             }
 
-            // Define a local handler for the log event to ensure proper subscription and unsubscription.
-            Action<string> onLogReceived = (msg) =>
-            {
-                // This handler is now the single point of responsibility for formatting
-                // all log messages with a timestamp before writing them to the file.
-                if (_logger != null)
-                {
-                    string formattedMessage = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {msg}";
-                    _logger.WriteRawNoTimestamp(formattedMessage);
-                }
-
-                // Interactive GUI builds surface the duplicate warning to the user. Automated probes call
-                // RebuildService without this form, so they continue to receive the same message as a log only.
-                if (msg.IndexOf("FSOUND_DUPLICATE", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    try
-                    {
-                        if (!IsDisposed && IsHandleCreated)
-                        {
-                            BeginInvoke(new Action(() =>
-                            {
-                                if (!IsDisposed)
-                                {
-                                    MessageBox.Show(this, msg, "Duplicate Sub-sound",
-                                        MessageBoxButtons.OK, MessageBoxIcon.Information);
-                                }
-                            }));
-                        }
-                    }
-                    catch (InvalidOperationException)
-                    {
-                    }
-                }
-            };
-
-            // Subscribe to the log event to capture detailed logs from the service.
-            if (_logger != null)
-            {
-                _rebuildService.OnLogReceived += onLogReceived;
-            }
+            // Everything below runs under the claim, so the claim is released by the finally of this method on every
+            // exit path and not only by the ones that reach the build. A control the close path already disposed, or a
+            // logger that could not be created, used to leave the Cancel button, its cancellation source and the
+            // Rebuilding state behind.
+            Action<string> onLogReceived = null;
+            bool logHandlerSubscribed = false;
+            CancellationToken cancellationToken = default(CancellationToken);
 
             // Initialize variables to track the state and result of the rebuild operation.
             bool success = false;
             RebuildResult result = null;
 
-            // The status-bar Cancel button cancels the job token and also calls ForceKillChildProcess, so a build
-            // already running is terminated instead of finishing; the search additionally stops between trials.
-            CancellationToken cancellationToken = BeginCancellableJob();
-
             try
             {
+                _fmodManager.Stop();
+                if (CanTouchUi)
+                {
+                    lblStatus.Text = "[INITIALIZING] Starting rebuild process...";
+                }
+
+                // Drop any reference to a logger left behind by a previous run so that a verbose-off run
+                // cannot keep writing through a stale instance. Any live instance was already disposed in
+                // the finally block of this method.
+                _logger = null;
+
+                // If verbose logging is enabled, initialize the logger with a standard header. The flag belongs to a
+                // control, so it is only read while the form can still be touched.
+                if (CanTouchUi && chkVerboseLog.Checked)
+                {
+                    try
+                    {
+                        string outputDir = Path.GetDirectoryName(savePath);
+                        string logFileName = string.Format(FileConstants.NameFormatRebuildLog, DateTime.Now);
+                        string logPath = Path.Combine(outputDir, logFileName);
+                        _logger = new LogWriter(logPath);
+
+                        // Write the standard log header to provide context and maintain a consistent log format.
+                        _logger.WriteRaw(LogConstants.SeparatorLine);
+                        _logger.WriteRaw($"[SESSION] Rebuild Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                        _logger.WriteRaw(LogConstants.SeparatorLine);
+                        _logger.WriteRaw($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
+                        _logger.WriteRaw($"[TOOL]    Developer:       {AppDeveloper}");
+                        _logger.WriteRaw($"[ENGINE]  FMOD API:        {FmodFullVersion}");
+                        _logger.WriteRaw($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                        _logger.WriteRaw($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                        _logger.WriteRaw($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
+                        _logger.WriteRaw($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
+                        _logger.WriteRaw($"[TARGET]  Output File:     {savePath}");
+                        _logger.WriteRaw($"[CONFIG]  Format:          {options.EncodingFormat}");
+                        _logger.WriteRaw($"[CONFIG]  Quality:         {(options.EncodingFormat == SOUND_TYPE.VORBIS ? "Auto-Optimized" : "Fixed")}");
+                        _logger.WriteRaw($"[CONFIG]  Replacements:    {batchList.Count} files");
+                        _logger.WriteRaw(LogConstants.SeparatorLine);
+                        _logger.WriteRaw("");
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Failed to initialize logger: {ex.Message}");
+                    }
+                }
+
+                // Define a local handler for the log event to ensure proper subscription and unsubscription.
+                onLogReceived = (msg) =>
+                {
+                    // This handler is now the single point of responsibility for formatting
+                    // all log messages with a timestamp before writing them to the file.
+                    if (_logger != null)
+                    {
+                        string formattedMessage = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {msg}";
+                        _logger.WriteRawNoTimestamp(formattedMessage);
+                    }
+
+                    // Interactive GUI builds surface the duplicate warning to the user. Automated probes call
+                    // RebuildService without this form, so they continue to receive the same message as a log only.
+                    if (msg.IndexOf("FSOUND_DUPLICATE", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        try
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke(new Action(() =>
+                                {
+                                    if (!IsDisposed)
+                                    {
+                                        MessageBox.Show(this, msg, "Duplicate Sub-sound",
+                                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                    }
+                                }));
+                            }
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                    }
+                };
+
+                // Subscribe to the log event to capture detailed logs from the service.
+                if (_logger != null)
+                {
+                    _rebuildService.OnLogReceived += onLogReceived;
+                    logHandlerSubscribed = true;
+                }
+
+                // The token of the status-bar Cancel button is handed straight to the rebuild: the workflow
+                // checks it between phases and between quality trials, and it is also bound to fsbankcl.exe, so
+                // a build already running is killed and the trial in flight does not have to finish first.
+                cancellationToken = BeginCancellableJob();
+
                 // Step 2: Delegate the primary rebuild task to the RebuildService.
                 // This includes setting up the progress reporting callback.
                 var progressHandler = new Progress<ProgressReport>(report =>
@@ -707,11 +767,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             "This is only safe if you are saving it as a standalone .fsb file.\n\n" +
                                             "Do you want to proceed and save the oversized file?";
 
-                    // If the user confirms, retry the build with the forceOversize flag.
-                    if (MessageBox.Show(this, warningMessage, "Oversized File Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    // If the user confirms, retry the build with the forceOversize flag. A close that landed during the
+                    // awaited rebuild leaves no window to ask in, so the run is then treated as a declined
+                    // confirmation instead of touching a disposed form.
+                    bool oversizeConfirmed = CanTouchUi
+                        && MessageBox.Show(this, warningMessage, "Oversized File Warning", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+
+                    if (oversizeConfirmed)
                     {
-                        lblStatus.Text = "[CONFIRMED] Retrying build with oversized file...";
-                        Application.DoEvents();
+                        if (CanTouchUi)
+                        {
+                            lblStatus.Text = "[CONFIRMED] Retrying build with oversized file...";
+                        }
 
                         result = await _rebuildService.RebuildAsync(
                             refNode, batchList, savePath, options,
@@ -725,7 +792,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // If the user cancels, update the status accordingly.
                         result.Status = RebuildStatus.CancelledByUser;
-                        lblStatus.Text = UiConstants.StatusRebuildCancelled;
+                        if (CanTouchUi)
+                        {
+                            lblStatus.Text = UiConstants.StatusRebuildCancelled;
+                        }
                     }
                 }
 
@@ -734,7 +804,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (!success && result.Status != RebuildStatus.CancelledByUser)
                 {
                     _logger?.WriteRaw($"[ERROR] Rebuild failed. Reason: {result.Message}");
-                    lblStatus.Text = "[FAILED] " + result.Message;
+                    if (CanTouchUi)
+                    {
+                        lblStatus.Text = "[FAILED] " + result.Message;
+                    }
                 }
             }
             catch (Exception ex)
@@ -746,32 +819,50 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Catch any critical exceptions during the rebuild process and log the error.
                 string logFile = await LogOperationErrorAsync("Rebuild Process", new[] { ("Batch Operation", ex) });
-                MessageBox.Show($"A critical error occurred during the rebuild process.\n\nDetails have been saved to:\n{logFile}", UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (CanTouchUi)
+                {
+                    MessageBox.Show(this, $"A critical error occurred during the rebuild process.\n\nDetails have been saved to:\n{logFile}", UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
-                // The Cancel button is only meaningful while the job runs, so it is hidden on every exit path.
-                EndCancellableJob();
-
-                // Step 4: Finalize and cleanup.
-                // Unsubscribe from the log event to prevent memory leaks.
-                if (_logger != null)
+                // The Cancel button is only meaningful while the job runs, so it is hidden on every exit path. A close
+                // that landed during the awaited rebuild may already have disposed the status strip. The release runs
+                // even when nothing was started, because the cancellation source is created before the first await
+                // and a claim that is left behind keeps the next rebuild out.
+                try
                 {
-                    _rebuildService.OnLogReceived -= onLogReceived;
+                    EndCancellableJob();
+                }
+                catch (ObjectDisposedException)
+                {
                 }
 
-                // Clean up the temporary workspace directory.
-                if (result != null && result.WorkspacePath != null && Directory.Exists(result.WorkspacePath))
+                // Step 4: Finalize and cleanup.
+                // Release the temporary workspace of this run before the log handler is dropped, so the service's
+                // own report about a folder it could not remove still reaches the log file. A failed or cancelled
+                // rebuild is released by the service, which also resolves a result that names no folder of its own
+                // through the workspace the service tracked for the run, so cleanup no longer depends on
+                // result.WorkspacePath being set. The oversize confirmation keeps its folder for the retry that reuses
+                // previousResult.TemporaryFsbPath, and a successful build is released here because this form is the
+                // last owner of its files.
+                try
                 {
-                    try
-                    {
-                        await Task.Run(() => Directory.Delete(result.WorkspacePath, true));
-                    }
-                    catch (Exception cleanupEx)
-                    {
-                        // Silently ignore cleanup errors to prevent issues if a file is locked or permissions are denied.
-                        System.Diagnostics.Debug.WriteLine($"Failed to clean up workspace '{result.WorkspacePath}': {cleanupEx.Message}");
-                    }
+                    await _rebuildService.ReleaseWorkspaceAsync(result, releaseSuccessful: true);
+                }
+                catch (Exception cleanupEx)
+                {
+                    // Cleanup never masks the outcome of the rebuild.
+                    System.Diagnostics.Debug.WriteLine($"Failed to clean up the rebuild workspace: {cleanupEx.Message}");
+                }
+
+                // Unsubscribe by the handler reference that was actually added: a run without a verbose log never
+                // subscribed, and a run whose logger was already cleared still has to drop the handler, otherwise the
+                // service keeps calling it for every log line of the next rebuild.
+                if (logHandlerSubscribed)
+                {
+                    _rebuildService.OnLogReceived -= onLogReceived;
+                    logHandlerSubscribed = false;
                 }
 
                 // Record the end of the rebuild in the log before the logger is released below.
@@ -795,16 +886,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _logger = null;
                 }
 
-                // Update the UI based on the final result of the operation.
-                progressBar.Value = success ? progressBar.Maximum : 0;
-                SetApplicationState(ApplicationState.Idle);
+                // Update the UI based on the final result of the operation. A closing form must not be touched.
+                if (CanTouchUi)
+                {
+                    progressBar.Value = success ? progressBar.Maximum : 0;
+                    SetApplicationState(ApplicationState.Idle);
 
-                // A cancelled run is reported as cancelled, not as a failure, so the message matches what happened.
-                bool cancelled = cancellationToken.IsCancellationRequested
-                    || (result != null && result.Status == RebuildStatus.CancelledByUser);
-                lblStatus.Text = cancelled
-                    ? UiConstants.StatusRebuildCancelled
-                    : (success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.");
+                    // A cancelled run is reported as cancelled, not as a failure, so the message matches what happened.
+                    bool cancelled = cancellationToken.IsCancellationRequested
+                        || (result != null && result.Status == RebuildStatus.CancelledByUser);
+                    lblStatus.Text = cancelled
+                        ? UiConstants.StatusRebuildCancelled
+                        : (success ? "[COMPLETE] Rebuild successful." : "[ERROR] Rebuild failed or was cancelled.");
+                }
 
                 // The workspace is deleted above, so the large temporary WAVs are already unreachable. A collection
                 // is issued here because the build allocated multi-megabyte byte arrays that are otherwise kept alive
@@ -813,7 +907,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 GC.WaitForPendingFinalizers();
 
                 // Show the final success message only after all cleanup and UI updates are complete.
-                if (success && !_isClosing && !IsDisposed)
+                if (success && CanTouchUi)
                 {
                     // A rebuild can succeed while reporting something the user has to know about - a rejected loop
                     // patch, a skipped sub-sound, or how many sub-sounds a same-codec splice replaced. An oversized
@@ -880,7 +974,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Open the Index Tool form to get user input.
             using (var form = new IndexToolForm())
             {
-                if (form.ShowDialog() == DialogResult.OK)
+                if (form.ShowDialog(this) == DialogResult.OK)
                 {
                     string input = form.InputString;
                     if (form.IsJumpMode)

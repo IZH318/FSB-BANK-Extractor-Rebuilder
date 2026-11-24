@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -145,7 +145,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Draw the clip indicator box.
                 int clipH = 4;
                 Rectangle clipBox = new Rectangle(xPos, meterAreaY - clipH - 2, meterW, clipH);
-                bool showClip = (_clipResetTime != null && i < _clipResetTime.Length && DateTime.Now.Ticks < _clipResetTime[i]);
+                bool showClip = (_clipResetTime != null && i < _clipResetTime.Length
+                    && _spectrogramClock.ElapsedMilliseconds < _clipResetTime[i]);
                 g.FillRectangle(showClip ? _palette.ClipOn : _palette.ClipOff, clipBox);
 
                 // Draw the channel label below the meter.

@@ -74,7 +74,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     using (OpenFileDialog ofd = new OpenFileDialog { Filter = BuildReplacementFileFilter() })
                     {
-                        if (ofd.ShowDialog() == DialogResult.OK)
+                        if (ofd.ShowDialog(this) == DialogResult.OK)
                         {
                             SetWorkingState(true, "[ANALYZING] Processing selected file...");
                             await SetRowStateAsync(dgvItems.Rows[e.RowIndex], ofd.FileName);
@@ -160,7 +160,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Step 2: Select the source directory via a FolderBrowserDialog.
                 using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
                 {
-                    if (fbd.ShowDialog() != DialogResult.OK)
+                    if (fbd.ShowDialog(this) != DialogResult.OK)
                     {
                         return;
                     }

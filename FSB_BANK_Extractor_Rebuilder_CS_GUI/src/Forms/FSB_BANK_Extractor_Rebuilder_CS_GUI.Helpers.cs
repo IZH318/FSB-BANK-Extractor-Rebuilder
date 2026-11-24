@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -160,20 +160,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="targets">A set of indices to select.</param>
         private void PerformSmartSelect(TreeNode parent, HashSet<int> targets)
         {
-            treeViewInfo.BeginUpdate();
             int count = 0;
-            foreach (TreeNode node in parent.Nodes)
+
+            // The redraw is suspended for the whole walk and restored in a finally block: the check state changes below
+            // raise AfterCheck, which runs its own recursion over the tree, and an exception anywhere in it would
+            // otherwise leave the TreeView frozen for every later update.
+            treeViewInfo.BeginUpdate();
+            try
             {
-                if (node.Tag is AudioDataNode nd)
+                foreach (TreeNode node in parent.Nodes)
                 {
-                    if (targets.Contains(nd.CachedAudio.Index))
+                    if (node.Tag is AudioDataNode nd)
                     {
-                        node.Checked = true;
-                        count++;
+                        if (targets.Contains(nd.CachedAudio.Index))
+                        {
+                            node.Checked = true;
+                            count++;
+                        }
                     }
                 }
             }
-            treeViewInfo.EndUpdate();
+            finally
+            {
+                treeViewInfo.EndUpdate();
+            }
+
             MessageBox.Show($"{count} items selected.", "Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

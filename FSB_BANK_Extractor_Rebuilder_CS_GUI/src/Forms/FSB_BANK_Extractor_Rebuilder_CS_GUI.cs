@@ -28,9 +28,9 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
- *  - Key Dependencies: none
+ *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -112,6 +112,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private volatile bool _isClosing = false;
         /// <summary>
+        /// The re-entry claim of <see cref="OnFormClosing"/>, taken with <see cref="Interlocked.Exchange(ref int, int)"/>
+        /// before the confirmation dialog runs. The dialog pumps messages, so a second close request can arrive while it
+        /// is up; only the request that sets this field from 0 to 1 may enter the shutdown, which is not restartable.
+        /// It is released again while nothing has been torn down (the user answered No, or a failure occurred before the
+        /// commit) and stays set once the shutdown has committed, which is signalled by <see cref="_isClosing"/>.
+        /// </summary>
+        private int _closeGuard = 0;
+        /// <summary>
         /// A flag to prevent recursive firing of the TreeView's AfterCheck event during programmatic check state changes.
         /// </summary>
         private bool _isUpdatingChecks = false;
@@ -180,6 +188,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The manager is created first so its lock can be handed to the details controller: GetDetails reads
             // Studio objects and must be serialised with the background playback thread.
             _fmodManager = new FmodManager();
+            _fmodManager.PlaybackStopped += OnFmodPlaybackStopped;
             _detailsViewController = new DetailsViewController(listViewDetails, _fmodManager.SyncLock);
             _searchController = new SearchController();
 
@@ -282,47 +291,71 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// This method ensures a clean shutdown by performing the following steps in order:
-        ///  1) If a long-running job (loading, extraction or rebuild) is still active, ask the user to confirm
-        ///     before the job is torn down; answering No cancels the close and leaves the application running.
-        ///  2) Request cancellation of the running job (cancel the load and job tokens, kill fsbankcl.exe) so an
-        ///     in-flight write is not cut off mid-way.
-        ///  3) Release the owned resources in their ordered sequence: stop playback, close the
-        ///     owned analyzer window, dispose the FMOD resources and stop the timers.
-        /// The message loop is then allowed to end normally. Because every worker runs on a thread-pool
-        /// (background) thread, a busy task can no longer keep the process alive and the application still
-        /// terminates within a few seconds.
+        ///  1) Claim the shutdown atomically, so only one close request can enter it. The claim is taken before the
+        ///     confirmation below, because that dialog pumps messages and a second request could otherwise start a
+        ///     second, non-restartable teardown beside this one.
+        ///  2) If a long-running job (loading, extraction or rebuild) is still active, ask the user to confirm
+        ///     before the job is torn down; answering No cancels the close, releases the claim and leaves the
+        ///     application running.
+        ///  3) Commit the shutdown, cancel the load and job, kill any external build tool, and wait a bounded time
+        ///     for the tracked tasks to drain while pumping the message loop.
+        ///  4) Release the owned resources in their ordered sequence: stop playback, close the owned analyzer window,
+        ///     dispose the FMOD resources when it is safe, and stop the timers.
+        ///  5) If every tracked task drained, exit the process directly to skip the slow TreeView teardown;
+        ///     otherwise return and let the normal message loop end. Because every worker runs on a thread-pool
+        ///     (background) thread, a busy task can no longer keep the process alive and the application still
+        ///     terminates within a few seconds.
         /// </remarks>
         /// <param name="sender">The source of the event.</param>
         /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            // Step 1: Ask for confirmation while a long-running job is still in flight, so the user can back out
-            // instead of leaving a partially written rebuild patch or WAV extraction behind. An Idle state means
-            // nothing is running, so the application is safe to close immediately.
-            if (_currentState != ApplicationState.Idle)
+            // Take the shutdown claim before anything else runs. The confirmation dialog below pumps messages, so a
+            // second close request (a repeated Alt+F4, a taskbar close, another Close() call) can arrive while it is
+            // still up. The shutdown that follows is not restartable, so exactly one request may run it - and the claim
+            // has to be taken while the dialog is either not shown yet or still open, not after it closes.
+            if (Interlocked.Exchange(ref _closeGuard, 1) != 0)
             {
-                string warningMessage = "A file operation is still in progress.\n\n" +
-                                        "Closing now can leave a rebuilt bank or an extracted WAV file incomplete.\n\n" +
-                                        "Do you want to close anyway?";
-
-                if (MessageBox.Show(this, warningMessage, UiConstants.MsgWarning, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                {
-                    // The user chose to keep working; abort the close without releasing any resource.
-                    e.Cancel = true;
-                    return;
-                }
-            }
-
-            // A second close request can arrive while the wait below pumps messages, and the shutdown that follows is
-            // not restartable, so it is refused instead of being run twice.
-            if (_isClosing)
-            {
+                // Another request owns the shutdown (it is either asking the question or already tearing down).
                 e.Cancel = true;
                 return;
             }
 
-            // Set a flag to signal background tasks to terminate gracefully.
-            _isClosing = true;
+            try
+            {
+                // Step 1: Ask for confirmation while a long-running job is still in flight, so the user can back out
+                // instead of leaving a partially written rebuild patch or WAV extraction behind. An Idle state means
+                // nothing is running, so the application is safe to close immediately.
+                if (_currentState != ApplicationState.Idle)
+                {
+                    string warningMessage = "A file operation is still in progress.\n\n" +
+                                            "Closing now can leave a rebuilt bank or an extracted WAV file incomplete.\n\n" +
+                                            "Do you want to close anyway?";
+
+                    if (MessageBox.Show(this, warningMessage, UiConstants.MsgWarning, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                    {
+                        // The user chose to keep working. Nothing has been released, so the claim is given back and a
+                        // later close request is accepted again; the window keeps running unchanged.
+                        Interlocked.Exchange(ref _closeGuard, 0);
+                        e.Cancel = true;
+                        return;
+                    }
+                }
+
+                // Commit point. Everything above only decided whether to close; from here on the shutdown runs and the
+                // claim is never released, so every later close request - including the ones the job drain below pumps
+                // out of the message queue - is refused instead of starting a second teardown. The flag tells the
+                // background paths that the window is on its way out, and it stays true for the rest of the process.
+                _isClosing = true;
+            }
+            catch
+            {
+                // A failure before the commit has not released, cancelled or cancelled-into anything yet, so the claim is
+                // released and the exception propagates: the application stays usable and the next close request starts
+                // the shutdown from the beginning.
+                Interlocked.Exchange(ref _closeGuard, 0);
+                throw;
+            }
 
             // Cancel every running job before any resource is released: the load, and the extraction/rebuild, whose
             // workers would otherwise keep calling into the FMOD system released a few lines below.
@@ -404,6 +437,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             try
             {
+                // Unsubscribe before the final stop: the analyzer is closed below and its close path drains the
+                // readers itself, so the stop notification must not post work to a form that is being disposed.
+                if (_fmodManager != null)
+                {
+                    _fmodManager.PlaybackStopped -= OnFmodPlaybackStopped;
+                }
+
                 // Stop playback and cancel pending playback tasks
                 _fmodManager?.Stop();
 
@@ -599,7 +639,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             if (_cancelButton != null)
             {
-                _cancelButton.Visible = false;
+                try
+                {
+                    _cancelButton.Visible = false;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // A close path can dispose the status strip before a worker's finally reaches this line.
+                }
             }
 
             CancellationTokenSource source = _jobCancellation;
@@ -618,6 +665,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private void CancelCurrentJob()
         {
+            // Every job installs its source before the button is shown, so a missing source means there is
+            // nothing to cancel (a late ESC, or a click during teardown). Writing the "Stopping..." line then
+            // would claim a cancellation that never happened.
+            if (_jobCancellation == null)
+            {
+                return;
+            }
+
             if (_cancelButton != null)
             {
                 _cancelButton.Enabled = false;
@@ -790,27 +845,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // If audio is currently playing, attach the analyzer to the stream immediately.
                 if (_fmodManager.IsPlaying)
                 {
+                    // Read the two handles once: each property takes the engine lock, and a stop between the two
+                    // reads would otherwise hand the analyzer a channel from one session and a sound from another.
+                    FMOD.Channel currentChannel = _fmodManager.CurrentChannel;
+                    FMOD.Sound currentSound = _fmodManager.CurrentSound;
+
                     // Pass the identity of the playing item so the analyzer's vectorscope reader can open
-                    // its own handle. Fall back to the 3-argument form when the identity is unavailable.
+                    // its own handle. Fall back to the identity-less form when it is unavailable.
                     AudioInfo? currentInfo = _fmodManager.CurrentAudioInfo;
                     if (currentInfo != null)
                     {
                         _audioAnalyzer.AttachToAudio(
                             _fmodManager.CoreSystem,
-                            _fmodManager.CurrentChannel,
-                            _fmodManager.CurrentSound,
+                            currentChannel,
+                            currentSound,
                             currentInfo.Value.SourcePath,
                             currentInfo.Value.FileOffset,
                             currentInfo.Value.Index,
-                            _fmodManager.SyncLock
+                            _fmodManager.SyncLock,
+                            _fmodManager.CreateSoundLivenessCheck(currentSound, currentChannel)
                         );
                     }
                     else
                     {
                         _audioAnalyzer.AttachToAudio(
                             _fmodManager.CoreSystem,
-                            _fmodManager.CurrentChannel,
-                            _fmodManager.CurrentSound
+                            currentChannel,
+                            currentSound,
+                            null,
+                            0,
+                            -1,
+                            _fmodManager.SyncLock,
+                            _fmodManager.CreateSoundLivenessCheck(currentSound, currentChannel)
                         );
                     }
                 }
@@ -819,6 +885,42 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // If the form already exists, bring it to the front.
                 _audioAnalyzer.BringToFront();
+            }
+        }
+
+        #endregion
+        #region Playback-Stop Detach Hook
+        /// <summary>
+        /// Detaches the analyzer when the manager reports that its playback session was torn down.
+        /// </summary>
+        /// <param name="sender">The manager that raised the event.</param>
+        /// <param name="e">The event arguments.</param>
+        /// <remarks>
+        /// The event is raised outside the engine lock, but it can be raised from the playback thread or the UI
+        /// tick, so the detach is marshalled to the UI thread. The analyzer only clears stale handles; the actual
+        /// lifetime guard is its in-lock liveness check, so a delayed or lost notification cannot cause a native
+        /// call on a released sound.
+        /// </remarks>
+        private void OnFmodPlaybackStopped(object sender, EventArgs e)
+        {
+            if (this.IsDisposed || _isClosing || !this.IsHandleCreated)
+            {
+                return;
+            }
+
+            try
+            {
+                this.BeginInvoke(new Action(() =>
+                {
+                    if (!_isClosing && _audioAnalyzer != null && !_audioAnalyzer.IsDisposed)
+                    {
+                        _audioAnalyzer.DetachFromAudio();
+                    }
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                // The window handle disappeared between the guard and the post.
             }
         }
 

@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -550,6 +550,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             private readonly XmaChannelContext[] _channels;
             private readonly XmaImdct _imdct = new XmaImdct();
             private readonly float[] _temporary = new float[BlockMaxSize];
+            // The decoder instance is created per decode call, so these are never shared across threads. They cover
+            // the coefficient vector and one channel-transform sample; both are filled completely before use.
+            private readonly float[] _coefVector = new float[4];
+            private readonly float[] _transformSample = new float[MaxChannels];
 
             public int NbChannels { get; }
 
@@ -1511,7 +1515,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 while ((_transmitNumVecCoeffs || !runLevelMode) && currentCoeff + 3 < numVecCoeffs)
                 {
-                    var values = new float[4];
+                    float[] values = _coefVector;
                     int index = tables.Vector4.Get(reader);
                     if (index < 0)
                     {
@@ -1664,6 +1668,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     int numChannels = group.NumChannels;
+                    float[] data = _transformSample;
                     for (int b = 0; b < _numBands; b++)
                     {
                         if (group.TransformBand[b])
@@ -1672,7 +1677,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             int end = Math.Min(_sfbOffsets[_tableIndex, b + 1], _subframeLen);
                             for (int y = start; y < end; y++)
                             {
-                                var data = new float[MaxChannels];
                                 for (int n = 0; n < numChannels; n++)
                                 {
                                     int channelIndex = group.Channels[n];

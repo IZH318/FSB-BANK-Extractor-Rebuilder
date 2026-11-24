@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -147,6 +147,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static IntPtr _vorbisModule;
         private static IntPtr _oggModule;
         private static bool _vorbisProbed;
+        private static string _vorbisBitnessProblem;
+        private static readonly object VorbisInitLock = new object();
+        internal static string LastVorbisBitnessProblem { get { return _vorbisBitnessProblem; } }
 
         #endregion
         #region Vorbis Module Loading & Availability
@@ -156,6 +159,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when both modules and the encoder entry points are available.</returns>
         private static bool EnsureVorbisModules()
         {
+            lock (VorbisInitLock)
+            {
             if (_vorbisProbed)
             {
                 return _vorbisModule != IntPtr.Zero && _oggModule != IntPtr.Zero;
@@ -184,6 +189,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     continue;
                 }
 
+                if (!NativeLibraryBitness.IsCompatible(oggPath) || !NativeLibraryBitness.IsCompatible(vorbisPath))
+                {
+                    if (_vorbisBitnessProblem == null)
+                    {
+                        _vorbisBitnessProblem = !NativeLibraryBitness.IsCompatible(oggPath) ? oggPath : vorbisPath;
+                    }
+                    continue;
+                }
+
                 // libvorbis links against libogg by name (the x64 build imports libogg64.dll), so its own folder
                 // must take part in the dependency search. Plain LoadLibraryW only searches the application and
                 // system directories and fails with "module not found".
@@ -191,6 +205,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _vorbisModule = LoadLibraryExW(vorbisPath, IntPtr.Zero, LoadLibrarySearchFlags);
                 if (_oggModule != IntPtr.Zero && _vorbisModule != IntPtr.Zero)
                 {
+                    _vorbisBitnessProblem = null;
                     break;
                 }
 
@@ -199,6 +214,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return _vorbisModule != IntPtr.Zero && _oggModule != IntPtr.Zero;
+            }
         }
 
         /// <summary>
@@ -266,7 +282,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (!EnsureVorbisModules())
             {
-                reason = "The libvorbis/libogg encoder was not found (vorbis\\" + NativeFmod.ArchFolderName + ").";
+                reason = Utilities.DescribeUnavailableEncoder(
+                    "The libvorbis/libogg encoder was not found (vorbis\\" + NativeFmod.ArchFolderName + ").",
+                    "The libvorbis/libogg encoder",
+                    _vorbisBitnessProblem);
                 return false;
             }
 

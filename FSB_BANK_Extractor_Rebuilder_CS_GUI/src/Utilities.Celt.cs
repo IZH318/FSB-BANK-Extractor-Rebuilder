@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -54,6 +54,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Largest block seen in practice; a length field beyond this means the stream is not a CELT stream.
         /// </summary>
         private const int CELT_MAX_FRAME_BYTES = 0x200;
+
+        /// <summary>PCM16 output ceiling that keeps a hostile/corrupt payload from requesting gigabytes.</summary>
+        private const long CELT_MAX_OUTPUT_BYTES = 512L * 1024 * 1024;
 
         /// <summary>
         /// Largest CELT payload accepted from one sub-sound; a longer one is treated as unreadable metadata.
@@ -137,8 +140,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static IntPtr _celtModule0061;
         private static IntPtr _celtModule0110;
 
+        /// <summary>
+        /// Set once the arity guard has reported a plain build whose mode-create signature disagrees with the
+        /// container, so a whole bank of such samples produces one diagnostic instead of one per sub-sound.
+        /// </summary>
+        private static bool _celtArityMismatchReported;
+
+        internal static string LastCeltLoadProblem { get; private set; }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryW(string lpFileName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FreeLibrary(IntPtr hModule);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
         private static extern IntPtr GetProcAddress(IntPtr hModule, string lpProcName);
@@ -384,6 +398,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return null;
             }
 
+            // A plain (unsuffixed) libcelt build carries no revision marker of its own, and the two revisions do not
+            // agree on the celt_mode_create signature: 0.6.1 takes (rate, channels, frameSize, error) while 0.11.0
+            // takes (rate, frameSize, error). Calling the wrong arity corrupts the stack before any later check can
+            // run, so the arity of such a build is identified here - from the 0.11.0-only celt_decoder_create_custom
+            // export - and refused when it disagrees with the container's bitstream version. The bundled builds rename
+            // every export with the version suffix, which states the arity in the export name, so they are untouched.
+            if (!UsesVersionSuffixedCeltExports(module, suffix))
+            {
+                bool plainBuildIs0110 = GetProcAddress(module, "celt_decoder_create_custom") != IntPtr.Zero;
+                if (plainBuildIs0110 != isNewLibrary)
+                {
+                    string arityProblem = string.Format(
+                        "GetDecodedWavBytes: the plain libcelt build exposes the {0} celt_mode_create arity but the " +
+                        "container declares bitstream version 0x{1:X8}; refusing the mismatched call.",
+                        plainBuildIs0110 ? "0.11.0" : "0.6.1", version);
+                    Debug.WriteLine(arityProblem);
+                    if (!_celtArityMismatchReported)
+                    {
+                        _celtArityMismatchReported = true;
+                        RecordDiagnostic(arityProblem);
+                    }
+
+                    return null;
+                }
+            }
+
             int error;
             IntPtr mode;
             if (isNewLibrary)
@@ -440,16 +480,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // length of 0 (unknown) or one above that ceiling therefore bounds nothing and is replaced by the
                 // ceiling itself, which is always finite - the decode loop is never left unbounded.
                 long payloadFrames = ((long)payload.Length / 9 + 1) * CELT_FRAME_SAMPLES;
-                int frameCapacity = declaredFrames > 0
-                    ? (int)Math.Min(declaredFrames, Math.Min(payloadFrames, int.MaxValue))
-                    : (int)Math.Min(payloadFrames, int.MaxValue);
+                long boundedFrames = declaredFrames > 0 ? Math.Min(declaredFrames, payloadFrames) : payloadFrames;
+                long memoryCapFrames = CELT_MAX_OUTPUT_BYTES / (2L * channels * CELT_FRAME_SAMPLES);
+                if (boundedFrames > memoryCapFrames)
+                {
+                    // A 64 MiB payload can claim gigabytes of PCM. Refusing is safer than a partial WAV that the
+                    // decoder would report as failed anyway, and it keeps the x86 build away from OOM.
+                    Debug.WriteLine($"GetDecodedWavBytes: CELT payload implies {boundedFrames} frames " +
+                        $"(cap {memoryCapFrames} for {channels}ch/{CELT_MAX_OUTPUT_BYTES} bytes); refusing.");
+                    return null;
+                }
+
+                int frameCapacity = (int)Math.Min(boundedFrames, int.MaxValue);
 
                 // The preallocation is capped as well: even the payload-derived ceiling reserves far more memory
                 // than a normal sample needs, so the list grows on demand past that point.
                 const int MaxPreallocatedFrames = 1 << 20;
-                int sampleCapacity = (int)Math.Min((long)frameCapacity * channels, MaxPreallocatedFrames);
+                int preallocFrames = maxFrames > 0 ? Math.Min(frameCapacity, maxFrames) : frameCapacity;
+                int sampleCapacity = (int)Math.Min((long)preallocFrames * channels, MaxPreallocatedFrames);
                 var samples = new List<short>(sampleCapacity);
                 short[] framePcm = new short[CELT_FRAME_SAMPLES * 2];
+                // One frame-sized scratch for the whole walk; libcelt reads exactly 'frameSize' bytes and keeps
+                // nothing, and frameSize is bounded by CELT_MAX_FRAME_BYTES above.
+                byte[] block = new byte[CELT_MAX_FRAME_BYTES];
 
                 int offset = 0;
                 long producedFrames = 0;
@@ -480,7 +533,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     stats.FramesAttempted++;
-                    byte[] block = new byte[frameSize];
                     Buffer.BlockCopy(payload, offset + 8, block, 0, frameSize);
 
                     // The two libraries disagree on this call: 0.11.0 expects the frame size as a fifth argument.
@@ -737,9 +789,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         continue;
                     }
 
+                    if (!NativeLibraryBitness.IsCompatible(candidate))
+                    {
+                        if (LastCeltLoadProblem == null)
+                        {
+                            LastCeltLoadProblem = candidate;
+                        }
+                        Debug.WriteLine($"GetDecodedWavBytes: '{candidate}' is the wrong bitness for {NativeLibraryBitness.ProcessArchitectureName}.");
+                        continue;
+                    }
+
                     IntPtr module = LoadLibraryW(candidate);
                     if (module != IntPtr.Zero)
                     {
+                        LastCeltLoadProblem = null;
                         cached = module;
                         return module;
                     }
@@ -804,6 +867,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static T ResolveCeltExport<T>(IntPtr module, string baseName, string suffix) where T : class
         {
             return GetDelegate<T>(module, baseName + suffix) ?? GetDelegate<T>(module, baseName);
+        }
+
+        /// <summary>
+        /// Reports whether a module exposes the version-suffixed exports the bundled libcelt builds are renamed with.
+        /// </summary>
+        /// <param name="module">Loaded libcelt module.</param>
+        /// <param name="suffix"><c>_0061</c> or <c>_0110</c>.</param>
+        /// <returns><c>true</c> for a bundled (renamed) build; <c>false</c> for a plain libcelt build, whose exports
+        /// carry no revision in their names and whose call arities therefore have to be identified separately.</returns>
+        private static bool UsesVersionSuffixedCeltExports(IntPtr module, string suffix)
+        {
+            return GetProcAddress(module, "celt_mode_create" + suffix) != IntPtr.Zero
+                || GetProcAddress(module, "celt_decode" + suffix) != IntPtr.Zero;
         }
 
         /// <summary>

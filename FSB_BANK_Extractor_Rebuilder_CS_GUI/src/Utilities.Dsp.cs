@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -98,6 +98,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             short[] pcm = new short[totalFrames * channels];
             int[] previous1 = new int[channels];
             int[] previous2 = new int[channels];
+            // One 8-byte staging frame for the whole decode: DecodeDspFrame reads it synchronously, so the
+            // interleaved gather and the planar copy can share it.
+            byte[] frameBytes = new byte[DSP_FRAME_SIZE];
 
             int interleavedStride = DSP_FRAME_SIZE * channels;
             int planarStride = framesPerChannel * DSP_FRAME_SIZE;
@@ -112,7 +115,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 for (int channel = 0; channel < channels; channel++)
                 {
-                    byte[] frameBytes;
                     if (info.NonInterleaved || channels == 1)
                     {
                         // One contiguous run per channel (or a single channel, where both layouts are the same).
@@ -124,18 +126,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             return null;
                         }
 
-                        frameBytes = new byte[DSP_FRAME_SIZE];
                         Buffer.BlockCopy(rawData, start, frameBytes, 0, DSP_FRAME_SIZE);
                     }
-                    else
+                    else if (!TryExtractInterleavedFrame(rawData, frame * interleavedStride, channel, channels, frameBytes))
                     {
-                        frameBytes = ExtractInterleavedFrame(rawData, frame * interleavedStride, channel, channels);
-                        if (frameBytes == null)
-                        {
-                            // The interleaved view of the payload is shorter than the planar one here, and both
-                            // layouts must fail the same way for the same damaged file.
-                            return null;
-                        }
+                        // The interleaved view of the payload is shorter than the planar one here, and both
+                        // layouts must fail the same way for the same damaged file.
+                        return null;
                     }
 
                     if (!DecodeDspFrame(frameBytes, channel, coefficients, previous1, previous2, pcm, frameOffset, totalFrames, channels))
@@ -166,22 +163,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="frameStart">Offset of the interleaved frame group.</param>
         /// <param name="channel">Channel to extract.</param>
         /// <param name="channels">Channel count.</param>
-        /// <returns>The channel's frame bytes, or <c>null</c> when the payload ends before the frame does.</returns>
-        private static byte[] ExtractInterleavedFrame(byte[] rawData, int frameStart, int channel, int channels)
+        /// <param name="frame">Caller-owned DSP_FRAME_SIZE scratch buffer to fill.</param>
+        /// <returns><c>true</c> when the whole frame fit in the payload.</returns>
+        private static bool TryExtractInterleavedFrame(byte[] rawData, int frameStart, int channel, int channels, byte[] frame)
         {
             // Two-byte units alternate between the channels: (unit, channel) pairs per frame.
-            byte[] frame = new byte[DSP_FRAME_SIZE];
             for (int i = 0; i < DSP_FRAME_SIZE; i++)
             {
                 int source = frameStart + (i / 2) * 2 * channels + (i % 2) + 2 * channel;
                 if (source < 0 || source >= rawData.Length)
                 {
-                    return null;
+                    return false;
                 }
 
                 frame[i] = rawData[source];
             }
-            return frame;
+            return true;
         }
 
         /// <summary>

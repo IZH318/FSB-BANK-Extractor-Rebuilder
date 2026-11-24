@@ -11,12 +11,13 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -127,29 +128,85 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="destinationPath">The file to replace or create. Must not be <c>null</c>.</param>
         /// <remarks>
         /// <c>File.Copy(source, destination, true)</c> truncates the destination before it copies, so a failure in
-        /// the middle leaves a partial file behind. This helper prefers <see cref="File.Replace(string, string, string)"/>
-        /// and falls back to delete-then-move on any IOException, PlatformNotSupportedException or
-        /// UnauthorizedAccessException - not only on a foreign volume - and that fallback deletes the destination
-        /// before the move, so a move that then fails leaves no destination file at all.
+        /// the middle leaves a partial file behind. This helper never deletes the destination first: on one volume it
+        /// uses <see cref="File.Replace(string, string, string)"/> and then <c>MoveFileEx</c> with
+        /// <c>MOVEFILE_REPLACE_EXISTING</c>, and otherwise it stages a complete copy beside the destination and moves
+        /// that into place, so a failed replacement leaves the previous file intact.
         /// </remarks>
         public static void ReplaceFileAtomic(string sourcePath, string destinationPath)
         {
+            if (string.IsNullOrEmpty(sourcePath) || string.IsNullOrEmpty(destinationPath))
+            {
+                throw new ArgumentException("ReplaceFileAtomic requires a source and a destination path.");
+            }
+
+            if (!File.Exists(sourcePath))
+            {
+                throw new FileNotFoundException("The replacement source was not found.", sourcePath);
+            }
+
             if (!File.Exists(destinationPath))
             {
                 File.Move(sourcePath, destinationPath);
                 return;
             }
 
+            bool sameVolume = string.Equals(
+                Path.GetPathRoot(Path.GetFullPath(sourcePath)),
+                Path.GetPathRoot(Path.GetFullPath(destinationPath)),
+                StringComparison.OrdinalIgnoreCase);
+
+            if (sameVolume)
+            {
+                try
+                {
+                    File.Replace(sourcePath, destinationPath, null, true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
+                {
+                }
+
+                // Unlike Delete+Move, MoveFileEx replaces in one step: a failure leaves the old destination intact.
+                if (MoveFileEx(sourcePath, destinationPath, MoveFileReplaceExisting | MoveFileWriteThrough))
+                {
+                    return;
+                }
+            }
+
+            // Different volume or the volume refused the replace: stage a complete copy beside the destination and
+            // move that into place. The previous file is never deleted first.
+            string directory = Path.GetDirectoryName(Path.GetFullPath(destinationPath));
+            if (string.IsNullOrEmpty(directory))
+            {
+                directory = Directory.GetCurrentDirectory();
+            }
+
+            string stagedPath = Path.Combine(directory, "~rf" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
             try
             {
-                File.Replace(sourcePath, destinationPath, null);
+                File.Copy(sourcePath, stagedPath, true);
+                if (!MoveFileEx(stagedPath, destinationPath, MoveFileReplaceExisting | MoveFileWriteThrough))
+                {
+                    throw new IOException(
+                        "The replacement could not be moved into place (Win32 error " + Marshal.GetLastWin32Error() +
+                        "). The previous file was left unchanged.");
+                }
             }
-            catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
+            finally
             {
-                File.Delete(destinationPath);
-                File.Move(sourcePath, destinationPath);
+                TryDeleteFile(stagedPath);
             }
+
+            // Only the staged path branches leave the source behind; File.Replace and MoveFileEx consume it.
+            TryDeleteFile(sourcePath);
         }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existingFileName, string newFileName, uint flags);
+
+        private const uint MoveFileReplaceExisting = 0x00000001;
+        private const uint MoveFileWriteThrough = 0x00000008;
 
         /// <summary>
         /// Finds the value of one detail row produced by <c>NodeData.GetDetails</c>.
@@ -314,6 +371,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Reports whether an exception is a file-system or resource failure rather than malformed data.
+        /// </summary>
+        /// <param name="ex">The exception to classify.</param>
+        /// <returns><c>true</c> when retrying later or reporting a storage problem is appropriate.</returns>
+        /// <remarks>
+        /// Used by the decryption validation layer to keep "the file could not be read" separate from "the keyword
+        /// is wrong". A malformed ciphertext is rejected by the validators with a result, never by one of these
+        /// exceptions, so this predicate cannot reclassify a wrong key.
+        /// </remarks>
+        internal static bool IsStorageFailureException(Exception ex)
+        {
+            return ex is IOException
+                || ex is UnauthorizedAccessException
+                || ex is OutOfMemoryException
+                || ex is NotSupportedException;
+        }
+
         #endregion
 
         #region String & Path Helpers
@@ -342,12 +417,163 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Returns a stable eight-digit hexadecimal tag for a name.
+        /// </summary>
+        /// <param name="value">Original name.</param>
+        /// <returns>The tag, identical for the same input across processes and runs.</returns>
+        internal static string ComputeStableNameHash(string value)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty));
+                return BitConverter.ToString(digest, 0, 4).Replace("-", string.Empty);
+            }
+        }
+
+        /// <summary>
+        /// Limits a file name while keeping its extension, for example <c>long…_hA1B2C3D4.ogg</c>.
+        /// </summary>
+        /// <param name="value">File name to limit.</param>
+        /// <param name="maxUnits">Maximum length in Unicode code units.</param>
+        /// <returns>The limited name, or <paramref name="value"/> when it already fits.</returns>
+        internal static string TruncateFileName(string value, int maxUnits)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= maxUnits)
+            {
+                return value;
+            }
+
+            int extensionStart = value.LastIndexOf('.');
+            if (extensionStart <= 0)
+            {
+                return TruncateComponent(value, maxUnits);
+            }
+
+            string extension = value.Substring(extensionStart);
+            if (extension.Length < 2 || extension.Length > MAX_PRESERVED_EXTENSION_UNITS)
+            {
+                return TruncateComponent(value, maxUnits);
+            }
+
+            int stemBudget = maxUnits - extension.Length;
+            if (stemBudget < STABLE_HASH_UNITS + 1)
+            {
+                // The budget is so small that a tag and the extension cannot both fit. Keep the extension and a short
+                // readable prefix; losing the extension would make the file unusable to its consumer.
+                if (maxUnits <= extension.Length)
+                {
+                    return extension.Substring(0, Math.Max(0, maxUnits));
+                }
+
+                int keep = Math.Max(0, maxUnits - extension.Length);
+                return value.Substring(0, Math.Min(keep, extensionStart)).TrimEnd('.', ' ') + extension;
+            }
+
+            return TruncateComponent(value.Substring(0, extensionStart), stemBudget) + extension;
+        }
+
+        /// <summary>
+        /// Limits a path component to a number of UTF-16 code units, adding a stable hash when it is cut.
+        /// </summary>
+        /// <param name="value">Component to limit.</param>
+        /// <param name="maxUnits">Maximum length in Unicode code units.</param>
+        /// <returns>The original value when it fits, otherwise a readable prefix plus a stable tag.</returns>
+        /// <remarks>
+        /// The hash is taken from the value this call was handed. Callers already pass their final budget
+        /// (<see cref="AvailableStemUnits"/> or <see cref="SanitizeFileName(string,int)"/>), so one pass is enough and a
+        /// tag is never reused from an earlier pass: reusing it made the result depend on how many times the value had
+        /// been clamped, and a second pass over an already clamped name now simply hashes that name. A surrogate pair is
+        /// never split, because half of one is not a valid string and Windows rejects it.
+        /// </remarks>
+        internal static string TruncateComponent(string value, int maxUnits)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return SANITIZATION_REPLACEMENT_CHAR.ToString();
+            }
+
+            if (maxUnits < STABLE_HASH_UNITS)
+            {
+                maxUnits = STABLE_HASH_UNITS;
+            }
+
+            if (value.Length <= maxUnits)
+            {
+                return value;
+            }
+
+            string tag = STABLE_HASH_TAG + ComputeStableNameHash(value);
+
+            int keep = maxUnits - tag.Length;
+            if (keep <= 0)
+            {
+                return tag;
+            }
+
+            if (char.IsHighSurrogate(value[keep - 1]))
+            {
+                keep--;
+            }
+
+            return value.Substring(0, keep).TrimEnd('.', ' ') + tag;
+        }
+
+        /// <summary>
+        /// Returns how many code units a file stem may use inside a directory without overflowing the path budget.
+        /// </summary>
+        /// <param name="directory">Target directory.</param>
+        /// <param name="extension">Extension that will be appended.</param>
+        /// <param name="reservedTailUnits">Units reserved for suffixes such as <c>.partial</c> or <c>_999</c>.</param>
+        /// <returns>The stem budget, clamped by the component limit and the total-path budget.</returns>
+        internal static int AvailableStemUnits(string directory, string extension, int reservedTailUnits)
+        {
+            string ext = extension ?? string.Empty;
+            int used = (directory ?? string.Empty).Length + 1 + ext.Length + reservedTailUnits;
+            return Math.Max(STABLE_HASH_UNITS,
+                Math.Min(PATH_LENGTH_BUDGET - used, FILESYSTEM_MAX_COMPONENT_UNITS - ext.Length - reservedTailUnits));
+        }
+
+        /// <summary>
         /// Sanitizes a string to be used as a valid file name by replacing illegal characters.
         /// </summary>
         /// <param name="name">The proposed file name. Can be <c>null</c> or empty.</param>
-        /// <returns>A sanitized string that is safe to use as a file name.</returns>
+        /// <returns>A sanitized string that is safe to use as a file name, at most 120 code units long.</returns>
+        /// <remarks>
+        /// Shorthand for <see cref="SanitizeFileName(string,int)"/> with <c>SANITIZED_NAME_MAX_UNITS</c>. A caller that
+        /// already knows its budget from <see cref="AvailableStemUnits"/> should pass it to the two-argument overload
+        /// instead of clamping the result again: the length pass then happens once, with the budget that matters, and
+        /// the name is not hashed twice.
+        /// </remarks>
         public static string SanitizeFileName(string name)
         {
+            return SanitizeFileName(name, SANITIZED_NAME_MAX_UNITS);
+        }
+
+        /// <summary>
+        /// Sanitizes a string to be used as a valid file name, limiting it to a caller-supplied length.
+        /// </summary>
+        /// <param name="name">The proposed file name. Can be <c>null</c> or empty.</param>
+        /// <param name="maxUnits">
+        /// Maximum length in Unicode code units. A value outside the usable range is clamped to it, and a non-positive
+        /// value means <c>SANITIZED_NAME_MAX_UNITS</c>.
+        /// </param>
+        /// <returns>A sanitized string that is safe to use as a file name and fits <paramref name="maxUnits"/>.</returns>
+        /// <remarks>
+        /// The length limit is applied exactly once, at the end, and through <see cref="TruncateFileName"/> so a real
+        /// extension survives the cut. Applying it twice (here and again in the caller) is what made a long name grow a
+        /// second tag, so callers must pass their final budget here and use the result as it comes back. A name that
+        /// already fits the limit is returned untruncated; invalid characters are still sanitized above.
+        /// </remarks>
+        public static string SanitizeFileName(string name, int maxUnits)
+        {
+            if (maxUnits <= 0)
+            {
+                maxUnits = SANITIZED_NAME_MAX_UNITS;
+            }
+
+            // The stable tag is the shortest result this produces, and the component limit is the hard ceiling.
+            maxUnits = Math.Max(STABLE_HASH_UNITS, Math.Min(maxUnits, FILESYSTEM_MAX_COMPONENT_UNITS));
+
             if (string.IsNullOrWhiteSpace(name))
             {
                 return SANITIZATION_REPLACEMENT_CHAR.ToString();
@@ -378,7 +604,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Separate extension (stem before first '.') and check stem against reserved OS file names (e.g., CON, PRN, LPT1).
-            // If matched, wrap stem in underscores to make it valid.
+            // If matched, wrap stem in underscores to make it valid. The wrapping happens before the single length pass
+            // below, so its two extra units are already accounted for when the name is clamped.
             int dotIndex = sanitized.IndexOf('.');
             string stem = dotIndex >= 0 ? sanitized.Substring(0, dotIndex) : sanitized;
             string extension = dotIndex >= 0 ? sanitized.Substring(dotIndex) : string.Empty;
@@ -389,7 +616,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 sanitized = SANITIZATION_REPLACEMENT_CHAR + stemToCheck + SANITIZATION_REPLACEMENT_CHAR + extension;
             }
 
-            return sanitized;
+            // FMOD can return up to MAX_NAME_LENGTH characters, so appending ".wav" to an uncut stem already exceeds
+            // the 255-unit component limit. The cap is applied once here, keeping a real extension; the caller must not
+            // clamp the result again.
+            return TruncateFileName(sanitized, maxUnits);
         }
 
         /// <summary>

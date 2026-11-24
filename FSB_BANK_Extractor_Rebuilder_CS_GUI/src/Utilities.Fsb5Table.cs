@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-18
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -199,6 +199,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The entries, or <c>null</c> when the container cannot be interpreted.</returns>
         public static List<Fsb5SampleEntry> ParseFsb5SampleTable(string path, long fsbOffset)
         {
+            List<Fsb5SampleEntry> entries = ParseFsb5SampleTable(path, fsbOffset, out Exception storageFailure);
+            if (storageFailure != null)
+            {
+                System.Diagnostics.Debug.WriteLine("ParseFsb5SampleTable: " + storageFailure.Message);
+                Utilities.RecordDiagnostic(
+                    $"ParseFsb5SampleTable: '{System.IO.Path.GetFileName(path)}': {storageFailure.Message}");
+            }
+
+            return entries;
+        }
+
+        /// <summary>
+        /// Walks the FSB5 sample table and reports a storage failure separately from malformed data.
+        /// </summary>
+        /// <param name="path">Container path.</param>
+        /// <param name="fsbOffset">Offset of the FSB chunk inside the file.</param>
+        /// <param name="storageFailure">Receives a file-system/resource failure; <c>null</c> when the table was parsed or rejected as malformed.</param>
+        /// <returns>The entries, or <c>null</c> when the container cannot be interpreted.</returns>
+        internal static List<Fsb5SampleEntry> ParseFsb5SampleTable(string path, long fsbOffset, out Exception storageFailure)
+        {
+            storageFailure = null;
             try
             {
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -472,6 +493,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     return entries;
                 }
+            }
+            catch (Exception ex) when (Utilities.IsStorageFailureException(ex))
+            {
+                storageFailure = ex;
+                return null;
             }
             catch (Exception ex)
             {

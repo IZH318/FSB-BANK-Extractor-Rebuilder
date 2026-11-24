@@ -10,10 +10,16 @@
  * <c>CreateSuccessResult</c> and <c>IsChildProcessStarted</c>).
  * The code is a verbatim move from the former single-file RebuildService.cs.
  *
+ * <c>RebuildAsync</c> is a thin wrapper around the rebuild workflow (<c>RunRebuildCoreAsync</c>):
+ * it releases the temporary workspace of a run that ended in a terminal status from its own
+ * <c>finally</c>, once the result is known. The decision itself lives in
+ * <c>RebuildService.Workflow.cs</c> (<c>EvaluateWorkspaceRelease</c>), which keeps a successful
+ * build and an oversize confirmation in place for their owners.
+ *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -130,6 +136,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  3) Run the build tool, using binary search optimization for Vorbis.
         ///  4) Patch the newly built FSB data back into the final container file.
         ///  5) Finalize the operation and perform cleanup.
+        ///
+        /// The temporary workspace of a run that ended in <see cref="RebuildStatus.Failed"/> or
+        /// <see cref="RebuildStatus.CancelledByUser"/> - or that produced no result at all - is released by this method
+        /// itself, from a <c>finally</c> once the result is known, so a caller that never receives a usable result no
+        /// longer has to remember to delete the folder. <see cref="RebuildStatus.Success"/> and
+        /// <see cref="RebuildStatus.OversizedConfirmationNeeded"/> keep their folder: the first is owned by the caller
+        /// that takes the delivered file from it, the second still has to supply <c>previousResult.TemporaryFsbPath</c>
+        /// to the confirmation retry. A run that reused a previous result leaves that folder alone for the same reason.
+        /// The release is idempotent, so the caller's own <see cref="ReleaseWorkspaceAsync"/> after this method returned
+        /// is a no-op for a folder that is already gone.
         /// </remarks>
         /// <param name="cancellationToken">
         /// Cancels the rebuild. The token is bound to the running fsbankcl.exe through a kill registration, so the
@@ -146,6 +162,80 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool forceOversize = false,
             RebuildResult previousResult = null,
             CancellationToken cancellationToken = default(CancellationToken))
+        {
+            // A run that is retried from a previous result builds its container from the FSB that result left in the
+            // workspace, so it works inside the caller's folder instead of one of its own. The release step below has to
+            // know that: deleting that folder would invalidate the very result this run was started from.
+            bool reusedPreviousWorkspace = previousResult != null
+                && !string.IsNullOrEmpty(previousResult.TemporaryFsbPath);
+
+            RebuildResult result = null;
+            try
+            {
+                result = await RunRebuildCoreAsync(
+                    targetNode,
+                    batchReplacements,
+                    finalSavePath,
+                    options,
+                    progress,
+                    forceOversize,
+                    previousResult,
+                    cancellationToken).ConfigureAwait(false);
+
+                return result;
+            }
+            finally
+            {
+                // The release runs from a finally after the result is known, because every exit path of the workflow
+                // reaches it: an early refusal, a failed or cancelled build, and the run that threw out of the workflow
+                // and left no result at all. That is what stops the extracted audio of a dead run from staying in the
+                // temp folder until the next rebuild of the same container. A result that still owns its folder -
+                // Success for the caller that takes the delivered file from it, OversizedConfirmationNeeded for the
+                // confirmation retry that reads previousResult.TemporaryFsbPath - is kept by the decision table, and
+                // cleanup can never mask the outcome the rebuild already produced.
+                try
+                {
+                    await ReleaseTerminalWorkspaceAsync(result, reusedPreviousWorkspace).ConfigureAwait(false);
+                }
+                catch (Exception cleanupEx)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Failed to release the rebuild workspace: {cleanupEx.Message}");
+                }
+
+                // Cleared only after the release: a result that names no folder is resolved through the workspace this
+                // service tracked for the run, which is gone once this field is cleared.
+                _activeWorkspacePath = null;
+            }
+        }
+
+        #endregion
+        #region Rebuild Workflow Core
+        /// <summary>
+        /// Runs the rebuild workflow and returns its result without releasing the workspace it used.
+        /// </summary>
+        /// <param name="targetNode">The audio data node representing the target FSB container. Must not be null.</param>
+        /// <param name="batchReplacements">The replacement items to write into the container. Must not be null.</param>
+        /// <param name="finalSavePath">The full path where the rebuilt file is saved. Must not be null.</param>
+        /// <param name="options">Configuration options for the rebuild process. Must not be null.</param>
+        /// <param name="progress">An object to report progress updates to the UI. Can be null if not needed.</param>
+        /// <param name="forceOversize">If set to <c>true</c>, proceeds even if the file size exceeds the original.</param>
+        /// <param name="previousResult">The result of a previous attempt to allow workspace reuse. Can be null on the first attempt.</param>
+        /// <param name="cancellationToken">Cancels the rebuild: the token also kills the running fsbankcl.exe build, and the workflow stops between phases and between quality trials.</param>
+        /// <returns>The <see cref="RebuildResult"/> of the run.</returns>
+        /// <remarks>
+        /// This is the rebuild workflow itself, split out of <see cref="RebuildAsync"/> so that method can release the
+        /// workspace from its <c>finally</c> with the finished result in hand. Nothing here deletes the folder the run
+        /// worked in, because the result that names it is what the caller may still read the delivered file from.
+        /// </remarks>
+        private async Task<RebuildResult> RunRebuildCoreAsync(
+            AudioDataNode targetNode,
+            List<BatchItem> batchReplacements,
+            string finalSavePath,
+            RebuildOptions options,
+            IProgress<ProgressReport> progress,
+            bool forceOversize,
+            RebuildResult previousResult,
+            CancellationToken cancellationToken)
         {
             string workspacePath = previousResult?.WorkspacePath;
 
@@ -387,10 +477,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 return new RebuildResult { Status = RebuildStatus.Failed, Message = failureMessage, WorkspacePath = workspacePath };
-            }
-            finally
-            {
-                _activeWorkspacePath = null;
             }
         }
 

@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -42,6 +42,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 txtSearch.SelectAll();
                 return true;
             }
+
+            // ESC stops the job in flight (load, extraction or rebuild). It is consumed only while a cancellable job
+            // actually shows its Cancel button; every other case falls through so ESC keeps its usual meaning.
+            if (keyData == Keys.Escape)
+            {
+                if (_isClosing || this.IsDisposed || !this.IsHandleCreated || _currentState == ApplicationState.Idle)
+                {
+                    return base.ProcessCmdKey(ref msg, keyData);
+                }
+
+                if (_cancelButton == null || !_cancelButton.Visible)
+                {
+                    return base.ProcessCmdKey(ref msg, keyData);
+                }
+
+                // Key auto-repeat: the button is disabled after the first click. Swallow the repeat instead of
+                // letting it produce the system beep.
+                if (_cancelButton.Enabled)
+                {
+                    CancelCurrentJob();
+                }
+
+                return true;
+            }
+
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -104,6 +129,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _scanStopwatch.Restart();
                     break;
             }
+        }
+
+        /// <summary>
+        /// True while the form can still take UI writes: alive, handle up, shutdown not started.
+        /// </summary>
+        private bool CanTouchUi
+        {
+            get { return !_isClosing && !IsDisposed && IsHandleCreated; }
+        }
+
+        /// <summary>
+        /// Claims the UI for a new operation in one step, so a click that arrives behind a modal picker cannot
+        /// start a second run.
+        /// </summary>
+        /// <param name="busyState">The state the caller is about to run in.</param>
+        /// <returns><c>true</c> when the state was taken; the caller must release it in its finally.</returns>
+        /// <remarks>
+        /// UI-thread only: there is no message pump between the check and the transition, so two clicks cannot both
+        /// observe Idle. <see cref="SetApplicationState"/> returns silently when the form is closing, so the field is
+        /// the success test.
+        /// </remarks>
+        private bool TryBeginOperation(ApplicationState busyState)
+        {
+            if (!CanTouchUi || _currentState != ApplicationState.Idle)
+            {
+                return false;
+            }
+
+            SetApplicationState(busyState);
+            return _currentState == busyState;
         }
 
         /// <summary>

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -116,9 +116,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </param>
         /// <param name="clearSnapshot">
         /// When <c>true</c> (the default), the published snapshot is dropped so the next item never draws the previous
-        /// one. A detach passes <c>false</c> to keep the last figure on screen.
+        /// one. A detach passes <c>false</c>, which leaves the snapshot in the field, but the reader is already
+        /// disabled by the first statement of this method and AcquireVectorscopeSnapshot returns null while it is
+        /// disabled, so the kept figure is not drawn.
         /// </param>
-        private void StopVectorscopeReader(bool drain = false)
+        private void StopVectorscopeReader(bool drain = false, bool clearSnapshot = true)
         {
             _vectorscopeReaderEnabled = false;
 
@@ -162,12 +164,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // Drop the published window so a stale figure is never drawn for the next item.
-            lock (_vectorscopeLock)
+            // Drop the published window so a stale figure is never drawn for the next item. A detach passes false, which
+            // only leaves the snapshot in the field: _vectorscopeReaderEnabled was cleared at the top of this method
+            // and AcquireVectorscopeSnapshot returns null while it is false, so the kept figure is never drawn again.
+            // The next attach clears it in ResetAnalysis either way.
+            if (clearSnapshot)
             {
-                _vectorscopeSnapshot = null;
-                _vectorscopeConsumerIndex = -1;
-                _vectorscopePublishedIndex = -1;
+                lock (_vectorscopeLock)
+                {
+                    _vectorscopeSnapshot = null;
+                    _vectorscopeConsumerIndex = -1;
+                    _vectorscopePublishedIndex = -1;
+                }
             }
         }
 
@@ -253,6 +261,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 RESULT openResult;
                 lock (syncLock)
                 {
+                    if (!IsAttachedSessionLive())
+                    {
+                        DisableVectorscopeReaderIfCurrent(generation);
+                        return;
+                    }
                     openResult = _coreSystem.createSound(_sourcePath, MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS, ref exinfo, out dedicatedSound);
                 }
                 if (openResult != RESULT.OK || !dedicatedSound.hasHandle())
@@ -423,27 +436,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>True while the channel is live and worth reading.</returns>
         private bool IsVectorscopeChannelLive(object syncLock)
         {
-            if (!_activeChannel.hasHandle())
-            {
-                return false;
-            }
-
-            bool paused;
             lock (syncLock)
             {
+                if (!IsAttachedSessionLive() || !_activeChannel.hasHandle())
+                {
+                    return false;
+                }
+
+                bool paused;
                 _activeChannel.getPaused(out paused);
-            }
-            if (paused)
-            {
-                return false;
-            }
+                if (paused)
+                {
+                    return false;
+                }
 
-            bool playing;
-            lock (syncLock)
-            {
+                bool playing;
                 _activeChannel.isPlaying(out playing);
+                return playing;
             }
-            return playing;
         }
 
         #endregion
@@ -479,17 +489,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _vectorscopeReadInFlight = true;
             try
             {
-                // The reader only runs for a live channel.
-                if (!_activeChannel.hasHandle())
-                {
-                    return false;
-                }
-
                 // The newest audible frame: the mixer position minus the output latency, both in PCM frames.
-                // getPosition(TIMEUNIT.PCM), the latency and seekData all work in PCM frames, not bytes.
+                // getPosition(TIMEUNIT.PCM), the latency and seekData all work in PCM frames, not bytes. The
+                // liveness check runs under the same lock as the call, so a session torn down on another thread
+                // cannot be read here.
                 uint positionFrames;
                 lock (syncLock)
                 {
+                    if (!IsAttachedSessionLive() || !_activeChannel.hasHandle())
+                    {
+                        return false;
+                    }
                     _activeChannel.getPosition(out positionFrames, TIMEUNIT.PCM);
                 }
                 long latencyFrames = GetVectorscopeLatencyFrames(syncLock);
@@ -674,6 +684,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 RESULT result;
                 lock (syncLock)
                 {
+                    if (!IsAttachedSessionLive())
+                    {
+                        return 0;
+                    }
                     result = _coreSystem.getDSPBufferSize(out bufferLength, out numBuffers);
                 }
                 if (result == RESULT.OK && bufferLength > 0 && numBuffers > 0)

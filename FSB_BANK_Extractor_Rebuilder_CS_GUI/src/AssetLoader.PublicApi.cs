@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -59,7 +59,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             CancellationToken token)
         {
             var failedFiles = new ConcurrentBag<(string FilePath, Exception ex)>();
-            token.Register(() => _isClosing = true);
+            // Dispose the registration with the method: a callback that fires after this load returned used to flip
+            // the next loader instance's flag (the registration outlived the request).
+            using CancellationTokenRegistration registration = token.Register(() => _isClosing = true);
+            // The legacy sample walk checks this token between samples; the loader instance lives for one load, so
+            // this is set once and never leaks into a later load.
+            LoadToken = token;
 
             // A new load starts with no keyword: the dialog for this file set decides which one applies.
             Utilities.ResetEncryptedSession();
@@ -217,8 +222,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }, token);
 
-            if (_isClosing)
+            if (_isClosing || token.IsCancellationRequested)
             {
+                // A cancelled load never returns the subset it managed to parse: the caller publishes the tree as if
+                // the run had succeeded otherwise.
                 return (new List<TreeNode>(), failedFiles);
             }
 

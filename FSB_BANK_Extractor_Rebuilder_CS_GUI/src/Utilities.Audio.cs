@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -73,6 +73,350 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // version that cannot be read (INVALID_FSB_VERSION_CHAR) stays on the direct path.
             char fsbVersion = GetFsbVersion(info.SourcePath, info.FileOffset);
             return fsbVersion != '5' && fsbVersion != INVALID_FSB_VERSION_CHAR;
+        }
+
+        /// <summary>
+        /// Decides whether extraction must decode an item in memory instead of streaming it to disk.
+        /// </summary>
+        /// <param name="info">Sub-sound metadata.</param>
+        /// <returns><c>true</c> when the streaming writer cannot produce a correct WAV for this item.</returns>
+        /// <remarks>
+        /// Playback keeps streaming an FSB5 MPEG sub-sound: FMOD plays it from the container, so the decoded PCM
+        /// length never enters the decision. Extraction is different. FMOD reports the sub-sound's PCMBYTES from the
+        /// container's declared sample count, its readData does not stop at the end of the sub-sound, and a sample
+        /// that declares no count reports zero. A sample whose length is unusable or unverifiable is decoded in
+        /// memory, where the sample-table window bounds the read and the header is rebuilt from the bytes actually
+        /// decoded - as long as that is affordable for the payload, which
+        /// <see cref="PlanMpegExtraction"/> decides. An MPEG payload above that bound is never decoded in memory: it
+        /// either streams on its declared length (with a warning) or is refused with a reason the caller reports.
+        /// </remarks>
+        public static bool RequiresInMemoryExtraction(AudioInfo info)
+        {
+            if (RequiresInMemoryDecoding(info))
+            {
+                return true;
+            }
+
+            return PlanMpegExtraction(info).UseInMemory;
+        }
+
+        #endregion
+        #region MPEG Extraction Planning
+        /// <summary>
+        /// Largest MPEG payload whose decoded length may be recovered by decoding the sample in memory.
+        /// </summary>
+        /// <remarks>
+        /// An unverifiable length leaves two imperfect choices: stream a length FMOD only estimated, or decode the
+        /// whole sample in memory and rebuild the header from the bytes actually produced. The second is exact, but
+        /// it costs the payload plus its decoded PCM, so it is bounded to a size an ordinary sample can pay for.
+        /// Above the bound the sample is streamed on its declared length (with a warning) or refused, never decoded
+        /// in memory.
+        /// </remarks>
+        internal const uint MaxInMemoryMpegPayloadBytes = 64u * 1024u * 1024u;
+
+        /// <summary>
+        /// How an MPEG sub-sound's decoded length is known, and therefore how the sample has to be extracted.
+        /// </summary>
+        internal struct MpegExtractionPlan
+        {
+            /// <summary>
+            /// <c>true</c> when <see cref="PayloadPcmBytes"/> was derived from the stored frame sequence.
+            /// </summary>
+            public bool LengthVerified;
+
+            /// <summary>
+            /// The payload-derived decoded PCM byte count. Valid only when <see cref="LengthVerified"/> is set.
+            /// </summary>
+            public uint PayloadPcmBytes;
+
+            /// <summary>
+            /// <c>true</c> when the sample must be decoded in memory, where the header is rebuilt from the bytes that
+            /// are really decoded.
+            /// </summary>
+            public bool UseInMemory;
+
+            /// <summary>
+            /// A clause describing why the sample cannot be extracted safely, or <c>null</c> when it can.
+            /// </summary>
+            public string FailureReason;
+
+            /// <summary>
+            /// A clause describing an unverified length that is streamed anyway, or <c>null</c>.
+            /// </summary>
+            public string Warning;
+        }
+
+        // Classifying an MPEG sub-sound reads a payload of up to the scan bound, and every extraction path asks the
+        // same question: the batch loop and the single-item entry point decide the strategy, and the stream writer
+        // then needs the payload-derived length. The answer is therefore memoised per sub-sound, so one sample is
+        // scanned at most once, and each entry is qualified with the identity of the file it was derived from, so a
+        // rebuilt bank is classified again instead of being served the decision of the bytes it replaced.
+        private const int MpegExtractionPlanCacheLimit = 256;
+        private static readonly Dictionary<string, MpegExtractionPlan> _mpegExtractionPlans = new Dictionary<string, MpegExtractionPlan>();
+        private static readonly object _mpegExtractionPlansLock = new object();
+
+        /// <summary>
+        /// Resolves how an MPEG sub-sound has to be extracted, deriving its decoded length from the payload when that
+        /// is possible.
+        /// </summary>
+        /// <param name="info">Sub-sound metadata, including the payload window.</param>
+        /// <returns>
+        /// The plan for this sub-sound; every field is clear when the sub-sound is not MPEG, so a non-MPEG item keeps
+        /// streaming exactly as it did before.
+        /// </returns>
+        /// <remarks>
+        /// A sample that declares no sample count has no length FMOD could stream at all, and one whose stored frames
+        /// cannot be counted has no length that was verified, so neither is streamed on the container's word: they are
+        /// decoded in memory while that is affordable, and reported instead of guessed at when it is not. The one
+        /// exception is a declared length above the in-memory bound, which still streams: the payload cannot be held
+        /// in memory, so the audio FMOD can decode is kept and the unverified length is reported.
+        /// </remarks>
+        internal static MpegExtractionPlan PlanMpegExtraction(AudioInfo info)
+        {
+            if (info.Type != SOUND_TYPE.MPEG)
+            {
+                return new MpegExtractionPlan();
+            }
+
+            string cacheKey = TryBuildMpegPlanCacheKey(info);
+            if (cacheKey != null)
+            {
+                lock (_mpegExtractionPlansLock)
+                {
+                    if (_mpegExtractionPlans.TryGetValue(cacheKey, out MpegExtractionPlan cached))
+                    {
+                        return cached;
+                    }
+                }
+            }
+
+            MpegExtractionPlan plan = ComputeMpegExtractionPlan(info);
+
+            if (cacheKey != null)
+            {
+                lock (_mpegExtractionPlansLock)
+                {
+                    if (_mpegExtractionPlans.Count >= MpegExtractionPlanCacheLimit)
+                    {
+                        _mpegExtractionPlans.Clear();
+                    }
+
+                    _mpegExtractionPlans[cacheKey] = plan;
+                }
+            }
+
+            return plan;
+        }
+
+        /// <summary>
+        /// Classifies one MPEG sub-sound; see <see cref="PlanMpegExtraction"/>.
+        /// </summary>
+        /// <param name="info">Sub-sound metadata, including the payload window.</param>
+        /// <returns>The plan for this sub-sound.</returns>
+        private static MpegExtractionPlan ComputeMpegExtractionPlan(AudioInfo info)
+        {
+            var plan = new MpegExtractionPlan();
+
+            // The container's declared sample count is what FMOD turns into the PCMBYTES of the stream-to-disk path,
+            // so a sample that declares none is classified before its payload is scanned: there is no declared length
+            // to keep, and the scan therefore cannot change the decision.
+            bool declaresSampleCount = info.LengthPcm != 0;
+            if (declaresSampleCount && TryComputeMpegPayloadPcmBytes(info, out uint payloadPcmBytes))
+            {
+                plan.LengthVerified = true;
+                plan.PayloadPcmBytes = payloadPcmBytes;
+                return plan;
+            }
+
+            if (info.DataLength > MaxInMemoryMpegPayloadBytes)
+            {
+                if (declaresSampleCount)
+                {
+                    plan.Warning =
+                        $"its {info.DataLength}-byte MPEG payload is above the {MaxInMemoryMpegPayloadBytes}-byte bound " +
+                        $"for an in-memory decode and no frame count could be derived from it, so the declared " +
+                        $"{info.LengthPcm}-sample length is streamed unverified";
+                    return plan;
+                }
+
+                plan.FailureReason =
+                    $"its {info.DataLength}-byte MPEG payload declares no sample count and is above the " +
+                    $"{MaxInMemoryMpegPayloadBytes}-byte bound for an in-memory decode, so its decoded length cannot " +
+                    "be verified";
+                return plan;
+            }
+
+            plan.UseInMemory = true;
+            return plan;
+        }
+
+        /// <summary>
+        /// Builds the memo key of a plan, qualified with the identity of the source file.
+        /// </summary>
+        /// <param name="info">Sub-sound metadata.</param>
+        /// <returns>The key, or <c>null</c> when the source cannot be interrogated, so the plan is simply not memoised.</returns>
+        private static string TryBuildMpegPlanCacheKey(AudioInfo info)
+        {
+            if (string.IsNullOrEmpty(info.SourcePath)
+                || !TryReadFileIdentity(info.SourcePath, out long fileLength, out long writeTicks))
+            {
+                return null;
+            }
+
+            return string.Concat(
+                info.SourcePath, "|", fileLength, "|", writeTicks, "|",
+                info.FileOffset, "|", info.DataOffset, "|", info.DataLength, "|",
+                info.LengthPcm, "|", info.Channels, "|", info.Index);
+        }
+
+        /// <summary>
+        /// Derives the decoded PCM byte count of an MPEG sub-sound from its stored frame sequence.
+        /// </summary>
+        /// <param name="info">Sub-sound metadata, including the payload window.</param>
+        /// <param name="pcmBytes">Receives the payload-derived PCM byte count when the scan succeeds.</param>
+        /// <returns><c>true</c> when at least one complete MPEG frame was counted.</returns>
+        /// <remarks>
+        /// FMOD reports PCMBYTES from the container's declared sample count. A bank whose declared count is short
+        /// would silently truncate the extraction, and one whose count is long would append the next sample's audio.
+        /// Counting the frames in the sample-table window gives an independent length, which is what
+        /// <see cref="PlanMpegExtraction"/> turns into an extraction strategy. The window is capped so a pathological
+        /// sample cannot turn this into a large allocation; when it is exceeded no length is derived.
+        /// </remarks>
+        public static bool TryComputeMpegPayloadPcmBytes(AudioInfo info, out uint pcmBytes)
+        {
+            const uint MaxScanBytes = MaxInMemoryMpegPayloadBytes;
+
+            pcmBytes = 0;
+            if (info.Type != SOUND_TYPE.MPEG || info.DataLength == 0)
+            {
+                return false;
+            }
+
+            if (info.DataLength > MaxScanBytes)
+            {
+                RecordDiagnostic(
+                    $"'{info.Name}': MPEG payload is {info.DataLength} bytes, above the {MaxScanBytes}-byte scan " +
+                    "limit, so no decoded length was derived from its frames.");
+                return false;
+            }
+
+            byte[] payload = new byte[info.DataLength];
+            try
+            {
+                using (var stream = new FileStream(info.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    stream.Seek(info.FileOffset + info.DataOffset, SeekOrigin.Begin);
+                    int read = 0;
+                    while (read < payload.Length)
+                    {
+                        int chunk = stream.Read(payload, read, payload.Length - read);
+                        if (chunk <= 0)
+                        {
+                            return false;
+                        }
+                        read += chunk;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+
+            ulong totalSamples = 0;
+            int frames = 0;
+            int position = 0;
+            int firstSync = -1;
+            while (position + 4 <= payload.Length)
+            {
+                int sync = FindMpegSync(payload, position,
+                    Math.Min(65536, payload.Length - position - 1));
+                if (sync < 0)
+                {
+                    break;
+                }
+
+                if (!TryGetMpegFrameLength(payload, sync, out int frameLength, out bool freeFormat))
+                {
+                    if (freeFormat)
+                    {
+                        // A stream that is free-format from its first frame carries no bitrate field anywhere, so its
+                        // length cannot be derived. The same four bits also read as zero in the padding that follows
+                        // the last frame of a sample window, where a stray 0xFF 0xEx pair is not a frame at all:
+                        // discarding the frames already counted there turned an exactly measurable sample into an
+                        // unverified one, so the walk ends with what it has instead.
+                        if (frames == 0)
+                        {
+                            RecordDiagnostic(
+                                $"'{info.Name}': free-format MPEG frames carry no bitrate field, so no decoded length " +
+                                "was derived from them.");
+                            return false;
+                        }
+
+                        break;
+                    }
+
+                    position = sync + 1;
+                    continue;
+                }
+
+                // A frame that runs past the sample-table window is truncated data, not a full frame. Counting it
+                // would make the derived length longer than the decoded payload and reintroduce the neighbour-sample
+                // overread this scan exists to prevent.
+                if (sync + frameLength > payload.Length)
+                {
+                    break;
+                }
+
+                int frameSamples = GetMpegFrameSamples(payload, sync);
+                if (firstSync < 0)
+                {
+                    firstSync = sync;
+                }
+
+                totalSamples += (ulong)frameSamples;
+                frames++;
+
+                // Multichannel MPEG frames are padded to the next 16-byte boundary in FSB containers.
+                int aligned = (sync + frameLength + 15) & ~15;
+                if (info.Channels > 2 && aligned + 4 <= payload.Length
+                    && payload[aligned] == 0xFF && (payload[aligned + 1] & 0xE0) == 0xE0)
+                {
+                    position = aligned;
+                }
+                else
+                {
+                    position = sync + frameLength;
+                }
+            }
+
+            if (frames == 0 || totalSamples == 0)
+            {
+                RecordDiagnostic(
+                    $"'{info.Name}': no MPEG frames could be counted in the payload, so no decoded length was derived.");
+                return false;
+            }
+
+            int channels = info.Channels;
+            if (channels <= 0)
+            {
+                int mode = firstSync >= 0 ? (payload[firstSync + 3] >> 6) & 3 : 0;
+                channels = mode == 3 ? 1 : 2;
+            }
+
+            // Above two channels the payload interleaves one MPEG stream per channel pair, and the scan counts every
+            // stream's frames. Dividing by the stream count yields the per-channel frame total before expanding it
+            // back to the full interleaved channel count.
+            int streams = channels > 2 ? Math.Max(1, channels / 2) : 1;
+            ulong samplesPerStream = totalSamples / (ulong)streams;
+            ulong bytes = samplesPerStream * (ulong)channels * 2u;
+            if (bytes == 0 || bytes > (ulong)(int.MaxValue - 36))
+            {
+                return false;
+            }
+
+            pcmBytes = (uint)bytes;
+            return true;
         }
 
         #endregion
@@ -423,6 +767,82 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region MPEG Frame & WAV Chunk Parsing
+        /// <summary>
+        /// Returns the PCM samples one MPEG frame of this header carries per channel.
+        /// </summary>
+        /// <param name="header">Buffer containing the frame header.</param>
+        /// <param name="offset">Offset of the sync word.</param>
+        /// <returns>384, 576 or 1152; 1152 when the header is too short to tell.</returns>
+        internal static int GetMpegFrameSamples(byte[] header, int offset)
+        {
+            if (header == null || offset < 0 || offset + 2 > header.Length)
+            {
+                return 1152;
+            }
+
+            int version = (header[offset + 1] >> 3) & 3;
+            int layer = (header[offset + 1] >> 1) & 3;
+            if (layer == 3)
+            {
+                return 384;
+            }
+
+            if (layer == 2)
+            {
+                return 1152;
+            }
+
+            return version == 3 ? 1152 : 576;
+        }
+
+        /// <summary>
+        /// Derives the per-channel sample count a contiguous single-stream MPEG payload decodes to.
+        /// </summary>
+        /// <param name="payload">Encoded MPEG frames, one complete frame after another.</param>
+        /// <param name="fallback">Sample count to report when no frame header can be read.</param>
+        /// <returns>The sample count the frame sequence renders to.</returns>
+        /// <remarks>
+        /// Every MPEG frame renders its whole sample count, so the length a decoder produces follows from the frames in
+        /// the payload, not from the number of samples the encoder was fed: a bitstream whose last frame is only partly
+        /// filled still decodes to that frame's full length. The count per frame comes from the frame header
+        /// (<see cref="GetMpegFrameSamples"/>), so Layer II/III and MPEG-1/2/2.5 streams are all covered by the same
+        /// derivation. The frame bytes themselves are not touched.
+        /// </remarks>
+        internal static uint GetMpegPayloadSampleCount(byte[] payload, uint fallback)
+        {
+            if (payload == null || payload.Length < 4)
+            {
+                return fallback;
+            }
+
+            long samples = 0;
+            int frames = 0;
+            int position = 0;
+            while (position + 4 <= payload.Length)
+            {
+                if (payload[position] != 0xFF || (payload[position + 1] & 0xE0) != 0xE0)
+                {
+                    break;
+                }
+
+                if (!TryGetMpegFrameLength(payload, position, out int frameLength) || position + frameLength > payload.Length)
+                {
+                    break;
+                }
+
+                samples += GetMpegFrameSamples(payload, position);
+                frames++;
+                position += frameLength;
+            }
+
+            if (frames == 0)
+            {
+                return fallback;
+            }
+
+            return samples > uint.MaxValue ? fallback : (uint)samples;
+        }
+
         private static int FindMpegSync(byte[] data, int start, int window)
         {
             int end = Math.Min(data.Length - 1, start + window);
@@ -438,7 +858,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private static bool TryGetMpegFrameLength(byte[] data, int offset, out int frameLength)
         {
+            return TryGetMpegFrameLength(data, offset, out frameLength, out _);
+        }
+
+        private static bool TryGetMpegFrameLength(byte[] data, int offset, out int frameLength, out bool freeFormat)
+        {
             frameLength = 0;
+            freeFormat = false;
             if (offset + 4 > data.Length || data[offset] != 0xFF || (data[offset + 1] & 0xE0) != 0xE0)
             {
                 return false;
@@ -449,7 +875,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int bitrateIndex = (data[offset + 2] >> 4) & 0xF;
             int sampleRateIndex = (data[offset + 2] >> 2) & 3;
             int padding = (data[offset + 2] >> 1) & 1;
-            if (version == 1 || layer == 0 || bitrateIndex == 0 || bitrateIndex == 15 || sampleRateIndex == 3)
+            if (bitrateIndex == 0)
+            {
+                freeFormat = true;
+                return false;
+            }
+
+            if (version == 1 || layer == 0 || bitrateIndex == 15 || sampleRateIndex == 3)
             {
                 return false;
             }

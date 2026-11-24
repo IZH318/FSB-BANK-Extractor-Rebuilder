@@ -41,11 +41,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void openFileToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (!CanTouchUi)
+            {
+                return;
+            }
+
             try
             {
                 using (OpenFileDialog ofd = new OpenFileDialog { Filter = FileConstants.FilterFmodFiles, Multiselect = true })
                 {
-                    if (ofd.ShowDialog() == DialogResult.OK)
+                    if (ofd.ShowDialog(this) == DialogResult.OK && CanTouchUi)
                     {
                         await LoadContextAsync(ofd.FileNames);
                     }
@@ -65,10 +70,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void openFolderToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (!CanTouchUi)
+            {
+                return;
+            }
+
             try
             {
                 string selectedPath = FolderPicker.ShowDialog(this.Handle, "Open Folder");
-                if (!string.IsNullOrEmpty(selectedPath))
+                if (!string.IsNullOrEmpty(selectedPath) && CanTouchUi)
                 {
                     await LoadContextAsync(new string[] { selectedPath });
                 }
@@ -228,6 +238,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="inputPaths">An enumeration of file or directory paths to load.</param>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
         {
+            // _loadTask must cover the whole method, including the tree splice and the finally that restores the UI.
+            // Tracking only the AssetLoader task let the close drain finish before that continuation, which then
+            // touched resources CleanupResources had already released.
+            var completion = new TaskCompletionSource<bool>();
+            _loadTask = completion.Task;
+            try
+            {
+                await LoadContextCoreAsync(inputPaths);
+            }
+            finally
+            {
+                completion.TrySetResult(true);
+            }
+        }
+
+        #endregion
+        #region Load Core Pipeline & Tree Splice
+        private async Task LoadContextCoreAsync(IEnumerable<string> inputPaths)
+        {
+            // The single gate for every load path (file, folder, drop): a second click that arrived behind a modal
+            // picker, or a close that already started, must not clear the tree or touch the FMOD system.
+            if (!TryBeginOperation(ApplicationState.Loading))
+            {
+                return;
+            }
+
             // Step 1: Stop any current playback and reset the UI.
             // This ensures a clean state before loading new data.
             _fmodManager.Stop();
@@ -248,16 +284,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // succeeds, so the previous bank must not stay searchable while it is no longer displayed.
             _searchController.ClearDataSource();
 
-            // Set the application state to Loading to disable UI and show progress.
-            SetApplicationState(ApplicationState.Loading);
             lblStatus.Text = UiConstants.StatusInitializing;
 
             // Clear existing data from the UI controls.
             treeViewInfo.BeginUpdate();
-            treeViewInfo.Nodes.Clear();
-            listViewDetails.Items.Clear();
-            _originalNodes.Clear();
-            treeViewInfo.EndUpdate();
+            try
+            {
+                treeViewInfo.Nodes.Clear();
+                listViewDetails.Items.Clear();
+                _originalNodes.Clear();
+            }
+            finally
+            {
+                treeViewInfo.EndUpdate();
+            }
 
             // Step 2: Unload all previously loaded banks to ensure a clean slate for FMOD system.
             if (_fmodManager.StudioSystem.isValid())
@@ -284,11 +324,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _loadCancellation = new CancellationTokenSource();
                 var cts = _loadCancellation;
 
-                // The load takes its token from BeginCancellableJob(false), so the status-bar Cancel button stays hidden
-                // and a huge folder can only be escaped by closing the window; killing the process is not needed for
-                // that. The token is registered onto the load's own source rather than used directly, so the close path
+                // The load is routed through the shared cancel button as well, so a huge folder can be escaped without
+                // killing the process. The button stays available for the whole load (click and ESC both end here),
+                // and its token is registered onto the load's own source rather than used directly, so the close path
                 // keeps cancelling through the single field it already knows.
-                CancellationToken jobToken = BeginCancellableJob(false);
+                CancellationToken jobToken = BeginCancellableJob(true);
                 cancellableJobStarted = true;
                 using (jobToken.Register(() =>
                 {
@@ -314,7 +354,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             return;
                         }
 
-                        lblStatus.Text = report.Status;
+                        // After the click, workers still in flight keep reporting; letting them write would wipe the
+                        // "[CANCELLED] Stopping..." line that CancelCurrentJob just set.
+                        if (!cts.IsCancellationRequested)
+                        {
+                            lblStatus.Text = report.Status;
+                        }
                         ReportProgress(report.Percentage);
                     });
 
@@ -323,7 +368,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Step 3: Asynchronously load all assets.
                     // This delegates the heavy lifting of file parsing to the AssetLoader service.
                     var loadTask = assetLoader.LoadAssetsAsync(inputPaths, progressHandler, cts.Token);
-                    _loadTask = loadTask;
                     var result = await loadTask;
 
                     // AssetLoader aborts at a parallel-worker boundary, so a cancelled run still returns - with a node
@@ -344,13 +388,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Step 4: Populate the TreeView with the loaded nodes.
                     // Batch updates are used to improve performance.
                     treeViewInfo.BeginUpdate();
-                    treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
-                    foreach (TreeNode n in treeViewInfo.Nodes)
+                    try
                     {
-                        _originalNodes.Add(n);
+                        treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
+                        foreach (TreeNode n in treeViewInfo.Nodes)
+                        {
+                            _originalNodes.Add(n);
+                        }
+                        _searchController.SetDataSource(_originalNodes);
                     }
-                    _searchController.SetDataSource(_originalNodes);
-                    treeViewInfo.EndUpdate();
+                    finally
+                    {
+                        treeViewInfo.EndUpdate();
+                    }
 
                     // Ensure the progress bar reflects completion safely.
                     progressBar.Value = progressBar.Maximum;
@@ -385,15 +435,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (!cancelled && !failedFiles.IsEmpty)
                     {
                         string logFileName = await LogOperationErrorAsync("File Loading", failedFiles);
-                        MessageBox.Show(
-                            this,
-                            $"{failedFiles.Count} errors occurred during the file loading process.\n\n" +
-                            $"All errors have been recorded in the following log file:\n" +
-                            $"{logFileName}",
-                            "File Load Error",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning
-                        );
+                        if (CanTouchUi)
+                        {
+                            MessageBox.Show(
+                                this,
+                                $"{failedFiles.Count} errors occurred during the file loading process.\n\n" +
+                                $"All errors have been recorded in the following log file:\n" +
+                                $"{logFileName}",
+                                "File Load Error",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning
+                            );
+                        }
                     }
 
                     // A cancelled load whose cancel arrived after the splice began still finishes that splice, so
@@ -421,13 +474,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void LoadStringsBankManually()
         {
+            if (!CanTouchUi)
+            {
+                return;
+            }
+
             using (OpenFileDialog ofd = new OpenFileDialog
             {
                 Filter = FileConstants.FilterStringsBank,
                 Title = "Select Strings Bank (e.g. Master.strings.bank)"
             })
             {
-                if (ofd.ShowDialog() == DialogResult.OK)
+                if (ofd.ShowDialog(this) == DialogResult.OK && CanTouchUi)
                 {
                     try
                     {
@@ -444,8 +502,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             {
                                 // Refresh the names of all nodes in the TreeView.
                                 treeViewInfo.BeginUpdate();
-                                RefreshNodeNamesRecursive(treeViewInfo.Nodes);
-                                treeViewInfo.EndUpdate();
+                                try
+                                {
+                                    RefreshNodeNamesRecursive(treeViewInfo.Nodes);
+                                }
+                                finally
+                                {
+                                    treeViewInfo.EndUpdate();
+                                }
 
                                 // The search index caches the texts and paths it was built from, so it is rebuilt here
                                 // or a query would keep reporting the pre-refresh names.

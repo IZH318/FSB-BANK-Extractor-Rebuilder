@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -26,6 +26,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     public partial class FmodManager
     {
+        /// <summary>
+        /// Raised after an active playback session has been torn down, outside <see cref="SyncLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// The analyzer uses this to stop its readers and clear its stale channel/sound wrappers. It is raised from
+        /// every teardown path (user stop, natural completion, superseded playback, failure and shutdown) after the
+        /// generation check, including a stop with no session; handlers must be idempotent. A handler must not block
+        /// the caller: marshal to the UI thread.
+        /// </remarks>
+        public event EventHandler PlaybackStopped;
+
         #region 7. Playback Control
 
         #region Playback Selection Entry
@@ -436,6 +447,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             lock (SyncLock)
             {
+                // A session that failed after it was committed is still the current one. Clear it before the
+                // handles are released so the analyzer's liveness check cannot mistake a disposed session for a
+                // live one while the failure path is still unwinding.
+                if (ReferenceEquals(_currentSession, session))
+                {
+                    _currentSession = null;
+                    _isPlaying = false;
+                }
+
                 if (_disposed)
                 {
                     session.Abandon();
@@ -493,6 +513,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 System.Threading.Thread.Sleep(PLAYBACK_READY_POLL_STEP_MS);
             }
+        }
+
+        #endregion
+        #region Stop Notification
+        /// <summary>
+        /// Notifies listeners that the active session was torn down. Runs outside <see cref="SyncLock"/>.
+        /// </summary>
+        private void RaisePlaybackStopped()
+        {
+            try
+            {
+                PlaybackStopped?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception)
+            {
+                // A listener failure must not change the playback state that was already torn down.
+            }
+        }
+
+        #endregion
+        #region Sound Liveness Check
+        /// <summary>
+        /// Creates a delegate that reports whether a captured sound handle still belongs to the current session.
+        /// </summary>
+        /// <param name="sound">The sound handle handed to the analyzer.</param>
+        /// <param name="channel">The channel handle handed to the analyzer.</param>
+        /// <returns>
+        /// A thread-safe predicate, or a predicate that always returns <c>false</c> when no session is current.
+        /// </returns>
+        /// <remarks>
+        /// The predicate takes <see cref="SyncLock"/> on every call, which is safe to do from a caller that already
+        /// holds it (Monitor is re-entrant). It compares the session instance, the channel and the sound handle, so a
+        /// released handle whose address was reused by FMOD - or a late attach notification that captured a newer
+        /// session - is not mistaken for a live one. It touches no control and takes no other lock, so it may be
+        /// called from a background renderer.
+        /// </remarks>
+        public Func<bool> CreateSoundLivenessCheck(FMOD.Sound sound, FMOD.Channel channel)
+        {
+            IntPtr handle = sound.handle;
+            IntPtr channelHandle = channel.handle;
+            PlaybackSession session;
+
+            lock (SyncLock)
+            {
+                session = _currentSession;
+            }
+
+            return () =>
+            {
+                lock (SyncLock)
+                {
+                    return !_disposed
+                        && session != null
+                        && !session.IsReleased
+                        && ReferenceEquals(_currentSession, session)
+                        && session.PlayableSound.handle == handle
+                        && session.Channel.handle == channelHandle;
+                }
+            };
         }
 
         #endregion
@@ -558,6 +637,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (toreDown)
             {
                 TrimContainerCache();
+                RaisePlaybackStopped();
             }
         }
 
@@ -617,6 +697,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (toreDown)
             {
                 TrimContainerCache();
+                RaisePlaybackStopped();
             }
         }
 

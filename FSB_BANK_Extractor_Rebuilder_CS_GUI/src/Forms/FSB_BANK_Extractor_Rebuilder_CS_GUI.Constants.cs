@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-17
+ *  - Last Update: 2026-11-24
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -78,7 +78,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Status Bar Controls
             public const string BtnCancel = "Cancel";
-            public const string BtnCancelTooltip = "Stop the running extraction or rebuild after the current item finishes.";
+            public const string BtnCancelTooltip = "Stop the running load, extraction or rebuild after the current item finishes.";
 
             // Menu Item Texts
             public const string MenuSelectAll = "Select All";

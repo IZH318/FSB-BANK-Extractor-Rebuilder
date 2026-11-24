@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -65,6 +65,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 sound.getFormat(out _, out SOUND_FORMAT fmt, out int ch, out int bits);
                 sound.getDefaults(out float rate, out _);
 
+                // Decide how this MPEG sub-sound's decoded length is known before anything is written. A sample whose
+                // length no frame count could confirm is decoded in memory by the caller while its payload fits the
+                // in-memory bound, and streams its declared length with a warning when the payload is above that bound.
+                // Only one that is too large for the decoder and also declares no sample count is refused here with
+                // the reason: streaming it would publish whatever FMOD estimated, and the scratch file is removed by the
+                // finally below, so nothing is published for it.
+                Utilities.MpegExtractionPlan mpegPlan = Utilities.PlanMpegExtraction(info);
+                if (mpegPlan.FailureReason != null)
+                {
+                    Utilities.RecordDiagnostic($"Sub-sound '{info.Name}' was not written: {mpegPlan.FailureReason}.");
+                    System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync: sub-sound '{info.Name}' was not written: {mpegPlan.FailureReason}.");
+                    return -1;
+                }
+
+                // FMOD derives the MPEG PCMBYTES from the container's declared sample count, and readData does not
+                // stop at the end of the sub-sound. A short declaration therefore truncates the tail and a long one
+                // appends the next sample's audio. The stored frame sequence gives an independent length; when the
+                // scan is unavailable the declared value is kept.
+                if (mpegPlan.LengthVerified && mpegPlan.PayloadPcmBytes != lenBytes)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"ExtractSoundDataAsync: MPEG PCM length for '{info.Name}' declared {lenBytes} but payload has {mpegPlan.PayloadPcmBytes}; using the payload value.");
+                    lenBytes = mpegPlan.PayloadPcmBytes;
+                }
+
+                // A payload above the in-memory bound keeps its declared length because the frames cannot be held,
+                // which is safe for memory but leaves the length unverified, so that is reported with the item.
+                if (mpegPlan.Warning != null)
+                {
+                    Utilities.RecordDiagnostic($"Sub-sound '{info.Name}': {mpegPlan.Warning}.");
+                    System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync: sub-sound '{info.Name}': {mpegPlan.Warning}.");
+                }
+
                 // FMOD can sometimes return an invalid default rate; fall back to our parsed metadata.
                 if (rate < MIN_VALID_SAMPLE_RATE)
                 {
@@ -79,12 +112,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The WAV header carries the data length in a signed 32-bit field and counts 36 of its bytes in the RIFF
                 // chunk size, so 'int.MaxValue - 36' is the largest PCM length a header can describe. A longer sound
                 // would make '36 + lenBytes' wrap and publish a file whose declared sizes are bogus, so it is refused
-                // before anything is written. A zero length has nothing to write at all, except that this check exempts
-                // MPEG: an FSB5 MPEG sub-sound whose container declares no sample count still reports PCMBYTES 0 and
-                // reaches this writer, where publishing a header-only WAV would report an empty extraction as a success.
+                // before anything is written. A zero length has nothing to write at all and is refused for every codec:
+                // an FSB5 MPEG sub-sound whose container declares no sample count reports PCMBYTES 0, and the old MPEG
+                // exemption published that as a successful header-only WAV. The caller then falls back to the in-memory
+                // decoder, whose MPEG path reads to EOF and rebuilds the header from the bytes actually decoded.
                 const int riffSizeOverhead = 36;
                 bool lengthTooLarge = lenBytes > int.MaxValue - riffSizeOverhead;
-                if (lengthTooLarge || (lenBytes == 0 && info.Type != SOUND_TYPE.MPEG))
+                if (lengthTooLarge || lenBytes == 0)
                 {
                     string reason = lengthTooLarge
                         ? $"PCM length {lenBytes} bytes exceeds the 32-bit WAV header range"
@@ -140,12 +174,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         uint read = 0;
+                        RESULT readResult;
                         lock (_coreSystemLock)
                         {
-                            sound.readData(buf, out read);
+                            readResult = sound.readData(buf, out read);
                         }
                         if (read == 0)
                         {
+                            // Only the end of the data may end the loop quietly; any other result would otherwise be
+                            // published as a successfully short WAV, indistinguishable from a clean EOF.
+                            if (readResult != RESULT.OK && readResult != RESULT.ERR_FILE_EOF)
+                            {
+                                Utilities.RecordDiagnostic(
+                                    $"Sub-sound '{info.Name}' could not be read ({readResult}); using the in-memory decoder.");
+                                return -1;
+                            }
                             break;
                         }
 

@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -157,7 +157,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int h = panel.ClientSize.Height;
 
             // If not initialized, display a message and exit.
-            if (!_isInitialized || this.IsDisposed)
+            if (!_isInitialized || this.IsDisposed || this.Disposing)
             {
                 DrawCenterText(g, "Audio Data Not Available", 0, h);
                 return;
@@ -205,15 +205,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     g.PixelOffsetMode = previousPixelOffset;
                 }
 
-                // Draw the playhead and time information if audio is playing.
-                if (_activeChannel.hasHandle() && _totalLengthMs > 0)
+                // The playhead is the only part of the paint path that calls into FMOD, so it is the only part that
+                // needs the session check. A session torn down on another thread must not be read here: the
+                // position would belong to a released - possibly already recycled - channel.
+                if (TryGetPlayheadPosition(out uint positionMs))
                 {
-                    // Read the playback position under the shared lock; all drawing below stays outside it.
-                    uint positionMs;
-                    lock (_fmodLock ?? _fmodFallbackLock)
-                    {
-                        _activeChannel.getPosition(out positionMs, TIMEUNIT.MS);
-                    }
                     int xPos = CalculatePlayheadX(waveArea, positionMs);
 
                     // Draw the vertical red playhead line.
@@ -222,16 +218,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Draw time and format information.
                     g.DrawString($"TIMELINE: {TimeSpan.FromMilliseconds(positionMs):mm\\:ss\\.fff} / {TimeSpan.FromMilliseconds(_totalLengthMs):mm\\:ss\\.fff}",
                         _fontTitle, _palette.AxisText, rectTimelinePanel.X + 5, rectTimelinePanel.Y + 2);
+                }
 
-                    if (!string.IsNullOrEmpty(_audioInfoString))
-                    {
-                        g.DrawString(_audioInfoString, _fontTitle, _palette.AxisText, rectTimelinePanel.Right - 5, rectTimelinePanel.Y + 2, _palette.Far);
-                    }
+                // The item description is plain text: it stays on screen after a detach, when no position is left.
+                if (!string.IsNullOrEmpty(_audioInfoString))
+                {
+                    g.DrawString(_audioInfoString, _fontTitle, _palette.AxisText, rectTimelinePanel.Right - 5, rectTimelinePanel.Y + 2, _palette.Far);
                 }
             }
 
             // Draw the Vectorscope panel.
             DrawVectorscope(g, rectVectorscopePanel);
+        }
+
+        /// <summary>
+        /// Reads the playback position the playhead is drawn at, or reports that it must not be drawn.
+        /// </summary>
+        /// <param name="positionMs">Receives the position in milliseconds when the method returns <c>true</c>.</param>
+        /// <returns><c>false</c> when there is no live session, no channel, or FMOD refused the query.</returns>
+        /// <remarks>
+        /// Runs on the UI thread. Every native call is taken under the shared lock together with the liveness check,
+        /// so a session torn down on another thread cannot be read here. The paint path stays read-only: it never
+        /// clears handles or stops the timer.
+        /// </remarks>
+        private bool TryGetPlayheadPosition(out uint positionMs)
+        {
+            positionMs = 0;
+            if (_totalLengthMs == 0)
+            {
+                return false;
+            }
+
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (!IsAttachedSessionLive() || !_activeChannel.hasHandle())
+                {
+                    return false;
+                }
+
+                return _activeChannel.getPosition(out positionMs, TIMEUNIT.MS) == RESULT.OK;
+            }
         }
 
         /// <summary>
@@ -582,41 +608,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Draw the graph background.
                 g.FillRectangle(_palette.GraphBackground, graphRect);
 
-                // Recreate the bitmap if the size has changed.
-                if (_spectrogramBitmap == null || _spectrogramBitmap.Width != graphRect.Width || _spectrogramBitmap.Height != graphRect.Height)
-                {
-                    _spectrogramBitmap?.Dispose();
-                    _spectrogramBitmap = new Bitmap(graphRect.Width, graphRect.Height);
-                }
+                // Hand out the bitmap for this rectangle. The reallocation is throttled, so the result still carries the
+                // previous size while a resize is in flight; it is drawn scaled below instead of being skipped, which
+                // is what keeps the spectrogram live during the throttle window.
+                Bitmap spectrogram = EnsureSpectrogramBitmap(graphRect.Width, graphRect.Height);
 
                 // Scroll the existing spectrogram image to the left and draw the newest column. Both operations run
                 // on the raw pixel buffer: Bitmap.SetPixel per sample and a self-DrawImage shift were the two slowest
                 // GDI+ paths available.
-                BitmapData bitmapData = _spectrogramBitmap.LockBits(
-                    new Rectangle(0, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height),
+                BitmapData bitmapData = spectrogram.LockBits(
+                    new Rectangle(0, 0, spectrogram.Width, spectrogram.Height),
                     ImageLockMode.ReadWrite,
                     PixelFormat.Format32bppArgb);
 
                 try
                 {
                     int stride = bitmapData.Stride;
-                    int width = _spectrogramBitmap.Width;
-                    int height = _spectrogramBitmap.Height;
+                    int width = spectrogram.Width;
+                    int height = spectrogram.Height;
                     int rowBytes = width * 4;
 
-                    if (_spectrogramPixels == null || _spectrogramPixels.Length != stride * height)
+                    // The used span of the buffer, which stays stride * height even when the capacity is larger.
+                    int pixelBytes = stride * height;
+
+                    byte[] pixels = EnsureSpectrogramPixelBuffer(pixelBytes);
+
+                    if (!_spectrogramPixelsInitialized)
                     {
-                        _spectrogramPixels = new byte[stride * height];
                         // A fresh 32bpp bitmap is transparent black, which would render as a clear strip against the
-                        // dark graph background; fill the scratch buffer with opaque black once.
-                        for (int i = 3; i < _spectrogramPixels.Length; i += 4)
+                        // dark graph background. The whole used span is cleared and every alpha byte set once; the
+                        // buffer is reused, so its colour bytes still carry the previous geometry or item and a
+                        // partial write would leave that content visible.
+                        Array.Clear(pixels, 0, pixelBytes);
+                        for (int i = 3; i < pixelBytes; i += 4)
                         {
-                            _spectrogramPixels[i] = 0xFF;
+                            pixels[i] = 0xFF;
                         }
-                        Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                        Marshal.Copy(pixels, 0, bitmapData.Scan0, pixelBytes);
+                        _spectrogramPixelsInitialized = true;
                     }
 
-                    Marshal.Copy(bitmapData.Scan0, _spectrogramPixels, 0, _spectrogramPixels.Length);
+                    Marshal.Copy(bitmapData.Scan0, pixels, 0, pixelBytes);
 
                     // Advance the display by the columns the wall clock produced since the previous snapshot was
                     // consumed, so a resize, a split drag or an uncovered window never scrolls the history and a
@@ -630,30 +662,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         for (int y = 0; y < height; y++)
                         {
                             int rowStart = y * stride;
-                            Buffer.BlockCopy(_spectrogramPixels, rowStart + shiftBytes, _spectrogramPixels, rowStart, rowBytes - shiftBytes);
+                            Buffer.BlockCopy(pixels, rowStart + shiftBytes, pixels, rowStart, rowBytes - shiftBytes);
                         }
 
                         // Every column the display advanced stands for the snapshot that just arrived, so the whole
                         // advanced span is written with it instead of leaving a stale copy beside the newest column.
                         for (int column = width - columns; column < width; column++)
                         {
-                            WriteSpectrogramColumn(_spectrogramPixels, stride, columnOffset: column, height: height, nyquist: nyquist);
+                            WriteSpectrogramColumn(pixels, stride, columnOffset: column, height: height, nyquist: nyquist);
                         }
                     }
 
-                    Marshal.Copy(_spectrogramPixels, 0, bitmapData.Scan0, _spectrogramPixels.Length);
+                    Marshal.Copy(pixels, 0, bitmapData.Scan0, pixelBytes);
                 }
                 finally
                 {
-                    _spectrogramBitmap.UnlockBits(bitmapData);
+                    spectrogram.UnlockBits(bitmapData);
                 }
 
-                // The bitmap is one pixel per column, so it is blitted without resampling.
+                // A bitmap that already has the size of the graph is blitted one to one, so its columns stay sharp; a
+                // bitmap that is still waiting for its throttled reallocation is stretched to the rectangle instead.
                 InterpolationMode previousInterpolation = g.InterpolationMode;
                 PixelOffsetMode previousPixelOffset = g.PixelOffsetMode;
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImage(_spectrogramBitmap, graphRect);
+                g.DrawImage(spectrogram, graphRect);
                 g.InterpolationMode = previousInterpolation;
                 g.PixelOffsetMode = previousPixelOffset;
 
@@ -674,6 +707,91 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     g.DrawString(label, _fontAxis, _palette.AxisText, graphRect.Left - 4, yPos, _palette.Far);
                 }
             }
+        }
+
+        #endregion
+        #region Spectrogram Bitmap & Pixel Buffer
+        /// <summary>
+        /// Returns the spectrogram bitmap for a graph rectangle of the given pixel size, reallocating it at most once
+        /// per <see cref="SPECTROGRAM_RESIZE_INTERVAL_MS"/>.
+        /// </summary>
+        /// <param name="width">The width the bitmap has to have, in pixels.</param>
+        /// <param name="height">The height the bitmap has to have, in pixels.</param>
+        /// <returns>
+        /// The bitmap to draw. It has the requested size once the throttle allowed the reallocation, and the previous
+        /// size while it did not; the caller stretches it to the rectangle in that case.
+        /// </returns>
+        /// <remarks>
+        /// Runs on the UI thread, inside the paint of the analysis panel. A resize drag changes the graph rectangle on
+        /// every paint, and creating a native GDI+ surface for each of those paints is what made the drag stutter, so
+        /// the previous bitmap is kept and drawn scaled until the interval has passed. The interval is measured on
+        /// <see cref="_spectrogramClock"/>, which is monotonic: a system clock change can neither pin the throttle nor
+        /// make it expire early. The pending size is applied by the next paint after the interval, which a running
+        /// analysis produces within one render tick (16 ms); until then the scaled bitmap keeps the panel live.
+        /// </remarks>
+        private Bitmap EnsureSpectrogramBitmap(int width, int height)
+        {
+            Bitmap current = _spectrogramBitmap;
+
+            // The common case: the bitmap already has the size the rectangle needs, so nothing is allocated.
+            if (current != null && current.Width == width && current.Height == height)
+            {
+                return current;
+            }
+
+            // A resize drag produces several paints per interval; only the first one after the interval reallocates.
+            long now = _spectrogramClock.Elapsed.Ticks;
+            long intervalTicks = SPECTROGRAM_RESIZE_INTERVAL_MS * TimeSpan.TicksPerMillisecond;
+            if (current != null && now - _spectrogramBitmapAllocatedTicks < intervalTicks)
+            {
+                return current;
+            }
+
+            // The replacement is created before the previous bitmap is released, so a failed allocation leaves the last
+            // frame drawable instead of a disposed bitmap behind. The pixel format is pinned to the one the scroll code
+            // locks and writes, which is also the format the default constructor produced.
+            Bitmap replacement = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+
+            _spectrogramBitmap = replacement;
+            _spectrogramBitmapAllocatedTicks = now;
+
+            // A new surface means the reused scratch buffer describes different pixels, so the next frame has to start
+            // from opaque black again before it scrolls or writes anything.
+            _spectrogramPixelsInitialized = false;
+
+            current?.Dispose();
+            return replacement;
+        }
+
+        /// <summary>
+        /// Returns the scratch pixel buffer for the spectrogram, reallocating it only when its capacity is too small.
+        /// </summary>
+        /// <param name="requiredBytes">The span the current bitmap needs, which is stride * height.</param>
+        /// <returns>The buffer to use, with a capacity of at least <paramref name="requiredBytes"/>.</returns>
+        /// <remarks>
+        /// The capacity is rounded up to <see cref="SPECTROGRAM_PIXEL_BUFFER_GRANULARITY"/>, so a resize that needs a
+        /// few more bytes than the previous geometry reuses the array instead of allocating a new one per paint. The
+        /// used span stays exactly <paramref name="requiredBytes"/>; the unused tail is never copied to the bitmap,
+        /// which is what keeps the row arithmetic and the stride invariants of the scroll code intact.
+        /// </remarks>
+        private byte[] EnsureSpectrogramPixelBuffer(int requiredBytes)
+        {
+            byte[] buffer = _spectrogramPixels;
+            if (buffer != null && buffer.Length >= requiredBytes)
+            {
+                return buffer;
+            }
+
+            int granularity = SPECTROGRAM_PIXEL_BUFFER_GRANULARITY;
+            int capacity = ((requiredBytes + granularity - 1) / granularity) * granularity;
+
+            _spectrogramPixels = new byte[capacity];
+
+            // A freshly allocated buffer holds no pixels of the current geometry, so the used span has to be filled
+            // with opaque black before it is scrolled or written.
+            _spectrogramPixelsInitialized = false;
+
+            return _spectrogramPixels;
         }
 
         #endregion

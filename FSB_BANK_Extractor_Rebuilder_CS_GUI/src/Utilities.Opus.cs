@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -619,29 +619,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         continue;
                     }
 
-                    _opusModule = LoadLibraryW(candidate);
-                    if (_opusModule == IntPtr.Zero)
+                    IntPtr module = LoadLibraryW(candidate);
+                    if (module == IntPtr.Zero)
                     {
                         continue;
                     }
 
-                    IntPtr createPtr = GetProcAddress(_opusModule, "opus_decoder_create");
-                    IntPtr decodePtr = GetProcAddress(_opusModule, "opus_decode");
-                    IntPtr destroyPtr = GetProcAddress(_opusModule, "opus_decoder_destroy");
+                    IntPtr createPtr = GetProcAddress(module, "opus_decoder_create");
+                    IntPtr decodePtr = GetProcAddress(module, "opus_decode");
+                    IntPtr destroyPtr = GetProcAddress(module, "opus_decoder_destroy");
                     if (createPtr == IntPtr.Zero || decodePtr == IntPtr.Zero || destroyPtr == IntPtr.Zero)
                     {
+                        // A candidate without the required entry points must be released: the old code published it
+                        // to the static field and continued, keeping one HMODULE per bad candidate for the process.
+                        System.Diagnostics.Debug.WriteLine($"Opus: '{candidate}' lacks a required entry point and is released.");
+                        FreeLibrary(module);
                         continue;
                     }
 
+                    _opusModule = module;
                     _opusCreate = (OpusDecoderCreate)Marshal.GetDelegateForFunctionPointer(createPtr, typeof(OpusDecoderCreate));
                     _opusDecode = (OpusDecode)Marshal.GetDelegateForFunctionPointer(decodePtr, typeof(OpusDecode));
                     _opusDestroy = (OpusDecoderDestroy)Marshal.GetDelegateForFunctionPointer(destroyPtr, typeof(OpusDecoderDestroy));
 
                     // The multistream entry points are optional: without them the caller reports a diagnostic for a
                     // multichannel payload instead of decoding it as if it were one or two streams.
-                    IntPtr multistreamCreatePtr = GetProcAddress(_opusModule, "opus_multistream_decoder_create");
-                    IntPtr multistreamDecodePtr = GetProcAddress(_opusModule, "opus_multistream_decode");
-                    IntPtr multistreamDestroyPtr = GetProcAddress(_opusModule, "opus_multistream_decoder_destroy");
+                    IntPtr multistreamCreatePtr = GetProcAddress(module, "opus_multistream_decoder_create");
+                    IntPtr multistreamDecodePtr = GetProcAddress(module, "opus_multistream_decode");
+                    IntPtr multistreamDestroyPtr = GetProcAddress(module, "opus_multistream_decoder_destroy");
                     if (multistreamCreatePtr != IntPtr.Zero && multistreamDecodePtr != IntPtr.Zero && multistreamDestroyPtr != IntPtr.Zero)
                     {
                         _opusMultistreamCreate = (OpusMultistreamDecoderCreate)Marshal.GetDelegateForFunctionPointer(

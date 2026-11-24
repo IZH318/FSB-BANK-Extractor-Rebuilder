@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -111,7 +111,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (!IsMp3EncoderAvailable())
                     {
-                        reason = "The MP3 encoder (LAME) was not found. Check runtime\\mp3\\" + NativeFmod.ArchFolderName + "\\libmp3lame.dll.";
+                        reason = Utilities.DescribeUnavailableEncoder(
+                            "The MP3 encoder (LAME) was not found. Check runtime\\mp3\\" + NativeFmod.ArchFolderName + "\\libmp3lame.dll.",
+                            "The MP3 encoder (LAME)",
+                            LastLameBitnessProblem);
                         return false;
                     }
 
@@ -174,7 +177,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (!IsVorbisEncoderAvailable())
                     {
-                        reason = "The Ogg Vorbis encoder (libvorbis/libogg) was not found. Check the vorbis\\" + NativeFmod.ArchFolderName + " folder.";
+                        reason = Utilities.DescribeUnavailableEncoder(
+                            "The Ogg Vorbis encoder (libvorbis/libogg) was not found. Check the vorbis\\" + NativeFmod.ArchFolderName + " folder.",
+                            "The Ogg Vorbis encoder (libvorbis/libogg)",
+                            LastVorbisBitnessProblem);
                         return false;
                     }
 
@@ -183,7 +189,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!IsCeltEncoderAvailable(info.CeltLibVersion))
                 {
-                    reason = "The libcelt encoder was not found. Check the celt\\" + NativeFmod.ArchFolderName + " folder.";
+                    reason = Utilities.DescribeUnavailableEncoder(
+                        "The libcelt encoder was not found. Check the celt\\" + NativeFmod.ArchFolderName + " folder.",
+                        "The libcelt encoder",
+                        LastCeltLoadProblem);
                     return false;
                 }
 
@@ -715,6 +724,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int frames = pcm.Length / channels;
             int blocks = (frames + 27) / 28;
             byte[] output = new byte[blocks * 16 * channels];
+            int[] nibbles = new int[28];
+            int[] bestNibbles = new int[28];
 
             for (int channel = 0; channel < channels; channel++)
             {
@@ -728,7 +739,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     int bestPredictor = 0;
                     int bestShift = 0;
                     long bestError = long.MaxValue;
-                    int[] bestNibbles = new int[28];
 
                     for (int predictor = 0; predictor <= 1; predictor++)
                     {
@@ -744,28 +754,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             double h1 = history1;
                             double h2 = history2;
                             long error = 0;
-                            int[] nibbles = new int[28];
 
                             for (int i = 0; i < 28; i++)
                             {
                                 int frame = start + i;
                                 int target = frame < frames ? pcm[frame * channels + channel] : 0;
                                 double predicted = c1 * h1 + c2 * h2;
-                                int nibble = (int)Math.Round((target - predicted) / (1 << stepShift));
-                                if (nibble > 7) nibble = 7;
-                                if (nibble < -8) nibble = -8;
+                                int nibble = QuantiseVagNibble((target - predicted) / (1 << stepShift));
 
-                                int reconstructed = ((nibble << sampleShift) + (int)(predicted * 256.0)) >> 8;
+                                int reconstructed = ((nibble << sampleShift) + SafeDoubleToInt(predicted * 256.0)) >> 8;
 
-                                int audible = reconstructed;
-                                if (audible > short.MaxValue) audible = short.MaxValue;
-                                if (audible < short.MinValue) audible = short.MinValue;
+                                // The reconstruction is the next step's predictor input, so it has to stay inside the
+                                // 16-bit range the decoder produces. Unbounded it grew with every block, and the next
+                                // quantisation then worked from a prediction no decoder can reproduce.
+                                int audible = ClampToInt16(reconstructed);
 
                                 long vagDiff = (long)target - audible;
                                 error += vagDiff * vagDiff;
                                 nibbles[i] = nibble & 0x0F;
                                 h2 = h1;
-                                h1 = reconstructed;
+                                h1 = audible;
                             }
 
                             if (error < bestError)
@@ -773,7 +781,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 bestError = error;
                                 bestPredictor = predictor;
                                 bestShift = shift;
-                                bestNibbles = nibbles;
+                                Array.Copy(nibbles, bestNibbles, nibbles.Length);
                             }
                         }
                     }
@@ -804,9 +812,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
 
                         int signed = nibble >= 8 ? nibble - 16 : nibble;
-                        int reconstructed = ((signed << outSampleShift) + (int)((oc1 * outH1 + oc2 * outH2) * 256.0)) >> 8;
+                        int reconstructed = ((signed << outSampleShift)
+                            + SafeDoubleToInt((oc1 * outH1 + oc2 * outH2) * 256.0)) >> 8;
                         outH2 = outH1;
-                        outH1 = reconstructed;
+                        outH1 = ClampToInt16(reconstructed);
                     }
 
                     history1 = outH1;
@@ -816,6 +825,85 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return output;
+        }
+
+        #endregion
+        #region VAG Quantisation & Numeric Helpers
+        /// <summary>
+        /// Quantises a VAG predictor residual to the 4-bit nibble range.
+        /// </summary>
+        /// <param name="residual">Residual divided by the block's step size.</param>
+        /// <returns>The nibble (-8..7) to write.</returns>
+        /// <remarks>
+        /// This is the rounding and clamping the encoder always used, but performed on the double itself instead of
+        /// after an unchecked narrowing cast: a cast of an out-of-range (or NaN) double yields an unspecified value,
+        /// which used to turn a large positive residual into the most negative nibble.
+        /// </remarks>
+        private static int QuantiseVagNibble(double residual)
+        {
+            double rounded = Math.Round(residual);
+            if (double.IsNaN(rounded))
+            {
+                return 0;
+            }
+
+            if (rounded > 7.0)
+            {
+                return 7;
+            }
+
+            if (rounded < -8.0)
+            {
+                return -8;
+            }
+
+            return (int)rounded;
+        }
+
+        /// <summary>
+        /// Converts a double to <see cref="int"/>, truncating like a narrowing cast but clamping out-of-range and NaN
+        /// input instead of relying on the undefined result of the cast.
+        /// </summary>
+        /// <param name="value">Value to convert.</param>
+        /// <returns>The truncated value, saturated to the <see cref="int"/> range.</returns>
+        private static int SafeDoubleToInt(double value)
+        {
+            if (double.IsNaN(value))
+            {
+                return 0;
+            }
+
+            if (value >= int.MaxValue)
+            {
+                return int.MaxValue;
+            }
+
+            if (value <= int.MinValue)
+            {
+                return int.MinValue;
+            }
+
+            return (int)value;
+        }
+
+        /// <summary>
+        /// Clamps a value to the 16-bit PCM range the VAG decoder reconstructs into.
+        /// </summary>
+        /// <param name="value">Reconstructed sample.</param>
+        /// <returns>The value clamped to <see cref="short"/>'s range.</returns>
+        private static int ClampToInt16(int value)
+        {
+            if (value > short.MaxValue)
+            {
+                return short.MaxValue;
+            }
+
+            if (value < short.MinValue)
+            {
+                return short.MinValue;
+            }
+
+            return value;
         }
 
         #endregion
@@ -833,6 +921,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int frames = pcm.Length / channels;
             int frameCount = (frames + 13) / 14;
             byte[] output = new byte[frameCount * 8 * channels];
+            int[] nibbles = new int[14];
+            int[] bestNibbles = new int[14];
 
             for (int channel = 0; channel < channels; channel++)
             {
@@ -846,7 +936,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     long bestError = long.MaxValue;
                     int bestCoef = 0;
                     int bestScale = 0;
-                    int[] bestNibbles = new int[14];
                     int bestH1 = history1;
                     int bestH2 = history2;
 
@@ -861,7 +950,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             int h1 = history1;
                             int h2 = history2;
                             long error = 0;
-                            int[] nibbles = new int[14];
 
                             for (int i = 0; i < 14; i++)
                             {
@@ -889,7 +977,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 bestError = error;
                                 bestCoef = coefIndex;
                                 bestScale = scaleExp;
-                                bestNibbles = nibbles;
+                                Array.Copy(nibbles, bestNibbles, nibbles.Length);
                                 bestH1 = h1;
                                 bestH2 = h2;
                             }
@@ -917,7 +1005,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     else
                     {
                         // The interleaved layout alternates two-byte units between the channels
-                        // (see Utilities.ExtractInterleavedFrame), so byte b of this channel's frame lives at
+                        // (see Utilities.TryExtractInterleavedFrame), so byte b of this channel's frame lives at
                         // (frame * 8 * channels) + ((b / 2) * 2 * channels) + (channel * 2) + (b % 2).
                         int frameBase = frame * 8 * channels;
                         for (int b = 0; b < 8; b++)
@@ -1015,6 +1103,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private delegate int CeltEncodeOld(IntPtr state, short[] pcm, IntPtr synthesis, byte[] compressed, int maxBytes);
 
         #endregion
+        #region CELT Encoder Probe State
+        /// <summary>
+        /// Set once the encoder-side arity guard has reported a plain build, so a whole bank of such samples produces
+        /// one diagnostic instead of one per sub-sound.
+        /// </summary>
+        private static bool _celtEncoderArityMismatchReported;
+
+        #endregion
         #region CELT Encoder Availability
         /// <summary>
         /// Reports whether the bundled libcelt build can encode the container's CELT revision.
@@ -1086,6 +1182,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (modeCreateOld == null || encoderCreateOld == null || encodeOld == null)
                 {
                     reason = "The libcelt 0.6.1 encoder symbols were not found.";
+                    return false;
+                }
+
+                // The same arity hazard the decoder guards against: a plain (unsuffixed) build states no revision, and
+                // 0.11.0's celt_mode_create takes one argument fewer than the 0.6.1 signature called below. Its
+                // 0.11.0-only celt_encoder_create_custom export identifies such a build, so the encode is refused
+                // before the mismatched call instead of corrupting the stack. Version-suffixed builds keep their path.
+                if (!UsesVersionSuffixedCeltExports(module, suffix)
+                    && GetProcAddress(module, "celt_encoder_create_custom") != IntPtr.Zero)
+                {
+                    reason = "The plain libcelt build exposes the 0.11.0 celt_mode_create arity but the sample declares "
+                        + "bitstream version 0.6.1, so it cannot be encoded without a mismatched call.";
+                    if (!_celtEncoderArityMismatchReported)
+                    {
+                        _celtEncoderArityMismatchReported = true;
+                        RecordDiagnostic("TryEncodeCelt: " + reason);
+                    }
+
                     return false;
                 }
 
@@ -1674,6 +1788,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private static IntPtr _twoLameModule;
         private static bool _twoLameProbed;
+        private static readonly object TwoLameInitLock = new object();
+
+        /// <summary>
+        /// Input frames one TwoLAME call is fed.
+        /// </summary>
+        private const int TWOLAME_BLOCK_FRAMES = 1152;
+
+        /// <summary>
+        /// Shorts the TwoLAME staging array holds per channel: two per frame, the same window the LAME staging array
+        /// keeps clear (see LAME_STAGING_SHORTS_PER_CHANNEL).
+        /// </summary>
+        /// <remarks>
+        /// TwoLAME takes interleaved input and reads the whole block, so one short per frame per channel would be
+        /// enough for it; the array is sized and cleared like the LAME one because a bundled encoder reading past the
+        /// block turned the tail into a source of run-to-run differences once already, and the two staging paths are
+        /// kept identical rather than one being protected and the other not. Measured: the padded, cleared array
+        /// produces exactly the bytes the previous exactly-sized array produced for every MP2 case.
+        /// </remarks>
+        private const int TWOLAME_STAGING_SHORTS_PER_CHANNEL = 2 * TWOLAME_BLOCK_FRAMES;
 
         #endregion
         #region TwoLAME Module Loading & Availability
@@ -1683,6 +1816,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The module handle, or <see cref="IntPtr.Zero"/> when unavailable.</returns>
         private static IntPtr GetTwoLameModule()
         {
+            lock (TwoLameInitLock)
+            {
             if (_twoLameProbed)
             {
                 return _twoLameModule;
@@ -1715,6 +1850,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return _twoLameModule;
+            }
         }
 
         /// <summary>
@@ -1817,7 +1953,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             payload = builtPayload;
-            sampleCount = (uint)(outputFrames * 1152);
+
+            // The per-frame sample count comes from the first pair's first frame, but not from its first byte: the
+            // header is located instead of assumed to start at offset 0. A frame that holds no readable header (the
+            // helper reports -1) keeps the 1152 default rather than reading the count out of unrelated bytes.
+            int samplesPerFrame = 1152;
+            if (pairFrames[0].Count > 0)
+            {
+                int headerOffset = FindMpegHeaderOffset(pairFrames[0][0]);
+                if (headerOffset >= 0)
+                {
+                    samplesPerFrame = GetMpegFrameSamples(pairFrames[0][0], headerOffset);
+                }
+            }
+
+            long declaredSamples = (long)outputFrames * samplesPerFrame;
+            if (declaredSamples <= 0 || declaredSamples > int.MaxValue)
+            {
+                reason = "The encoded multichannel MPEG length is out of range.";
+                return false;
+            }
+            sampleCount = (uint)declaredSamples;
             if (payload.Length > maxBytes)
             {
                 reason = string.Format("The encoded multichannel result is larger than the original ({0} > {1} bytes).", payload.Length, maxBytes);
@@ -1879,6 +2035,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return position == payload.Length ? frames : null;
+        }
+
+        /// <summary>
+        /// Locates the first valid MPEG frame header inside one frame's bytes.
+        /// </summary>
+        /// <param name="frame">Bytes of one MPEG frame.</param>
+        /// <returns>The offset of the first sync word whose header fields parse, or <c>-1</c> when the frame holds no
+        /// readable header.</returns>
+        /// <remarks>
+        /// A frame normally starts with its header, but nothing here guarantees it: leading padding would push it
+        /// further in, and a 0xFF byte inside audio data can look like a sync word. Requiring the rest of the header to
+        /// parse (version, layer, bitrate index and sample-rate index all valid, which is what TryGetMpegFrameLength
+        /// checks) keeps the derived sample count from being read out of a coincidental byte pair. The frame bytes are
+        /// only inspected, never changed.
+        /// </remarks>
+        private static int FindMpegHeaderOffset(byte[] frame)
+        {
+            if (frame == null)
+            {
+                return -1;
+            }
+
+            for (int offset = 0; offset + 4 <= frame.Length; offset++)
+            {
+                if (frame[offset] != 0xFF || (frame[offset + 1] & 0xE0) != 0xE0)
+                {
+                    continue;
+                }
+
+                int frameLength;
+                if (TryGetMpegFrameLength(frame, offset, out frameLength))
+                {
+                    return offset;
+                }
+            }
+
+            return -1;
         }
 
         #endregion
@@ -1984,14 +2177,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     var output = new MemoryStream();
                     byte[] buffer = new byte[4096];
+                    short[] chunk = new short[TWOLAME_STAGING_SHORTS_PER_CHANNEL * channels];
                     int offset = 0;
                     while (offset < frames)
                     {
                         // TwoLAME takes a pointer to the block start, so the block is copied out instead of offsetting
-                        // the array (a P/Invoke array argument always points at element zero).
-                        int block = Math.Min(1152, frames - offset);
-                        short[] chunk = new short[block * channels];
-                        Buffer.BlockCopy(pcm, offset * channels * 2, chunk, 0, chunk.Length * 2);
+                        // the array (a P/Invoke array argument always points at element zero). One staging array per
+                        // attempt is enough; TwoLAME copies the input into its own buffers. The array is sized for the
+                        // whole window an encoder can read past the block (TWOLAME_STAGING_SHORTS_PER_CHANNEL) and the
+                        // unused tail is cleared before every call, so the tail neither exposes the previous block's
+                        // samples nor whatever the allocator handed out.
+                        int block = Math.Min(TWOLAME_BLOCK_FRAMES, frames - offset);
+                        int staged = block * channels;
+                        Buffer.BlockCopy(pcm, offset * channels * 2, chunk, 0, staged * 2);
+                        Array.Clear(chunk, staged, chunk.Length - staged);
 
                         int written = encode(options, chunk, block, buffer, buffer.Length);
                         if (written < 0)
@@ -2039,9 +2238,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     payload = result;
 
-                    // The encoded frames are what the payload actually holds. Declaring the larger of the two recorded
-                    // a length the bitstream never filled, which the decoder renders as a tail of silence.
-                    sampleCount = frames > 0 ? (uint)frames : (uint)originalSampleCount;
+                    // The declared length is what the encoded frames themselves decode to, not the number of input
+                    // samples: every MPEG frame renders its full sample count, so a bitstream whose last frame is only
+                    // partly filled still decodes to that frame's whole length. GetMpegFrameSamples reads the count from
+                    // the frame header, so a Layer II/III or MPEG-1/2 difference is followed instead of assumed, and
+                    // the fallback covers a payload whose first frame header cannot be read.
+                    sampleCount = GetMpegPayloadSampleCount(result,
+                        frames > 0 ? (uint)frames : originalSampleCount);
                     return true;
                 }
             }

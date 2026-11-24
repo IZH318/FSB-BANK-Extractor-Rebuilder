@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -51,8 +51,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // bank from the other one's extracted WAVs. The per-instance suffix keeps a second service instance
             // (another window, a test host) out of the first one's folder.
             string sourceKey = ComputeStablePathKey(sourcePath);
-            string workspaceName = Utilities.SanitizeFileName(
-                $"{Path.GetFileName(sourcePath)}_{sourceKey}_{fsbOffset}_{_workspaceInstanceKey}_workspace");
+            string sourceStem = Utilities.SanitizeFileName(
+                Path.GetFileNameWithoutExtension(sourcePath), WORKSPACE_STEM_MAX_UNITS);
+            string workspaceName = Utilities.TruncateComponent(
+                $"{sourceStem}_{sourceKey}_{fsbOffset}_{_workspaceInstanceKey}_workspace",
+                WORKSPACE_NAME_MAX_UNITS);
             return Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
         }
 
@@ -67,6 +70,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// service and the cleanup path can always recompute it.
         /// </remarks>
         private readonly string _workspaceInstanceKey = Guid.NewGuid().ToString("N").Substring(0, 8);
+
+        /// <summary>
+        /// The workspace folder the most recent rebuild prepared, kept after the run cleared
+        /// <c>_activeWorkspacePath</c>.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="RebuildAsync"/> clears the active folder when it returns, so a caller that has to release a
+        /// result which carries no folder of its own - a run that failed before the workspace path was assigned to it -
+        /// would otherwise leave that folder in the temp directory. The value is only ever produced by this service
+        /// instance, so it cannot name another window's workspace, and
+        /// <see cref="ReleaseWorkspaceAsync"/> still refuses to delete anything outside this tool's temp root.
+        /// </remarks>
+        private string _lastWorkspacePath;
+
+        /// <summary>
+        /// The temporary workspace this service is using, or the one its most recent rebuild prepared.
+        /// </summary>
+        /// <remarks>
+        /// A rebuild result normally names its own workspace, but a run that threw before the path was assigned
+        /// returns one without it. The caller resolves that case through this property instead of falling back to a
+        /// path of its own.
+        /// </remarks>
+        internal string ActiveWorkspacePath
+        {
+            get { return _activeWorkspacePath ?? _lastWorkspacePath; }
+        }
+
+        private const int WORKSPACE_STEM_MAX_UNITS = 48;
+        private const int WORKSPACE_NAME_MAX_UNITS = 120;
 
         /// <summary>
         /// Builds a short, stable key that identifies a full source path.
@@ -99,6 +131,278 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(normalized));
                 return BitConverter.ToString(digest, 0, 4).Replace("-", string.Empty);
+            }
+        }
+
+        #endregion
+        #region Workspace Release & Lifetime
+        /// <summary>
+        /// Why the workspace of a finished rebuild is or is not released.
+        /// </summary>
+        /// <remarks>
+        /// The four statuses a rebuild can end in - plus the run that produced no result at all - are mapped onto these
+        /// values by <see cref="EvaluateWorkspaceRelease"/>. That mapping is the single decision table behind both the
+        /// caller's cleanup (<see cref="ReleaseWorkspaceAsync"/> is what the UI calls) and the automatic release
+        /// <see cref="RebuildAsync"/> performs once its result is known, so the two can never disagree.
+        /// </remarks>
+        internal enum WorkspaceReleaseReason
+        {
+            /// <summary>
+            /// <see cref="RebuildStatus.Failed"/>: a failed run can never be reused, so its folder is released.
+            /// </summary>
+            ReleaseFailed,
+
+            /// <summary>
+            /// <see cref="RebuildStatus.CancelledByUser"/>: a cancelled run can never be reused, so its folder is released.
+            /// </summary>
+            ReleaseCancelled,
+
+            /// <summary>
+            /// The run produced no result at all (an exception escaped the workflow), so nothing can reference the
+            /// folder it prepared and it is released through the workspace this service tracked for the run.
+            /// </summary>
+            ReleaseNoResult,
+
+            /// <summary>
+            /// <see cref="RebuildStatus.Success"/> together with a caller that reports it is finished with the build, so
+            /// its folder is released.
+            /// </summary>
+            ReleaseCallerFinishedSuccess,
+
+            /// <summary>
+            /// <see cref="RebuildStatus.Success"/> while the caller still owns the build: the delivered file is taken
+            /// from that folder, so it must survive until the caller has finished with it.
+            /// </summary>
+            KeepCallerOwnedSuccess,
+
+            /// <summary>
+            /// <see cref="RebuildStatus.OversizedConfirmationNeeded"/>: the confirmation retry reads the FSB left in
+            /// that folder through <c>previousResult.TemporaryFsbPath</c>, so it is never released here.
+            /// </summary>
+            KeepForOversizeConfirmation,
+
+            /// <summary>
+            /// The run built from <c>previousResult.TemporaryFsbPath</c> instead of preparing its own workspace. That
+            /// folder is the caller's result, not this run's, so it is left to the caller even when this run ended in a
+            /// terminal status: releasing it here would invalidate a result the caller may still retry from.
+            /// </summary>
+            KeepForPreviousResultReuse
+        }
+
+        /// <summary>
+        /// Decides whether the workspace of a finished rebuild is released.
+        /// </summary>
+        /// <param name="result">
+        /// The result of the run, or <c>null</c> when the run ended without producing one. The path itself is
+        /// deliberately not part of the decision, so the table stays deterministic for a given status.
+        /// </param>
+        /// <param name="releaseSuccessful">
+        /// <c>true</c> when the caller reports it is finished with a successful build.
+        /// </param>
+        /// <param name="reusedPreviousResult">
+        /// <c>true</c> when the run built from <c>previousResult.TemporaryFsbPath</c>, which makes the folder the
+        /// caller's to release.
+        /// </param>
+        /// <returns>The reason the folder is released or kept.</returns>
+        /// <remarks>
+        /// <para>
+        /// The table is exhaustive and side-effect free, so it can be probed without touching the file system:
+        /// </para>
+        /// <list type="table">
+        /// <item><term><c>null</c> result</term><description><see cref="WorkspaceReleaseReason.ReleaseNoResult"/></description></item>
+        /// <item><term><see cref="RebuildStatus.Failed"/></term><description><see cref="WorkspaceReleaseReason.ReleaseFailed"/></description></item>
+        /// <item><term><see cref="RebuildStatus.CancelledByUser"/></term><description><see cref="WorkspaceReleaseReason.ReleaseCancelled"/></description></item>
+        /// <item><term><see cref="RebuildStatus.OversizedConfirmationNeeded"/></term><description><see cref="WorkspaceReleaseReason.KeepForOversizeConfirmation"/></description></item>
+        /// <item><term><see cref="RebuildStatus.Success"/>, caller finished</term><description><see cref="WorkspaceReleaseReason.ReleaseCallerFinishedSuccess"/></description></item>
+        /// <item><term><see cref="RebuildStatus.Success"/>, caller still owns it</term><description><see cref="WorkspaceReleaseReason.KeepCallerOwnedSuccess"/></description></item>
+        /// <item><term><c>null</c> result, <see cref="RebuildStatus.Failed"/> or <see cref="RebuildStatus.CancelledByUser"/> while a previous result was reused</term><description><see cref="WorkspaceReleaseReason.KeepForPreviousResultReuse"/>; a successful run still follows the caller-owned row and an oversize confirmation stays kept for the retry</description></item>
+        /// </list>
+        /// </remarks>
+        internal static WorkspaceReleaseReason EvaluateWorkspaceRelease(RebuildResult result, bool releaseSuccessful, bool reusedPreviousResult)
+        {
+            if (result == null)
+            {
+                // Nothing was returned, so no result can reference the folder any more. A run that reused a previous
+                // result still did not create that folder, so it stays the caller's to release.
+                return reusedPreviousResult
+                    ? WorkspaceReleaseReason.KeepForPreviousResultReuse
+                    : WorkspaceReleaseReason.ReleaseNoResult;
+            }
+
+            switch (result.Status)
+            {
+                case RebuildStatus.Success:
+                    // The finished successful build is released only once the caller says it is done with it; a run
+                    // that reused a previous result follows the same rule, because that folder now holds the output.
+                    return releaseSuccessful
+                        ? WorkspaceReleaseReason.ReleaseCallerFinishedSuccess
+                        : WorkspaceReleaseReason.KeepCallerOwnedSuccess;
+
+                case RebuildStatus.OversizedConfirmationNeeded:
+                    // The retry reads the FSB from this folder, so it is kept even when the caller reports it is done:
+                    // the caller only reports that after the confirmation was answered, and a declined confirmation
+                    // rewrites the status before asking for the release.
+                    return WorkspaceReleaseReason.KeepForOversizeConfirmation;
+
+                case RebuildStatus.CancelledByUser:
+                    return reusedPreviousResult
+                        ? WorkspaceReleaseReason.KeepForPreviousResultReuse
+                        : WorkspaceReleaseReason.ReleaseCancelled;
+
+                case RebuildStatus.Failed:
+                default:
+                    return reusedPreviousResult
+                        ? WorkspaceReleaseReason.KeepForPreviousResultReuse
+                        : WorkspaceReleaseReason.ReleaseFailed;
+            }
+        }
+
+        /// <summary>
+        /// Reports whether a decision asks for the workspace folder to be deleted.
+        /// </summary>
+        /// <param name="reason">The decision taken by <see cref="EvaluateWorkspaceRelease"/>.</param>
+        /// <returns><c>true</c> for every <c>Release</c> reason.</returns>
+        private static bool IsReleaseReason(WorkspaceReleaseReason reason)
+        {
+            return reason == WorkspaceReleaseReason.ReleaseFailed
+                || reason == WorkspaceReleaseReason.ReleaseCancelled
+                || reason == WorkspaceReleaseReason.ReleaseNoResult
+                || reason == WorkspaceReleaseReason.ReleaseCallerFinishedSuccess;
+        }
+
+        /// <summary>
+        /// Deletes the temporary workspace of a finished rebuild unless the result still needs it.
+        /// </summary>
+        /// <param name="result">The result <see cref="RebuildAsync"/> returned, or <c>null</c> when the run ended without one.</param>
+        /// <param name="releaseSuccessful">
+        /// <c>true</c> when the caller has finished with a successful build, so its workspace is released as well.
+        /// </param>
+        /// <returns><c>true</c> when a workspace folder was deleted.</returns>
+        /// <remarks>
+        /// This is the caller-facing entry point (the rebuild form calls it again after a rebuild returned), and it is
+        /// idempotent: a folder that is already gone is a no-op, so the automatic release <see cref="RebuildAsync"/>
+        /// performed for the same result cannot turn this second call into an error. The decision itself comes from
+        /// <see cref="EvaluateWorkspaceRelease"/>; a caller that reaches this point owns its result, so a run that
+        /// reused a previous result is released here just like one that prepared its own folder.
+        /// </remarks>
+        internal async Task<bool> ReleaseWorkspaceAsync(RebuildResult result, bool releaseSuccessful)
+        {
+            return await ReleaseWorkspaceCoreAsync(result, releaseSuccessful, reusedPreviousResult: false).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Releases the workspace of a rebuild that has ended, from the service that ran it.
+        /// </summary>
+        /// <param name="result">The result of the run, or <c>null</c> when the run produced none.</param>
+        /// <param name="reusedPreviousResult">
+        /// <c>true</c> when the run built from <c>previousResult.TemporaryFsbPath</c> and therefore worked in the
+        /// caller's folder.
+        /// </param>
+        /// <returns><c>true</c> when a workspace folder was deleted.</returns>
+        /// <remarks>
+        /// <see cref="RebuildAsync"/> calls this from its own <c>finally</c> once the result is known, so a failed or
+        /// cancelled rebuild no longer depends on the caller remembering to clean up. A successful build and an
+        /// oversize confirmation are never released here: the first is caller-owned for the final output, the second
+        /// still has to supply <c>previousResult.TemporaryFsbPath</c> to the confirmation retry. A run that reused a
+        /// previous result is kept as well, because the folder it worked in is the caller's result.
+        /// </remarks>
+        internal async Task<bool> ReleaseTerminalWorkspaceAsync(RebuildResult result, bool reusedPreviousResult)
+        {
+            return await ReleaseWorkspaceCoreAsync(result, releaseSuccessful: false, reusedPreviousResult).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Applies the release decision table and deletes the workspace when the decision asks for it.
+        /// </summary>
+        /// <param name="result">The result of the run, or <c>null</c> when the run produced none.</param>
+        /// <param name="releaseSuccessful"><c>true</c> when the caller has finished with a successful build.</param>
+        /// <param name="reusedPreviousResult"><c>true</c> when the folder belongs to a reused previous result.</param>
+        /// <returns><c>true</c> when a workspace folder was deleted.</returns>
+        /// <remarks>
+        /// A result that names no folder is resolved through the workspace this service tracked for the run, which is
+        /// what makes the <c>null</c> result path clean up as well. Only a folder inside this tool's rebuild root
+        /// (the <c>FsbRebuildTool</c> folder under the configured temporary folder, <c>%TEMP%</c> by default) is ever
+        /// deleted, and no exception escapes: a folder that is still locked is reported and leaves the rebuild's
+        /// outcome untouched.
+        /// </remarks>
+        private async Task<bool> ReleaseWorkspaceCoreAsync(RebuildResult result, bool releaseSuccessful, bool reusedPreviousResult)
+        {
+            string workspacePath = result != null && !string.IsNullOrEmpty(result.WorkspacePath)
+                ? result.WorkspacePath
+                : ActiveWorkspacePath;
+
+            WorkspaceReleaseReason reason = EvaluateWorkspaceRelease(result, releaseSuccessful, reusedPreviousResult);
+            if (!IsReleaseReason(reason))
+            {
+                if (reason == WorkspaceReleaseReason.KeepForPreviousResultReuse && !string.IsNullOrEmpty(workspacePath))
+                {
+                    // The folder holds the previous build this run was retried from, so it is the caller's to release
+                    // once that result is finished with. Saying so keeps a kept folder explainable in the log.
+                    OnLogReceived?.Invoke(LOG_STATUS_PREFIX + $"The temporary workspace '{workspacePath}' is kept: it belongs to the previous build this run reused.");
+                }
+
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(workspacePath) || !IsOwnedWorkspacePath(workspacePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!Directory.Exists(workspacePath))
+                {
+                    return false;
+                }
+
+                bool removed = await Task.Run(() => Utilities.TryDeleteDirectory(workspacePath)).ConfigureAwait(false);
+                if (!removed)
+                {
+                    // A folder that cannot be removed now (a locked WAV, a denied permission) is reported instead of
+                    // failing the run: the rebuild already succeeded or failed on its own terms, and the next rebuild
+                    // of the same source clears the folder again.
+                    OnLogReceived?.Invoke(LOG_STATUS_PREFIX + $"[WARNING] The temporary workspace '{workspacePath}' could not be removed.");
+                }
+                else if (string.Equals(_lastWorkspacePath, workspacePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The released folder is the one the tracked path named, so holding on to it would let a later
+                    // run that failed before creating its own workspace resolve back to this deleted one.
+                    _lastWorkspacePath = null;
+                }
+
+                return removed;
+            }
+            catch (Exception ex)
+            {
+                // An unexpected failure while releasing the folder is reported and never rethrown, so cleanup can
+                // not mask the outcome the rebuild already produced.
+                OnLogReceived?.Invoke(LOG_STATUS_PREFIX + $"[WARNING] The temporary workspace '{workspacePath}' could not be removed: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Determines whether a folder is one of the workspaces this tool creates under the temp root.
+        /// </summary>
+        /// <param name="workspacePath">The folder to test. Can be null or empty.</param>
+        /// <returns><c>true</c> when the folder lies inside this tool's temp root.</returns>
+        /// <remarks>
+        /// The path being deleted comes from a result, and a result is data: only the folder
+        /// <see cref="GetWorkspacePath"/> builds under the tool's own temp root is ever removed, so an unexpected
+        /// value can never turn the cleanup into a delete of an unrelated directory.
+        /// </remarks>
+        private static bool IsOwnedWorkspacePath(string workspacePath)
+        {
+            try
+            {
+                string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return Path.GetFullPath(workspacePath).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
@@ -139,11 +443,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bool removed = await Task.Run(() => Utilities.TryDeleteDirectory(workspacePath)).ConfigureAwait(false);
                 if (!removed)
                 {
-                    workspacePath = workspacePath + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    workspacePath = Path.Combine(Path.GetDirectoryName(workspacePath),
+                        Utilities.TruncateComponent(
+                            Path.GetFileName(workspacePath) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                            WORKSPACE_NAME_MAX_UNITS));
                     OnLogReceived?.Invoke($"[WARNING] The previous workspace could not be deleted; continuing in '{workspacePath}'.");
                 }
             }
             _activeWorkspacePath = workspacePath;
+            _lastWorkspacePath = workspacePath;
             Directory.CreateDirectory(workspacePath);
 
             string audioSourcePath = Path.Combine(workspacePath, AUDIO_SOURCE_FOLDER_NAME);
@@ -276,13 +584,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
                                     Directory.CreateDirectory(subDirectoryPath);
 
-                                    string fileNameOnly = Utilities.SanitizeFileName(name) + EXTENSION_WAV;
+                                    // fsbankcl.exe and FMOD are native and do not understand long paths, so the
+                                    // workspace WAV name is clamped against the actual directory budget.
+                                    string wavStem = Utilities.SanitizeFileName(
+                                        name, Utilities.AvailableStemUnits(subDirectoryPath, EXTENSION_WAV, 0));
+                                    string fileNameOnly = wavStem + EXTENSION_WAV;
                                     string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
 
                                     const int riffSizeOverhead = 36;
                                     if (lenBytes > (uint)(int.MaxValue - riffSizeOverhead))
                                     {
                                         throw new InvalidOperationException($"Sub-sound '{name}' ({lenBytes} bytes) exceeds the 32-bit WAV header range.");
+                                    }
+
+                                    // A zero declaration would write a header-only WAV and hand fsbankcl a silent sample.
+                                    if (lenBytes == 0)
+                                    {
+                                        throw new InvalidOperationException($"Sub-sound '{name}' reports zero PCM bytes; the rebuild input would contain no audio.");
                                     }
 
                                     using (FileStream wavFs = new FileStream(fullWavPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeMedium))
@@ -308,10 +626,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 buf = new byte[remaining];
                                             }
 
-                                            subSound.readData(buf, out uint read);
-                                            if (read == 0) break;
+                                            RESULT readResult = subSound.readData(buf, out uint read);
+                                            if (read == 0)
+                                            {
+                                                // Only the end of the data may end the loop quietly; any other result
+                                                // would otherwise become a silently short workspace WAV.
+                                                if (readResult != RESULT.OK && readResult != RESULT.ERR_FILE_EOF)
+                                                {
+                                                    throw new InvalidOperationException($"Sub-sound '{name}' could not be read ({readResult}).");
+                                                }
+                                                break;
+                                            }
                                             wavFs.Write(buf, 0, (int)read);
                                             totalRead += read;
+                                        }
+
+                                        if (totalRead < lenBytes)
+                                        {
+                                            // The header already declares lenBytes; publishing a shorter data chunk
+                                            // would hand fsbankcl a contradictory WAV.
+                                            throw new InvalidOperationException($"Sub-sound '{name}' produced {totalRead} of {lenBytes} PCM bytes.");
                                         }
                                     }
 
@@ -733,6 +1067,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region fsbankcl Binary-Search Build
         /// <summary>
+        /// Suffix of the best build kept aside while a lower quality is retried, so a retry that finds nothing cannot
+        /// lose it.
+        /// </summary>
+        private const string EXTENSION_KEEP = ".keep";
+
+        /// <summary>
+        /// Maximum number of quality trials over the whole search: each round gets its own budget, and this total caps the search.
+        /// </summary>
+        /// <remarks>
+        /// The quality search is repeated once when the loop restoration pushes the delivered file past the target
+        /// size. A single shared counter let that retry run out of trials before it could test the lower qualities, so
+        /// the rounds are counted separately; this total is what keeps the whole search bounded.
+        /// </remarks>
+        private const int BINARY_SEARCH_TOTAL_MAX_ATTEMPTS = BINARY_SEARCH_MAX_ATTEMPTS * 2;
+
+        /// <summary>
         /// Executes a binary search for the optimal encoding quality that fits within the target size.
         /// This optimized version reuses the best successful build from the search process instead of performing a final build.
         /// </summary>
@@ -747,6 +1097,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="isIntermediateChunk">Indicates whether the chunk being replaced is intermediate within a container.</param>
         /// <param name="stripNameTable">Indicates whether the FSB5 name table must be stripped after a trial build.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The task result contains a <see cref="RebuildResult"/> indicating the build outcome.</returns>
+        /// <remarks>
+        /// The search never ends in a dead end that hides an available build. A search that fits nothing is followed by
+        /// one build at quality 0 measured against the chunk itself, and a build that still does not fit is offered
+        /// through the oversize confirmation instead of being discarded. When the loop restoration pushes the delivered
+        /// file past the target size, the next round keeps the candidate it replaces in a <c>.keep</c> file and restores
+        /// it if the round finds nothing. Progress percentages only ever advance, because the caller's bar must not
+        /// jump back when a round is repeated.
+        /// </remarks>
         private async Task<RebuildResult> RunFsBankClWithSizeModeAsync_BinarySearch(
             string sourceAudioPath,
             string outputPath,
@@ -786,11 +1144,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string detailedStatus = $"Building with fixed format: {report.Status}";
                     progress?.Report(new ProgressReport(detailedStatus, report.Percentage));
                 });
-                long newSize = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress, cancellationToken, stripNameTable);
+                var fixedBuild = await BuildAndGetSizeAsync(sourceAudioPath, outputPath, options, options.Quality, buildProgress, cancellationToken, stripNameTable);
+                long newSize = fixedBuild.Size;
 
                 if (newSize == -1)
                 {
-                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "fsbankcl.exe build failed." };
+                    return new RebuildResult
+                    {
+                        Status = RebuildStatus.Failed,
+                        Message = fixedBuild.StripFailure ?? "fsbankcl.exe build failed."
+                    };
                 }
 
                 // Restore any whole-file loops fsbankcl normalised away before the size check and padding so that
@@ -846,7 +1209,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int maxQuality = 100;
             int bestKnownQuality = -1;
             string bestKnownGoodFilePath = null;
-            int attempts = 0;
+
+            // The search is repeated once when the loop restoration pushes the delivered file past the target size.
+            // Each round gets its own trial budget, so the retry cannot eat the trials of the round before it, while
+            // the total keeps the whole search bounded however often a round is repeated.
+            int roundAttempts = 0;
+            int totalAttempts = 0;
 
             // Pre-calculate maximum loop overhead (12 bytes per loop in FSB5: 4-byte flag header + 8-byte payload)
             // to prevent ApplyLoopFallbackForContainer from expanding the rebuilt container beyond targetSize.
@@ -855,88 +1223,235 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 : 0;
             long searchTargetSize = Math.Max(0, targetSize - loopOverhead);
 
-            progress?.Report(new ProgressReport("Starting binary search for optimal quality...", 0));
+            // The candidate that a retry round replaces. It is only removed once the file that is really delivered has
+            // been chosen, so a retry that finds nothing can put it back instead of failing with nothing at all.
+            string keptCandidatePath = null;
 
-            long finalSize;
+            long finalSize = 0;
+            bool deliveredFromKeptCandidate = false;
+
+            // Every report of this search goes through the one place that knows the highest percentage handed to the
+            // caller so far, so a retry round, the lowest-quality build and the closing messages can only advance the
+            // bar. A status-only report (-1) passes through untouched and does not move the watermark.
+            int lastPercentage = 0;
+            void ReportSearch(string status, int percentage)
+            {
+                if (percentage >= 0)
+                {
+                    if (percentage < lastPercentage)
+                    {
+                        percentage = lastPercentage;
+                    }
+                    lastPercentage = percentage;
+                }
+
+                progress?.Report(new ProgressReport(status, percentage));
+            }
+
+            ReportSearch("Starting binary search for optimal quality...", 0);
+
             while (true)
             {
-                while (minQuality <= maxQuality && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
+                while (minQuality <= maxQuality
+                    && roundAttempts < BINARY_SEARCH_MAX_ATTEMPTS
+                    && totalAttempts < BINARY_SEARCH_TOTAL_MAX_ATTEMPTS)
                 {
                     // Each trial spawns fsbankcl, so the search is the longest part of a rebuild and the place a cancel
                     // request has to be honoured. The token is passed into the build, which kills the running
                     // fsbankcl.exe, so a cancel during a trial abandons that trial instead of letting it finish.
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        progress?.Report(new ProgressReport("[CANCELLED] Quality search stopped by user.", 100));
-                        if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                        ReportSearch("[CANCELLED] Quality search stopped by user.", 100);
+                        Utilities.TryDeleteFile(bestKnownGoodFilePath);
+                        Utilities.TryDeleteFile(keptCandidatePath);
                         return new RebuildResult { Status = RebuildStatus.CancelledByUser, Message = "Rebuild cancelled by user." };
                     }
 
-                    attempts++;
+                    roundAttempts++;
+                    totalAttempts++;
+                    int trialAttempt = roundAttempts;
                     int midQuality = minQuality + (maxQuality - minQuality) / 2;
                     string tempBuildPath = outputPath + EXTENSION_TEMP;
 
-                    // Create a progress handler that scopes updates to the current optimization trial.
+                    // Create a progress handler that scopes updates to the current optimization trial. The trial
+                    // number and its quality are captured, so a report that arrives late still describes its own trial
+                    // instead of whichever one happens to be running by then.
+                    int trialQuality = midQuality;
                     var trialProgress = new Progress<ProgressReport>(report =>
                     {
-                        double progressWithinBuildPhase = ((double)(attempts - 1) / BINARY_SEARCH_MAX_ATTEMPTS) + (report.Percentage / 100.0 / BINARY_SEARCH_MAX_ATTEMPTS);
+                        double progressWithinBuildPhase = ((double)(trialAttempt - 1) / BINARY_SEARCH_MAX_ATTEMPTS) + (report.Percentage / 100.0 / BINARY_SEARCH_MAX_ATTEMPTS);
                         int overallPercentage = (int)(progressWithinBuildPhase * 100);
-                        string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, attempts, midQuality, report.Status);
-                        progress?.Report(new ProgressReport(detailedStatus, overallPercentage));
+                        string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, trialAttempt, trialQuality, report.Status);
+                        ReportSearch(detailedStatus, overallPercentage);
                     });
 
-                    long currentSize = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken, stripNameTable);
+                    var trialBuild = await BuildAndGetSizeAsync(sourceAudioPath, tempBuildPath, options, midQuality, trialProgress, cancellationToken, stripNameTable);
+                    long currentSize = trialBuild.Size;
+
+                    if (trialBuild.StripFailure != null)
+                    {
+                        // Every remaining quality would hit the same storage failure; report the real cause instead
+                        // of exhausting the search and claiming no quality fits.
+                        Utilities.TryDeleteFile(tempBuildPath);
+                        Utilities.TryDeleteFile(keptCandidatePath);
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = trialBuild.StripFailure };
+                    }
 
                     if (currentSize != -1 && currentSize <= searchTargetSize)
                     {
                         bestKnownQuality = midQuality;
                         minQuality = midQuality + 1;
-                        if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
+                        Utilities.TryDeleteFile(bestKnownGoodFilePath);
                         bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
                         File.Move(tempBuildPath, bestKnownGoodFilePath);
                     }
                     else
                     {
                         maxQuality = midQuality - 1;
-                        if (File.Exists(tempBuildPath)) File.Delete(tempBuildPath);
+                        Utilities.TryDeleteFile(tempBuildPath);
                     }
                 }
 
                 if (bestKnownQuality == -1)
                 {
-                    string msg = $"Could not find any quality that fits within {targetSize} bytes.";
-                    progress?.Report(new ProgressReport(msg, 100));
-                    if (File.Exists(bestKnownGoodFilePath)) File.Delete(bestKnownGoodFilePath);
-                    return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
+                    // An intermediate embedded chunk cannot grow at all: the bytes that follow it are copied over
+                    // verbatim, so the oversize confirmation is not open to it and a search without a fit stays a
+                    // failure instead of producing a bank that would corrupt the container.
+                    if (isIntermediateChunk)
+                    {
+                        string msg = $"Could not find any quality that fits within {targetSize} bytes.";
+                        ReportSearch(msg, 100);
+                        Utilities.TryDeleteFile(bestKnownGoodFilePath);
+                        Utilities.TryDeleteFile(keptCandidatePath);
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
+                    }
+
+                    // The search can end without ever having tried the lowest quality, and every trial was measured
+                    // against the size reserved for the loop flags rather than the chunk itself. A build at quality 0
+                    // against the real chunk size is therefore made before the run gives up: when it fits it is
+                    // delivered, and when it does not it becomes the candidate the oversize decision can offer.
+                    const int lowestQuality = 0;
+                    string lowestBuildPath = outputPath + EXTENSION_TEMP;
+                    ReportSearch("No quality fitted the reserved size; building at the lowest quality...", lastPercentage);
+
+                    var lowestProgress = new Progress<ProgressReport>(report =>
+                    {
+                        string detailedStatus = string.Format(MSG_OPTIMIZING_FORMAT, roundAttempts, lowestQuality, report.Status);
+                        ReportSearch(detailedStatus, lastPercentage);
+                    });
+
+                    var lowestBuild = await BuildAndGetSizeAsync(sourceAudioPath, lowestBuildPath, options, lowestQuality, lowestProgress, cancellationToken, stripNameTable);
+
+                    long lowestSize = -1;
+                    if (lowestBuild.StripFailure != null)
+                    {
+                        // A storage failure is deterministic, so no quality can produce a usable bank here. It is
+                        // reported and the kept candidate, when there is one, decides the outcome below.
+                        OnLogReceived?.Invoke("[ERROR] " + lowestBuild.StripFailure);
+                        Utilities.TryDeleteFile(lowestBuildPath);
+                    }
+                    else if (lowestBuild.Size >= 0)
+                    {
+                        lowestSize = lowestBuild.Size;
+                    }
+                    else
+                    {
+                        Utilities.TryDeleteFile(lowestBuildPath);
+                    }
+
+                    // A candidate kept by a retry round is the result of a fit search, so an oversized lowest-quality
+                    // build must not replace a smaller one; a build that fits the chunk always wins. Without a kept
+                    // candidate the lowest-quality build is the only candidate there is.
+                    long keptSize = File.Exists(keptCandidatePath) ? new FileInfo(keptCandidatePath).Length : -1;
+
+                    if (lowestSize >= 0 && (keptSize < 0 || lowestSize <= targetSize || lowestSize <= keptSize))
+                    {
+                        bestKnownGoodFilePath = outputPath + EXTENSION_GOOD;
+                        Utilities.TryDeleteFile(bestKnownGoodFilePath);
+                        File.Move(lowestBuildPath, bestKnownGoodFilePath);
+                        bestKnownQuality = lowestQuality;
+                        ReportSearch(string.Format(
+                            "The lowest quality produced {0} bytes for a {1}-byte chunk.", lowestSize, targetSize), lastPercentage);
+                    }
+                    else if (keptSize >= 0)
+                    {
+                        // Nothing was built, or the lowest quality came out larger than the candidate the retry round
+                        // put aside. That candidate is the best result this run has, so it is restored and delivered
+                        // through the oversize decision instead of being lost.
+                        Utilities.TryDeleteFile(lowestBuildPath);
+                        Utilities.TryDeleteFile(outputPath);
+                        File.Move(keptCandidatePath, outputPath);
+                        deliveredFromKeptCandidate = true;
+                        ReportSearch(string.Format(
+                            "The retry found no quality that fits; the best build produced so far is kept ({0} bytes).",
+                            keptSize), lastPercentage);
+                    }
+                    else
+                    {
+                        string msg = $"Could not find any quality that fits within {targetSize} bytes.";
+                        ReportSearch(msg, 100);
+                        Utilities.TryDeleteFile(bestKnownGoodFilePath);
+                        Utilities.TryDeleteFile(keptCandidatePath);
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = msg };
+                    }
                 }
 
-                progress?.Report(new ProgressReport(string.Format(MSG_OPTIMAL_QUALITY_FORMAT, bestKnownQuality), 95));
-
-                if (File.Exists(bestKnownGoodFilePath))
+                if (!deliveredFromKeptCandidate)
                 {
-                    if (File.Exists(outputPath)) File.Delete(outputPath);
-                    File.Move(bestKnownGoodFilePath, outputPath);
+                    ReportSearch(string.Format(MSG_OPTIMAL_QUALITY_FORMAT, bestKnownQuality), 95);
+
+                    if (File.Exists(bestKnownGoodFilePath))
+                    {
+                        Utilities.TryDeleteFile(outputPath);
+                        File.Move(bestKnownGoodFilePath, outputPath);
+                        bestKnownGoodFilePath = null;
+                    }
+                    else
+                    {
+                        return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
+                    }
+
+                    // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
+                    // target and the reported size stay exact.
+                    finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
                 }
                 else
                 {
-                    return new RebuildResult { Status = RebuildStatus.Failed, Message = "Internal error: Best build file was not found." };
+                    // The restored candidate was measured together with its loop restoration before it was put aside.
+                    finalSize = new FileInfo(outputPath).Length;
                 }
 
-                // Restore whole-file loops fsbankcl normalised away, before the final padding step so the padding
-                // target and the reported size stay exact.
-                finalSize = ApplyLoopFallbackForContainer(outputPath, originalLoops, progress);
-
-                if (finalSize > targetSize && bestKnownQuality > 1 && attempts < BINARY_SEARCH_MAX_ATTEMPTS)
+                // The loop restoration can grow the delivered file past the target even though its own trial fitted.
+                // One more round below this quality can still fit, but the candidate this round produced is kept
+                // first: deleting it here is what left the search with nothing to deliver when the retry that follows
+                // found no fit either. The retry round gets its own trial budget; the total attempt limit is what
+                // bounds the whole search.
+                if (finalSize > targetSize
+                    && bestKnownQuality > 1
+                    && totalAttempts < BINARY_SEARCH_TOTAL_MAX_ATTEMPTS)
                 {
+                    ReportSearch(string.Format(
+                        "Loops restored: {0} bytes. Retrying below {1}% quality...", finalSize, bestKnownQuality), lastPercentage);
+
+                    Utilities.TryDeleteFile(keptCandidatePath);
+                    keptCandidatePath = outputPath + EXTENSION_KEEP;
+                    File.Move(outputPath, keptCandidatePath);
+
                     maxQuality = bestKnownQuality - 1;
-                    minQuality = 1;
+                    // The retry round may use quality 0: it is the last chance to fit, and the candidate kept above
+                    // makes a round that finds nothing harmless.
+                    minQuality = 0;
                     bestKnownQuality = -1;
-                    if (File.Exists(outputPath)) File.Delete(outputPath);
+                    roundAttempts = 0;
                     continue;
                 }
 
                 break;
             }
+
+            // The file that is delivered has been chosen, so a candidate kept for a retry is not needed any more.
+            // Restoring it above moved it away already, which makes this a no-op for that path.
+            Utilities.TryDeleteFile(keptCandidatePath);
 
             // The fit decision above was taken on the trial's own size, and the loop restore then adds bytes to the
             // container. A build that fitted by less than that overhead is oversized now, so the confirmation the
@@ -946,7 +1461,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (isIntermediateChunk)
                 {
                     string msg = $"Rebuilt FSB ({finalSize} bytes) exceeds original chunk ({targetSize} bytes). Intermediate embedded chunks cannot be expanded without corrupting the container.";
-                    progress?.Report(new ProgressReport($"[ERROR] {msg}", 100));
+                    ReportSearch($"[ERROR] {msg}", 100);
                     return new RebuildResult
                     {
                         Status = RebuildStatus.Failed,
@@ -956,7 +1471,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (!forceOversize)
                 {
-                    progress?.Report(new ProgressReport("Build resulted in oversized file. Awaiting user confirmation...", 50));
+                    ReportSearch("Build resulted in oversized file. Awaiting user confirmation...", 50);
                     return new RebuildResult
                     {
                         Status = RebuildStatus.OversizedConfirmationNeeded,
@@ -974,14 +1489,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (finalSize < targetSize)
             {
-                progress?.Report(new ProgressReport(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98));
+                ReportSearch(string.Format(MSG_PADDING_FSB_FORMAT, targetSize - finalSize), 98);
                 using (var fs = new FileStream(outputPath, FileMode.Append, FileAccess.Write))
                 {
                     fs.SetLength(targetSize);
                 }
             }
 
-            progress?.Report(new ProgressReport("Build successful.", 100));
+            ReportSearch("Build successful.", 100);
             return new RebuildResult { Status = RebuildStatus.Success };
         }
 

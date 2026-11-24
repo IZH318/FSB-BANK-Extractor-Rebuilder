@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -851,88 +851,305 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// restoring the original nameless layout and removing Name Table bloat.
         /// </summary>
         /// <param name="path">The path to the .fsb file.</param>
-        /// <returns><c>true</c> if a Name Table was stripped; otherwise <c>false</c>.</returns>
+        /// <returns>
+        /// <c>true</c> when the file has no Name Table (including an already stripped one), the table was removed,
+        /// or the sub-version is one this build cannot shift (the table is then kept);
+        /// <c>false</c> when the file could not be rewritten safely, in which case the original is unchanged.
+        /// </returns>
         public static bool StripFsb5NameTable(string path)
         {
+            return StripFsb5NameTable(path, out _);
+        }
+
+        /// <summary>
+        /// Strips the synthetic Name Table from an FSB5 container without ever modifying the original in place.
+        /// </summary>
+        /// <param name="path">The path to the .fsb file.</param>
+        /// <param name="error">Receives the failure reason, or <c>null</c> on success.</param>
+        /// <returns>
+        /// <c>true</c> when the file has no Name Table (including an already stripped one), the table was removed, or an
+        /// unsupported sub-version kept the table in place;
+        /// <c>false</c> when the file could not be rewritten safely. A failure leaves the original byte-identical.
+        /// </returns>
+        /// <remarks>
+        /// The data section is shifted forward, so a partial write would leave a header that still describes the old
+        /// name-table size while the data had already moved. The new layout is therefore written to a sibling file,
+        /// verified against the source (the sample table in full, plus the first and last 4 KiB of the data section),
+        /// flushed, and only then published with an atomic replace.
+        /// </remarks>
+        public static bool StripFsb5NameTable(string path, out string error)
+        {
+            error = null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                error = "file not found";
+                return false;
+            }
+
+            string tempPath = BuildNameStripTempPath(path);
             try
             {
-                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                int headerSize;
+                uint sampleHeadersSize;
+                uint dataSize;
+                long dataSectionStart;
+
+                using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
                 {
-                    if (fs.Length < FsbSpecs.HeaderSize_FSB5)
+                    long fileLength = source.Length;
+                    if (fileLength < FsbSpecs.HeaderSize_FSB5)
                     {
+                        error = "file is shorter than an FSB5 header";
                         return false;
                     }
 
                     byte[] header = new byte[FsbSpecs.HeaderSize_FSB5];
-                    if (fs.Read(header, 0, header.Length) < header.Length)
+                    if (!ReadExactly(source, header, 0, header.Length))
                     {
+                        error = "short read of the FSB5 header";
                         return false;
                     }
 
-                    if (header[0] != 'F' || header[1] != 'S' || header[2] != 'B' || header[3] != '5')
+                    if (Encoding.ASCII.GetString(header, 0, 4) != FsbSpecs.SignatureFSB5)
                     {
+                        error = "not an FSB5 container";
                         return false;
                     }
 
                     uint version = BitConverter.ToUInt32(header, 0x04);
-                    int headerSize = FsbSpecs.GetFsb5HeaderSize(version);
-                    uint sampleHeadersSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C);
+                    if (version != 0 && version != 1)
+                    {
+                        // Keeping a name table only costs bytes; rejecting here would discard a fully built bank
+                        // because this build does not know how to shift an unknown layout.
+                        RecordDiagnostic(
+                            $"StripFsb5NameTable: unsupported FSB5 sub-version {version}; the name table was kept.");
+                        return true;
+                    }
+
+                    headerSize = FsbSpecs.GetFsb5HeaderSize(version);
+                    sampleHeadersSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C);
                     uint nameTableSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x10);
-                    uint dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
+                    dataSize = BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14);
 
                     if (nameTableSize == 0)
                     {
-                        return false;
+                        // Nothing to strip. Treating this as success keeps the operation idempotent for a file that
+                        // an earlier attempt (or fsbankcl itself) already wrote without a name table.
+                        return true;
                     }
 
                     long declaredLength = headerSize + (long)sampleHeadersSize + nameTableSize + dataSize;
-                    if (fs.Length < declaredLength)
+                    if (declaredLength > fileLength)
+                    {
+                        error = "declared length exceeds the file length";
+                        return false;
+                    }
+
+                    dataSectionStart = headerSize + (long)sampleHeadersSize + nameTableSize;
+
+                    using (var destination = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
+                    {
+                        Array.Copy(BitConverter.GetBytes(0u), 0, header, FsbSpecs.Offset_0x10, 4);
+                        destination.Write(header, 0, headerSize);
+
+                        CopyExactRange(source, destination, headerSize, sampleHeadersSize);
+                        CopyExactRange(source, destination, dataSectionStart, dataSize);
+
+                        destination.Flush(true);
+                    }
+                }
+
+                long expectedLength = headerSize + (long)sampleHeadersSize + dataSize;
+                if (!VerifyStrippedNameTable(path, tempPath, headerSize, sampleHeadersSize, dataSize,
+                        dataSectionStart, expectedLength, out error))
+                {
+                    return false;
+                }
+
+                ReplaceFileAtomic(tempPath, path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                System.Diagnostics.Debug.WriteLine($"StripFsb5NameTable failed for '{path}': {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+
+        #endregion
+        #region Name Table Strip I/O Helpers
+        /// <summary>
+        /// Builds a sibling temporary path for the name-table rewrite, keeping it on the destination volume.
+        /// </summary>
+        private static string BuildNameStripTempPath(string path)
+        {
+            // A fixed sibling name lets two instances rebuilding the same output overwrite or delete each other's
+            // temporary file. The random name stays on the destination volume, which File.Replace requires.
+            string directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(directory))
+            {
+                directory = ".";
+            }
+
+            return Path.Combine(directory, "~nt" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+        }
+
+        /// <summary>
+        /// Reads exactly <paramref name="count"/> bytes or reports that the stream ended early.
+        /// </summary>
+        private static bool ReadExactly(Stream stream, byte[] buffer, int offset, int count)
+        {
+            while (count > 0)
+            {
+                int read = stream.Read(buffer, offset, count);
+                if (read <= 0)
+                {
+                    return false;
+                }
+
+                offset += read;
+                count -= read;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Copies an exact byte range; an early end of stream is an error, never a silent partial copy.
+        /// </summary>
+        private static void CopyExactRange(Stream source, Stream destination, long offset, long count)
+        {
+            byte[] buffer = new byte[65536];
+            source.Seek(offset, SeekOrigin.Begin);
+            while (count > 0)
+            {
+                int wanted = (int)Math.Min(buffer.Length, count);
+                int read = source.Read(buffer, 0, wanted);
+                if (read <= 0)
+                {
+                    throw new IOException($"unexpected end of stream while copying {count} byte(s) at offset {offset}");
+                }
+
+                destination.Write(buffer, 0, read);
+                count -= read;
+            }
+        }
+
+        /// <summary>
+        /// Verifies the rewritten file before it replaces the original.
+        /// </summary>
+        private static bool VerifyStrippedNameTable(string sourcePath, string tempPath, int headerSize,
+            uint sampleHeadersSize, uint dataSize, long dataSectionStart, long expectedLength, out string error)
+        {
+            error = null;
+            try
+            {
+                using (var temp = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+                {
+                    if (temp.Length != expectedLength)
+                    {
+                        error = $"rewritten length {temp.Length} is not the expected {expectedLength}";
+                        return false;
+                    }
+
+                    byte[] header = new byte[headerSize];
+                    if (!ReadExactly(temp, header, 0, header.Length))
+                    {
+                        error = "short read of the rewritten header";
+                        return false;
+                    }
+
+                    if (Encoding.ASCII.GetString(header, 0, 4) != FsbSpecs.SignatureFSB5)
+                    {
+                        error = "rewritten file lost the FSB5 signature";
+                        return false;
+                    }
+
+                    if (BitConverter.ToUInt32(header, FsbSpecs.Offset_0x10) != 0)
+                    {
+                        error = "rewritten header still declares a name table";
+                        return false;
+                    }
+
+                    if (BitConverter.ToUInt32(header, FsbSpecs.Offset_0x0C) != sampleHeadersSize
+                        || BitConverter.ToUInt32(header, FsbSpecs.Offset_0x14) != dataSize)
+                    {
+                        error = "rewritten header changed a sample table or data size";
+                        return false;
+                    }
+                }
+
+                if (!RangesEqual(sourcePath, headerSize, tempPath, headerSize, sampleHeadersSize))
+                {
+                    error = "the sample header table was not preserved";
+                    return false;
+                }
+
+                long compared = Math.Min(4096L, dataSize);
+                if (compared > 0)
+                {
+                    if (!RangesEqual(sourcePath, dataSectionStart, tempPath, headerSize + (long)sampleHeadersSize, compared))
+                    {
+                        error = "the first data bytes were not shifted correctly";
+                        return false;
+                    }
+
+                    if (!RangesEqual(sourcePath, dataSectionStart + dataSize - compared,
+                            tempPath, headerSize + (long)sampleHeadersSize + dataSize - compared, compared))
+                    {
+                        error = "the last data bytes were not shifted correctly";
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Compares two byte ranges from two files.
+        /// </summary>
+        private static bool RangesEqual(string firstPath, long firstOffset, string secondPath, long secondOffset, long count)
+        {
+            using (var first = new FileStream(firstPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+            using (var second = new FileStream(secondPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
+            {
+                first.Seek(firstOffset, SeekOrigin.Begin);
+                second.Seek(secondOffset, SeekOrigin.Begin);
+
+                byte[] firstBuffer = new byte[65536];
+                byte[] secondBuffer = new byte[65536];
+                while (count > 0)
+                {
+                    int wanted = (int)Math.Min(firstBuffer.Length, count);
+                    if (!ReadExactly(first, firstBuffer, 0, wanted)
+                        || !ReadExactly(second, secondBuffer, 0, wanted))
                     {
                         return false;
                     }
 
-                    long dataSectionStart = headerSize + sampleHeadersSize + nameTableSize;
-                    long targetStart = headerSize + sampleHeadersSize;
-
-                    // Shift data section forward to immediately follow sample headers
-                    byte[] buffer = new byte[65536];
-                    long bytesRemaining = dataSize;
-                    long readPos = dataSectionStart;
-                    long writePos = targetStart;
-
-                    while (bytesRemaining > 0)
+                    for (int i = 0; i < wanted; i++)
                     {
-                        int toRead = (int)Math.Min(buffer.Length, bytesRemaining);
-                        fs.Seek(readPos, SeekOrigin.Begin);
-                        int bytesRead = fs.Read(buffer, 0, toRead);
-                        if (bytesRead <= 0)
+                        if (firstBuffer[i] != secondBuffer[i])
                         {
-                            break;
+                            return false;
                         }
-
-                        fs.Seek(writePos, SeekOrigin.Begin);
-                        fs.Write(buffer, 0, bytesRead);
-
-                        readPos += bytesRead;
-                        writePos += bytesRead;
-                        bytesRemaining -= bytesRead;
                     }
 
-                    // Zero out NameTableSize in header
-                    fs.Seek(FsbSpecs.Offset_0x10, SeekOrigin.Begin);
-                    byte[] zeroBytes = BitConverter.GetBytes(0u);
-                    fs.Write(zeroBytes, 0, zeroBytes.Length);
-
-                    // Truncate file
-                    fs.SetLength(headerSize + sampleHeadersSize + dataSize);
-                    fs.Flush();
-                    return true;
+                    count -= wanted;
                 }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"StripFsb5NameTable failed for '{path}': {ex.Message}");
-                return false;
+
+                return true;
             }
         }
 

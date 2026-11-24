@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -42,11 +42,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private async void exportCsvToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (_currentState != ApplicationState.Idle || _isClosing)
+            if (!CanTouchUi || _currentState != ApplicationState.Idle)
             {
                 return;
             }
 
+            bool stateClaimed = false;
             try
             {
                 if (treeViewInfo.Nodes.Count == 0)
@@ -62,9 +63,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Start next to the loaded bank instead of the folder the last dialog happened to use.
                     sfd.InitialDirectory = GetInitialSaveDirectory();
 
-                    if (sfd.ShowDialog() == DialogResult.OK)
+                    if (sfd.ShowDialog(this) == DialogResult.OK && CanTouchUi)
                     {
-                        SetApplicationState(ApplicationState.Extracting);
+                        if (!TryBeginOperation(ApplicationState.Extracting))
+                        {
+                            return;
+                        }
+                        stateClaimed = true;
                         CancellationToken token = BeginCancellableJob();
 
                         try
@@ -102,7 +107,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             finally
             {
-                if (_currentState == ApplicationState.Extracting)
+                if (stateClaimed && CanTouchUi && _currentState == ApplicationState.Extracting)
                 {
                     SetApplicationState(ApplicationState.Idle);
                 }
@@ -162,9 +167,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!PromptForCustomExtractPath())
                 {
+                    if (!CanTouchUi)
+                    {
+                        return;
+                    }
+
                     // If canceled, revert to the previous selection.
                     lblStatus.Text = "[INFO] Custom path selection cancelled.";
                     cmbExtractLocation.SelectedIndex = previousIndex;
+                    return;
+                }
+
+                if (!CanTouchUi)
+                {
                     return;
                 }
 
@@ -186,6 +201,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private bool PromptForCustomExtractPath()
         {
+            if (!CanTouchUi)
+            {
+                return false;
+            }
+
             using (var fbd = new FolderBrowserDialog())
             {
                 fbd.Description = "Select a custom folder for all future extractions.";
@@ -194,7 +214,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     fbd.SelectedPath = _customExtractPath;
                 }
 
-                if (fbd.ShowDialog() != DialogResult.OK)
+                if (fbd.ShowDialog(this) != DialogResult.OK)
+                {
+                    return false;
+                }
+
+                // The picker's own message loop can dispatch a close; do not touch the setting or the form after it.
+                if (!CanTouchUi)
                 {
                     return false;
                 }
@@ -225,8 +251,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         fbd.Description = "Select a folder where the extracted files will be saved.";
 
-                        if (fbd.ShowDialog() == DialogResult.OK)
+                        if (fbd.ShowDialog(this) == DialogResult.OK)
                         {
+                            if (!CanTouchUi)
+                            {
+                                return null;
+                            }
                             basePath = fbd.SelectedPath;
                         }
                     }
@@ -242,6 +272,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (PromptForCustomExtractPath() && !string.IsNullOrEmpty(_customExtractPath))
                         {
+                            if (!CanTouchUi)
+                            {
+                                return null;
+                            }
                             basePath = _customExtractPath;
                         }
                         else
@@ -263,7 +297,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // If the user canceled the folder selection, return null.
             if ((selectedMode == ExtractLocationMode.AskEveryTime || selectedMode == ExtractLocationMode.CustomPath) && string.IsNullOrEmpty(basePath))
             {
-                lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                if (CanTouchUi)
+                {
+                    lblStatus.Text = UiConstants.StatusExtractionCancelled;
+                }
                 return null;
             }
 
@@ -290,6 +327,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The whole body sits inside the try: it runs from an async void handler, so anything thrown before the
             // job started - collecting the nodes, resolving the destination folder - would otherwise reach the
             // application-level handler instead of the report shown below.
+            bool stateClaimed = false;
             try
             {
                 // Step 1: Collect the list of nodes to be extracted.
@@ -341,9 +379,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                // Step 3: Stop playback and prepare UI for extraction.
+                // Step 3: Claim the UI and prepare for extraction. The claim is atomic on the UI thread, so a click
+                // that arrived while the folder picker was open cannot start a second run.
+                if (!TryBeginOperation(ApplicationState.Extracting))
+                {
+                    return;
+                }
+                stateClaimed = true;
+
                 _fmodManager.Stop();
-                SetApplicationState(ApplicationState.Extracting);
                 _extractionService.SetTotalFilesForSession(extractList.Count);
 
                 // The status-bar Cancel button stops the run at the next item boundary.
@@ -446,6 +490,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}",
                     UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
+            }
+            finally
+            {
+                // Every exit (success, cancel, closing, exception) releases the claim. A closing form is left alone.
+                if (stateClaimed && CanTouchUi && _currentState == ApplicationState.Extracting)
+                {
+                    SetApplicationState(ApplicationState.Idle, resetStatus: false);
+                }
             }
         }
 

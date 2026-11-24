@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -67,6 +67,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Largest number of files one folder scan lists.</summary>
         private const int MaxEnumeratedFiles = 200000;
 
+        /// <summary>Largest number of directories one folder scan visits.</summary>
+        private const int MaxEnumeratedFolders = 4096;
+
+        /// <summary>Maximum directory depth below the scan root.</summary>
+        private const int MaxScanDepth = 12;
+
         /// <summary>Shortest and longest string kept as a token; the recovery stage has its own lower bound of four
         /// characters, so recovered keys may be shorter than a scanned token.</summary>
         private const int MinTokenLength = 6;
@@ -97,6 +103,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static readonly TimeSpan FolderCacheLifetime = TimeSpan.FromMinutes(2);
 
+        /// <summary>
+        /// How long a folder scan that stopped at one of its caps stays valid.
+        /// </summary>
+        /// <remarks>
+        /// A partial scan is stored so the containers of the same root do not walk the same large folder once each,
+        /// and the age bound keeps that subset from answering for the rest of the session: a root that was scanned
+        /// while it was slow, or before a key was added to it, is read again after this bound instead of staying a
+        /// permanent "no keyword" for all of its containers.
+        /// </remarks>
+        private static readonly TimeSpan PartialFolderCacheLifetime = TimeSpan.FromMinutes(1);
+
         #endregion
         #region Folder Cache State & Entries
         /// <summary>
@@ -112,6 +129,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             /// <summary>Time the scan was taken at, in UTC ticks; the age bound invalidates the entry.</summary>
             public long TakenTicks;
+
+            /// <summary>
+            /// Whether the tokens are a subset of the folder rather than everything it holds.
+            /// </summary>
+            /// <remarks>
+            /// A partial entry is reused for the containers of the same root but expires after
+            /// <see cref="PartialFolderCacheLifetime"/> instead of serving as the folder's answer.
+            /// </remarks>
+            public bool Partial;
 
             /// <summary>Use counter that orders the entries for the least-recently-used drop.</summary>
             public long Stamp;
@@ -133,8 +159,70 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Per root gate, so one worker builds a folder scan while the others wait for its result instead of walking
         /// the same tree in parallel.
         /// </summary>
-        private static readonly ConcurrentDictionary<string, object> FolderBuildLocks =
-            new ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        /// <remarks>
+        /// A semaphore rather than a monitor object: a waiter gives up when the search is cancelled or when the scan
+        /// it waits for takes longer than <see cref="FolderBuildGateWait"/>, instead of parking its worker behind
+        /// another worker's tree walk.
+        /// </remarks>
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> FolderBuildLocks =
+            new ConcurrentDictionary<string, SemaphoreSlim>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>How long a worker waits for another worker's scan of the same root before scanning on its own.</summary>
+        private static readonly TimeSpan FolderBuildGateWait = TimeSpan.FromSeconds(30);
+
+        #endregion
+        #region Folder Scan Budget
+        /// <summary>
+        /// Wall-clock bound of one folder scan.
+        /// </summary>
+        /// <remarks>
+        /// The byte and file caps bound what a scan reads, not how long a slow, removable or network folder takes to
+        /// answer, so a single root could hold a search worker for minutes with every cap respected.
+        /// </remarks>
+        private static readonly TimeSpan FolderScanBudgetSpan = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// Wall-clock bound of one folder scan, and the record of whether the scan was cut short.
+        /// </summary>
+        /// <remarks>
+        /// A scan that stopped at the time bound or at one of the caps returned a subset of the folder. Such a result
+        /// answers the container that was being opened and is stored as a partial entry, so the other containers of
+        /// the same root reuse the work instead of walking the same large folder once each; the partial entry expires
+        /// after <see cref="PartialFolderCacheLifetime"/>, so a root that was too slow or too large to finish once
+        /// cannot turn into a permanent "no keyword" for all of its containers.
+        /// </remarks>
+        private sealed class FolderScanBudget
+        {
+            private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+
+            /// <summary>Gets or sets whether the scan returned a subset of the folder.</summary>
+            public bool Truncated { get; set; }
+
+            /// <summary>
+            /// Gets or sets whether a directory listing failed, so the files that were scanned are only the ones the
+            /// listing could reach.
+            /// </summary>
+            /// <remarks>
+            /// "Cannot be listed" is not "holds nothing": a protected folder answers with an exception, and the
+            /// subset that remains must not be stored as the folder's complete answer.
+            /// </remarks>
+            public bool ListingFailed { get; set; }
+
+            /// <summary>
+            /// Marks the scan as truncated when its wall-clock bound is used up.
+            /// </summary>
+            /// <returns><c>true</c> when the caller has to stop scanning.</returns>
+            public bool Stop()
+            {
+                if (_clock.Elapsed < FolderScanBudgetSpan)
+                {
+                    return false;
+                }
+
+                Truncated = true;
+                return true;
+            }
+        }
 
         #endregion
         #region Folder Search Root
@@ -209,7 +297,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static bool TryReadKeyProbe(string path, out byte[] probe)
         {
             bool inconclusive;
-            return TryReadKeyProbe(path, out probe, out inconclusive);
+            Exception storageFailure;
+            return TryReadKeyProbe(path, out probe, out inconclusive, out storageFailure);
         }
 
         /// <summary>
@@ -225,8 +314,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>false</c> when the container holds no payload to test.</returns>
         public static bool TryReadKeyProbe(string path, out byte[] probe, out bool inconclusive)
         {
+            Exception storageFailure;
+            return TryReadKeyProbe(path, out probe, out inconclusive, out storageFailure);
+        }
+
+        /// <summary>
+        /// Reads the container bytes a candidate keyword can be tested against, telling "cannot be read" apart from
+        /// "holds nothing to test".
+        /// </summary>
+        /// <param name="path">Container to read.</param>
+        /// <param name="probe">Receives the leading bytes of the encrypted payload.</param>
+        /// <param name="inconclusive">
+        /// Receives <c>true</c> when the payload is blank for the whole probe window, so its leading bytes cannot
+        /// reject a candidate. The caller then keeps the probe as a pre-filter but lets a bounded number of the
+        /// candidates it rejects reach a full decryption as well.
+        /// </param>
+        /// <param name="storageFailure">
+        /// Receives the file-system failure that kept the container from being read, or <c>null</c> when the file was
+        /// read and simply carries no payload to test. A caller that searches keywords reports this one as a read
+        /// failure instead of letting it look like "no keyword opens this container".
+        /// </param>
+        /// <returns><c>false</c> when the container holds no payload to test.</returns>
+        public static bool TryReadKeyProbe(string path, out byte[] probe, out bool inconclusive,
+            out Exception storageFailure)
+        {
             probe = null;
             inconclusive = false;
+            storageFailure = null;
             try
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -248,6 +362,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                // Only a file-system failure is reported as such: a malformed container is answered with "nothing to
+                // test", which is what the caller can act on.
+                if (IsStorageFailureException(ex))
+                {
+                    storageFailure = ex;
+                }
+
                 System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot read the key probe of '{path}': {ex.Message}");
                 return false;
             }
@@ -568,6 +689,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return candidates.ToList();
                 }
 
+                // The cache and the gate are keyed by the root, so two spellings of one directory must not become two
+                // independent scans. GUI paths are already absolute, but a relative path from a caller would otherwise
+                // double the cache entry and the walk.
+                scanRoot = Path.GetFullPath(scanRoot);
+
                 long writeTicks = ReadFolderWriteTicks(scanRoot);
                 List<string> cached = TryGetCachedFolderCandidates(scanRoot, writeTicks);
                 if (cached != null)
@@ -579,8 +705,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // double-checked under a gate that exists per root: without it every worker missed the empty cache at
                 // the same time and walked the whole game folder again - a folder of hundreds of banks was scanned
                 // once per worker instead of once.
-                object gate = FolderBuildLocks.GetOrAdd(scanRoot, key => new object());
-                lock (gate)
+                return UnderFolderGate(scanRoot, token, () =>
                 {
                     cached = TryGetCachedFolderCandidates(scanRoot, writeTicks);
                     if (cached != null)
@@ -589,23 +714,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     long budget = MaxTotalScanBytes;
+                    var scan = new FolderScanBudget();
 
                     // The scan root and every folder below it are scanned. Files above that root are excluded.
                     AddNameTokens(Path.GetFileName(scanRoot), candidates);
-                    ScanTree(scanRoot, containerPath, candidates, ref budget, token);
+                    int candidatesBeforeWalk = candidates.Count;
+                    ScanTree(scanRoot, containerPath, candidates, ref budget, token, scan);
+                    bool walkedAnything = candidates.Count > candidatesBeforeWalk;
                     AddTokenCombinations(candidates, token);
 
                     List<string> result = candidates.ToList();
 
-                    // A cancelled scan is not a scan of this folder: storing it would answer every later search with
-                    // a partial candidate list for the rest of the entry's lifetime.
+                    // A cancelled scan is no scan of this folder at all, so it is never stored. A scan that stopped at
+                    // the time bound or at one of the caps is stored as a partial entry: the containers of the same
+                    // root then reuse what was collected instead of walking the same 4 GB folder once per bank, and
+                    // the shorter lifetime of a partial entry keeps that subset from answering forever. A cut-short
+                    // walk that collected nothing is not cached: its only tokens would be the root name, which would
+                    // report "no keyword" for every container without evidence from the tree.
                     if (!token.IsCancellationRequested)
                     {
-                        StoreFolderCandidates(scanRoot, writeTicks, result);
+                        if (scan.Truncated || scan.ListingFailed)
+                        {
+                            if (walkedAnything)
+                            {
+                                StoreFolderCandidates(scanRoot, writeTicks, result, true);
+                            }
+                        }
+                        else
+                        {
+                            StoreFolderCandidates(scanRoot, writeTicks, result);
+                        }
                     }
 
                     return result;
-                }
+                });
             }
             catch (Exception ex)
             {
@@ -615,6 +757,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return candidates.ToList();
+        }
+
+        /// <summary>
+        /// Runs a scan while holding the gate of its root, waiting at most <see cref="FolderBuildGateWait"/> for the
+        /// worker that is already scanning it.
+        /// </summary>
+        /// <typeparam name="T">Result of the scan.</typeparam>
+        /// <param name="gateKey">Root whose gate serialises the scan.</param>
+        /// <param name="token">Cancellation token; cancelling abandons the wait.</param>
+        /// <param name="build">Builds the scan; called under the gate when it could be taken, otherwise on its own.</param>
+        /// <returns>Whatever <paramref name="build"/> returned.</returns>
+        /// <remarks>
+        /// A caller that gives up waiting still runs the scan instead of returning nothing: a duplicate walk costs
+        /// time, an empty answer that is reported as "no keyword" costs a wrong result.
+        /// </remarks>
+        private static T UnderFolderGate<T>(string gateKey, CancellationToken token, Func<T> build)
+        {
+            SemaphoreSlim gate = FolderBuildLocks.GetOrAdd(gateKey, key => new SemaphoreSlim(1, 1));
+            bool entered = false;
+            try
+            {
+                try
+                {
+                    entered = gate.Wait(FolderBuildGateWait, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    entered = false;
+                }
+
+                return build();
+            }
+            finally
+            {
+                if (entered)
+                {
+                    gate.Release();
+                }
+            }
         }
 
         #endregion
@@ -653,10 +834,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // A folder that changed after the scan was taken is read again, and so is a scan older than the
-                // lifetime bound: a key the user added while a search was failing used to stay invisible for the
-                // rest of the session.
+                // lifetime bound that applies to it: a key the user added while a search was failing used to stay
+                // invisible for the rest of the session. A partial entry has a shorter bound than a complete scan, so
+                // a subset collected from a root that was cut short is retried sooner.
+                TimeSpan lifetime = entry.Partial ? PartialFolderCacheLifetime : FolderCacheLifetime;
                 if (entry.LastWriteTicks != writeTicks
-                    || DateTime.UtcNow.Ticks - entry.TakenTicks > FolderCacheLifetime.Ticks)
+                    || DateTime.UtcNow.Ticks - entry.TakenTicks > lifetime.Ticks)
                 {
                     FolderCandidateCache.Remove(folder);
                     return null;
@@ -675,6 +858,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="candidates">Candidates the scan produced.</param>
         private static void StoreFolderCandidates(string folder, long writeTicks, List<string> candidates)
         {
+            StoreFolderCandidates(folder, writeTicks, candidates, false);
+        }
+
+        /// <summary>
+        /// Stores the scan of one folder, dropping the least recently used entry when the cache is full.
+        /// </summary>
+        /// <param name="folder">Scan root.</param>
+        /// <param name="writeTicks">Write time the scan was taken at.</param>
+        /// <param name="candidates">Candidates the scan produced.</param>
+        /// <param name="partial">
+        /// Whether the candidates are a subset of the folder because the scan stopped at one of its caps or because a
+        /// listing failed. Such an entry is reused by the other containers of the root and expires after
+        /// <see cref="PartialFolderCacheLifetime"/>.
+        /// </param>
+        private static void StoreFolderCandidates(string folder, long writeTicks, List<string> candidates, bool partial)
+        {
             lock (FolderCacheLock)
             {
                 FolderCandidateCache[folder] = new FolderCandidateEntry
@@ -682,10 +881,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     Candidates = new List<string>(candidates),
                     LastWriteTicks = writeTicks,
                     TakenTicks = DateTime.UtcNow.Ticks,
+                    Partial = partial,
                     Stamp = ++_cacheStamp
                 };
 
                 TrimFolderCache();
+            }
+
+            if (partial)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"FsbKeys: stored a partial scan of '{folder}' with {candidates.Count} candidate(s).");
             }
         }
 
@@ -714,7 +920,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 FolderCandidateCache.Remove(oldestKey);
-                FolderBuildLocks.TryRemove(oldestKey, out _);
+
+                // The gate is deliberately kept: a worker may still be waiting on it or holding it. Dropping it here
+                // let the next caller create a second gate for the same root, so two workers walked the folder at once.
+                // The gate is small and holds no operating-system handle until its wait handle is asked for; it is
+                // cleared by ResetFolderCandidateCache with the cache.
             }
         }
 
@@ -728,17 +938,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="candidates">Receives the tokens.</param>
         /// <param name="budget">Remaining total scan budget.</param>
         /// <param name="token">Cancellation token; checked per file.</param>
+        /// <param name="scan">Wall-clock bound of the scan, which records whether it returned a subset.</param>
         private static void ScanTree(string folder, string containerPath, CandidateSet candidates, ref long budget,
-            CancellationToken token)
+            CancellationToken token, FolderScanBudget scan)
         {
-            List<string> files = EnumerateFiles(folder, token);
+            List<string> files = EnumerateFiles(folder, token, scan);
 
             // Files whose name says they configure audio, and that are written text, come first: a key someone wrote
             // down lives there far more often than inside a texture, and the byte budget would otherwise run out
             // before reaching them.
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
+                if (ScanMustStop(candidates, budget, token, scan))
                 {
                     return;
                 }
@@ -751,7 +962,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
+                if (ScanMustStop(candidates, budget, token, scan))
                 {
                     return;
                 }
@@ -764,7 +975,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
+                if (ScanMustStop(candidates, budget, token, scan))
                 {
                     return;
                 }
@@ -777,7 +988,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (string file in files)
             {
-                if (budget <= 0 || candidates.IsFull || token.IsCancellationRequested)
+                if (ScanMustStop(candidates, budget, token, scan))
                 {
                     return;
                 }
@@ -787,6 +998,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ScanOneFile(file, containerPath, candidates, ref budget, token);
                 }
             }
+        }
+
+        #endregion
+        #region Scan Stop Guards
+        /// <summary>
+        /// Reports whether the scan has to stop, and records that its result is then a subset of the folder.
+        /// </summary>
+        /// <param name="candidates">Candidates collected so far.</param>
+        /// <param name="budget">Remaining total scan budget.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <param name="scan">Scan whose truncation the caps are recorded on.</param>
+        /// <returns><c>true</c> when no further file is scanned.</returns>
+        private static bool ScanMustStop(CandidateSet candidates, long budget, CancellationToken token,
+            FolderScanBudget scan)
+        {
+            if (token.IsCancellationRequested)
+            {
+                return true;
+            }
+
+            if (budget <= 0 || candidates.IsFull)
+            {
+                scan.Truncated = true;
+                return true;
+            }
+
+            return scan.Stop();
         }
 
         #endregion
@@ -816,6 +1054,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="folder">Root of the tree.</param>
         /// <param name="token">Cancellation token; checked per directory.</param>
+        /// <param name="scan">Wall-clock bound of the scan, which records a listing that stopped at a cap.</param>
         /// <returns>The file paths that could be listed.</returns>
         /// <remarks>
         /// The tree is walked one directory at a time instead of one recursive call per first-level subfolder: the
@@ -824,13 +1063,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Reparse points are not entered and are not listed: a junction can name an ancestor, which enumerates the
         /// same content again for every level it is reachable through. The listing stops at
         /// <see cref="MaxEnumeratedFiles"/>, because the byte budget only bounds what is read, not how long a tree
-        /// that holds thousands of files takes to list.
+        /// that holds thousands of files takes to list. A listing that stopped at a cap, or that ran out of the
+        /// wall-clock budget of <paramref name="scan"/>, is reported as truncated; a directory that throws while it is
+        /// listed is reported through <see cref="FolderScanBudget.ListingFailed"/>, and the rest of the tree is still
+        /// walked so one protected directory does not throw away the readable ones beside it.
         /// </remarks>
-        private static List<string> EnumerateFiles(string folder, CancellationToken token)
+        private static List<string> EnumerateFiles(string folder, CancellationToken token, FolderScanBudget scan)
         {
             var files = new List<string>();
-            var pending = new Stack<string>();
-            pending.Push(folder);
+            var pending = new Stack<(string Path, int Depth)>();
+            pending.Push((folder, 0));
+            int visitedFolders = 0;
+            int filesSinceCancelCheck = 0;
 
             while (pending.Count > 0)
             {
@@ -839,21 +1083,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return files;
                 }
 
-                if (files.Count >= MaxEnumeratedFiles)
+                if (files.Count >= MaxEnumeratedFiles || visitedFolders >= MaxEnumeratedFolders)
                 {
                     System.Diagnostics.Debug.WriteLine(
-                        $"FsbKeys: the scan of '{folder}' stopped at {MaxEnumeratedFiles} files.");
+                        $"FsbKeys: the scan of '{folder}' stopped at {visitedFolders} folder(s) and {files.Count} file(s).");
+                    scan.Truncated = true;
                     return files;
                 }
 
-                string current = pending.Pop();
+                if (scan.Stop())
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FsbKeys: the listing of '{folder}' ran out of its time budget at {files.Count} file(s).");
+                    return files;
+                }
+
+                (string current, int depth) = pending.Pop();
+                visitedFolders++;
+
                 try
                 {
-                    foreach (string file in Directory.GetFiles(current, "*", SearchOption.TopDirectoryOnly))
+                    // EnumerateFiles streams the directory's find batches; GetFiles allocated the whole array first,
+                    // which is exactly what the file cap was meant to prevent.
+                    foreach (string file in Directory.EnumerateFiles(current, "*", SearchOption.TopDirectoryOnly))
                     {
                         if (files.Count >= MaxEnumeratedFiles)
                         {
+                            // The listing is a subset of the tree from here on, so it is stored as a partial entry.
+                            scan.Truncated = true;
                             break;
+                        }
+
+                        if (++filesSinceCancelCheck >= 256)
+                        {
+                            filesSinceCancelCheck = 0;
+                            if (token.IsCancellationRequested)
+                            {
+                                return files;
+                            }
+
+                            // Listing is the part of a scan that a slow or network folder stalls in, so the clock is
+                            // observed while the batches come in as well.
+                            if (scan.Stop())
+                            {
+                                return files;
+                            }
                         }
 
                         // A file that cannot be interrogated is skipped instead of listed: whether it is a link is
@@ -878,13 +1152,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 catch (Exception ex)
                 {
+                    // The files this directory did not yield are unknown, so what was listed is a subset of the tree.
+                    scan.ListingFailed = true;
                     System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the files of '{current}': {ex.Message}");
+                }
+
+                if (files.Count >= MaxEnumeratedFiles)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FsbKeys: the listing of '{folder}' stopped at {files.Count} file(s).");
+                    scan.Truncated = true;
+                    return files;
+                }
+
+                if (depth >= MaxScanDepth)
+                {
+                    // The subfolders below this level are not listed, so the result is a subset of the tree rather
+                    // than a complete folder answer. Without this flag a deep tree would be cached as complete forever.
+                    scan.Truncated = true;
+                    continue;
                 }
 
                 try
                 {
-                    foreach (string subfolder in Directory.GetDirectories(current, "*", SearchOption.TopDirectoryOnly))
+                    foreach (string subfolder in Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly))
                     {
+                        if (visitedFolders + pending.Count >= MaxEnumeratedFolders)
+                        {
+                            // Folders were left unvisited, so the listing is a subset of the tree.
+                            scan.Truncated = true;
+                            break;
+                        }
+
                         // A junction or symbolic link can point at an ancestor, so the folder it names is not entered.
                         FileAttributes folderAttributes;
                         try
@@ -901,11 +1200,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             continue;
                         }
 
-                        pending.Push(subfolder);
+                        pending.Push((subfolder, depth + 1));
                     }
                 }
                 catch (Exception ex)
                 {
+                    // The subfolders of this directory were not reached, so their files are not part of the listing.
+                    scan.ListingFailed = true;
                     System.Diagnostics.Debug.WriteLine($"FsbKeys: cannot list the subfolders of '{current}': {ex.Message}");
                 }
             }

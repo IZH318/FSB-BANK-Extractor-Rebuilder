@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -192,6 +192,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// short and the reader's reads are size-limited.
             /// </remarks>
             public const int READER_DRAIN_TIMEOUT_MS = 1000;
+
+            /// <summary>
+            /// Upper bound, in milliseconds, for the close path to wait until the static waveform worker left its
+            /// bounded native lock/copy calls. A superseded worker is only cancelled on an item change; the close
+            /// path drains it before the FMOD systems are released.
+            /// </summary>
+            public const int WAVEFORM_DRAIN_TIMEOUT_MS = 500;
         }
 
         #endregion
@@ -484,11 +491,73 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private int _staticWaveformGeneration;
 
+        /// <summary>
+        /// Cancels the static waveform worker of the current attach. A new attach cancels the previous source and
+        /// starts its own worker; the close path also waits for every tracked worker to leave its native call.
+        /// </summary>
+        private CancellationTokenSource _staticWaveformCts;
+
+        /// <summary>
+        /// Completion tasks of every static waveform worker, including superseded ones that were only cancelled.
+        /// The close path drains this list; an item change does not wait.
+        /// </summary>
+        private readonly List<Task> _staticWaveformTasks = new List<Task>();
+
+        /// <summary>
+        /// Guards <see cref="_staticWaveformTasks"/>. The worker is registered before it starts and removes itself
+        /// through a continuation, so a worker that finishes immediately cannot be added after its own removal.
+        /// </summary>
+        private readonly object _staticWaveformTaskLock = new object();
+
+        /// <summary>
+        /// Tells the caller whether the captured sound handle still belongs to the current playback session.
+        /// The delegate is thread-safe and takes the shared FMOD lock itself, so it may be called while that lock
+        /// is held (the static waveform worker and the attach path do so) and without it (DetachFromAudio and the
+        /// visibility handler OnVisibleChanged do so). A teardown disposes the session under that same lock, so
+        /// the answer is the session state at the moment of the call.
+        /// </summary>
+        private Func<bool> _activeSoundLiveness;
+
+        /// <summary>
+        /// The off-screen spectrogram image. It only gets the size of the graph rectangle when the resize throttle
+        /// allows it; until then the previous bitmap is kept and drawn scaled, so the display stays alive instead of
+        /// blanking out while the window is dragged.
+        /// </summary>
         private Bitmap _spectrogramBitmap;
 
         /// <summary>
-        /// Scratch pixel buffer used to scroll and extend the spectrogram without per-pixel GDI+ calls. Allocated once
-        /// per bitmap size and reused for every frame.
+        /// Minimum interval in milliseconds between two reallocations of <see cref="_spectrogramBitmap"/>. A resize
+        /// drag changes the graph rectangle on every paint, and creating a native GDI+ surface for each of those
+        /// paints was the dominant cost of the drag, so at most one reallocation is made per interval.
+        /// </summary>
+        private const int SPECTROGRAM_RESIZE_INTERVAL_MS = 100;
+
+        /// <summary>
+        /// Capacity step of <see cref="_spectrogramPixels"/>. The buffer is allocated in multiples of this size, so a
+        /// resize that needs a few more bytes than the last one reuses the array instead of allocating a new one.
+        /// The used span is always exactly stride * height, never the whole capacity.
+        /// </summary>
+        private const int SPECTROGRAM_PIXEL_BUFFER_GRANULARITY = 64 * 1024;
+
+        /// <summary>
+        /// The time in <see cref="_spectrogramClock"/> ticks at which <see cref="_spectrogramBitmap"/> was last
+        /// (re)allocated. The throttle is measured on that monotonic clock - the same one the column scroll uses - so
+        /// a system clock change can neither stall the reallocation nor defeat the throttle.
+        /// </summary>
+        private long _spectrogramBitmapAllocatedTicks;
+
+        /// <summary>
+        /// True while <see cref="_spectrogramPixels"/> carries the pixel content of the current spectrogram bitmap.
+        /// It is cleared when the bitmap is replaced and on an item reset, which makes the next frame fill the used
+        /// span with opaque black before anything is scrolled in - the same first frame a freshly allocated buffer
+        /// produced - so neither the previous geometry nor the previous item can leave pixels behind.
+        /// </summary>
+        private bool _spectrogramPixelsInitialized;
+
+        /// <summary>
+        /// Scratch pixel buffer used to scroll and extend the spectrogram without per-pixel GDI+ calls. Its capacity
+        /// is at least the span the current bitmap needs, rounded up to
+        /// <see cref="SPECTROGRAM_PIXEL_BUFFER_GRANULARITY"/>, and it is reused for every frame of that size.
         /// </summary>
         private byte[] _spectrogramPixels;
 
@@ -914,7 +983,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="containerOffset">The file offset of the parent FSB container that holds the item.</param>
         /// <param name="subSoundIndex">The sub-sound index of the item inside its container, or a negative value for a non sub-sound item.</param>
         /// <param name="fmodLock">The application-wide lock that serialises FMOD calls. Null keeps the reader disabled.</param>
-        public void AttachToAudio(FMOD.System coreSystem, FMOD.Channel channel, FMOD.Sound sound, string sourcePath = null, long containerOffset = 0, int subSoundIndex = -1, object fmodLock = null)
+        /// <param name="soundLiveness">
+        /// Tells the static waveform worker whether the captured sound still belongs to the current playback session.
+        /// The worker calls it while holding <paramref name="fmodLock"/>; null keeps the static waveform disabled.
+        /// </param>
+        public void AttachToAudio(FMOD.System coreSystem, FMOD.Channel channel, FMOD.Sound sound, string sourcePath = null, long containerOffset = 0, int subSoundIndex = -1, object fmodLock = null, Func<bool> soundLiveness = null)
         {
             // Clean up any previous analysis sessions and reset state variables.
             ResetAnalysis();
@@ -928,6 +1001,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _containerOffset = containerOffset;
             _subSoundIndex = subSoundIndex;
             _fmodLock = fmodLock;
+            _activeSoundLiveness = fmodLock != null ? soundLiveness : null;
+
+            // A teardown can land between the manager handing out the handles and this attach. The first check
+            // rejects an already-dead session early; every native block below re-checks under the same lock so a
+            // teardown cannot interleave between the blocks either.
+            if (_activeSoundLiveness != null)
+            {
+                lock (_fmodLock ?? _fmodFallbackLock)
+                {
+                    if (!IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                    {
+                        return;
+                    }
+                }
+            }
 
             // Exit if the channel is not valid.
             if (!_activeChannel.hasHandle())
@@ -936,9 +1024,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Capture initial volume to prevent an immediate reset loop when volume monitoring starts.
+            bool attachAborted = false;
             lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _activeChannel.getVolume(out _lastKnownVolume);
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    _activeChannel.getVolume(out _lastKnownVolume);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
             }
 
             // Retrieve sample rate to configure analysis parameters. A sound that reports no rate would make every
@@ -946,41 +1047,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // the frequency mapping.
             lock (_fmodLock ?? _fmodFallbackLock)
             {
-                sound.getDefaults(out _currentSampleRate, out _);
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    sound.getDefaults(out _currentSampleRate, out _);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
             }
             _currentSampleRate = Math.Max(_currentSampleRate, 8000.0f);
 
             // The DSP units are created and attached, and the sound format is queried, under the shared
             // lock. Each hold only covers these short native calls: no drawing or allocation happens here.
-            SOUND_FORMAT format;
-            int numChannels;
-            int bits;
+            SOUND_FORMAT format = SOUND_FORMAT.NONE;
+            int numChannels = 0;
+            int bits = 0;
             lock (_fmodLock ?? _fmodFallbackLock)
             {
-                // Create and attach the FFT DSP for frequency spectrum analysis.
-                _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
-                if (_fftDsp.hasHandle())
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
                 {
-                    // A Hanning window keeps the leakage of a tone into neighbouring bins about two orders of
-                    // magnitude below a rectangular one; the paint path divides the reported magnitudes by the
-                    // window's coherent gain before converting them to decibels.
-                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
-                    _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.HANNING);
-                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
-                    _fftDsp.setActive(true);
+                    attachAborted = true;
                 }
-
-                // Create and attach the Loudness Meter DSP for both RMS/Peak and EBU R 128/BS.1770 analysis.
-                _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
-                if (_loudnessDsp.hasHandle())
+                else
                 {
-                    _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
-                    _loudnessDsp.setActive(true);
-                    _loudnessDsp.setMeteringEnabled(true, true);
-                }
+                    // Create and attach the FFT DSP for frequency spectrum analysis.
+                    _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
+                    if (_fftDsp.hasHandle())
+                    {
+                        // A Hanning window keeps the leakage of a tone into neighbouring bins about two orders of
+                        // magnitude below a rectangular one; the paint path divides the reported magnitudes by the
+                        // window's coherent gain before converting them to decibels.
+                        _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
+                        _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.HANNING);
+                        _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
+                        _fftDsp.setActive(true);
+                    }
 
-                // Retrieve sound format details to display channel and bit depth information.
-                _activeSound.getFormat(out _, out format, out numChannels, out bits);
+                    // Create and attach the Loudness Meter DSP for both RMS/Peak and EBU R 128/BS.1770 analysis.
+                    _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
+                    if (_loudnessDsp.hasHandle())
+                    {
+                        _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
+                        _loudnessDsp.setActive(true);
+                        _loudnessDsp.setMeteringEnabled(true, true);
+                    }
+
+                    // Retrieve sound format details to display channel and bit depth information.
+                    _activeSound.getFormat(out _, out format, out numChannels, out bits);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
             }
             _lastChannelCount = numChannels;
 
@@ -1020,7 +1145,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
             }
             _isInitialized = true;
 
@@ -1042,6 +1179,100 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Detach & Session Teardown
+        /// <summary>
+        /// Detaches the analyzer from a playback session that has ended, without leaving native calls behind.
+        /// </summary>
+        /// <remarks>
+        /// Called when the manager reports that the current session was torn down. It stops the two background
+        /// readers and the render timer, releases the DSP units, and clears the channel/sound/core wrappers so a
+        /// later paint or timer tick cannot call into the released handles. The last static waveform and the
+        /// statistics stay on screen; the next attach resets them normally. If a newer session was attached before
+        /// this notification reached the UI thread, the liveness delegate reports it as live and this call does
+        /// nothing.
+        /// </remarks>
+        public void DetachFromAudio()
+        {
+            if (IsDisposed || Disposing)
+            {
+                return;
+            }
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    if (!IsHandleCreated)
+                    {
+                        return;
+                    }
+                    BeginInvoke(new Action(DetachFromAudio));
+                }
+                catch (InvalidOperationException)
+                {
+                    // The window handle disappeared between the guard and the post.
+                }
+                return;
+            }
+
+            Func<bool> isLive = _activeSoundLiveness;
+            if (isLive != null)
+            {
+                bool live;
+                try
+                {
+                    live = isLive();
+                }
+                catch (Exception)
+                {
+                    live = false;
+                }
+
+                if (live)
+                {
+                    // A newer attach already replaced the session this notification was about.
+                    return;
+                }
+            }
+
+            // StopVectorscopeReader clears the reader flag first, so the last vectorscope snapshot stays in its field
+            // but AcquireVectorscopeSnapshot returns null while the reader is disabled: the last figure is not kept on
+            // screen. The static waveform does stay. The next attach clears the snapshot in ResetAnalysis.
+            StopVectorscopeReader(false, false);
+            StopStaticWaveformWorker(false);
+            renderTimer.Stop();
+
+            // Release the DSP units without touching the dead channel: removeDSP on a cleared channel would be a
+            // native call with no valid target. They are recreated by the next attach.
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (_fftDsp.hasHandle())
+                {
+                    _fftDsp.release();
+                    _fftDsp.clearHandle();
+                }
+
+                if (_loudnessDsp.hasHandle())
+                {
+                    _loudnessDsp.release();
+                    _loudnessDsp.clearHandle();
+                }
+            }
+
+            _activeChannel = new FMOD.Channel();
+            _activeSound = new FMOD.Sound();
+            _coreSystem = new FMOD.System();
+            _activeSoundLiveness = null;
+
+            // Keep the vectorscope/static waveform reader from opening the old item again.
+            _sourcePath = null;
+            _containerOffset = 0;
+            _subSoundIndex = -1;
+
+            panelDrawingSurface.Invalidate();
+        }
+
+        #endregion
         #region Analysis & Loudness Reset
         /// <summary>
         /// Resets the analyzer state and releases FMOD DSP resources.
@@ -1052,10 +1283,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// there would stall the selection for no reason, while the close path is followed by the release of those
         /// systems and a reader still inside a call would touch freed objects.
         /// </param>
-        private void ResetAnalysis(bool drainReader = false)
+        /// <param name="drainWaveform">
+        /// When <c>true</c>, also waits a bounded time for every tracked static waveform worker to leave its native
+        /// call. Only the close path passes <c>true</c>, for the same reason as <paramref name="drainReader"/>.
+        /// </param>
+        private void ResetAnalysis(bool drainReader = false, bool drainWaveform = false)
         {
+            // Capture the old predicate before the field is dropped: it decides whether the channel below is still
+            // safe to remove the DSPs from, or whether the session was already torn down.
+            Func<bool> livenessBeforeReset = _activeSoundLiveness;
+
             // Cancel the dedicated vectorscope reader so it never reads for a stale item.
             StopVectorscopeReader(drainReader);
+
+            // Cancel the static waveform worker. The close path also drains it before the FMOD systems are released;
+            // an item change only cancels, because the old worker's liveness check keeps it away from a dead handle.
+            StopStaticWaveformWorker(drainWaveform);
+            _activeSoundLiveness = null;
 
             // Stop updates and reset state flags.
             renderTimer.Stop();
@@ -1072,12 +1316,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             btnResetLoudness.Visible = false;
 
             // Safely remove and release each DSP unit under the shared lock. The hold covers only the
-            // native removeDSP/release calls, never any drawing or allocation.
+            // native removeDSP/release calls, never any drawing or allocation. removeDSP is skipped when the
+            // session was torn down: the channel wrapper is then a stale copy whose native object is gone.
             lock (_fmodLock ?? _fmodFallbackLock)
             {
+                bool staleChannel = livenessBeforeReset != null
+                    && !IsSoundUsable(_activeSound, livenessBeforeReset, CancellationToken.None);
+
                 if (_fftDsp.hasHandle())
                 {
-                    if (_activeChannel.hasHandle())
+                    if (!staleChannel && _activeChannel.hasHandle())
                     {
                         _activeChannel.removeDSP(_fftDsp);
                     }
@@ -1087,7 +1335,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (_loudnessDsp.hasHandle())
                 {
-                    if (_activeChannel.hasHandle())
+                    if (!staleChannel && _activeChannel.hasHandle())
                     {
                         _activeChannel.removeDSP(_loudnessDsp);
                     }
@@ -1106,8 +1354,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _spectrogramBitmap?.Dispose();
             _spectrogramBitmap = null;
 
-            // The scratch buffer still holds the columns of the previous item, so it is dropped with the bitmap.
-            _spectrogramPixels = null;
+            // The scratch buffer still holds the columns of the previous item. Its capacity is kept - the first frame
+            // of the next item reuses the array instead of allocating a new one - but it is marked uninitialised, so
+            // that frame fills the whole used span with opaque black before the first column is written. Reacting to
+            // the reset exactly like a dropped buffer is what keeps the previous item's history off the display.
+            _spectrogramPixelsInitialized = false;
 
             // Drop the published spectrum so the next item never paints the magnitudes of the previous one, and
             // rewind the spectrogram time base with it.
@@ -1147,10 +1398,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void ResetLoudnessAnalysis()
         {
-            // Reset the FMOD loudness meter DSP if it exists.
-            if (_loudnessDsp.hasHandle())
+            // Reset the FMOD loudness meter DSP if it exists. The handle and session checks run under the same lock
+            // as the call: this reset is also reachable from the render tick (volume change).
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                lock (_fmodLock ?? _fmodFallbackLock)
+                if (IsAttachedSessionLive() && _loudnessDsp.hasHandle())
                 {
                     _loudnessDsp.setParameterInt((int)DSP_LOUDNESS_METER.STATE, (int)DSP_LOUDNESS_METER_STATE_TYPE.RESET_ALL);
                 }

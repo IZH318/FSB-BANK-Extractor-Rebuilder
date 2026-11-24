@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -79,6 +79,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
+        /// <summary>
+        /// Returns the "this encoder is unavailable" reason, preferring the wrong-bitness detail when one was seen.
+        /// </summary>
+        /// <param name="notFoundReason">Message used when no candidate file was present at all.</param>
+        /// <param name="label">Encoder name used in the wrong-bitness message.</param>
+        /// <param name="foreignPath">Candidate skipped for its bitness, or <c>null</c>.</param>
+        /// <returns>The reason to hand back to the caller.</returns>
+        /// <remarks>
+        /// A file built for the other architecture is present but unloadable, and reporting it as "not found" sent
+        /// users looking for a missing file that was there all along.
+        /// </remarks>
+        internal static string DescribeUnavailableEncoder(string notFoundReason, string label, string foreignPath)
+        {
+            return foreignPath == null
+                ? notFoundReason
+                : label + " is the wrong bitness: " + NativeLibraryBitness.Describe(foreignPath) + ".";
+        }
+
         // Standard RIFF/WAVE header signatures.
         private const string RIFF_SIGNATURE = "RIFF";
         private const string WAVE_SIGNATURE = "WAVE";
@@ -105,6 +123,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         internal const char INVALID_FSB_VERSION_CHAR = '0';
         private const char SANITIZATION_REPLACEMENT_CHAR = '_';
+
+        // Long FMOD names and localized paths used to overflow the Windows component and legacy total-path limits.
+        // The limits are counted in UTF-16 code units, which is what the filesystem measures.
+        internal const int FILESYSTEM_MAX_COMPONENT_UNITS = 255;
+        internal const int PATH_LENGTH_BUDGET = 240;
+        internal const int STABLE_HASH_HEX_LENGTH = 8;
+        internal const string STABLE_HASH_TAG = "_h";
+        internal const int STABLE_HASH_UNITS = 10;
+        /// <summary>
+        /// Default length cap, in code units, of a file name produced by <c>SanitizeFileName</c>.
+        /// </summary>
+        /// <remarks>
+        /// This is the one-argument overload's budget. A caller that already knows its budget from
+        /// <c>AvailableStemUnits</c> passes it to <c>SanitizeFileName(name, maxUnits)</c> instead, so the name is
+        /// clamped once, with that budget, rather than at 120 units here and again by the caller.
+        /// </remarks>
+        internal const int SANITIZED_NAME_MAX_UNITS = 120;
+        internal const int OUTPUT_NAME_RESERVED_TAIL_UNITS = 12;
+        internal const int MAX_PRESERVED_EXTENSION_UNITS = 12;
 
         // GUID formatting constants.
         private const int GUID_DATA4_BYTE_SIZE = 8;

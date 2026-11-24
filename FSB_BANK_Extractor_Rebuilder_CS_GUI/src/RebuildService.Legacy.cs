@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -108,6 +108,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             #endregion
                 #region Per-Sample Encode & Splice Loop
                 int replaced = 0;
+                int skippedDuplicates = 0;
                 foreach (BatchItem item in batchReplacements)
                 {
                     // The encode of one sub-sound is the long part of this path and cannot be interrupted, but the
@@ -185,19 +186,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint loopEnd = target.LoopEndSamples;
                     if (encoded.SampleCount > 0 && loopEnd >= encoded.SampleCount)
                     {
+                        OnLogReceived?.Invoke(string.Format(
+                            "[legacy] [WARNING] '{0}': the replacement is shorter than the original loop end; loop end clamped from {1} to {2}.",
+                            target.Name, loopEnd, encoded.SampleCount - 1));
                         loopEnd = encoded.SampleCount - 1;
                     }
 
                     if (loopStart >= loopEnd)
                     {
+                        if (loopStart != 0 || loopEnd != 0)
+                        {
+                            OnLogReceived?.Invoke(string.Format(
+                                "[legacy] [WARNING] '{0}': the original loop cannot be expressed in the replacement, so the sub-sound no longer loops.",
+                                target.Name));
+                        }
                         loopStart = 0;
                         loopEnd = 0;
                     }
 
                     if (!Utilities.TrySpliceLegacySample(workPath, target, encoded.Payload, encoded.SampleCount,
-                            loopStart, loopEnd, out string spliceReason))
+                            loopStart, loopEnd, out string spliceReason, out bool skippedDuplicate))
                     {
                         return LegacyFailure(string.Format("Patching '{0}' failed: {1}", target.Name, spliceReason));
+                    }
+
+                    if (skippedDuplicate)
+                    {
+                        skippedDuplicates++;
+                        if (!string.IsNullOrEmpty(spliceReason))
+                        {
+                            OnLogReceived?.Invoke("[legacy] [WARNING] " + spliceReason);
+                        }
+                        continue;
                     }
 
                     if (!string.IsNullOrEmpty(spliceReason))
@@ -232,10 +252,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 OnLogReceived?.Invoke(string.Format("[legacy] {0}: applied {1} sub-sounds to the original container (FSB{2}).",
                     Path.GetFileName(finalSavePath), replaced, version));
 
+                string resultMessage = string.Format(
+                    "Replaced {0} sub-sounds while keeping the FSB{1} container.", replaced, version);
+                if (skippedDuplicates > 0)
+                {
+                    resultMessage += string.Format(
+                        " {0} sub-sound(s) were skipped because they share their data with the previous sub-sound; modify that sub-sound to change them.",
+                        skippedDuplicates);
+                }
+
                 return new RebuildResult
                 {
                     Status = RebuildStatus.Success,
-                    Message = string.Format("Replaced {0} sub-sounds while keeping the FSB{1} container.", replaced, version)
+                    Message = resultMessage
                 };
             }
             finally

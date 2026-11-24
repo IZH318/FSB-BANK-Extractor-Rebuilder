@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -160,7 +160,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="cancellationToken">Cancels the build when the tool was terminated by a user cancel. Can be default.</param>
         /// <param name="stripNameTable">Indicates whether the FSB5 name table must be stripped after the build.</param>
         /// <returns>A <see cref="Task{TResult}"/> that represents the asynchronous operation. The result carries the output size in bytes (or -1 when the build fails) and the strip failure when a strip attempt failed.</returns>
-        private async Task<long> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress, CancellationToken cancellationToken = default(CancellationToken), bool stripNameTable = false)
+        private async Task<(long Size, string StripFailure)> BuildAndGetSizeAsync(string sourceAudioPath, string outputPath, RebuildOptions options, int quality, IProgress<ProgressReport> progress, CancellationToken cancellationToken, bool stripNameTable)
         {
             var tempOptions = new RebuildOptions
             {
@@ -171,13 +171,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool success = await RunFsBankClAsync(sourceAudioPath, outputPath, tempOptions, progress, cancellationToken);
             if (success && File.Exists(outputPath))
             {
-                if (stripNameTable)
+                if (stripNameTable && !Utilities.StripFsb5NameTable(outputPath, out string stripError))
                 {
-                    Utilities.StripFsb5NameTable(outputPath);
+                    // The strip is the only step that moves the data section. A failure here used to be ignored, which
+                    // could publish a structurally valid bank whose name table had been partly overwritten. Reject the
+                    // whole trial instead.
+                    string stripFailure =
+                        "The name table of the built FSB could not be stripped, so this build was discarded. (" +
+                        stripError + ")";
+                    OnLogReceived?.Invoke("[ERROR] " + stripFailure);
+                    return (-1, stripFailure);
                 }
-                return new FileInfo(outputPath).Length;
+
+                return (new FileInfo(outputPath).Length, null);
             }
-            return -1;
+            return (-1, null);
         }
 
         /// <summary>

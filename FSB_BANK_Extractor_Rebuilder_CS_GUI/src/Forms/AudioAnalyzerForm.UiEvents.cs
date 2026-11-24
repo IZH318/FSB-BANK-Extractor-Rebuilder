@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -39,7 +39,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Dispose(bool), which always runs after this handler. The reader is drained here because the FMOD systems
             // are released right after this window closes, and the reader no longer shares the lock that used to
             // serialise it against that release.
-            ResetAnalysis(drainReader: true);
+            ResetAnalysis(drainReader: true, drainWaveform: true);
         }
 
         /// <summary>
@@ -68,7 +68,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // This handler only stops the timer when this.Visible turns false, i.e. when the form is actually hidden. A
             // minimized or covered window keeps Visible true, so its 60 fps FFT read and repaint keep running and keep
             // competing for the FMOD lock while the user works elsewhere.
-            if (!_isInitialized)
+            // A detached analyzer keeps its last waveform but has no live channel: restoring the window must not
+            // restart a timer that would repaint a dead session forever.
+            if (!_isInitialized || !IsAttachedSessionLive())
             {
                 return;
             }

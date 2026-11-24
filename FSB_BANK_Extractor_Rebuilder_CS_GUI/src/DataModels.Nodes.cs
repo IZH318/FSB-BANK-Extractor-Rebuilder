@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System.Collections.Generic;
@@ -181,7 +181,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // (MODE.IGNORETAGS == 0x02000000 == FsbModeFlags.GcAdpcm).
                 bool isLegacyFsbContainer = info.ModeIsFsbSample;
 
-                if ((modeFlags & (uint)FsbModeFlags.ImaAdpcm) != 0)
+                if (isLegacyFsbContainer && (modeFlags & (uint)FsbModeFlags.ImaAdpcm) != 0)
                 {
                     encodingDisplay = DetailViewStrings.EncodingImaAdpcm;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;
@@ -191,12 +191,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     encodingDisplay = DetailViewStrings.EncodingGcAdpcm;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;
                 }
-                else if ((modeFlags & (uint)FsbModeFlags.Xma) != 0)
+                else if (isLegacyFsbContainer && (modeFlags & (uint)FsbModeFlags.Xma) != 0)
                 {
                     encodingDisplay = DetailViewStrings.EncodingXma;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;
                 }
-                else if ((modeFlags & (uint)FsbModeFlags.Vag) != 0)
+                else if (isLegacyFsbContainer && (modeFlags & (uint)FsbModeFlags.Vag) != 0)
                 {
                     encodingDisplay = DetailViewStrings.EncodingVag;
                     containerDisplay = DetailViewStrings.ContainerFsbCompressed;

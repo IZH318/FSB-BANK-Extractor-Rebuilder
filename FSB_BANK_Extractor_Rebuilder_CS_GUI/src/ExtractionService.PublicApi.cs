@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -56,6 +56,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// item count that subtracts from the reported success total excludes these entries.
         /// </remarks>
         private const string DiagnosticFailureContext = "External decoder";
+
+        /// <summary>
+        /// The size of a canonical WAV header, i.e. a WAV file that carries no PCM at all.
+        /// </summary>
+        private const int MIN_DECODED_WAV_LENGTH = 44;
 
         #endregion
         #region Batch Extraction Node Entry
@@ -237,15 +242,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         string sourceDir = Path.GetDirectoryName(audioInfo.SourcePath);
                                         if (isStandaloneFsb)
                                         {
-                                            string fsbFolderName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(audioInfo.SourcePath));
+                                            string fsbFolderName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
+                                                Utilities.AvailableStemUnits(sourceDir, string.Empty, 0));
                                             finalDir = Path.Combine(sourceDir, fsbFolderName);
                                             logDirectory = finalDir;
                                         }
                                         else
                                         {
-                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.BankNodeText));
-                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.FsbNodeText));
+                                            string bankFileName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(item.BankNodeText),
+                                                Utilities.AvailableStemUnits(sourceDir, string.Empty, 0));
                                             string bankFolder = Path.Combine(sourceDir, bankFileName);
+                                            string fsbNodeName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(item.FsbNodeText),
+                                                Utilities.AvailableStemUnits(bankFolder, string.Empty, 0));
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
                                             logDirectory = bankFolder;
                                         }
@@ -254,15 +265,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     {
                                         if (isStandaloneFsb)
                                         {
-                                            string fsbFolderName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(audioInfo.SourcePath));
+                                            string fsbFolderName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
+                                                Utilities.AvailableStemUnits(userSelectedPath, string.Empty, 0));
                                             finalDir = Path.Combine(userSelectedPath, fsbFolderName);
                                             logDirectory = finalDir;
                                         }
                                         else
                                         {
-                                            string bankFileName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.BankNodeText));
-                                            string fsbNodeName = Utilities.SanitizeFileName(Path.GetFileNameWithoutExtension(item.FsbNodeText));
+                                            string bankFileName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(item.BankNodeText),
+                                                Utilities.AvailableStemUnits(userSelectedPath, string.Empty, 0));
                                             string bankFolder = Path.Combine(userSelectedPath, bankFileName);
+                                            string fsbNodeName = Utilities.SanitizeFileName(
+                                                Path.GetFileNameWithoutExtension(item.FsbNodeText),
+                                                Utilities.AvailableStemUnits(bankFolder, string.Empty, 0));
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
                                             logDirectory = bankFolder;
                                         }
@@ -271,7 +288,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     // overwriting a previously extracted file in the same directory.
                                     string outputBaseName = string.IsNullOrWhiteSpace(audioInfo.Name)
                                         ? $"Sub_{audioInfo.Index}"
-                                        : Utilities.SanitizeFileName(audioInfo.Name);
+                                        : Utilities.SanitizeFileName(audioInfo.Name,
+                                            Utilities.AvailableStemUnits(finalDir, ".wav", Utilities.OUTPUT_NAME_RESERVED_TAIL_UNITS));
                                     Directory.CreateDirectory(finalDir);
                                     string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName);
 
@@ -317,12 +335,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     });
 
                                     // Step 5: Extract the sub-sound using the open container handle.
-                                    // Legacy/IMA items must use the same in-memory strategy as single-item
-                                    // extraction (Utilities.RequiresInMemoryDecoding); streaming them through the shared
-                                    // container handle would write truncated PCM, so they fall through to
-                                    // ExtractSingleWavAsync below instead. An FSB5 MPEG sample is not selected by
-                                    // that helper and stays on the streaming path.
-                                    if (parentLoaded && !Utilities.RequiresInMemoryDecoding(audioInfo))
+                                    // Legacy/IMA items - and an MPEG sample whose decoded length cannot be verified from
+                                    // its payload but whose payload is small enough to decode in memory - must use the
+                                    // same in-memory strategy as single-item extraction
+                                    // (Utilities.RequiresInMemoryExtraction); streaming them through the shared container
+                                    // handle would write an empty, truncated or unverified-length WAV, so they fall
+                                    // through to ExtractSingleWavAsync below instead.
+                                    if (parentLoaded && !Utilities.RequiresInMemoryExtraction(audioInfo))
                                     {
                                         Sound subSound = new Sound();
                                         bool subRetrieved = false;
@@ -517,6 +536,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// It determines the optimal extraction strategy (streaming vs. in-memory) based on the audio format.
         /// A fallback to in-memory decoding is used for legacy formats (e.g., MPEG, IMA ADPCM) that may not
         /// stream correctly via FMOD's file-to-file API, ensuring maximum compatibility.
+        /// An MPEG sub-sound whose decoded length cannot be derived from its payload is only taken in memory while
+        /// that payload is within <see cref="Utilities.MaxInMemoryMpegPayloadBytes"/>; a larger one streams its
+        /// declared sample count with a warning, and only one that also declares no sample count is refused with that
+        /// reason instead of being decoded in memory.
         /// </remarks>
         /// <param name="info">The <see cref="AudioInfo"/> value describing the audio to extract.</param>
         /// <param name="outputPath">The full path of the output .wav file. Must not be null or empty.</param>
@@ -549,14 +572,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             await Task.Run(async () =>
             {
+                // R12-11: an MPEG sub-sound that declares no sample count, whose decoded length no frame count could
+                // confirm, and whose payload is too large for the in-memory decoder has no length that can be trusted
+                // and no bounded way to decode it, so it is refused here, before anything is opened or written, with
+                // the reason attached. The batch loop counts that as a failed item, and no scratch or .partial file
+                // is produced for it.
+                Utilities.MpegExtractionPlan mpegPlan = Utilities.PlanMpegExtraction(info);
+                if (mpegPlan.FailureReason != null)
+                {
+                    Utilities.RecordDiagnostic($"Sub-sound '{info.Name}' was not extracted: {mpegPlan.FailureReason}.");
+                    throw new Exception($"Failed to extract audio: {info.Name} ({mpegPlan.FailureReason})");
+                }
+
                 Sound s = new Sound();
                 Sound sub = new Sound();
                 bool streamSuccess = false;
 
-                // Determine the extraction strategy. This decision is shared with playback and with the
-                // batch processor: non-FSB5 containers and IMA ADPCM are decoded in memory, while an
-                // FSB5 MPEG sample stays on the direct streaming path.
-                bool useInMemoryFallback = Utilities.RequiresInMemoryDecoding(info);
+                // Determine the extraction strategy. This decision is shared with the batch processor so that
+                // items needing in-memory decoding, including legacy/IMA content and MPEG samples whose decoded
+                // length is unverified within the in-memory bound, are decoded in memory.
+                bool useInMemoryFallback = Utilities.RequiresInMemoryExtraction(info);
 
                 // FMOD's fileoffset field is 32-bit, so a container beyond 4 GiB would wrap and open a different
                 // chunk. The streaming path is consequently unavailable for such a container; the in-memory
@@ -641,7 +676,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The fallback method decodes the entire audio stream into a byte array first.
                         byte[] wavData = Utilities.GetDecodedWavBytes(_coreSystem, _coreSystemLock, info, cancellationToken);
 
-                        if (wavData != null)
+                        // A header-only WAV holds no audio: publishing it would report an empty extraction as a success.
+                        if (wavData != null && wavData.Length > MIN_DECODED_WAV_LENGTH)
                         {
                             double sizeMb = wavData.Length / AppConstants.BytesToMegabytes;
                             progress?.Report(new ProgressReport($"Writing {sizeMb:F2} MB to disk...", 80));
@@ -684,8 +720,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             });
 
-            progress?.Report(new ProgressReport("Complete", 100));
-
             // A cancelled request that published nothing returns the failure value instead of throwing: the caller
             // asked for the stop, and the scratch file has already been removed by the cleanup above.
             if (cancellationToken.IsCancellationRequested && bytesWritten <= 0)
@@ -701,6 +735,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     : $"Failed to extract audio: {info.Name} ({truncation})";
                 throw new Exception(message, lastException);
             }
+
+            // Only a successful item reports 100: the batch maps this onto the whole progress bar, so a failure or a
+            // cancel used to pin the bar at 100% for every remaining item.
+            progress?.Report(new ProgressReport("Complete", 100));
             return bytesWritten;
         }
 

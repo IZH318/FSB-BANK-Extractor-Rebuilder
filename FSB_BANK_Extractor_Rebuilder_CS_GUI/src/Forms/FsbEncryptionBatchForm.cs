@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -1209,6 +1209,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
+            // Published before the row reports "found", for a per-row search as well as for Search All: the keyword
+            // just opened a container of this load, so the workers still searching can reuse it, and it becomes the
+            // recorded answer for this file. Sharing the pool is independent of whether the search offers the key to
+            // the other rows.
+            Utilities.RegisterSharedEncryptionKey(keyword);
+            Utilities.RecordDecryptedKey(_paths[index], keyword);
+
             SetRowOutcome(index, RowOutcome.Found);
             Post(() =>
             {
@@ -1224,13 +1231,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="keyword">Keyword that opened that container.</param>
         /// <param name="offerToOtherRows">
         /// <c>true</c> to verify the keyword against every row that has no keyword and fill the ones it opens. Only the
-        /// batch-wide action passes <c>true</c>: a per-row Search must leave the rest of the list alone.
+        /// batch-wide action passes <c>true</c>: a per-row Search must not fill the rest of the list.
         /// </param>
         /// <remarks>
         /// A game normally protects all of its banks with the same key, so a batch-wide search tries the key it found
         /// on the remaining containers. Each is verified before it is filled, so a key that does not open a row leaves
         /// that row untouched instead of presenting a wrong keyword as a result. Verification runs in the worker pool,
-        /// not on the UI thread.
+        /// not on the UI thread. Even a per-row Search publishes its verified key to the shared pool; the rows still
+        /// searching can then open themselves with it without changing the batch-fill rule above.
         /// </remarks>
         private void ApplyFoundKeyword(int index, string keyword, bool offerToOtherRows)
         {
@@ -1253,12 +1261,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Offer the keyword to the rows that have nothing yet, but only when the batch-wide action asked for it.
-            // Rows the user typed into are left alone in either case.
+            // A per-row Search does not fill other rows' boxes, though its verified key is shared through the pool and
+            // lets them finish on their own. Rows the user typed into are left alone in either case.
             if (offerToOtherRows)
             {
                 for (int i = 0; i < _values.Length; i++)
                 {
-                    if (i == index)
+                    if (i == index || _solved[i])
                     {
                         continue;
                     }
@@ -1284,7 +1293,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetRowOutcome(job.Index, RowOutcome.Checking);
 
             string decrypted;
-            bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, _searchToken, out decrypted);
+            Utilities.FsbDecryptOutcome outcome;
+            bool valid = Utilities.TryDecryptFsbFile(_paths[job.Index], job.Keyword, _searchToken, out decrypted,
+                out outcome);
+
+            // A storage failure says nothing about the keyword: showing it as "invalid" would send the user back to
+            // retype a key that may be correct while the temp folder is locked or full.
+            if (!valid && outcome == Utilities.FsbDecryptOutcome.StorageFailure)
+            {
+                SetRowOutcome(job.Index, RowOutcome.Failed,
+                    "I/O error - the keyword was not judged", Color.Firebrick);
+                return;
+            }
+
+            // The keyword opened this container, so it is published and recorded before the row reports the result:
+            // the other workers can reuse it at once. A rejected keyword reaches neither call.
+            if (valid)
+            {
+                Utilities.RegisterSharedEncryptionKey(job.Keyword);
+                Utilities.RecordDecryptedKey(_paths[job.Index], job.Keyword);
+            }
 
             // The decrypted copy is owned by the session cache and is what the loaded tree reads later, so it is left
             // in place; deleting it here would break the extraction of the very container that just verified.
@@ -1374,7 +1402,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // The solved state comes from the outcome, never from the wording: comparing the displayed text made
                 // any later rewording of a message silently change which containers counted as solved.
-                _solved[index] = outcome == RowOutcome.Found || outcome == RowOutcome.Valid;
+                // Only a terminal outcome may change the latch: a transition such as Searching/Checking used to
+                // clear a container that a search had already solved.
+                if (outcome == RowOutcome.Found || outcome == RowOutcome.Valid)
+                {
+                    _solved[index] = true;
+                }
+                else if (outcome == RowOutcome.NotFound || outcome == RowOutcome.Invalid || outcome == RowOutcome.Failed)
+                {
+                    _solved[index] = false;
+                }
 
                 RowControls row = FindBoundRow(index);
                 if (row != null)

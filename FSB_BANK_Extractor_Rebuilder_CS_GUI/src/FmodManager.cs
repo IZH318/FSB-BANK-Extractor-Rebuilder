@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-15
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -425,6 +425,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <see cref="Abandon"/> call cannot release the same native object twice.
             /// </summary>
             private bool _released;
+
+            /// <summary>
+            /// Gets whether this session already released its native handles.
+            /// </summary>
+            internal bool IsReleased => _released;
 
             /// <summary>
             /// Gets or sets a value indicating whether playback is paused.

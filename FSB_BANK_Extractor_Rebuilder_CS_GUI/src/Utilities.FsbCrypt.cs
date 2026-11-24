@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -259,7 +259,110 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static int _decryptedSessionGeneration;
 
+        /// <summary>
+        /// Gate of the one-time cleanup registration: the process-exit hook is attached and the first stale-copy sweep
+        /// is claimed by exactly one worker, and never while <see cref="DecryptedCacheLock"/> is held.
+        /// </summary>
+        /// <remarks>
+        /// A separate object rather than <see cref="DecryptedCacheLock"/> itself: the sweep enumerates the temp folder
+        /// and asks each owner process whether it is still running, and running that under the cache lock parked every
+        /// other worker for the whole walk. Only the claim on the flag is taken here.
+        /// </remarks>
+        private static readonly object DecryptedCleanupRegistrationLock = new object();
+
+        /// <summary>
+        /// Whether the process-exit hook and the first stale-copy sweep were already set up; guarded by
+        /// <see cref="DecryptedCleanupRegistrationLock"/>.
+        /// </summary>
         private static bool _decryptedCleanupRegistered;
+
+        #endregion
+        #region Temp, Delete Queue, Owner Tag & Session Password State
+        /// <summary>Prefix of every decrypted copy; the sweep considers only files that carry it.</summary>
+        private const string DecryptedCopyPrefix = "fsbdec_";
+
+        /// <summary>
+        /// Grace period before a copy that left the session cache is deleted, so a reader that still holds its path
+        /// can finish instead of losing the file it is parsing.
+        /// </summary>
+        private static readonly TimeSpan DecryptedCopyDeleteDelay = TimeSpan.FromMinutes(15);
+
+        /// <summary>How long a copy whose deletion failed is left before it is tried again.</summary>
+        private static readonly TimeSpan DecryptedCopyDeleteRetry = TimeSpan.FromMinutes(1);
+
+        /// <summary>Age after which a copy without an owner name - an earlier build's file - is treated as abandoned.</summary>
+        private static readonly TimeSpan DecryptedCopyMaxAge = TimeSpan.FromDays(1);
+
+        /// <summary>
+        /// Soft bound of <see cref="PendingDecryptedDeletes"/>: the queue must not grow with the number of copies a
+        /// long session releases and cannot delete.
+        /// </summary>
+        /// <remarks>
+        /// Soft, because the queue may only be shortened by entries whose own deadline has passed: a copy that a
+        /// reader may still hold keeps its grace period even when the queue is at its bound. The previous bound of 256
+        /// was enforced by deleting the oldest entry whatever its deadline was, which took the plaintext of a live
+        /// reader out from under it on a session that released more copies than that within one grace period.
+        /// </remarks>
+        private const int MaxPendingDecryptedDeletes = 1024;
+
+        /// <summary>One copy whose deletion was delayed or failed, with the time of the next attempt.</summary>
+        private sealed class PendingDecryptedDelete
+        {
+            /// <summary>Copy to delete.</summary>
+            public string Path;
+
+            /// <summary>Earliest time of the next attempt, in UTC ticks.</summary>
+            public long NotBeforeTicks;
+        }
+
+        /// <summary>Copies whose deletion is still owed; guarded by <see cref="DecryptedCacheLock"/>.</summary>
+        private static readonly List<PendingDecryptedDelete> PendingDecryptedDeletes =
+            new List<PendingDecryptedDelete>();
+
+        /// <summary>
+        /// Copies a lock-held caller has already dropped from <see cref="PendingDecryptedDeletes"/> and still owes a
+        /// delete; guarded by <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// The queue is shortened on paths that run under <see cref="DecryptedCacheLock"/> - scheduling a release,
+        /// publishing a copy, the reset of a session - and a filesystem delete on a slow, removable or network temp
+        /// folder held every other worker of the search for the length of that delete. The queue entries are therefore
+        /// removed under the lock and the deletions themselves are handed to <see cref="FlushDeferredDecryptedDeletes"/>,
+        /// which runs after the same paths have released the lock. A path that cannot be deleted goes back into the
+        /// queue with <see cref="DecryptedCopyDeleteRetry"/>, exactly as a drained entry used to, and a path that is
+        /// still here when the process exits is deleted by the exit hook, which removes every copy of this owner.
+        /// </remarks>
+        private static readonly List<string> DeferredDecryptedDeletes = new List<string>();
+
+        /// <summary>
+        /// Owner token of the copies this process writes - its id and start time - or <c>null</c> when it cannot be
+        /// built.
+        /// </summary>
+        /// <remarks>
+        /// A copy in the shared temp folder outlives the instance that wrote it, and a reset or a sweep of another
+        /// instance used to delete plaintext it did not own: the file name was unique but carried nothing that said
+        /// which process it belonged to. The name now holds the owner, so a sweep can tell a live instance's copy from
+        /// an abandoned one and delete only the second kind.
+        /// </remarks>
+        private static string _decryptedOwnerTag;
+
+        /// <summary>Gets the owner token of this process; <c>null</c> when it cannot be built.</summary>
+        private static string DecryptedOwnerTag
+        {
+            get
+            {
+                string tag = _decryptedOwnerTag;
+                if (tag != null)
+                {
+                    return tag;
+                }
+
+                // A race between two workers computes the same value, so no lock is needed to publish it.
+                tag = BuildDecryptedOwnerTag();
+                _decryptedOwnerTag = tag;
+                return tag;
+            }
+        }
 
         /// <summary>
         /// Password used for encrypted containers during this session, or <c>null</c> when none was supplied yet.
@@ -550,18 +653,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
 
-                int headerVersion = BitConverter.ToInt32(data, offset + 0x04);
+                uint headerVersion = BitConverter.ToUInt32(data, offset + 0x04);
                 int numSamples = BitConverter.ToInt32(data, offset + 0x08);
-                int sampleHeadersSize = BitConverter.ToInt32(data, offset + 0x0C);
-                int nameTableSize = BitConverter.ToInt32(data, offset + 0x10);
-                int dataSize = BitConverter.ToInt32(data, offset + 0x14);
-                int codec = BitConverter.ToInt32(data, offset + 0x18);
-                if (headerVersion < 0 || headerVersion > MaxFsb5HeaderVersion
+                uint sampleHeadersSize = BitConverter.ToUInt32(data, offset + 0x0C);
+                uint nameTableSize = BitConverter.ToUInt32(data, offset + 0x10);
+                uint dataSize = BitConverter.ToUInt32(data, offset + 0x14);
+                uint codec = BitConverter.ToUInt32(data, offset + 0x18);
+                if (headerVersion > (uint)MaxFsb5HeaderVersion
                     || numSamples < 1 || numSamples > 0x100000
-                    || sampleHeadersSize < 0 || sampleHeadersSize > MaxFsbHeaderTableSize
-                    || nameTableSize < 0 || nameTableSize > MaxFsbHeaderTableSize
-                    || dataSize <= 0
-                    || codec < 0 || codec > Fsb5CodecOpus)
+                    || sampleHeadersSize > (uint)MaxFsbHeaderTableSize
+                    || nameTableSize > (uint)MaxFsbHeaderTableSize
+                    || dataSize == 0
+                    || codec > (uint)Fsb5CodecOpus)
                 {
                     return false;
                 }
@@ -840,7 +943,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return ValidateFsb1StreamTable(stream, tableOffset, samples, dataSize);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!IsDecryptionStorageFailure(ex))
             {
                 return false;
             }
@@ -858,8 +961,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// the header: FSB1 walks fixed 64-byte entries, FSB2~4 use the legacy parser's geometry/sample walk, and
         /// FSB5 walks its sample table.
         /// </remarks>
-        private static bool IsConsistentContainer(string path, long offset)
+        private static bool IsConsistentContainer(string path, long offset, out Exception storageFailure)
         {
+            storageFailure = null;
             try
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -893,7 +997,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
-                return ParseFsb5SampleTable(path, offset) != null && IsFsb5TilingConsistent(path, offset);
+                List<Utilities.Fsb5SampleEntry> entries = ParseFsb5SampleTable(path, offset, out Exception parseFailure);
+                if (parseFailure != null)
+                {
+                    storageFailure = parseFailure;
+                    return false;
+                }
+
+                return entries != null && IsFsb5TilingConsistent(path, offset);
+            }
+            catch (Exception ex) when (IsDecryptionStorageFailure(ex))
+            {
+                storageFailure = ex;
+                return false;
             }
             catch (Exception)
             {
@@ -944,7 +1060,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 bool parsed = AssetLoader.ParseLegacyFsb(path, offset, root, version, (message, percent) => { });
                 return parsed && root.Nodes.Count > 0 && IsLegacyDataConsistent(path, offset, root);
             }
-            catch (Exception)
+            catch (Exception ex) when (!IsDecryptionStorageFailure(ex))
             {
                 return false;
             }
@@ -1020,7 +1136,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 return SamplesTileDataSection(windows, dataSectionStart, declaredDataSize);
             }
-            catch (Exception)
+            catch (Exception ex) when (!IsDecryptionStorageFailure(ex))
             {
                 return false;
             }
@@ -1196,9 +1312,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// its structural check the other algorithm is tried before the keyword is rejected, because a header that
         /// does not survive the probe does not prove the keyword wrong. A copy is filed under a key that carries the
         /// resolved path, the container length, its write time and a digest of the keyword, so it is reused only while
-        /// the container still holds the same bytes and the same keyword is asked for. Cached copies are removed by
-        /// ResetEncryptedSession, by the sweep of a container whose contents changed, and by the process-exit hook for
-        /// whatever is left.
+        /// the container still holds the same bytes and the same keyword is asked for. Copies are released by
+        /// ReleaseDecryptedCopyLocked (after DecryptedCopyDeleteDelay), by ResetEncryptedSession, and by the
+        /// process-exit hook for whatever is left.
         /// </remarks>
         public static bool TryDecryptFsbFile(string sourcePath, string password, out string decryptedPath)
         {
@@ -1215,7 +1331,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when the file decrypted into a valid FSB container.</returns>
         public static bool TryDecryptFsbFile(string sourcePath, string password, CancellationToken token, out string decryptedPath)
         {
+            return TryDecryptFsbFile(sourcePath, password, token, out decryptedPath, out _);
+        }
+
+        /// <summary>
+        /// Result of one decryption attempt, keeping a storage failure separate from a rejected keyword.
+        /// </summary>
+        public enum FsbDecryptOutcome
+        {
+            /// <summary>The keyword did not produce a valid container.</summary>
+            NotDecrypted = 0,
+
+            /// <summary>The keyword opened a valid container.</summary>
+            Success = 1,
+
+            /// <summary>The copy could not be written or read back; the keyword was never judged.</summary>
+            StorageFailure = 2
+        }
+
+        /// <summary>
+        /// Tries to decrypt a container and reports whether a failure came from storage rather than the keyword.
+        /// </summary>
+        /// <param name="sourcePath">Encrypted container path.</param>
+        /// <param name="password">Password to try.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <param name="decryptedPath">Receives the decrypted copy path on success.</param>
+        /// <param name="outcome">Receives the classified result.</param>
+        /// <returns><c>true</c> only when a valid decrypted container is available.</returns>
+        public static bool TryDecryptFsbFile(string sourcePath, string password, CancellationToken token,
+            out string decryptedPath, out FsbDecryptOutcome outcome)
+        {
             decryptedPath = null;
+            outcome = FsbDecryptOutcome.NotDecrypted;
+            _decryptionStorageFailure = null;
             if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath) || token.IsCancellationRequested)
             {
                 return false;
@@ -1251,10 +1399,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // A copy of another content or one that left the temp folder is dropped with its entry, and the
-                    // container is decrypted again below.
+                    // container is decrypted again below. The copy is released rather than deleted on the spot, so a
+                    // reader that still holds its path keeps the file it is parsing.
                     DecryptedFiles.Remove(cacheKey);
                     _decryptedCacheBytes -= cached.Size;
-                    TryDeleteFile(cached.Path);
+                    ReleaseDecryptedCopyLocked(cached.Path);
                 }
 
                 // This container is decrypted again, so the copies of its previous contents are swept as well: they
@@ -1265,12 +1414,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 generation = _decryptedSessionGeneration;
             }
 
+            // Only the bookkeeping of the release above ran under the lock. The copies that came due are deleted here,
+            // before the container is decrypted again: deleting them under the lock parked every other worker of the
+            // search for the length of a file system call.
+            FlushDeferredDecryptedDeletes();
+
             // The leading bytes suggest which algorithm applies, so the happy path decrypts the container once. Only
             // the header is read for that decision; the body is streamed below.
             int chosen;
             try
             {
                 chosen = ChooseAlgorithmFromFile(sourcePath, password);
+            }
+            catch (Exception ex) when (IsDecryptionStorageFailure(ex))
+            {
+                outcome = FsbDecryptOutcome.StorageFailure;
+                FormatDecryptionStorageFailure(sourcePath, ex, "read");
+                return false;
             }
             catch (Exception ex)
             {
@@ -1282,7 +1442,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (chosen >= 0)
             {
-                decryptedFile = TryDecryptWholeFile(sourcePath, password, chosen, token);
+                decryptedFile = TryDecryptWholeFile(sourcePath, password, chosen, token, out string wholeFileFailure);
+                if (decryptedFile == null && wholeFileFailure != null)
+                {
+                    // Retrying the other algorithm would hit the same broken storage.
+                    outcome = FsbDecryptOutcome.StorageFailure;
+                    return false;
+                }
 
                 // The probe reads the header only, so it can disagree with the real parser, and a keyword that is
                 // right for a header the probe dislikes used to be rejected outright. The other algorithm is
@@ -1291,7 +1457,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     System.Diagnostics.Debug.WriteLine(
                         $"TryDecryptFsbFile: algorithm {chosen} did not validate '{sourcePath}', trying {1 - chosen}.");
-                    decryptedFile = TryDecryptWholeFile(sourcePath, password, 1 - chosen, token);
+                    decryptedFile = TryDecryptWholeFile(sourcePath, password, 1 - chosen, token, out wholeFileFailure);
+                    if (decryptedFile == null && wholeFileFailure != null)
+                    {
+                        outcome = FsbDecryptOutcome.StorageFailure;
+                        return false;
+                    }
                 }
             }
             else
@@ -1300,8 +1471,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // We stream-decrypt the "SND " chunk in 64KB chunks directly into a temporary file
                 // without whole-file buffering, avoiding LOH allocation and supporting files of any size.
                 long payloadStart;
-                if (!TryDecryptBankPayloadStreaming(sourcePath, password, token, out decryptedFile, out payloadStart))
+                if (!TryDecryptBankPayloadStreaming(sourcePath, password, token, out decryptedFile, out payloadStart,
+                        out string bankStorageFailure))
                 {
+                    if (bankStorageFailure != null)
+                    {
+                        outcome = FsbDecryptOutcome.StorageFailure;
+                    }
                     return false;
                 }
 
@@ -1314,8 +1490,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            return PublishDecrypted(cacheKey, fullSourcePath, sourceLength, sourceWriteTicks, decryptedFile, generation,
-                out decryptedPath);
+            bool published = PublishDecrypted(cacheKey, fullSourcePath, sourceLength, sourceWriteTicks, decryptedFile,
+                generation, out decryptedPath);
+            outcome = published ? FsbDecryptOutcome.Success : FsbDecryptOutcome.NotDecrypted;
+            return published;
         }
 
         #endregion
@@ -1327,21 +1505,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> for file-system failures that must not be reported as a rejected key.</returns>
         private static bool IsDecryptionStorageFailure(Exception ex)
         {
-            return ex is IOException || ex is UnauthorizedAccessException || ex is PathTooLongException;
+            return Utilities.IsStorageFailureException(ex);
         }
 
         /// <summary>
-        /// Records a storage failure so the caller can report it instead of treating the key as wrong.
+        /// Builds and records a storage-failure message that is distinct from a rejected keyword.
         /// </summary>
-        /// <param name="sourcePath">The container whose copy could not be written.</param>
-        /// <param name="ex">The failure that occurred.</param>
-        private static void NoteDecryptionStorageFailure(string sourcePath, Exception ex)
+        /// <param name="sourcePath">Container whose decrypted copy could not be handled.</param>
+        /// <param name="ex">The failure, or <c>null</c> when the file simply became unreadable.</param>
+        /// <param name="operation">Short verb describing the failed step (write, read, read back, create).</param>
+        /// <returns>The message, also stored for diagnostics.</returns>
+        private static string FormatDecryptionStorageFailure(string sourcePath, Exception ex, string operation)
         {
+            string reason = ex != null ? ex.Message : "the file could not be read";
             _decryptionStorageFailure = string.Format(
-                "Could not write the decrypted copy of '{0}': {1}",
+                "Could not {0} the decrypted copy of '{1}': {2}",
+                operation,
                 Path.GetFileName(sourcePath),
-                ex.Message);
+                reason);
+            Utilities.RecordDiagnostic(_decryptionStorageFailure);
             System.Diagnostics.Debug.WriteLine("FsbCrypt: " + _decryptionStorageFailure);
+            return _decryptionStorageFailure;
         }
 
         #endregion
@@ -1357,8 +1541,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// The copy is deleted on every failing branch, so a rejected attempt never leaves plain-text audio behind.
         /// </remarks>
-        private static string TryDecryptWholeFile(string sourcePath, string password, int algorithm, CancellationToken token)
+        private static string TryDecryptWholeFile(string sourcePath, string password, int algorithm, CancellationToken token,
+            out string storageFailure)
         {
+            storageFailure = null;
+
             // The container is decrypted chunk by chunk straight into the temporary file. Reading the whole
             // container into memory used to hold up to three copies of it (ciphertext, decrypted buffer, and the
             // re-read after writing) and failed with OutOfMemoryException on large banks under the 32-bit build,
@@ -1366,56 +1553,60 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string decryptedFile = CreateDecryptedTempPath();
             if (decryptedFile == null)
             {
+                storageFailure = FormatDecryptionStorageFailure(sourcePath, null, "create");
                 return null;
             }
 
+            bool keep = false;
             try
             {
                 if (!DecryptFileToPath(sourcePath, password, algorithm, decryptedFile, token))
                 {
-                    TryDeleteFile(decryptedFile);
                     return null;
                 }
+
+                if (!LooksLikeFsbContainerAtFileStart(decryptedFile))
+                {
+                    return null;
+                }
+
+                // The header alone is far too weak a test: the keystream repeats with the key length, so a key
+                // that is longer than the real one still decodes the main header while corrupting everything
+                // after it. Walking the sample table proves the header came out whole.
+                if (!IsConsistentContainer(decryptedFile, 0, out Exception validationFailure))
+                {
+                    if (validationFailure != null)
+                    {
+                        storageFailure = FormatDecryptionStorageFailure(sourcePath, validationFailure, "read back");
+                    }
+                    return null;
+                }
+
+                keep = true;
+                System.Diagnostics.Debug.WriteLine(
+                    $"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {algorithm}.");
+                return decryptedFile;
             }
-            catch (OutOfMemoryException ex)
+            catch (Exception ex) when (IsDecryptionStorageFailure(ex))
             {
-                // Log the out-of-memory failure separately; it still returns the same null/false result as a wrong keyword, so the caller cannot tell them apart here.
-                System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: out of memory decrypting '{sourcePath}': {ex.Message}");
-                TryDeleteFile(decryptedFile);
+                // A storage failure is not a rejected keyword: report it separately so the caller can stop and
+                // tell the user what actually happened instead of asking for the password again.
+                storageFailure = FormatDecryptionStorageFailure(sourcePath, ex, "write");
                 return null;
             }
             catch (Exception ex)
             {
-                // A storage failure is not a rejected keyword: report it separately so the caller can stop and
-                // tell the user what actually happened instead of asking for the password again.
-                if (IsDecryptionStorageFailure(ex))
-                {
-                    NoteDecryptionStorageFailure(sourcePath, ex);
-                }
-
                 System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot decrypt '{sourcePath}': {ex.Message}");
-                TryDeleteFile(decryptedFile);
                 return null;
             }
-
-            if (!LooksLikeFsbContainerAtFileStart(decryptedFile))
+            finally
             {
-                TryDeleteFile(decryptedFile);
-                return null;
+                // Every failing branch removes the plaintext copy; only a fully validated copy is kept.
+                if (!keep)
+                {
+                    TryDeleteFile(decryptedFile);
+                }
             }
-
-            // The header alone is far too weak a test: the keystream repeats with the key length, so a key
-            // that is longer than the real one still decodes the main header while corrupting everything
-            // after it. Walking the sample table proves the header came out whole.
-            if (!IsConsistentContainer(decryptedFile, 0))
-            {
-                TryDeleteFile(decryptedFile);
-                return null;
-            }
-
-            System.Diagnostics.Debug.WriteLine(
-                $"TryDecryptFsbFile: decrypted '{sourcePath}' with algorithm {algorithm}.");
-            return decryptedFile;
         }
 
         #endregion
@@ -1467,16 +1658,172 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="extension">The file extension, defaulting to ".fsb".</param>
         /// <returns>The path, or <c>null</c> when the temp folder is unavailable.</returns>
+        /// <remarks>
+        /// The name carries the owner token of this process, so the sweep of any instance - including a later run of
+        /// this program - can tell a copy that belongs to a live process from an abandoned one.
+        /// </remarks>
         private static string CreateDecryptedTempPath(string extension = ".fsb")
         {
             try
             {
-                return Path.Combine(GetTempDirectory(), "fsbdec_" + Guid.NewGuid().ToString("N") + extension);
+                string tag = DecryptedOwnerTag;
+                string name = tag == null
+                    ? DecryptedCopyPrefix + Guid.NewGuid().ToString("N") + extension
+                    : DecryptedCopyPrefix + tag + "_" + Guid.NewGuid().ToString("N") + extension;
+                return Path.Combine(GetTempDirectory(), name);
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"TryDecryptFsbFile: cannot form a temp path: {ex.Message}");
                 return null;
+            }
+        }
+
+        #endregion
+        #region Decrypted Owner Tagging
+        /// <summary>
+        /// Builds the owner token of this process.
+        /// </summary>
+        /// <returns>The token, or <c>null</c> when the process cannot be interrogated.</returns>
+        private static string BuildDecryptedOwnerTag()
+        {
+            try
+            {
+                using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
+                {
+                    long startTicks = 0;
+                    try
+                    {
+                        startTicks = process.StartTime.ToUniversalTime().Ticks;
+                    }
+                    catch (Exception)
+                    {
+                        // The start time is what tells a recycled process id apart. Without it the id alone is still
+                        // a better owner record than an unowned name.
+                    }
+
+                    return "p" + process.Id + "s" + startTicks;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot build the temp owner token: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads the owner token out of the name of a decrypted copy.
+        /// </summary>
+        /// <param name="fileName">File name to read.</param>
+        /// <param name="ownerTag">Receives the token, or <c>null</c> when the name carries none.</param>
+        /// <returns><c>true</c> when the name is a decrypted copy that names its owner.</returns>
+        private static bool TryReadOwnerTag(string fileName, out string ownerTag)
+        {
+            ownerTag = null;
+            if (string.IsNullOrEmpty(fileName)
+                || !fileName.StartsWith(DecryptedCopyPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string rest = fileName.Substring(DecryptedCopyPrefix.Length);
+            int separator = rest.IndexOf('_');
+            if (separator <= 0)
+            {
+                // An earlier build's name: fsbdec_<guid>.<ext>. It is handled by age, not by owner.
+                return false;
+            }
+
+            string tag = rest.Substring(0, separator);
+            int startSeparator = tag.IndexOf('s', 1);
+            if (tag.Length < 3 || tag[0] != 'p' || startSeparator <= 1)
+            {
+                return false;
+            }
+
+            ownerTag = tag;
+            return true;
+        }
+
+        /// <summary>
+        /// Reads the process id and start time an owner token carries.
+        /// </summary>
+        /// <param name="ownerTag">Token to read.</param>
+        /// <param name="processId">Receives the process id.</param>
+        /// <param name="startTicks">Receives the process start time in UTC ticks, or 0 when the token carries none.</param>
+        /// <returns><c>true</c> when the token could be read.</returns>
+        private static bool TryParseOwnerTag(string ownerTag, out int processId, out long startTicks)
+        {
+            processId = 0;
+            startTicks = 0;
+            if (string.IsNullOrEmpty(ownerTag) || ownerTag[0] != 'p')
+            {
+                return false;
+            }
+
+            int separator = ownerTag.IndexOf('s', 1);
+            if (separator <= 1)
+            {
+                return false;
+            }
+
+            return int.TryParse(ownerTag.Substring(1, separator - 1), out processId)
+                && long.TryParse(ownerTag.Substring(separator + 1), out startTicks);
+        }
+
+        /// <summary>
+        /// Reports whether the process an owner token names is still running.
+        /// </summary>
+        /// <param name="ownerTag">Owner token of a copy.</param>
+        /// <returns><c>true</c> when the owner may still be using the copy.</returns>
+        /// <remarks>
+        /// Everything this cannot establish is answered with "alive": a copy is only ever deleted when its owner is
+        /// known to be gone, which is what keeps a sweep from taking the plaintext of another live instance.
+        /// </remarks>
+        private static bool IsOwnerAlive(string ownerTag)
+        {
+            int processId;
+            long startTicks;
+            if (!TryParseOwnerTag(ownerTag, out processId, out startTicks))
+            {
+                return true;
+            }
+
+            System.Diagnostics.Process process;
+            try
+            {
+                process = System.Diagnostics.Process.GetProcessById(processId);
+            }
+            catch (ArgumentException)
+            {
+                // No process with that id any more, so the copy is abandoned.
+                return false;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+
+            using (process)
+            {
+                if (startTicks <= 0)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    long actual = process.StartTime.ToUniversalTime().Ticks;
+
+                    // A recycled id is told apart by its start time. The tolerance covers the coarseness of the value
+                    // a process reports about itself, not a different process.
+                    return Math.Abs(actual - startTicks) <= TimeSpan.FromMinutes(1).Ticks;
+                }
+                catch (Exception)
+                {
+                    return true;
+                }
             }
         }
 
@@ -1570,7 +1917,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The temporary path, or <c>null</c> when it cannot be written.</returns>
         private static string WriteDecryptedCopy(byte[] data)
         {
-            string path = Path.Combine(GetTempDirectory(), "fsbdec_" + Guid.NewGuid().ToString("N") + ".fsb");
+            string path = CreateDecryptedTempPath();
+            if (path == null)
+            {
+                return null;
+            }
+
             try
             {
                 File.WriteAllBytes(path, data);
@@ -1655,10 +2007,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     DecryptedFileOrder.Dequeue();
                 }
 
-                RegisterDecryptedCleanup();
+                // Publishing is the point at which a long session writes new plaintext, so the deletions that came due
+                // since the last one are collected here; they are deleted below, once the lock is released.
+                CollectDuePendingDecryptedDeletesLocked();
+
                 decryptedPath = decryptedFile;
-                return true;
             }
+
+            // The copies that came due are deleted here, outside the cache lock: a delete of the temp folder - which
+            // can be slow, removable or a network share - held every other worker for its length.
+            FlushDeferredDecryptedDeletes();
+
+            // The process-exit hook and the sweep of what earlier runs left behind are set up here, after the cache
+            // lock has been released: the sweep enumerates the temp folder and asks the owner of every copy it finds
+            // whether it is still running, and doing that under the lock held every other worker for the whole walk.
+            // Only the claim on the registration is taken under the lock-free gate, so the hook is attached once.
+            RegisterDecryptedCleanup();
+            return true;
         }
 
         /// <summary>
@@ -1815,7 +2180,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             foreach (string path in stalePaths)
             {
-                TryDeleteFile(path);
+                // Released rather than deleted: a reader of the loaded tree can still hold the path of the previous
+                // contents, so the copy is removed after the delay or at process exit.
+                ReleaseDecryptedCopyLocked(path);
             }
         }
 
@@ -1831,10 +2198,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="dataStart">Receives the offset the decrypted payload was validated at.</param>
         /// <returns><c>true</c> when the payload decrypted into a valid FSB container.</returns>
         private static bool TryDecryptBankPayloadStreaming(string sourcePath, string password, CancellationToken token,
-            out string decryptedFile, out long dataStart)
+            out string decryptedFile, out long dataStart, out string storageFailure)
         {
             decryptedFile = null;
             dataStart = 0;
+            storageFailure = null;
 
             try
             {
@@ -1954,6 +2322,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     string candidateFile = CreateDecryptedTempPath(".bank");
                                     if (candidateFile == null)
                                     {
+                                        storageFailure = FormatDecryptionStorageFailure(sourcePath, null, "create");
                                         return false;
                                     }
 
@@ -2004,14 +2373,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                             streamSuccess = !token.IsCancellationRequested && currentPos == fileLength;
                                         }
                                     }
+                                    catch (Exception ex) when (IsDecryptionStorageFailure(ex))
+                                    {
+                                        // Disk full/quota/ACL is not a wrong keyword: stop the whole attempt instead of
+                                        // trying the next algorithm with the same broken storage.
+                                        storageFailure = FormatDecryptionStorageFailure(sourcePath, ex, "write");
+                                        TryDeleteFile(candidateFile);
+                                        return false;
+                                    }
                                     catch (Exception ex)
                                     {
-                                        // Disk full/quota/ACL is not a wrong keyword; keep it for the caller.
-                                        if (IsDecryptionStorageFailure(ex))
-                                        {
-                                            NoteDecryptionStorageFailure(sourcePath, ex);
-                                        }
-
                                         System.Diagnostics.Debug.WriteLine($"TryDecryptBankPayloadStreaming error: {ex.Message}");
                                         streamSuccess = false;
                                     }
@@ -2022,11 +2393,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         continue;
                                     }
 
-                                    if (IsConsistentContainer(candidateFile, candidateStart))
+                                    if (IsConsistentContainer(candidateFile, candidateStart, out Exception validationFailure))
                                     {
                                         decryptedFile = candidateFile;
                                         dataStart = candidateStart;
                                         return true;
+                                    }
+
+                                    if (validationFailure != null)
+                                    {
+                                        storageFailure = FormatDecryptionStorageFailure(sourcePath, validationFailure, "read back");
+                                        TryDeleteFile(candidateFile);
+                                        return false;
                                     }
 
                                     TryDeleteFile(candidateFile);
@@ -2040,6 +2418,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
             }
+            catch (Exception ex) when (IsDecryptionStorageFailure(ex))
+            {
+                storageFailure = FormatDecryptionStorageFailure(sourcePath, ex, "read");
+                return false;
+            }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"TryDecryptBankPayloadStreaming cannot read '{sourcePath}': {ex.Message}");
@@ -2052,41 +2435,94 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Process-Exit Cleanup
         /// <summary>
-        /// Registers the process-exit cleanup for decrypted temporary files and, on the first call, deletes stale decrypted copies left in the temp folder.
+        /// Registers the process-exit cleanup for decrypted temporary files, and sweeps what earlier runs left behind,
+        /// exactly once per session.
         /// </summary>
+        /// <remarks>
+        /// The hook is attached under <see cref="DecryptedCleanupRegistrationLock"/>, which makes the claim on
+        /// <see cref="_decryptedCleanupRegistered"/> a single write whatever the number of publishing workers, and the
+        /// sweep runs after that gate is released and outside <see cref="DecryptedCacheLock"/>. Both are deliberate:
+        /// the sweep walks the temp folder and interrogates the owner of every copy it finds, and
+        /// <see cref="PublishDecrypted"/> used to call this while holding the cache lock, which parked every other
+        /// worker for the length of that walk.
+        /// </remarks>
         private static void RegisterDecryptedCleanup()
         {
-            if (_decryptedCleanupRegistered)
+            lock (DecryptedCleanupRegistrationLock)
+            {
+                if (_decryptedCleanupRegistered)
+                {
+                    return;
+                }
+
+                _decryptedCleanupRegistered = true;
+                AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
+                {
+                    lock (DecryptedCacheLock)
+                    {
+                        foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
+                        {
+                            try
+                            {
+                                if (File.Exists(entry.Path))
+                                {
+                                    File.Delete(entry.Path);
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                // A leftover file in the temp directory is harmless.
+                            }
+                        }
+
+                        DecryptedFiles.Clear();
+                        DecryptedFileOrder.Clear();
+                        _decryptedCacheBytes = 0;
+
+                        // The queue of owed deletions is emptied here because the copies it names are deleted below, by
+                        // owner, whatever delay was still running: this process is going away, so the delay that
+                        // protected their readers no longer protects anything. The handoff list of the last batch is
+                        // emptied with it for the same reason - those copies are deleted by the sweep below as well.
+                        PendingDecryptedDeletes.Clear();
+                        DeferredDecryptedDeletes.Clear();
+                    }
+
+                    // Last sweep, for the copies this process wrote and no longer maps.
+                    DeleteOwnDecryptedCopies();
+                };
+            }
+
+            // The first sweep runs here, on the worker that claimed the registration and on no other: it takes the
+            // cache lock only for the snapshot it needs, so no caller holds that lock across the walk.
+            CleanupStaleDecryptedFiles();
+        }
+
+        /// <summary>
+        /// Deletes every decrypted copy this process wrote, at process exit.
+        /// </summary>
+        /// <remarks>
+        /// The name of a copy carries the owner token, so the files of this process can be found even when no cache
+        /// entry points at them any more - a copy that was replaced, released, or held by a failed attempt.
+        /// </remarks>
+        private static void DeleteOwnDecryptedCopies()
+        {
+            string tag = DecryptedOwnerTag;
+            if (tag == null)
             {
                 return;
             }
 
-            _decryptedCleanupRegistered = true;
-            CleanupStaleDecryptedFiles();
-            AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
+            try
             {
-                lock (DecryptedCacheLock)
+                foreach (string file in Directory.GetFiles(GetTempDirectory(), DecryptedCopyPrefix + tag + "_*.*"))
                 {
-                    foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
-                    {
-                        try
-                        {
-                            if (File.Exists(entry.Path))
-                            {
-                                File.Delete(entry.Path);
-                            }
-                        }
-                        catch (Exception)
-                        {
-                            // A leftover file in the temp directory is harmless.
-                        }
-                    }
-
-                    DecryptedFiles.Clear();
-                    DecryptedFileOrder.Clear();
-                    _decryptedCacheBytes = 0;
+                    TryDeleteFile(file);
                 }
-            };
+            }
+            catch (Exception)
+            {
+                // The temp directory cannot be enumerated: there is nothing more that can be done at exit.
+            }
         }
 
         #endregion
@@ -2096,15 +2532,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// The process-exit hook only runs on a clean shutdown, so a crash or a kill leaves decrypted audio in the temp
-        /// directory. Copies older than a day are removed here, and the sweep runs both when this session registers its
-        /// first copy and on every <see cref="ResetEncryptedSession"/>, so a session that never decrypts anything still
-        /// clears what a previous run left behind. A copy of this session is never removed, but a copy of another
-        /// running instance is protected only by its age: once it is older than a day the sweep deletes it too unless
-        /// the delete fails because the file is still in use.
+        /// directory. The sweep runs both when this session registers its first copy and on every
+        /// <see cref="ResetEncryptedSession"/>, so a session that never decrypts anything still clears what a previous
+        /// run left behind.
+        /// A copy whose name names a process that is still running is never deleted, whatever its age: a sweep of one
+        /// instance used to delete the plaintext another instance was extracting from. A copy of this session is left
+        /// alone as well, and a copy that carries no owner - an earlier build's name - is deleted by age.
         /// </remarks>
         private static void CleanupStaleDecryptedFiles()
         {
+            // The deletions that are due are taken out of the queue under the lock and performed after it: the sweep is
+            // where the queue is normally emptied, and a delete under the cache lock parked every other worker.
+            lock (DecryptedCacheLock)
+            {
+                CollectDuePendingDecryptedDeletesLocked();
+            }
+
+            // A copy that cannot be deleted goes back into the queue here, with its retry deadline, before the snapshot
+            // below is taken - so the sweep sees it as scheduled and leaves its deadline alone.
+            FlushDeferredDecryptedDeletes();
+
             HashSet<string> livePaths = null;
+            HashSet<string> scheduledPaths = null;
             lock (DecryptedCacheLock)
             {
                 if (DecryptedFiles.Count > 0)
@@ -2115,11 +2564,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         livePaths.Add(entry.Path);
                     }
                 }
+
+                if (PendingDecryptedDeletes.Count > 0)
+                {
+                    scheduledPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (PendingDecryptedDelete pending in PendingDecryptedDeletes)
+                    {
+                        scheduledPaths.Add(pending.Path);
+                    }
+                }
             }
 
             try
             {
-                foreach (string stalePath in Directory.GetFiles(GetTempDirectory(), "fsbdec_*.*"))
+                foreach (string stalePath in Directory.GetFiles(GetTempDirectory(), DecryptedCopyPrefix + "*.*"))
                 {
                     try
                     {
@@ -2130,7 +2588,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             continue;
                         }
 
-                        if (DateTime.UtcNow - File.GetLastWriteTimeUtc(stalePath) > TimeSpan.FromDays(1))
+                        // A copy whose deletion is already scheduled keeps its own deadline.
+                        if (scheduledPaths != null && scheduledPaths.Contains(stalePath))
+                        {
+                            continue;
+                        }
+
+                        string ownerTag;
+                        if (TryReadOwnerTag(Path.GetFileName(stalePath), out ownerTag))
+                        {
+                            if (IsOwnerAlive(ownerTag))
+                            {
+                                continue;
+                            }
+
+                            // The process that wrote it is gone, so the copy is abandoned and goes now.
+                            File.Delete(stalePath);
+                            continue;
+                        }
+
+                        if (DateTime.UtcNow - File.GetLastWriteTimeUtc(stalePath) > DecryptedCopyMaxAge)
                         {
                             File.Delete(stalePath);
                         }
@@ -2148,9 +2625,419 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Deferred Delete Queue
+        /// <summary>
+        /// Releases the copy of a cache entry that was just dropped, by scheduling its deletion.
+        /// </summary>
+        /// <param name="path">Copy that is no longer filed in the session cache.</param>
+        /// <remarks>
+        /// The caller holds <see cref="DecryptedCacheLock"/>. The copy is not deleted on the spot: the loaded tree of
+        /// this session still holds the path it was given, and deleting it immediately pulled the file out from under
+        /// a parse that was still reading it. The delay is bounded, the queue is short, and the process-exit hook
+        /// deletes whatever is left.
+        /// </remarks>
+        private static void ReleaseDecryptedCopyLocked(string path)
+        {
+            ScheduleDecryptedDeleteLocked(path, DecryptedCopyDeleteDelay);
+        }
+
+        /// <summary>
+        /// Schedules a decrypted copy for deletion; the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="path">Copy to delete.</param>
+        /// <param name="delay">How long the copy is left before the deletion is attempted.</param>
+        private static void ScheduleDecryptedDeleteLocked(string path, TimeSpan delay)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            RemovePendingDecryptedDeleteLocked(path);
+
+            if (PendingDecryptedDeletes.Count >= MaxPendingDecryptedDeletes)
+            {
+                // The queue is brought back inside its bound only by the entries that are allowed to go: an entry
+                // whose deadline is still running protects a reader that can hold the copy, so it is never deleted
+                // for the sake of the length of the queue.
+                TrimPendingDecryptedDeletesLocked();
+            }
+
+            PendingDecryptedDeletes.Add(new PendingDecryptedDelete
+            {
+                Path = path,
+                NotBeforeTicks = DateTime.UtcNow.Ticks + delay.Ticks
+            });
+        }
+
+        /// <summary>
+        /// Shortens the pending-delete queue to its bound by releasing the entries that are due, oldest deadline first;
+        /// the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// The bound is soft. An entry whose <see cref="PendingDecryptedDelete.NotBeforeTicks"/> is in the future is
+        /// left alone - that deadline is the grace period a reader still holding the copy was given - so a session
+        /// that releases more copies than the bound within one grace period keeps them all queued instead of deleting
+        /// plaintext that is still in use. Such entries are resolved by their own deadline, by the sweep, or by the
+        /// process-exit hook, which force-deletes whatever is left.
+        /// The newest entry is always kept: it was scheduled last and its copy is the one most likely to be read next.
+        /// Nothing is deleted here: a copy that is due and no longer mapped is handed to
+        /// <see cref="DeferredDecryptedDeletes"/> and deleted by <see cref="FlushDeferredDecryptedDeletes"/> once the
+        /// lock is released, because a delete of the temp folder under this lock parked every other worker.
+        /// </remarks>
+        private static void TrimPendingDecryptedDeletesLocked()
+        {
+            while (PendingDecryptedDeletes.Count >= MaxPendingDecryptedDeletes)
+            {
+                int due = IndexOfOldestDuePendingDecryptedDeleteLocked(DateTime.UtcNow.Ticks);
+                if (due < 0)
+                {
+                    // Nothing is due, so nothing may be released: the queue stays over its soft bound rather than
+                    // pulling a copy out from under the reader the delay was meant to protect.
+                    return;
+                }
+
+                string path = PendingDecryptedDeletes[due].Path;
+                PendingDecryptedDeletes.RemoveAt(due);
+
+                // A copy that came back into the session cache is in use by the loaded tree, so only its queue entry
+                // is dropped; the map keeps pointing at a file that still exists.
+                if (!IsDecryptedCopyMappedLocked(path))
+                {
+                    // The copy is released rather than deleted here; a copy that cannot be deleted later goes back into
+                    // the queue, and the process-exit hook deletes whatever is still left.
+                    DeferDecryptedDeleteLocked(path);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Finds the queue entry with the earliest deadline among those that are due; the caller holds
+        /// <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="nowTicks">Current time in UTC ticks.</param>
+        /// <returns>The index of that entry, or <c>-1</c> when no entry is due yet.</returns>
+        private static int IndexOfOldestDuePendingDecryptedDeleteLocked(long nowTicks)
+        {
+            int oldest = -1;
+            long oldestTicks = long.MaxValue;
+            for (int i = 0; i < PendingDecryptedDeletes.Count; i++)
+            {
+                long notBefore = PendingDecryptedDeletes[i].NotBeforeTicks;
+
+                // A deadline in the future is not "due": it is the grace period of a copy a reader may still hold.
+                if (notBefore > nowTicks || notBefore >= oldestTicks)
+                {
+                    continue;
+                }
+
+                oldestTicks = notBefore;
+                oldest = i;
+            }
+
+            return oldest;
+        }
+
+        /// <summary>
+        /// Removes the queue entry of one path; the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="path">Copy whose entry is dropped.</param>
+        private static void RemovePendingDecryptedDeleteLocked(string path)
+        {
+            for (int i = PendingDecryptedDeletes.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(PendingDecryptedDeletes[i].Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    PendingDecryptedDeletes.RemoveAt(i);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reports whether a copy is already queued for deletion; the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="path">Copy to look for.</param>
+        /// <returns><c>true</c> when the queue already holds an entry for the copy.</returns>
+        private static bool IsPendingDecryptedDeleteQueuedLocked(string path)
+        {
+            for (int i = PendingDecryptedDeletes.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(PendingDecryptedDeletes[i].Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Hands a copy that is no longer mapped to <see cref="DeferredDecryptedDeletes"/>; the caller holds
+        /// <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="path">Copy to delete once the lock is released.</param>
+        /// <remarks>
+        /// Only the bookkeeping happens here. The delete itself is a call into the file system of the temp folder, which
+        /// can be slow, removable or a network share, and running it under the cache lock parked every other worker of
+        /// the search for its length.
+        /// </remarks>
+        private static void DeferDecryptedDeleteLocked(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            // Two queue entries can name the same copy, and a copy can be handed over twice before the batch is
+            // flushed, so the list is deduplicated instead of deleting the same name twice.
+            for (int i = 0; i < DeferredDecryptedDeletes.Count; i++)
+            {
+                if (string.Equals(DeferredDecryptedDeletes[i], path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
+            DeferredDecryptedDeletes.Add(path);
+        }
+
+        /// <summary>
+        /// Deletes the copies a lock-held caller collected, outside <see cref="DecryptedCacheLock"/>, and queues the ones
+        /// that could not be deleted again.
+        /// </summary>
+        /// <remarks>
+        /// The caller must not hold <see cref="DecryptedCacheLock"/>: the handoff exists so the delete runs while the
+        /// other workers of the search can still use the cache.
+        /// A copy that cannot be deleted goes back into the queue with <see cref="DecryptedCopyDeleteRetry"/> rather than
+        /// being dropped: the reader that still holds it open is the reason the deletion was delayed in the first place.
+        /// A copy that came back into the session cache meanwhile is left alone, and a copy that is already queued keeps
+        /// the deadline it was given, so a grace period that was just handed out is never shortened here.
+        /// </remarks>
+        private static void FlushDeferredDecryptedDeletes()
+        {
+            System.Diagnostics.Debug.Assert(!Monitor.IsEntered(DecryptedCacheLock),
+                "the deferred decrypted deletes must not be flushed while the cache lock is held");
+
+            List<string> paths;
+            lock (DecryptedCacheLock)
+            {
+                if (DeferredDecryptedDeletes.Count == 0)
+                {
+                    return;
+                }
+
+                paths = new List<string>(DeferredDecryptedDeletes);
+                DeferredDecryptedDeletes.Clear();
+            }
+
+            List<string> failed = null;
+            foreach (string path in paths)
+            {
+                if (TryDeleteFile(path))
+                {
+                    continue;
+                }
+
+                if (failed == null)
+                {
+                    failed = new List<string>();
+                }
+
+                failed.Add(path);
+            }
+
+            if (failed == null)
+            {
+                return;
+            }
+
+            long retryTicks = DateTime.UtcNow.Ticks + DecryptedCopyDeleteRetry.Ticks;
+            lock (DecryptedCacheLock)
+            {
+                foreach (string path in failed)
+                {
+                    // A copy that came back into the cache - the same container decrypted again - is not deleted
+                    // behind the loaded tree that points at it.
+                    if (IsDecryptedCopyMappedLocked(path) || IsPendingDecryptedDeleteQueuedLocked(path))
+                    {
+                        continue;
+                    }
+
+                    PendingDecryptedDeletes.Add(new PendingDecryptedDelete
+                    {
+                        Path = path,
+                        NotBeforeTicks = retryTicks
+                    });
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves the delayed deletions that are due out of the queue; the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// The entries leave the queue here and their copies are deleted by <see cref="FlushDeferredDecryptedDeletes"/>
+        /// once the lock is released, so this method performs no file system call. An entry whose deadline is still
+        /// running is left where it is - it is the grace period of a copy a reader may hold - and a copy that came back
+        /// into the cache is dropped without a delete, because the map points at a file that has to keep existing.
+        /// The copies are therefore deleted from the handoff list rather than from the queue, and a delete that fails
+        /// puts its copy back into the queue with <see cref="DecryptedCopyDeleteRetry"/>.
+        /// </remarks>
+        private static void CollectDuePendingDecryptedDeletesLocked()
+        {
+            if (PendingDecryptedDeletes.Count == 0)
+            {
+                return;
+            }
+
+            long now = DateTime.UtcNow.Ticks;
+            for (int i = PendingDecryptedDeletes.Count - 1; i >= 0; i--)
+            {
+                PendingDecryptedDelete pending = PendingDecryptedDeletes[i];
+                if (pending.NotBeforeTicks > now)
+                {
+                    continue;
+                }
+
+                PendingDecryptedDeletes.RemoveAt(i);
+
+                // A path that came back into the cache - the same container decrypted again - is not deleted behind it.
+                if (IsDecryptedCopyMappedLocked(pending.Path))
+                {
+                    continue;
+                }
+
+                DeferDecryptedDeleteLocked(pending.Path);
+            }
+        }
+
+        /// <summary>
+        /// Reports whether the session cache still maps a copy; the caller holds <see cref="DecryptedCacheLock"/>.
+        /// </summary>
+        /// <param name="path">Copy to look for.</param>
+        /// <returns><c>true</c> when a live entry points at the copy.</returns>
+        private static bool IsDecryptedCopyMappedLocked(string path)
+        {
+            foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
+            {
+                if (string.Equals(entry.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        #endregion
         #region Password Lock & Batch State
         /// <summary>Serialises keyword acquisition so parallel file analysis cannot open several dialogs.</summary>
         private static readonly object PasswordLock = new object();
+
+        /// <summary>
+        /// How long the fallback path waits for a batch that is still answering for the current file set.
+        /// </summary>
+        /// <remarks>
+        /// The load collects the encrypted containers of the file set and asks about them before analysis starts. A
+        /// worker that met an encrypted container while that batch was still running used to read the batch state and
+        /// report that no keyword applies, although the answer was still in flight. The wait is bounded, so a dialog
+        /// left open or a load that was cancelled cannot hold a worker for good.
+        /// </remarks>
+        private static readonly TimeSpan BatchInFlightWait = TimeSpan.FromSeconds(30);
+
+        /// <summary>Set while no batch is answering for the current file set.</summary>
+        private static readonly ManualResetEventSlim BatchAnswersSettled = new ManualResetEventSlim(true);
+
+        /// <summary>Id of the batch that owns <see cref="BatchAnswersSettled"/>; 0 when none does.</summary>
+        /// <remarks>Guarded by <see cref="PasswordLock"/>.</remarks>
+        private static int _batchClaim;
+
+        /// <summary>Source of the ids handed out by <see cref="ClaimBatch"/>; guarded by <see cref="PasswordLock"/>.</summary>
+        private static int _batchClaimCounter;
+
+        #endregion
+        #region Batch Claim Coordination
+        /// <summary>
+        /// Claims the keyword batch of the current file set, so a fallback caller waits for it instead of starting a
+        /// second one; the caller holds <see cref="PasswordLock"/>.
+        /// </summary>
+        /// <returns>The claim id to pass to <see cref="ReleaseBatchClaim"/>.</returns>
+        private static int ClaimBatch()
+        {
+            _batchDone = true;
+            _batchClaim = ++_batchClaimCounter;
+            BatchAnswersSettled.Reset();
+            return _batchClaim;
+        }
+
+        /// <summary>
+        /// Releases a claim, which lets the callers that wait read their answer; the caller holds
+        /// <see cref="PasswordLock"/>.
+        /// </summary>
+        /// <param name="claim">Id the claim was given; an id that a reset or a newer batch superseded is ignored.</param>
+        private static void ReleaseBatchClaim(int claim)
+        {
+            if (claim == 0 || claim != _batchClaim)
+            {
+                return;
+            }
+
+            _batchClaim = 0;
+            BatchAnswersSettled.Set();
+        }
+
+        /// <summary>
+        /// Waits until no batch is answering for the current file set, bounded by <see cref="BatchInFlightWait"/>.
+        /// </summary>
+        /// <param name="token">Cancellation token; cancelling abandons the wait.</param>
+        /// <returns><c>true</c> when the wait ended because the batch answered.</returns>
+        private static bool WaitForBatchAnswers(CancellationToken token)
+        {
+            // A caller on the UI thread has to answer the very Invoke the dialog is waiting for, so it reads whatever
+            // answer exists instead of waiting for one that could only arrive after it returns.
+            if (IsOnUiThread())
+            {
+                return false;
+            }
+
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            while (!BatchAnswersSettled.IsSet)
+            {
+                if (token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (elapsed.Elapsed >= BatchInFlightWait)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FsbCrypt: the keyword batch did not answer within {BatchInFlightWait.TotalSeconds:0} s; " +
+                        "the container is read without it.");
+                    return false;
+                }
+
+                BatchAnswersSettled.Wait(250);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Reports whether the calling thread is the thread of the owner form.
+        /// </summary>
+        /// <returns><c>true</c> when the caller runs on that window's own thread.</returns>
+        private static bool IsOnUiThread()
+        {
+            Form owner = _ownerForm;
+            if (owner != null && !owner.IsDisposed && owner.IsHandleCreated && !owner.InvokeRequired)
+            {
+                return true;
+            }
+
+            // A WinForms message loop is current on the UI thread even when no owner form was published, and waiting
+            // there would block the pump the dialog answers through.
+            return SynchronizationContext.Current is WindowsFormsSynchronizationContext;
+        }
 
         #endregion
         #region Session State
@@ -2159,6 +3046,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// kept separate from "wrong keyword" so the caller reports the real cause instead of asking for the
         /// password again.
         /// </summary>
+        // Per-thread: parallel analysis/batch workers must not report another file's failure message. Control flow
+        // uses the per-call FsbDecryptOutcome; this field is only the diagnostic text of the current attempt.
+        [ThreadStatic]
         private static string _decryptionStorageFailure;
 
         /// <summary>Gets the last storage failure message, or <c>null</c> when no copy failed for that reason.</summary>
@@ -2183,6 +3073,132 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private static readonly HashSet<string> BatchAttempted =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        #endregion
+        #region Shared Key Pool
+        /// <summary>
+        /// Serialises access to the shared verified-key pool.
+        /// </summary>
+        /// <remarks>
+        /// Only the pool is guarded by this lock, and it may be taken while <see cref="PasswordLock"/> is held
+        /// (RecordDecryptedKey, ResetEncryptedSession); PasswordLock is never taken while the pool lock is held, and
+        /// no decryption ever runs while either is held.
+        /// </remarks>
+        private static readonly object SharedKeyPoolLock = new object();
+
+        /// <summary>Upper bound on the keywords the shared verified-key pool keeps.</summary>
+        private const int MaxSharedEncryptionKeys = 256;
+
+        /// <summary>
+        /// Keywords already verified against a container of the current load, newest first.
+        /// </summary>
+        /// <remarks>Guarded by <see cref="SharedKeyPoolLock"/>.</remarks>
+        private static readonly List<string> SharedEncryptionKeys = new List<string>();
+
+        /// <summary>
+        /// Publishes a keyword that was verified against a container, so every other worker of the current load can
+        /// reuse it instead of searching for it again.
+        /// </summary>
+        /// <param name="keyword">The verified keyword, stored exactly as given; a null or empty one is ignored.</param>
+        /// <remarks>
+        /// Entries are deduplicated ordinally and ordered newest first, and no more than
+        /// <see cref="MaxSharedEncryptionKeys"/> are kept, so a load that verifies many keywords cannot grow the pool
+        /// without bound. A keyword that is already known moves to the front instead of being stored twice, which keeps
+        /// the order saying which one was verified last. No file is read or written while the pool lock is held.
+        /// </remarks>
+        public static void RegisterSharedEncryptionKey(string keyword)
+        {
+            if (string.IsNullOrEmpty(keyword))
+            {
+                return;
+            }
+
+            lock (SharedKeyPoolLock)
+            {
+                int known = SharedEncryptionKeys.IndexOf(keyword);
+                if (known == 0)
+                {
+                    return;
+                }
+
+                if (known > 0)
+                {
+                    SharedEncryptionKeys.RemoveAt(known);
+                }
+
+                SharedEncryptionKeys.Insert(0, keyword);
+                if (SharedEncryptionKeys.Count > MaxSharedEncryptionKeys)
+                {
+                    SharedEncryptionKeys.RemoveRange(MaxSharedEncryptionKeys,
+                        SharedEncryptionKeys.Count - MaxSharedEncryptionKeys);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Copies the shared verified-key pool, newest first.
+        /// </summary>
+        /// <returns>A copy the caller may read and keep; empty when nothing was published in this load.</returns>
+        public static List<string> SnapshotSharedEncryptionKeys()
+        {
+            lock (SharedKeyPoolLock)
+            {
+                return new List<string>(SharedEncryptionKeys);
+            }
+        }
+
+        /// <summary>
+        /// Records a keyword that was verified against one container, for that container and for the whole load.
+        /// </summary>
+        /// <param name="path">Container the keyword opened; a null or empty one is ignored.</param>
+        /// <param name="keyword">The verified keyword; a null or empty one is ignored.</param>
+        /// <remarks>
+        /// Only a keyword that actually opened a container belongs here. The per-file answer and the shared pool are
+        /// published under <see cref="PasswordLock"/>, in the same order <see cref="ResetEncryptedSession"/> clears
+        /// them, so a reset cannot leave a stale keyword behind for the next load. The pool lock is only held for the
+        /// list update; no decryption or other file system work runs under either lock.
+        /// </remarks>
+        public static void RecordDecryptedKey(string path, string keyword)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(keyword))
+            {
+                return;
+            }
+
+            lock (PasswordLock)
+            {
+                BatchKeys[path] = keyword;
+
+                // The first keyword that works becomes the session default, so the remaining containers are opened
+                // without asking again. A different verified key must not mark that default as confirmed.
+                if (string.IsNullOrEmpty(FsbPassword))
+                {
+                    FsbPassword = keyword;
+                    _passwordConfirmed = true;
+                }
+                else if (string.Equals(FsbPassword, keyword, StringComparison.Ordinal))
+                {
+                    _passwordConfirmed = true;
+                }
+
+                RegisterSharedEncryptionKey(keyword);
+            }
+        }
+
+        /// <summary>
+        /// Drops every keyword the shared pool published, so the next load starts with its own candidates.
+        /// </summary>
+        /// <remarks>
+        /// Called by <see cref="ResetEncryptedSession"/>. The pool lives for the whole load that follows, so a keyword
+        /// verified by one worker stays usable by every other one until that load ends.
+        /// </remarks>
+        public static void ClearSharedEncryptionKeys()
+        {
+            lock (SharedKeyPoolLock)
+            {
+                SharedEncryptionKeys.Clear();
+            }
+        }
 
         #endregion
         #region Decrypted Cache Keying
@@ -2250,33 +3266,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 BatchKeys.Clear();
                 BatchAttempted.Clear();
                 FsbPassword = null;
+
+                // A batch of the load that just went away owns no answer for the new file set: its claim is dropped
+                // and the gate is left open, so a worker of the new load does not wait for the old batch. The late
+                // release of the old claim carries an id that no longer matches, so it cannot open this gate.
+                _batchClaim = 0;
+                BatchAnswersSettled.Set();
+
+                // The verified keywords belong to the file set that just went away. Clearing them under the same lock
+                // that publishes them makes a reset and a late RecordDecryptedKey atomic: the late call either lands
+                // before this clear and is dropped, or waits and publishes into the new session.
+                ClearSharedEncryptionKeys();
             }
 
-            // The decrypted copies of the previous session are removed here rather than at process exit: they are
+            // The decrypted copies of the previous session are released here rather than at process exit: they are
             // plain-text game audio in the shared temp folder, and a session that crashed used to leave them for up
             // to a day. The generation is bumped together with the clear, so a decrypt that is still inside
             // TryDecryptFsbFile cannot publish into the map that was just emptied.
-            List<string> staleFiles;
             lock (DecryptedCacheLock)
             {
                 _decryptedSessionGeneration++;
-                staleFiles = new List<string>();
 
                 foreach (DecryptedCacheEntry entry in DecryptedFiles.Values)
                 {
-                    staleFiles.Add(entry.Path);
+                    // A reset means this session's tree no longer needs the copy, so its grace period is zero. A copy
+                    // that is still open is retried by the deferred handoff instead of being deleted under the lock.
+                    ScheduleDecryptedDeleteLocked(entry.Path, TimeSpan.Zero);
                 }
 
                 DecryptedFiles.Clear();
                 DecryptedFileOrder.Clear();
                 _decryptedCacheBytes = 0;
                 _decryptedCacheCeilingReported = false;
+
+                // There is no reader left in the cache now, so the copies scheduled above are due immediately.
+                CollectDuePendingDecryptedDeletesLocked();
             }
 
-            foreach (string path in staleFiles)
-            {
-                TryDeleteFile(path);
-            }
+            // The releases above only queued the copies; they are deleted here, outside the lock, before the sweep of the
+            // previous runs, which drains whatever is left of this batch.
+            FlushDeferredDecryptedDeletes();
 
             // A reset is the one point every load passes through, so the sweep of the previous runs belongs here as
             // well: the registration path only runs for a session that decrypts something, which left the plaintext of
@@ -2293,6 +3322,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Drops every cached folder scan.
         /// </summary>
+        /// <remarks>
+        /// The gates are dropped without being disposed: a worker of the load that just went away may still be holding
+        /// or waiting on one, and a plain semaphore holds no operating-system handle until its wait handle is asked
+        /// for. A worker that arrives after the clear simply creates a new gate for its root.
+        /// </remarks>
         private static void ResetFolderCandidateCache()
         {
             lock (FolderCacheLock)
@@ -2315,33 +3349,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public static void ResolveEncryptedContainers(IEnumerable<string> loadedPaths,
             CancellationToken token = default(CancellationToken))
         {
-            List<string> candidates;
-
+            int claim;
             lock (PasswordLock)
             {
-                // The batch of this load has been claimed and may still be running. A later trigger is a new set of
-                // files.
+                // The batch of this load has been answered, or is being answered right now. A later trigger is a new
+                // set of files.
                 if (_batchDone)
                 {
                     return;
                 }
 
-                candidates = CollectEncryptedCandidates(loadedPaths, token);
-                _batchDone = true;
+                // Only the decision is taken under the lock; the claim is what the fallback path waits for, so it is
+                // published before the work starts rather than after it.
+                claim = ClaimBatch();
             }
 
-            if (token.IsCancellationRequested)
+            try
             {
-                return;
-            }
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
 
-            // The dialog (and the headless automatic search) runs outside PasswordLock on purpose. AskEncryptionBatch
-            // blocks on the UI thread with Invoke + ShowDialog, and the UI thread also takes PasswordLock during a
-            // load; holding it across that wait is what could deadlock the two against each other. The batch result is
-            // merged back under the lock by RunEncryptionBatch itself.
-            if (candidates.Count > 0)
-            {
+                // Probing the loaded files reads every one of them, so it runs outside PasswordLock: the UI thread
+                // takes that lock during a load, and holding it across the probe made the window wait for the file
+                // set to be walked.
+                List<string> candidates = CollectEncryptedCandidates(loadedPaths, token);
+                if (token.IsCancellationRequested || candidates.Count == 0)
+                {
+                    return;
+                }
+
+                // The dialog (and the headless automatic search) also runs outside PasswordLock on purpose.
+                // AskEncryptionBatch blocks on the UI thread with Invoke + ShowDialog, and the UI thread also takes
+                // PasswordLock during a load; holding it across that wait is what could deadlock the two against each
+                // other. The batch result is merged back under the lock by RunEncryptionBatch itself.
                 RunEncryptionBatch(candidates, token);
+            }
+            finally
+            {
+                // The workers that met an encrypted container meanwhile were waiting for this answer; they read it as
+                // soon as the claim is released.
+                lock (PasswordLock)
+                {
+                    ReleaseBatchClaim(claim);
+                }
             }
         }
 
@@ -2410,6 +3462,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private static readonly TimeSpan FullDecryptionBudget = TimeSpan.FromSeconds(60);
 
+        /// <summary>
+        /// How many candidates the keyword search examines before it reads the shared verified-key pool again.
+        /// </summary>
+        /// <remarks>
+        /// A search over a large bank can spend the whole budget before its candidate list ends, so a keyword another
+        /// worker verifies while the loop runs is picked up during the search instead of only at its start.
+        /// </remarks>
+        private const int SharedKeyRefreshInterval = 64;
+
+        /// <summary>Upper bound on shared keys one keyword search tries before it falls back to its own candidates.</summary>
+        /// <remarks>
+        /// The pool is newest-first, so the key most likely to open a bank of the same game is at the front. The cap
+        /// keeps a load that verified many unrelated keys from spending the whole search budget on them before the
+        /// container's own settings marker is even read.
+        /// </remarks>
+        private const int MaxSharedKeyAttemptsPerSearch = 16;
+
         #endregion
         #region Keyword Search Core
         /// <summary>
@@ -2420,14 +3489,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="includeFolder">Whether folder and subfolder candidates are added after the file's own.</param>
         /// <param name="token">Cancellation token; checked per candidate and passed on to the decryption.</param>
         /// <returns><c>true</c> when a candidate decrypted the container.</returns>
+        /// <remarks>
+        /// The keywords the shared pool already holds are tried before the file's own and the folder's candidates, and
+        /// the pool is read again every <see cref="SharedKeyRefreshInterval"/> candidates, so a keyword another worker
+        /// verifies while this search runs is used without restarting it. A key the search finds is published to the
+        /// same pool once it opened the container, so the other workers reuse it.
+        /// </remarks>
         private static bool TryFindKeywordCore(string path, out string keyword, bool includeFolder, CancellationToken token)
         {
             keyword = null;
 
             byte[] probe;
             bool inconclusive;
-            if (!TryReadKeyProbe(path, out probe, out inconclusive))
+            Exception probeFailure;
+            if (!TryReadKeyProbe(path, out probe, out inconclusive, out probeFailure))
             {
+                // "The container cannot be read" is not the same answer as "no keyword opens it", and only the first
+                // one can be acted on, so it is recorded instead of being reported as a failed search.
+                if (probeFailure != null)
+                {
+                    Utilities.RecordDiagnostic(string.Format(
+                        "Could not read '{0}' to test a keyword: {1}",
+                        Path.GetFileName(path),
+                        probeFailure.Message));
+                }
+
                 return false;
             }
 
@@ -2438,14 +3524,134 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // structural validators, so a container whose payload really is blank is found as well, while the bulk
             // of the list costs no more than the header test.
             int probeFailuresAllowed = inconclusive ? MaxInconclusiveProbeFailures : 0;
-            List<string> keys = DiscoverEncryptionKeys(path, probe, includeFolder, token);
+
+            // The keywords another worker already verified are tried first, before the file-local collection and
+            // before any folder walk: they open a container of the same bank without making this worker repeat the
+            // expensive discovery another worker has already finished.
+            var poolAttempted = new HashSet<string>(StringComparer.Ordinal);
+
+            // Every keyword this call gave a full attempt to, so a key published twice, or published and then also
+            // collected, is not decrypted a second time.
+            var attemptedKeys = new HashSet<string>(StringComparer.Ordinal);
 
             // The budget covers the attempts only: collecting the candidates is bounded by its own scan limits.
             var budget = System.Diagnostics.Stopwatch.StartNew();
             int attempts = 0;
+            int examined = 0;
+            int sharedAttempts = 0;
+
+            bool TrySharedKeys(out string foundKey, out bool abort)
+            {
+                foundKey = null;
+                abort = false;
+                foreach (string sharedKey in SnapshotSharedEncryptionKeys())
+                {
+                    if (poolAttempted.Contains(sharedKey) || attemptedKeys.Contains(sharedKey))
+                    {
+                        continue;
+                    }
+
+                    // The pool is newest-first, so the keys most likely to belong to this game are tried before the
+                    // container's own candidates; the cap keeps a large pool from consuming the whole search budget.
+                    if (sharedAttempts >= MaxSharedKeyAttemptsPerSearch)
+                    {
+                        return false;
+                    }
+
+                    if (token.IsCancellationRequested)
+                    {
+                        abort = true;
+                        return false;
+                    }
+
+                    if (budget.Elapsed > FullDecryptionBudget)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"FsbCrypt: no keyword for '{path}' was found within the search budget " +
+                            $"({FullDecryptionBudget.TotalSeconds:0} s, {attempts} full attempts); the search stopped early.");
+                        abort = true;
+                        return false;
+                    }
+
+                    poolAttempted.Add(sharedKey);
+                    attemptedKeys.Add(sharedKey);
+                    sharedAttempts++;
+                    attempts++;
+
+                    // A pool key is tried with the full validation and not with the probe: the probe can reject a
+                    // valid keyword whose bank layout it does not recognise, while the key already opened another
+                    // container.
+                    FsbDecryptOutcome sharedOutcome;
+                    if (TryDecryptFsbFile(path, sharedKey, token, out _, out sharedOutcome))
+                    {
+                        foundKey = sharedKey;
+                        return true;
+                    }
+
+                    if (sharedOutcome == FsbDecryptOutcome.StorageFailure)
+                    {
+                        Utilities.RecordDiagnostic(LastDecryptionStorageFailure ?? "Could not read the decrypted copy.");
+                        abort = true;
+                        return false;
+                    }
+                }
+
+                return false;
+            }
+
+            string sharedKeyword;
+            bool aborted;
+            if (TrySharedKeys(out sharedKeyword, out aborted))
+            {
+                keyword = sharedKeyword;
+                return true;
+            }
+
+            if (aborted)
+            {
+                return false;
+            }
+
+            // The list is deduplicated as it is built; the initial pool keys are already in attemptedKeys and are
+            // skipped if the collection below happens to produce one of them again.
+            var keys = new List<string>(16);
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            AddCandidates(keys, seenKeys, DiscoverEncryptionKeys(path, probe, includeFolder, token));
+
+            // Discovery can take seconds and a worker may have published a key while it ran. Read the pool once more
+            // before the loop, so a container with fewer than 64 candidates still gets a key published during the scan.
+            if (TrySharedKeys(out sharedKeyword, out aborted))
+            {
+                keyword = sharedKeyword;
+                return true;
+            }
+
+            if (aborted)
+            {
+                return false;
+            }
 
             foreach (string candidate in keys)
             {
+                examined++;
+
+                // A worker may have verified a keyword while this loop was running, so the pool is read again here and
+                // not only before the loop: the search of a large bank can spend the whole budget before its list ends,
+                // and the answer may already exist by then.
+                if (examined % SharedKeyRefreshInterval == 0)
+                {
+                    if (TrySharedKeys(out sharedKeyword, out aborted))
+                    {
+                        keyword = sharedKeyword;
+                        return true;
+                    }
+
+                    if (aborted)
+                    {
+                        return false;
+                    }
+                }
+
                 if (token.IsCancellationRequested)
                 {
                     return false;
@@ -2472,12 +3678,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return false;
                 }
 
-                attempts++;
-                if (TryDecryptFsbFile(path, candidate, token, out _))
+                if (!attemptedKeys.Add(candidate))
                 {
+                    continue;
+                }
+
+                attempts++;
+                FsbDecryptOutcome attemptOutcome;
+                if (TryDecryptFsbFile(path, candidate, token, out _, out attemptOutcome))
+                {
+                    // The keyword just opened a container, so it is worth the same to every other worker of this load.
+                    RegisterSharedEncryptionKey(candidate);
                     keyword = candidate;
                     return true;
                 }
+
+                if (attemptOutcome == FsbDecryptOutcome.StorageFailure)
+                {
+                    // The temp folder or the decrypted copy is unavailable: trying the remaining candidates would
+                    // repeat the same failure until the time budget expires.
+                    Utilities.RecordDiagnostic(LastDecryptionStorageFailure ?? "Could not read the decrypted copy.");
+                    return false;
+                }
+            }
+
+            // The last candidate can end just before a key is published, so the pool is read once more after the list.
+            if (TrySharedKeys(out sharedKeyword, out aborted))
+            {
+                keyword = sharedKeyword;
+                return true;
             }
 
             return false;
@@ -2556,8 +3785,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="token">Cancellation token; checked once per listed file.</param>
         /// <returns>The candidate paths.</returns>
         /// <remarks>
-        /// The caller holds <see cref="PasswordLock"/>. Containers that already went through a dialog are skipped, and
-        /// every remaining one is listed, so a folder is answered in one dialog instead of one dialog per re-trigger.
+        /// The set of already listed containers is read as a snapshot under <see cref="PasswordLock"/>, so the scan of
+        /// the file list does not run while that lock is held. Containers that already went through a dialog are
+        /// skipped, and every remaining one is listed, so a folder is answered in one dialog instead of one dialog
+        /// per re-trigger.
         /// </remarks>
         private static List<string> CollectEncryptedCandidates(IEnumerable<string> loadedPaths,
             CancellationToken token)
@@ -2566,6 +3797,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (loadedPaths == null)
             {
                 return candidates;
+            }
+
+            // The batch writes this set under PasswordLock, so it is copied instead of being read while the files are
+            // probed: the probe below can take as long as the file set is large.
+            HashSet<string> attempted;
+            lock (PasswordLock)
+            {
+                attempted = new HashSet<string>(BatchAttempted, StringComparer.OrdinalIgnoreCase);
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2577,7 +3816,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
                 }
 
-                if (string.IsNullOrEmpty(file) || !seen.Add(file) || BatchAttempted.Contains(file))
+                if (string.IsNullOrEmpty(file) || !seen.Add(file) || attempted.Contains(file))
                 {
                     continue;
                 }
@@ -2731,14 +3970,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return;
                     }
 
-                    // A storage failure makes every remaining attempt fail the same way; stop the batch and let
-                    // the real cause reach the caller instead of marking these files as rejected keywords.
-                    if (!string.IsNullOrEmpty(LastDecryptionStorageFailure))
-                    {
-                        Utilities.RecordDiagnostic(LastDecryptionStorageFailure);
-                        return;
-                    }
-
                     string keyword;
                     if (!answers.TryGetValue(file, out keyword) || keyword.Length == 0)
                     {
@@ -2749,13 +3980,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             sessionPassword = FsbPassword;
                         }
 
-                        if (!string.IsNullOrEmpty(sessionPassword) && TryDecryptFsbFile(file, sessionPassword, out _))
+                        FsbDecryptOutcome sessionOutcome = FsbDecryptOutcome.NotDecrypted;
+                        if (!string.IsNullOrEmpty(sessionPassword)
+                            && TryDecryptFsbFile(file, sessionPassword, CancellationToken.None, out _, out sessionOutcome))
                         {
-                            lock (PasswordLock)
-                            {
-                                _passwordConfirmed = true;
-                            }
+                            // The session keyword opened this container as well, so it is recorded for the file and
+                            // published to the pool the other workers read.
+                            RecordDecryptedKey(file, sessionPassword);
                             continue;
+                        }
+
+                        if (sessionOutcome == FsbDecryptOutcome.StorageFailure)
+                        {
+                            Utilities.RecordDiagnostic(LastDecryptionStorageFailure ?? "Could not read the decrypted copy.");
+                            return;
                         }
 
                         stillFailing.Add(file);
@@ -2764,26 +4002,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     supplied++;
                     suppliedAny = true;
-                    if (TryDecryptFsbFile(file, keyword, out _))
+                    FsbDecryptOutcome keywordOutcome;
+                    if (TryDecryptFsbFile(file, keyword, CancellationToken.None, out _, out keywordOutcome))
                     {
-                        // The shared keyword state is written under PasswordLock: the dialog now runs outside it, so a
-                        // UI-thread reader (ResetEncryptedSession, ConfirmPassword) can observe these fields.
-                        lock (PasswordLock)
-                        {
-                            BatchKeys[file] = keyword;
-
-                            // The first keyword that works becomes the session default, so the remaining containers
-                            // are opened without asking again.
-                            if (string.IsNullOrEmpty(FsbPassword))
-                            {
-                                FsbPassword = keyword;
-                            }
-
-                            _passwordConfirmed = true;
-                        }
+                        // The per-file answer is written under PasswordLock - the dialog now runs outside it, so a
+                        // UI-thread reader (ResetEncryptedSession, ConfirmPassword) can observe these fields - and the
+                        // keyword is published to the shared pool right after, so the remaining containers and every
+                        // worker of this load are opened with it instead of searching again.
+                        RecordDecryptedKey(file, keyword);
                     }
                     else
                     {
+                        if (keywordOutcome == FsbDecryptOutcome.StorageFailure)
+                        {
+                            Utilities.RecordDiagnostic(LastDecryptionStorageFailure ?? "Could not read the decrypted copy.");
+                            return;
+                        }
+
                         stillFailing.Add(file);
                         newRejected.Add(file);
                     }
@@ -2811,16 +4046,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     for (int i = pending.Count - 1; i >= 0; i--)
                     {
-                        if (!TryDecryptFsbFile(pending[i], sessionKey, out _))
+                        FsbDecryptOutcome retryOutcome;
+                        if (!TryDecryptFsbFile(pending[i], sessionKey, CancellationToken.None, out _, out retryOutcome))
                         {
+                            if (retryOutcome == FsbDecryptOutcome.StorageFailure)
+                            {
+                                Utilities.RecordDiagnostic(LastDecryptionStorageFailure ?? "Could not read the decrypted copy.");
+                                return;
+                            }
                             continue;
                         }
 
-                        lock (PasswordLock)
-                        {
-                            BatchKeys[pending[i]] = sessionKey;
-                            _passwordConfirmed = true;
-                        }
+                        // The session keyword opened this container too, so it is recorded and shared like any other
+                        // verified keyword.
+                        RecordDecryptedKey(pending[i], sessionKey);
 
                         pending.RemoveAt(i);
                     }
@@ -2897,8 +4136,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Marker the FMOD Unity integration serialises into the game's Unity asset file.</summary>
         private const string FmodSettingsMarker = "FMODStudioSettings";
 
-        /// <summary>Largest asset file the key search reads.</summary>
-        private const long MaxAssetScanBytes = 256L * 1024 * 1024;
+        /// <summary>Largest part of an asset file the key search scans.</summary>
+        private const long MaxAssetScanBytes = 1024L * 1024 * 1024;
+
+        /// <summary>Bytes read per chunk by the asset marker scan (kept below the LOH threshold).</summary>
+        private const int AssetScanChunkBytes = 64 * 1024;
+
+        /// <summary>Marker occurrences one asset file contributes.</summary>
+        private const int MaxAssetMarkerHits = 32;
+
+        /// <summary>Upper bound on the candidates one asset file contributes, so one file cannot exhaust the folder cap.</summary>
+        private const int MaxAssetFileCandidates = 64;
+
+        /// <summary>Upper bound on the candidates one folder's asset scan contributes.</summary>
+        private const int MaxSettingsMarkerCandidates = 4096;
 
         /// <summary>Bytes kept on each side of the settings marker when its key tokens are read.</summary>
         private const int FmodSettingsWindowBefore = 64;
@@ -2970,6 +4221,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Settings Marker Scanning
         /// <summary>
+        /// Wall-clock bound of the asset marker scan of one folder.
+        /// </summary>
+        /// <remarks>
+        /// The caps above bound how much of one asset is walked, not how long a slow, removable or network folder takes
+        /// to answer, so a directory of large assets could hold a search worker for minutes with every cap respected.
+        /// The bound is the one the folder scan in <c>Utilities.FsbKeys.cs</c> already applies to its own walk.
+        /// </remarks>
+        private static readonly TimeSpan SettingsMarkerScanBudgetSpan = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// Wall-clock bound of one asset marker scan, and the record of whether the scan was cut short.
+        /// </summary>
+        /// <remarks>
+        /// A scan that stopped at the bound returned a subset of the folder. Such a result answers the container that
+        /// is being opened, but it is never stored: a cached subset used to answer every later search of the same
+        /// folder for the lifetime of the entry.
+        /// </remarks>
+        private sealed class SettingsMarkerScanBudget
+        {
+            private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+
+            /// <summary>Gets or sets whether the scan returned a subset of the folder.</summary>
+            public bool Truncated { get; set; }
+
+            /// <summary>
+            /// Marks the scan as truncated when its wall-clock bound is used up.
+            /// </summary>
+            /// <returns><c>true</c> when the caller has to stop scanning.</returns>
+            public bool Stop()
+            {
+                if (_clock.Elapsed < SettingsMarkerScanBudgetSpan)
+                {
+                    return false;
+                }
+
+                Truncated = true;
+                return true;
+            }
+        }
+
+        /// <summary>
         /// Returns the bank keys written into the Unity asset files beside the container.
         /// </summary>
         /// <param name="sourcePath">Container being opened.</param>
@@ -2980,6 +4272,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <c>FMODStudioSettings</c> object of the game's serialised assets, so it can be read without guessing. The
         /// scan is bounded to the container's own directory: parent folders are not searched, and the result is
         /// reused for the whole folder through the same cache the folder scan uses.
+        /// The scan of the folder is bounded by <see cref="SettingsMarkerScanBudgetSpan"/>: one budget is started when
+        /// the folder is read and passed to every asset of it, so the bound covers the whole folder rather than one
+        /// file, and a folder that runs out of it is answered with the subset collected so far and is not cached.
+        /// The folder is listed with <see cref="Directory.EnumerateFiles(string,string,SearchOption)"/> one entry at a
+        /// time rather than materialised in one call, and the budget and the token are observed between two entries, so
+        /// the bound covers the walk of the listing itself and not only the files that walk produced.
         /// </remarks>
         private static List<string> CollectSettingsMarkerCandidates(string sourcePath, CancellationToken token)
         {
@@ -3010,8 +4308,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return cached;
             }
 
-            object gate = FolderBuildLocks.GetOrAdd(cacheKey, key => new object());
-            lock (gate)
+            return UnderFolderGate(cacheKey, token, () =>
             {
                 cached = TryGetCachedFolderCandidates(cacheKey, writeTicks);
                 if (cached != null)
@@ -3019,42 +4316,96 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return cached;
                 }
 
-                string[] assets;
+                // One budget covers the whole folder, so the bound is a bound on the scan rather than on one asset of
+                // it. The clock is started here, before the first file is opened, and it is read between two
+                // enumeration steps as well: materialising the whole listing first meant a folder with tens of
+                // thousands of assets - or one on a removable or network drive - was walked to its end before the
+                // first check ran, so the bound only started protecting anything after the slow part was over.
+                var scan = new SettingsMarkerScanBudget();
+                bool truncated = false;
+                IEnumerator<string> assets = null;
                 try
                 {
-                    assets = Directory.GetFiles(directory, "*.assets", SearchOption.TopDirectoryOnly);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot list the assets of '{directory}': {ex.Message}");
-                    assets = new string[0];
-                }
+                    assets = Directory.EnumerateFiles(directory, "*.assets", SearchOption.TopDirectoryOnly)
+                        .GetEnumerator();
 
-                foreach (string assetPath in assets)
-                {
-                    if (token.IsCancellationRequested)
+                    while (true)
                     {
-                        break;
-                    }
-
-                    foreach (string key in FindKeysInAsset(assetPath))
-                    {
-                        if (!keys.Contains(key))
+                        // Checked before the next entry is pulled from the folder, so a listing that is itself slow
+                        // stops at the bound instead of being walked to its end.
+                        if (token.IsCancellationRequested)
                         {
-                            keys.Add(key);
+                            break;
+                        }
+
+                        if (scan.Stop())
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        if (!assets.MoveNext())
+                        {
+                            break;
+                        }
+
+                        // ... and again before this entry is opened, which is the check the former array-based loop
+                        // made at the top of its body.
+                        if (keys.Count >= MaxSettingsMarkerCandidates || scan.Stop())
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        string assetPath = assets.Current;
+                        foreach (string key in FindKeysInAsset(assetPath, token, scan, out bool fileTruncated))
+                        {
+                            truncated |= fileTruncated;
+                            if (keys.Count >= MaxSettingsMarkerCandidates)
+                            {
+                                truncated = true;
+                                break;
+                            }
+
+                            if (!keys.Contains(key))
+                            {
+                                keys.Add(key);
+                            }
+                        }
+
+                        // A folder of assets that each answer within the bound still stops at the bound instead of walking
+                        // every one of them.
+                        if (scan.Truncated)
+                        {
+                            truncated = true;
+                            break;
                         }
                     }
                 }
+                catch (Exception ex)
+                {
+                    // A listing that fails part-way is a subset as well: the entries it did not reach are unknown, so
+                    // the answer is logged and marked truncated instead of being stored as the folder's answer.
+                    System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot list the assets of '{directory}': {ex.Message}");
+                    truncated = true;
+                }
+                finally
+                {
+                    if (assets != null)
+                    {
+                        assets.Dispose();
+                    }
+                }
 
-                // A cancelled scan is not a scan of this folder, so it must not answer later searches with the
-                // partial key list it produced before the token was observed.
-                if (!token.IsCancellationRequested)
+                // A cancelled or partially scanned folder is not a complete answer, so it must not serve later
+                // searches from the cache with the subset it happened to collect.
+                if (!token.IsCancellationRequested && !truncated)
                 {
                     StoreFolderCandidates(cacheKey, writeTicks, keys);
                 }
-            }
 
-            return keys;
+                return keys;
+            });
         }
 
         /// <summary>
@@ -3064,37 +4415,247 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The candidates, possibly empty.</returns>
         private static List<string> FindKeysInAsset(string assetPath)
         {
+            return FindKeysInAsset(assetPath, CancellationToken.None, out _);
+        }
+
+        /// <summary>
+        /// Finds every FMOD settings marker in one asset file, in bounded memory.
+        /// </summary>
+        /// <param name="assetPath">Asset file to scan.</param>
+        /// <param name="token">Cancellation token; checked once per chunk.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        private static List<string> FindKeysInAsset(string assetPath, CancellationToken token)
+        {
+            return FindKeysInAsset(assetPath, token, out _);
+        }
+
+        /// <summary>
+        /// Finds every FMOD settings marker in one asset file, in bounded memory, and reports a truncated scan.
+        /// </summary>
+        /// <param name="assetPath">Asset file to scan.</param>
+        /// <param name="token">Cancellation token; checked once per chunk.</param>
+        /// <param name="truncated">Receives <c>true</c> when a cap or a read error stopped the scan early.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        /// <remarks>
+        /// A single file scanned on its own gets a budget of its own; the folder scan passes the one it shares with the
+        /// other assets, so this overload is the entry point for a caller that scans one file.
+        /// </remarks>
+        private static List<string> FindKeysInAsset(string assetPath, CancellationToken token, out bool truncated)
+        {
+            return FindKeysInAsset(assetPath, token, new SettingsMarkerScanBudget(), out truncated);
+        }
+
+        /// <summary>
+        /// Finds every FMOD settings marker in one asset file, in bounded memory, and reports a truncated scan.
+        /// </summary>
+        /// <param name="assetPath">Asset file to scan.</param>
+        /// <param name="token">Cancellation token; checked once per chunk.</param>
+        /// <param name="scan">
+        /// Wall-clock bound shared with the other assets of the folder; a file that runs it out stops the scan.
+        /// </param>
+        /// <param name="truncated">Receives <c>true</c> when a cap, the time bound or a read error stopped the scan early.</param>
+        /// <returns>The candidates, possibly empty.</returns>
+        /// <remarks>
+        /// The file is walked in <see cref="AssetScanChunkBytes"/> chunks with a marker-length overlap, so a marker
+        /// that straddles a chunk boundary is found exactly once. The tokens of one occurrence are read from a second,
+        /// tiny read of the same 576-byte window the former whole-file scan passed to <see cref="FindKeyTokens"/>, so
+        /// the first occurrence produces byte-for-byte the same tokens as before; later occurrences only append
+        /// candidates that were not collected yet.
+        /// The clock of <paramref name="scan"/> is observed once per chunk, so a file whose bytes arrive slowly from a
+        /// network or a removable drive also stops at the shared bound, between two chunk reads.
+        /// </remarks>
+        private static List<string> FindKeysInAsset(string assetPath, CancellationToken token,
+            SettingsMarkerScanBudget scan, out bool truncated)
+        {
             var keys = new List<string>();
+            truncated = false;
             try
             {
                 var info = new FileInfo(assetPath);
-                if (info.Length <= 0 || info.Length > MaxAssetScanBytes)
+                if (!info.Exists || info.Length <= 0)
                 {
                     return keys;
                 }
 
-                byte[] data = File.ReadAllBytes(assetPath);
-                int index = IndexOfBytes(data, Encoding.ASCII.GetBytes(FmodSettingsMarker), 0);
-                if (index < 0)
+                byte[] pattern = Encoding.ASCII.GetBytes(FmodSettingsMarker);
+                using (var stream = new FileStream(assetPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                           0x1000, FileOptions.SequentialScan))
                 {
-                    return keys;
-                }
+                    long fileLength = stream.Length;
+                    long scanLimit = Math.Min(fileLength, MaxAssetScanBytes);
+                    if (scanLimit < pattern.Length)
+                    {
+                        return keys;
+                    }
 
-                int start = Math.Max(0, index - FmodSettingsWindowBefore);
-                int end = Math.Min(data.Length, index + FmodSettingsWindowAfter);
-                return FindKeyTokens(data, start, end);
+                    if (fileLength > scanLimit)
+                    {
+                        truncated = true;
+                    }
+
+                    var buffer = new byte[AssetScanChunkBytes];
+                    var window = new byte[FmodSettingsWindowBefore + FmodSettingsWindowAfter];
+                    long readOffset = 0;
+                    int carried = 0;
+                    int hits = 0;
+
+                    while (readOffset < scanLimit)
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        if (hits >= MaxAssetMarkerHits || keys.Count >= MaxAssetFileCandidates)
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        // The clock is read once per chunk, so a file that arrives slowly from a network or a
+                        // removable drive stops at the shared bound instead of holding the search worker for the whole
+                        // of it. The scan is reported as truncated, which is what keeps the subset out of the cache.
+                        if (scan.Stop())
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        int want = (int)Math.Min(buffer.Length - carried, scanLimit - readOffset);
+                        if (want <= 0)
+                        {
+                            break;
+                        }
+
+                        stream.Position = readOffset;
+                        int read = ReadAssetChunk(stream, buffer, carried, want);
+                        if (read <= 0)
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        int valid = carried + read;
+                        long bufferBase = readOffset - carried;
+                        int last = valid - pattern.Length;
+                        int from = 0;
+                        while (from <= last)
+                        {
+                            int hit = IndexOfBytes(buffer, valid, pattern, from);
+                            if (hit < 0 || hit > last)
+                            {
+                                break;
+                            }
+
+                            hits++;
+                            AppendWindowTokens(stream, fileLength, bufferBase + hit, window, keys);
+                            if (hits >= MaxAssetMarkerHits || keys.Count >= MaxAssetFileCandidates)
+                            {
+                                truncated = true;
+                                break;
+                            }
+
+                            from = hit + 1;
+                        }
+
+                        int keep = Math.Min(pattern.Length - 1, valid);
+                        if (keep > 0)
+                        {
+                            Array.Copy(buffer, valid - keep, buffer, 0, keep);
+                        }
+
+                        carried = keep;
+                        readOffset += read;
+                    }
+                }
             }
             catch (Exception ex)
             {
-                // Best effort: an unreadable file contributes no tokens. The reason is recorded so a failed
-                // automatic search can be told apart from a file that simply contains no keyword.
+                // Best effort: an unreadable file contributes the tokens collected so far. The reason is recorded so
+                // a failed automatic search can be told apart from a file that simply contains no keyword.
                 System.Diagnostics.Debug.WriteLine($"FsbCrypt: cannot collect key tokens from '{assetPath}': {ex.Message}");
-                return keys;
             }
+
+            return keys;
         }
 
         #endregion
         #region Asset Token Extraction & Byte Search
+        /// <summary>
+        /// Appends the key-like tokens of the window around one marker occurrence.
+        /// </summary>
+        /// <param name="stream">Stream the asset is being scanned from.</param>
+        /// <param name="fileLength">Length of the asset file, used to clamp the window at its end.</param>
+        /// <param name="markerOffset">Absolute offset of the marker.</param>
+        /// <param name="window">Reused window buffer.</param>
+        /// <param name="keys">Candidate list to extend.</param>
+        private static void AppendWindowTokens(FileStream stream, long fileLength, long markerOffset, byte[] window,
+            List<string> keys)
+        {
+            long start = Math.Max(0, markerOffset - FmodSettingsWindowBefore);
+            long end = Math.Min(fileLength, markerOffset + FmodSettingsWindowAfter);
+            int wanted = (int)(end - start);
+            if (wanted <= 0 || wanted > window.Length)
+            {
+                return;
+            }
+
+            long resume = stream.Position;
+            stream.Position = start;
+
+            int read = 0;
+            while (read < wanted)
+            {
+                int chunk = stream.Read(window, read, wanted - read);
+                if (chunk <= 0)
+                {
+                    break;
+                }
+
+                read += chunk;
+            }
+
+            stream.Position = resume;
+
+            foreach (string token in FindKeyTokens(window, 0, read))
+            {
+                if (keys.Count >= MaxAssetFileCandidates)
+                {
+                    return;
+                }
+
+                if (!keys.Contains(token))
+                {
+                    keys.Add(token);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fills the requested part of the buffer, stopping early only at the end of the file.
+        /// </summary>
+        /// <param name="stream">Stream to read from.</param>
+        /// <param name="buffer">Buffer to fill.</param>
+        /// <param name="offset">Offset to fill at.</param>
+        /// <param name="count">Number of bytes wanted.</param>
+        /// <returns>The number of bytes that were read.</returns>
+        private static int ReadAssetChunk(FileStream stream, byte[] buffer, int offset, int count)
+        {
+            int read = 0;
+            while (read < count)
+            {
+                int chunk = stream.Read(buffer, offset + read, count - read);
+                if (chunk <= 0)
+                {
+                    break;
+                }
+
+                read += chunk;
+            }
+
+            return read;
+        }
+
         /// <summary>
         /// Returns every alphanumeric printable run in the window, which is what a bank key looks like.
         /// </summary>
@@ -3167,12 +4728,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The match offset, or -1.</returns>
         private static int IndexOfBytes(byte[] data, byte[] pattern, int from)
         {
-            if (data == null || pattern == null || pattern.Length == 0 || data.Length < pattern.Length)
+            return IndexOfBytes(data, data == null ? 0 : data.Length, pattern, from);
+        }
+
+        /// <summary>
+        /// Returns the first occurrence of a byte pattern inside the first <paramref name="count"/> bytes.
+        /// </summary>
+        /// <param name="data">Buffer to search.</param>
+        /// <param name="count">Number of valid bytes at the front of the buffer.</param>
+        /// <param name="pattern">Pattern to find.</param>
+        /// <param name="from">Start offset.</param>
+        /// <returns>The match offset, or -1.</returns>
+        private static int IndexOfBytes(byte[] data, int count, byte[] pattern, int from)
+        {
+            if (data == null || pattern == null || pattern.Length == 0)
             {
                 return -1;
             }
 
-            int last = data.Length - pattern.Length;
+            count = Math.Min(count, data.Length);
+            if (count < pattern.Length)
+            {
+                return -1;
+            }
+
+            int last = count - pattern.Length;
             for (int i = Math.Max(0, from); i <= last; i++)
             {
                 bool match = true;
@@ -3222,21 +4802,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // A keyword chosen for this file by the encrypted-file dialog wins over the session default.
-            if (!string.IsNullOrEmpty(keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            FsbDecryptOutcome outcome = FsbDecryptOutcome.NotDecrypted;
+            if (!string.IsNullOrEmpty(keyword)
+                && TryDecryptFsbFile(path, keyword, CancellationToken.None, out decryptedPath, out outcome))
             {
                 ConfirmPassword();
                 ReportDecrypted(progressReporter, path);
                 return true;
             }
 
+            if (outcome == FsbDecryptOutcome.StorageFailure)
+            {
+                return ReportStorageFailure(progressReporter);
+            }
+
             // A key that already opened one container is reused without asking again.
             if (!string.IsNullOrEmpty(sessionPassword))
             {
-                if (TryDecryptFsbFile(path, sessionPassword, out decryptedPath))
+                if (TryDecryptFsbFile(path, sessionPassword, CancellationToken.None, out decryptedPath, out outcome))
                 {
                     ConfirmPassword();
                     ReportDecrypted(progressReporter, path);
                     return true;
+                }
+
+                if (outcome == FsbDecryptOutcome.StorageFailure)
+                {
+                    return ReportStorageFailure(progressReporter);
                 }
 
                 if (!sessionConfirmed)
@@ -3260,22 +4852,47 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             //
             // This is only a fallback for a container that reaches analysis without the load-time batch having run.
             // The load collects and asks about every container up front, so the common path here is empty and no
-            // second dialog appears for files the user already answered.
+            // second dialog appears for files the user already answered. When that load-time batch is still running,
+            // the answer it is about to produce is waited for instead of reporting that no keyword applies.
             bool runBatch = false;
+            bool waitForBatch = false;
+            int claim = 0;
             List<string> batchCandidates = null;
             lock (PasswordLock)
             {
                 if (!_batchDone)
                 {
-                    _batchDone = true;
+                    claim = ClaimBatch();
                     runBatch = true;
                     batchCandidates = CollectEncryptedCandidates(path);
                 }
+                else if (_batchClaim != 0)
+                {
+                    waitForBatch = true;
+                }
             }
 
-            if (runBatch && batchCandidates != null && batchCandidates.Count > 0)
+            if (runBatch)
             {
-                RunEncryptionBatch(batchCandidates, CancellationToken.None);
+                try
+                {
+                    if (batchCandidates != null && batchCandidates.Count > 0)
+                    {
+                        RunEncryptionBatch(batchCandidates, CancellationToken.None);
+                    }
+                }
+                finally
+                {
+                    lock (PasswordLock)
+                    {
+                        ReleaseBatchClaim(claim);
+                    }
+                }
+            }
+            else if (waitForBatch)
+            {
+                // Bounded: a batch that never answers must not turn one encrypted container into a hung worker.
+                WaitForBatchAnswers(CancellationToken.None);
             }
 
             lock (PasswordLock)
@@ -3283,25 +4900,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 BatchKeys.TryGetValue(path, out keyword);
             }
 
-            if (!string.IsNullOrEmpty(keyword) && TryDecryptFsbFile(path, keyword, out decryptedPath))
+            if (!string.IsNullOrEmpty(keyword)
+                && TryDecryptFsbFile(path, keyword, CancellationToken.None, out decryptedPath, out outcome))
             {
                 ConfirmPassword();
                 ReportDecrypted(progressReporter, path);
                 return true;
             }
 
-            // A copy that could not be written is reported as itself, not as a rejected keyword: the user would
-            // otherwise keep retrying a correct password while the disk is full.
-            string storageFailure = LastDecryptionStorageFailure;
-            if (!string.IsNullOrEmpty(storageFailure))
+            if (outcome == FsbDecryptOutcome.StorageFailure)
             {
-                Utilities.RecordDiagnostic(storageFailure);
-                progressReporter?.Invoke("[ERROR] " + storageFailure, 100);
-                return false;
+                return ReportStorageFailure(progressReporter);
             }
 
             progressReporter?.Invoke(
                 $"[WARNING] '{Path.GetFileName(path)}' looks encrypted but no supplied keyword decrypted it.", 100);
+            return false;
+        }
+
+        #endregion
+        #region Decrypt Failure Reporting
+        /// <summary>
+        /// Reports a storage failure through both the diagnostic channel and the caller's status reporter.
+        /// </summary>
+        /// <param name="progressReporter">Optional status reporter.</param>
+        /// <returns>Always <c>false</c>, so callers can use it as a return expression.</returns>
+        private static bool ReportStorageFailure(Action<string, int> progressReporter)
+        {
+            string message = LastDecryptionStorageFailure ?? "Could not read the decrypted copy.";
+            Utilities.RecordDiagnostic(message);
+            progressReporter?.Invoke("[ERROR] " + message, 100);
             return false;
         }
 

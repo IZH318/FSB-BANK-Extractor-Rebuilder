@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio native libraries (fmod.dll, fmodstudio.dll)
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -162,6 +162,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // absent fmodstudio.dll produced a null reason and a generic message.
                         allLoaded = false;
                         LastLoadError = $"module not found: {path}";
+                        System.Diagnostics.Debug.WriteLine($"NativeFmod: {LastLoadError}.");
+                        continue;
+                    }
+
+                    // A module built for the other architecture can never load here; naming that is the difference
+                    // between "the user deleted fmod.dll" and "the wrong batch of DLLs was copied".
+                    if (!NativeLibraryBitness.IsCompatible(path))
+                    {
+                        allLoaded = false;
+                        LastLoadError = NativeLibraryBitness.Describe(path);
                         System.Diagnostics.Debug.WriteLine($"NativeFmod: {LastLoadError}.");
                         continue;
                     }

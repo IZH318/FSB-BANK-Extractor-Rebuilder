@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-11-24
  */
 
 using System;
@@ -327,6 +327,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Iterate through validated offsets to create nodes for each embedded FSB.
             foreach (var offset in fsbOffsets)
             {
+                // A bank with thousands of embedded chunks can spend minutes here; cancel between chunks.
+                if (_isClosing)
+                {
+                    return;
+                }
+
                 fsbCounter++;
                 int subProgress = 30 + (int)(((float)fsbCounter / fsbOffsets.Count) * 60);
                 progressReporter($"[ANALYZING] Validating chunk {fsbCounter}/{fsbOffsets.Count}...", subProgress);
