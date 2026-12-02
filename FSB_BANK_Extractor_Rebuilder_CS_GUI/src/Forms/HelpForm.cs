@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-10
+ *  - Last Update: 2026-12-03
  */
 
 using System.Windows.Forms;
@@ -51,7 +51,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Strings Bank 자동 로드: 로딩 시, 같은 폴더 내의 *.strings.bank 파일을 자동으로 감지 및 로드하여 이벤트, 버스 등의 실제 이름을 복원합니다.\n" +
                 "    (이름이 GUID로 표시될 경우, 'File' -> 'Load Strings Bank (Manual)...' 메뉴로 수동 지정이 가능합니다.)\n" +
                 "  - 잔여 임시 파일 자동 삭제: 프로그램 시작 시, 이전 세션에서 비정상 종료 등으로 인해 남겨진 임시 작업 파일(Temporary Workspace)들을 자동으로 감지하여 정리합니다.\n" +
-                "  - 오류 로그: 파일 로딩, 추출, 리빌드 등 주요 작업 중 오류 발생 시, 프로그램 폴더에 상세 내용이 담긴 'ErrorLog_*.log' 파일을 생성합니다.\n\n" +
+                "  - 오류 로그: 파일 로딩, 추출, 리빌드 등 주요 작업 중 오류 발생 시, 프로그램 폴더의 'logs' 폴더에 상세 내용이 담긴 'ErrorLog_*.log' 파일을 생성합니다.\n\n" +
 
                 "● 2. 구조 탐색 및 하이브리드 파싱\n" +
                 "  본 프로그램은 두 가지 파싱 엔진을 동시에 사용하여 호환성을 극대화했습니다.\n" +
@@ -177,7 +177,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Auto-Load Strings Bank: Automatically detects and loads *.strings.bank files in the same directory to restore actual names for Events, Buses, etc.\n" +
                 "    (If names appear as GUIDs, you can manually load them via 'File' -> 'Load Strings Bank (Manual)...'.)\n" +
                 "  - Automatic Temp File Cleanup: Upon startup, the application automatically detects and removes residual temporary workspaces left by previous abnormal sessions/crashes.\n" +
-                "  - Error Logging: If errors occur during major operations (Loading, Extraction, Rebuilding), an 'ErrorLog_*.log' file with details is created in the program folder.\n\n" +
+                "  - Error Logging: If errors occur during major operations (Loading, Extraction, Rebuilding), an 'ErrorLog_*.log' file with details is created in the 'logs' folder beside the program.\n\n" +
 
                 "● 2. Structure Explorer & Hybrid Parsing\n" +
                 "  This program uses two parsing engines simultaneously to maximize compatibility.\n" +

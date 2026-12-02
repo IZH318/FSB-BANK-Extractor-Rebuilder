@@ -18,7 +18,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -222,7 +222,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int shift = header & 0x0F;
             if (predictor >= VagCoefficientsFloat.Length)
             {
-                return false;
+                // The four-bit predictor field has 16 values but the specification defines only 0-4. vgmstream's
+                // psx_decoder.c resets an out-of-range coefficient index to 0 (the unfiltered pair) rather than
+                // clamping to the last one, which is the most resonant pair in the table. Using 0 keeps one corrupt
+                // nibble from producing loud ringing while still decoding the sample.
+                predictor = 0;
             }
 
             // Byte 1 is the SPU flag, not audio. The end-marker flags mean the block decodes to silence, and a shift

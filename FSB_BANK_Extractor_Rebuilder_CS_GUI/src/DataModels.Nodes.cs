@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System.Collections.Generic;
@@ -312,9 +312,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public override NodeType Type => NodeType.Bank;
 
         /// <summary>
-        /// Gets the native FMOD Studio Bank object.
+        /// Gets the native FMOD Studio Bank object, or an invalid handle when the bank was never loaded into Studio.
         /// </summary>
-        public Bank BankObject => (Bank)FmodObject;
+        /// <remarks>
+        /// <see cref="NodeData.FmodObject"/> is <c>null</c> for a bank whose Studio load failed (an FSB-only
+        /// container, an encrypted one, or a session where Studio is unavailable). Unboxing that null into this
+        /// struct throws <see cref="NullReferenceException"/> before any caller can reach <c>isValid()</c>, which is
+        /// how every call site guards its use. Returning the default handle instead makes those guards work: an
+        /// unset handle reports <c>isValid() == false</c>, so the caller takes its "not available" path.
+        /// </remarks>
+        public Bank BankObject => FmodObject is Bank bank ? bank : default(Bank);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="BankNode"/> class.
@@ -384,9 +391,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public override NodeType Type => NodeType.Event;
 
         /// <summary>
-        /// Gets the native FMOD Studio EventDescription object.
+        /// Gets the native FMOD Studio EventDescription object, or an invalid handle when none is attached.
         /// </summary>
-        public EventDescription EventObject => (EventDescription)FmodObject;
+        /// <remarks>
+        /// Same contract as <see cref="BankNode.BankObject"/>: a null <see cref="NodeData.FmodObject"/> yields the
+        /// default handle so a caller's <c>isValid()</c> guard can report "not available" instead of the unbox
+        /// throwing.
+        /// </remarks>
+        public EventDescription EventObject => FmodObject is EventDescription evt ? evt : default(EventDescription);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="EventNode"/> class.
@@ -431,9 +443,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public override NodeType Type => NodeType.Bus;
 
         /// <summary>
-        /// Gets the native FMOD Studio Bus object.
+        /// Gets the native FMOD Studio Bus object, or an invalid handle when none is attached.
         /// </summary>
-        public Bus BusObject => (Bus)FmodObject;
+        /// <remarks>
+        /// Same contract as <see cref="BankNode.BankObject"/>: a null <see cref="NodeData.FmodObject"/> yields the
+        /// default handle so a caller's <c>isValid()</c> guard can report "not available" instead of the unbox
+        /// throwing.
+        /// </remarks>
+        public Bus BusObject => FmodObject is Bus bus ? bus : default(Bus);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="BusNode"/> class.

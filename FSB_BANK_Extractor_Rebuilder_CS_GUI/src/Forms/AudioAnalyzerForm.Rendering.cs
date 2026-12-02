@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -166,10 +166,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Calculate the rectangles for each major UI section.
             PanelLayout layout = CalculatePanelLayout(w, h);
 
-            // Call the dedicated rendering methods for each section.
-            DrawTimelineAndVectorscope(g, layout.Waveform);
-            DrawAnalysisPanel(g, layout.Analysis);
-            DrawDetailedStats(g, layout.Stats);
+            // The rendering below runs several times a second for as long as the window is open, and an exception
+            // escaping a Paint handler reaches the application-wide handler as a modal dialog. Closing that dialog
+            // only paints again, so one bad frame would lock the user in a dialog loop. A defective frame must
+            // therefore degrade to a message instead of propagating.
+            try
+            {
+                // Call the dedicated rendering methods for each section.
+                DrawTimelineAndVectorscope(g, layout.Waveform);
+                DrawAnalysisPanel(g, layout.Analysis);
+                DrawDetailedStats(g, layout.Stats);
+            }
+            catch (Exception ex)
+            {
+                // Trace rather than Debug: a release build defines TRACE, so a persistent paint failure is still
+                // recorded there instead of pinning the panel to a generic message with no evidence anywhere.
+                System.Diagnostics.Trace.WriteLine($"AudioAnalyzerForm: painting failed: {ex}");
+
+                // The fallback draws on the same Graphics that just threw, so it can fail too. That second failure
+                // must not escape either; an empty panel is the worst acceptable outcome.
+                try
+                {
+                    DrawCenterText(g, "Audio Data Not Available", 0, h);
+                }
+                catch (Exception fallbackEx)
+                {
+                    System.Diagnostics.Trace.WriteLine($"AudioAnalyzerForm: fallback drawing failed: {fallbackEx}");
+                }
+            }
         }
 
         #endregion
@@ -1039,7 +1063,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 VectorscopeSnapshot snapshot = AcquireVectorscopeSnapshot();
                 try
                 {
-                    if (_lastChannelCount >= 2 && snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 1 && snapshot.Pcm != null)
+                    if (_lastChannelCount >= 2 && snapshot != null && snapshot.Channels >= 2 && snapshot.Frames >= 2 && snapshot.Pcm != null)
                     {
                         // The snapshot carries its frame count, so the readable frames are bounded without a torn read.
                         float[] scopeSamples = snapshot.Pcm;

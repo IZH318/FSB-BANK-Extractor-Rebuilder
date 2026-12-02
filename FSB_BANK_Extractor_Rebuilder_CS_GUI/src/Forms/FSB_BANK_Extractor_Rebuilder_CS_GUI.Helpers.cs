@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -260,16 +260,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="operationName">The name of the operation where the error occurred.</param>
         /// <param name="failedItems">A collection of tuples containing context and the exception object.</param>
-        /// <returns>A task that represents the asynchronous operation. The task result contains the path to the log file.</returns>
+        /// <returns>The path that was written, or <c>null</c> when the report could not be saved anywhere.</returns>
         private async Task<string> LogOperationErrorAsync(string operationName, IEnumerable<(string Context, Exception ex)> failedItems)
         {
             string logFileName = string.Format(FileConstants.NameFormatErrorLog, DateTime.Now);
-            string logFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, logFileName);
+
+            // Every log belongs to the shared "logs" folder beside the executable, with the user profile as the
+            // fallback for a read-only installation.
+            string logDirectory = Utilities.GetLogDirectory();
+            if (string.IsNullOrEmpty(logDirectory))
+            {
+                logDirectory = Utilities.GetFallbackLogDirectory();
+            }
+
+            // No usable folder means there is nothing to write into; the caller learns that through the null return
+            // rather than being handed a path that was never created.
+            string logFilePath = string.IsNullOrEmpty(logDirectory)
+                ? null
+                : Path.Combine(logDirectory, logFileName);
+
+            if (logFilePath == null)
+            {
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    MessageBox.Show(
+                        this,
+                        "Failed to create the log file.\n\nNo writable log folder was found beside the program " +
+                        "or in the user profile.",
+                        "Log Creation Failed",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
+
+                return null;
+            }
+
             var sb = new StringBuilder();
 
             try
             {
-                // Build the log content using the standardized application log format.
+                // The body is built before the folder is touched: creating the directory first meant a read-only
+                // installation failed before a single line was written, and the fallback then produced an empty
+                // error log that callers presented as holding the details.
                 sb.AppendLine(LogConstants.SeparatorLine);
                 sb.AppendLine($"[SESSION] {operationName} Error Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
                 sb.AppendLine(LogConstants.SeparatorLine);
@@ -297,15 +330,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     sb.AppendLine("");
                 }
 
-                // Write the log content to a file.
+                // Write the log content to a file. The folder is created here, once the body is complete, so a
+                // failure at this point still leaves the full text for the fallback below.
+                string targetDirectory = Path.GetDirectoryName(logFilePath);
+                if (!string.IsNullOrEmpty(targetDirectory))
+                {
+                    Directory.CreateDirectory(targetDirectory);
+                }
+
                 await Utilities.WriteAllTextAsync(logFilePath, sb.ToString());
             }
             catch (Exception writeEx)
             {
                 // Report where the log could not be written, not the whole session dump: the text below is a full
                 // stack trace and the internal installation path, which must not be pasted into a dialog. The
-                // %LOCALAPPDATA% fallback used by the crash log is tried next, since the installation folder is often
-                // read-only (Program Files with asInvoker).
+                // %LOCALAPPDATA% fallback is tried next, since the installation folder is often read-only
+                // (Program Files with asInvoker).
                 string fallbackPath = TryWriteLogToLocalAppData(logFileName, sb.ToString());
                 if (fallbackPath != null)
                 {
@@ -314,19 +354,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 MessageBox.Show(
                     this,
-                    $"Failed to create the log file.\n\nError: {writeEx.Message}\n\n" +
-                    $"Tried: {logFilePath}\nand the %LOCALAPPDATA% fallback folder.",
+                    $"Failed to create the log file.\n\nError:\n{writeEx.Message}\n\n" +
+                    $"Tried:\n{logFilePath}\n\nThe %LOCALAPPDATA% fallback folder was tried as well.",
                     "Log Creation Failed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
+
+                // Nothing holds the report, so the callers must not tell the user that it was saved. Returning the
+                // path here announced a file that was never written, right after the dialog above said it failed.
+                return null;
             }
 
             return logFilePath;
         }
 
         /// <summary>
-        /// Writes a log to <c>%LOCALAPPDATA%\FSB_BANK_Extractor\logs</c> as a fallback.
+        /// Writes a log to the <c>%LOCALAPPDATA%</c> folder used when the installation directory is not writable.
         /// </summary>
         /// <param name="fileName">The log file name. Must not be null.</param>
         /// <param name="contents">The text to write. Must not be null.</param>
@@ -335,13 +379,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(localAppData))
+                string directory = Utilities.GetFallbackLogDirectory();
+                if (string.IsNullOrEmpty(directory))
                 {
                     return null;
                 }
 
-                string directory = Path.Combine(localAppData, "FSB_BANK_Extractor", "logs");
                 Directory.CreateDirectory(directory);
 
                 string path = Path.Combine(directory, fileName);

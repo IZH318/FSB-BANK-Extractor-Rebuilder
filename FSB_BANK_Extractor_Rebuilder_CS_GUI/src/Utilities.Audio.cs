@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -439,7 +439,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Above two channels the payload interleaves one MPEG stream per channel pair, and the scan counts every
             // stream's frames. Dividing by the stream count yields the per-channel frame total before expanding it
-            // back to the full interleaved channel count.
+            // back to the full interleaved channel count. The result deliberately rounds down: the streams normally
+            // carry the same frame count, which makes the division exact, and a rounded-up value would claim audio
+            // past the end of the payload. A shortfall can only appear when the streams are unequal, and under-
+            // declaring is the safe direction because the value replaces FMOD's own length.
             int streams = channels > 2 ? Math.Max(1, channels / 2) : 1;
             ulong samplesPerStream = totalSamples / (ulong)streams;
             ulong bytes = samplesPerStream * (ulong)channels * 2u;
@@ -1039,6 +1042,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         // Clamp to the bytes the file actually holds at that offset, so the allocation is bounded
                         // by the real payload and the shortfall is reported instead of being padded with zeros.
+                        // This stays on the Debug channel (not Utilities.RecordDiagnostic) on purpose: the decode
+                        // continues and the item is published as a success, and the diagnostic channel's only
+                        // consumer appends every message to the user-visible "Failed items:" list.
                         int requested = (int)Math.Min((long)info.DataLength, fs.Length - dataStart);
                         if (requested < info.DataLength)
                         {
@@ -1512,7 +1518,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     rate = mpeg.SampleRate > 0 ? mpeg.SampleRate : info.Frequency;
                     channels = mpeg.Channels > 0 ? mpeg.Channels : info.Channels;
 
-                    var collected = new List<float>(rawAudioData.Length * 4);
+                    // A float per byte of compressed data is a rough upper bound on the decoded length, but reserving
+                    // that many up front costs four bytes per payload byte: a 128 MiB payload asked for a single
+                    // 2 GiB array, which the runtime refuses (no gcAllowVeryLargeObjects). The capacity is therefore
+                    // capped and the list grows on demand, the same way the Opus decoder sizes its buffer.
+                    const int MaxPreallocatedMpegSamples = 1 << 20;
+                    int initialCapacity = (int)Math.Min((long)rawAudioData.Length * 4, MaxPreallocatedMpegSamples);
+                    var collected = new List<float>(initialCapacity);
                     var buffer = new float[16384];
                     while (true)
                     {
@@ -1574,7 +1586,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>The complete PCM16 WAV file, or <c>null</c> when the payload cannot be decoded.</returns>
         private static byte[] DecodeXboxImaToWav(byte[] rawAudioData, AudioInfo info)
         {
-            byte[] pcm = DecodeXboxImaToPcm16(rawAudioData, info.Channels, (int)info.LengthPcm);
+            // Match the multichannel path: a declared length that cannot be represented as an int frame count is
+            // rejected up front instead of being narrowed by the cast (which would wrap it negative).
+            int channels = info.Channels;
+            if (channels < 1 || info.LengthPcm > int.MaxValue / (channels * 2L))
+            {
+                System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: Xbox IMA ADPCM sample '{info.Name}' declares {info.LengthPcm} PCM frames across {info.Channels} channels, which exceeds the supported output size.");
+                return null;
+            }
+
+            byte[] pcm = DecodeXboxImaToPcm16(rawAudioData, channels, (int)info.LengthPcm);
             if (pcm == null || pcm.Length == 0)
             {
                 System.Diagnostics.Debug.WriteLine($"GetDecodedWavBytes: managed Xbox IMA decode produced no PCM for '{info.Name}' ({info.Channels} channels, {rawAudioData?.Length ?? 0} data bytes).");
@@ -1837,6 +1858,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public int BlockAlign;
             public long DataOffset;
             public long DataLength;
+            /// <summary>Set when a <c>smpl</c> chunk appears after the <c>data</c> chunk, where <see cref="DataOffset"/> hides it.</summary>
+            public bool HasLoopChunkAfterData;
         }
 
         /// <summary>
@@ -1924,8 +1947,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             layout.DataLength = chunkSize;
                             hasData = true;
                         }
+                        else if (chunkId == SMPL_SIGNATURE)
+                        {
+                            // A loop chunk can follow the data chunk. It is remembered so a caller that rewrites the
+                            // header knows there is loop metadata to drop even when the PCM itself sits at offset 44.
+                            layout.HasLoopChunkAfterData = hasData;
+                        }
 
-                        if (hasFormat && hasData)
+                        // The walk keeps going after the data chunk is found: stopping there hid any loop chunk that
+                        // follows it, which made such a file look like a plain canonical WAV.
+                        if (hasFormat && hasData && chunkData + chunkSize >= fileLength)
                         {
                             break;
                         }
@@ -2015,6 +2046,84 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Replace atomically so an interrupted write never leaves a truncated WAV behind.
+                ReplaceFileAtomic(tempPath, wavPath);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                TryDeleteFile(tempPath);
+            }
+        }
+
+        /// <summary>
+        /// Rewrites a WAV file with a canonical header that carries no loop chunk.
+        /// </summary>
+        /// <param name="wavPath">The WAV file to rewrite. It is replaced atomically.</param>
+        /// <returns><c>true</c> when the file was rewritten or already carried no loop; <c>false</c> on failure.</returns>
+        /// <remarks>
+        /// A replacement file can come from anywhere, including a WAV this tool extracted from a <i>looping</i>
+        /// sub-sound (that header carries a <c>smpl</c> chunk). Copying such a file into the workspace handed the loop
+        /// to the encoder, so a sub-sound that must not loop was delivered looping. The PCM payload is copied through
+        /// unchanged; only the header is rebuilt.
+        /// </remarks>
+        public static bool StripLoopsFromWavFile(string wavPath)
+        {
+            if (string.IsNullOrEmpty(wavPath) || !File.Exists(wavPath))
+            {
+                return false;
+            }
+
+            if (!TryReadWavDataLayout(wavPath, out WavDataLayout layout) || layout.DataLength > int.MaxValue)
+            {
+                return false;
+            }
+
+            // A canonical file that the layout walk saw no loop chunk in is left untouched. The check cannot be based
+            // on the data offset alone: a third-party WAV may place a smpl/cue chunk after data, which still puts the
+            // PCM at 44. The walk reports whether it saw a loop chunk, which is the fact that matters here.
+            if (layout.DataOffset == CANONICAL_WAV_HEADER_SIZE && !layout.HasLoopChunkAfterData)
+            {
+                return true;
+            }
+
+            string tempPath = wavPath + INJECT_TEMP_SUFFIX;
+            try
+            {
+                byte[] newHeader = CreateWavHeader(
+                    (int)layout.DataLength,
+                    layout.Rate,
+                    layout.Channels,
+                    layout.Bits,
+                    layout.IsFloat,
+                    null,
+                    null);
+
+                using (FileStream src = new FileStream(wavPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    dst.Write(newHeader, 0, newHeader.Length);
+                    src.Seek(layout.DataOffset, SeekOrigin.Begin);
+
+                    byte[] buffer = new byte[128 * 1024];
+                    long remaining = layout.DataLength;
+                    while (remaining > 0)
+                    {
+                        int toRead = (int)Math.Min(buffer.Length, remaining);
+                        int read = src.Read(buffer, 0, toRead);
+                        if (read <= 0)
+                        {
+                            return false;
+                        }
+
+                        dst.Write(buffer, 0, read);
+                        remaining -= read;
+                    }
+                }
+
                 ReplaceFileAtomic(tempPath, wavPath);
                 return true;
             }

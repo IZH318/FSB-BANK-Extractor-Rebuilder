@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -57,6 +57,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private static IntPtr _opusModule;
         private static bool _opusProbed;
+        /// <summary>
+        /// Set once the "libopus could not be loaded" message has been reported, so retrying the load on each
+        /// sub-sound does not add one identical line per sample to the failure list.
+        /// </summary>
+        private static bool _opusFailureReported;
         private static readonly object OpusLibraryLock = new object();
         private static OpusDecoderCreate _opusCreate;
         private static OpusDecode _opusDecode;
@@ -661,13 +666,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return true;
                 }
 
-                // A missing or mismatched library is reported instead of surfacing later as a generic decode
-                // failure: the caller shows this in the extraction failure list.
-                RecordDiagnostic(string.Format(
-                    "libopus could not be loaded: no {0} opus.dll was found. Place it at runtime\\opus\\{0}\\opus.dll " +
-                    "(FMOD install: api\\fsbank\\lib\\{0}\\opus.dll).{1}",
-                    archFolder,
-                    sawForeignArchitecture ? " A candidate was present but targeted the other architecture." : string.Empty));
+                // The probe flag is cleared again on failure so a transient cause (the DLL momentarily locked by a
+                // copy or a scanner, or a file that appears later in the session) is retried instead of disabling
+                // Opus for the whole process. The message itself is reported once per process: retrying the load
+                // must not add one identical line to the failure list per sub-sound.
+                if (!_opusFailureReported)
+                {
+                    _opusFailureReported = true;
+                    RecordDiagnostic(string.Format(
+                        "libopus could not be loaded: no {0} opus.dll was found. Place it at runtime\\opus\\{0}\\opus.dll " +
+                        "(FMOD install: api\\fsbank\\lib\\{0}\\opus.dll).{1}",
+                        archFolder,
+                        sawForeignArchitecture ? " A candidate was present but targeted the other architecture." : string.Empty));
+                }
+
+                _opusProbed = false;
                 return false;
             }
         }

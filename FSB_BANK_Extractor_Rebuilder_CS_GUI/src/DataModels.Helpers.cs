@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -94,9 +94,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Initializes a new instance of the <see cref="LogWriter"/> class and opens the file stream.
         /// </summary>
-        /// <param name="path">The full path to the log file to be created or overwritten.</param>
+        /// <param name="path">
+        /// The full path to the log file to be created or overwritten, or <c>null</c> for a writer that records
+        /// nothing. A path that cannot be opened is treated the same way, which is what <see cref="IsOpen"/> reports.
+        /// </param>
         public LogWriter(string path)
         {
+            // A null path is the deliberate "records nothing" writer the log factory returns when no folder could be
+            // opened. It is not a failure, so it must not be reported as one.
+            if (path == null)
+            {
+                _writer = null;
+                return;
+            }
+
             try
             {
                 string directory = Path.GetDirectoryName(path);
@@ -112,7 +123,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
+                // Debug is compiled out of a release build, so the reason this log records nothing would otherwise
+                // never be visible; Trace survives and reaches a debugger or listener attached to the process.
                 System.Diagnostics.Debug.WriteLine($"FATAL: Failed to initialize LogWriter for path '{path}'. Reason: {ex.Message}");
+                System.Diagnostics.Trace.WriteLine($"FATAL: Failed to initialize LogWriter for path '{path}'. Reason: {ex.Message}");
                 _writer = null;
             }
         }
@@ -199,6 +213,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Silently ignore logging failures.
             }
         }
+
+        /// <summary>
+        /// Whether the underlying stream was opened.
+        /// </summary>
+        /// <remarks>
+        /// A constructor that cannot open the file leaves the writer closed instead of throwing, so a caller has no
+        /// other way to tell a working log from one that silently discards every line. The log factory uses this to
+        /// retry in the fallback folder rather than hand out a writer that records nothing. Once the stream is open
+        /// this stays true even if later writes fail, because every write path swallows its exception, so a log
+        /// whose volume fills up or whose file disappears keeps reporting true while discarding every line.
+        /// </remarks>
+        public bool IsOpen => _writer != null;
 
         /// <summary>
         /// Closes and disposes of the underlying stream writer.

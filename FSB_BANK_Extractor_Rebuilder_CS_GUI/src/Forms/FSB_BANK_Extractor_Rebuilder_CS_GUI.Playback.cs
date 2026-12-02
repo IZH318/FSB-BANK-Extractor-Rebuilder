@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -188,7 +188,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Update the status label with the name of the playing sound.
-                if (_currentSelection is AudioDataNode adn)
+                //
+                // PlaySelectionAsync returns normally both when playback started and when the selection had nothing
+                // an engine could start: an event whose Studio handle is invalid (an FSB-only container, or a bank
+                // the runtime refused as an incompatible Studio version), a bank node, or a bus node. Reporting
+                // "playing" for those was a claim the status line never corrected. The question is asked of the
+                // selection rather than of GetPlaybackStatus because a sound that is already over reports "not
+                // playing" too, and that one did play.
+                if (!CanSelectionPlay(_currentSelection))
+                {
+                    lblStatus.Text = UiConstants.StatusNoPlayableAudio;
+                }
+                else if (_currentSelection is AudioDataNode adn)
                 {
                     lblStatus.Text = $"[PLAYBACK] Now Playing: {adn.CachedAudio.Name}";
                 }
@@ -206,6 +217,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 lblStatus.Text = $"[ERROR] Playback failed: {ex.Message}";
             }
+        }
+
+        /// <summary>
+        /// Reports whether the given selection carries something the playback engine can start.
+        /// </summary>
+        /// <param name="selection">The node that was just sent to the playback manager.</param>
+        /// <returns><c>true</c> for an audio node, or for an event with a valid Studio handle.</returns>
+        /// <remarks>
+        /// <see cref="FmodManager.PlaySelectionAsync"/> completes without error for a selection it could not start,
+        /// because that is not a playback failure: a bank container, a mixer bus, or an event whose Studio object was
+        /// never attached all have no sound of their own. This predicate changes no engine state and starts nothing;
+        /// the validity call it makes is a read. It must also not depend on whether a start succeeded, because a
+        /// finished or still-decoding stream would both answer "not playing" while having played.
+        /// </remarks>
+        private static bool CanSelectionPlay(NodeData selection)
+        {
+            if (selection is AudioDataNode)
+            {
+                return true;
+            }
+
+            var eventNode = selection as EventNode;
+            return eventNode != null && eventNode.EventObject.isValid();
         }
 
         #endregion
@@ -841,18 +875,59 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             lblTime.Text = string.Format(UiConstants.LblFormatTime, TimeSpan.FromMilliseconds(0), TimeSpan.FromMilliseconds(len));
 
             // Automatically start playback if the auto-play option is enabled.
-            // This is implemented with a debounce timer to handle rapid selection changes gracefully.
+            // The debounce exists for a user scrolling through the tree (held arrow key, repeated clicks), where
+            // starting a playback per item would make a burst of sounds. A deliberate selection of one item is not
+            // that case: waiting for the timer there delayed the first sound by the whole interval, which is why the
+            // first item of a freshly loaded bank was heard noticeably late while a second play (no debounce) was
+            // immediate. So the timer is only armed when this selection continues a run of quick changes.
             if (chkAutoPlay.Checked)
             {
-                // Reset the timer to delay playback until the selection has settled.
+                bool continuesRapidRun = IsRapidSelectionChange();
+
+                // The previous debounce, if any, must not fire for a selection that is played right away.
                 _autoPlayDebounceTimer.Stop();
-                _autoPlayDebounceTimer.Start();
+
+                if (continuesRapidRun)
+                {
+                    _autoPlayDebounceTimer.Start();
+                }
+                else
+                {
+                    PlaySelection();
+                }
             }
             else
             {
                 _autoPlayDebounceTimer.Stop();
             }
         }
+
+        #endregion
+        #region Rapid Selection Detection
+        /// <summary>
+        /// Whether the selection that just happened continues a burst of quick changes.
+        /// </summary>
+        /// <returns><c>true</c> when the previous change was less than the debounce interval ago.</returns>
+        /// <remarks>
+        /// Two changes inside one interval mean the user is moving through the tree (a held key repeats every few
+        /// tens of milliseconds), so coalescing them is what the timer is for. A single change has nothing to
+        /// coalesce and is played at once.
+        /// </remarks>
+        private bool IsRapidSelectionChange()
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long previous = System.Threading.Interlocked.Exchange(ref _lastSelectionTimestamp, now);
+            if (previous == 0)
+            {
+                return false;
+            }
+
+            double sinceMs = (now - previous) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            return sinceMs < ControlConstants.AutoPlayDebounceTimerInterval;
+        }
+
+        /// <summary>Timestamp of the previous selection change, used to detect a run of quick changes.</summary>
+        private long _lastSelectionTimestamp;
 
         #endregion
         #endregion

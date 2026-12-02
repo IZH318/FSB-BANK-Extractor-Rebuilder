@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -643,6 +643,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private float _statMaxShortTermLUFS = -100.0f;
         private float _statMaxTruePeak = -100.0f;
         private float _statDcOffset = 0.0f;
+        /// <summary>
+        /// Whether <see cref="_statDcOffset"/> holds a real measurement. It stays false while no PCM window has been
+        /// published, so the panel can show "n/a" instead of a correct-looking zero.
+        /// </summary>
+        private bool _statDcOffsetMeasured = false;
 
         #endregion
         #region Loudness Standards State
@@ -1391,6 +1396,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _statMaxShortTermLUFS = -100.0f;
             _statMaxTruePeak = -100.0f;
             _statDcOffset = 0.0f;
+            _statDcOffsetMeasured = false;
+
+            // The channel statistics are part of the same measurement session, so a Reset has to clear them as well.
+            // They used to survive it, and the panel then reported the previous interval's peak, RMS and clip counts
+            // next to freshly zeroed loudness values.
+            if (_statMaxPeak != null)
+            {
+                Array.Clear(_statMaxPeak, 0, _statMaxPeak.Length);
+            }
+            if (_statMaxRMS != null)
+            {
+                Array.Clear(_statMaxRMS, 0, _statMaxRMS.Length);
+            }
+            if (_statMinRMS != null)
+            {
+                Array.Clear(_statMinRMS, 0, _statMinRMS.Length);
+            }
+            if (_statClipCount != null)
+            {
+                Array.Clear(_statClipCount, 0, _statClipCount.Length);
+            }
+            if (_clipResetTime != null)
+            {
+                Array.Clear(_clipResetTime, 0, _clipResetTime.Length);
+            }
+            if (_heldPeak != null)
+            {
+                Array.Clear(_heldPeak, 0, _heldPeak.Length);
+            }
+            if (_smoothedRMS != null)
+            {
+                Array.Clear(_smoothedRMS, 0, _smoothedRMS.Length);
+            }
+            if (_smoothedPeak != null)
+            {
+                Array.Clear(_smoothedPeak, 0, _smoothedPeak.Length);
+            }
         }
 
         /// <summary>

@@ -23,7 +23,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -78,7 +78,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int CELT_MAX_FRAME_BYTES = 0x200;
 
         /// <summary>PCM16 output ceiling that keeps a hostile/corrupt payload from requesting gigabytes.</summary>
-        private const long CELT_MAX_OUTPUT_BYTES = 512L * 1024 * 1024;
+        /// <remarks>
+        /// The caller that wraps the decoded PCM in a WAV holds up to two further copies of the same size, so this
+        /// value also bounds that pipeline: 128 MiB here means a few hundred MiB at peak, which the shipping x86 build
+        /// can still satisfy for a legitimate sample.
+        /// </remarks>
+        private const long CELT_MAX_OUTPUT_BYTES = 128L * 1024 * 1024;
 
         /// <summary>
         /// Largest CELT payload accepted from one sub-sound; a longer one is treated as unreadable metadata.
@@ -509,11 +514,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // replaced by the ceiling itself, which is always finite - the decode loop is never left unbounded.
                 long payloadFrames = ((long)payload.Length / CELT_MIN_FRAME_BYTES + 1) * CELT_FRAME_SAMPLES;
                 long boundedFrames = declaredFrames > 0 ? Math.Min(declaredFrames, payloadFrames) : payloadFrames;
-                long memoryCapFrames = CELT_MAX_OUTPUT_BYTES / (2L * channels * CELT_FRAME_SAMPLES);
+
+                // A probe decodes at most maxFrames blocks, and maxFrames counts blocks while boundedFrames counts
+                // sample frames, so the limit has to be converted before it is applied. Without this a probe over a
+                // large payload would be rejected by the ceiling below even though it only ever decodes a few blocks.
+                if (maxFrames > 0 && boundedFrames > (long)maxFrames * CELT_FRAME_SAMPLES)
+                {
+                    boundedFrames = (long)maxFrames * CELT_FRAME_SAMPLES;
+                }
+
+                // PCM16 output needs 2 bytes per sample frame per channel. The frame-size constant deliberately does
+                // not appear here: dividing by it capped the output at 1/512 of the intended ceiling, which rejected
+                // every stereo CELT sample longer than about two seconds at the supported rates and made
+                // the version probe inconclusive.
+                long memoryCapFrames = CELT_MAX_OUTPUT_BYTES / (2L * channels);
                 if (boundedFrames > memoryCapFrames)
                 {
-                    // A 64 MiB payload can claim gigabytes of PCM. Refusing is safer than a partial WAV that the
-                    // decoder would report as failed anyway, and it keeps the x86 build away from OOM.
+                    // A hostile payload can claim gigabytes of PCM. Refusing is safer than a partial WAV that the
+                    // decoder would report as failed anyway. The ceiling bounds this decoder's own PCM buffer; the
+                    // caller that wraps it in a WAV holds up to two further copies of the same size, so a maximum
+                    // sample still needs a few times CELT_MAX_OUTPUT_BYTES and the x86 build relies on the caller's
+                    // OutOfMemory handling instead of being kept safe here.
                     Debug.WriteLine($"DecodeCeltFrames: CELT payload implies {boundedFrames} frames " +
                         $"(cap {memoryCapFrames} for {channels}ch/{CELT_MAX_OUTPUT_BYTES} bytes); refusing.");
                     return null;

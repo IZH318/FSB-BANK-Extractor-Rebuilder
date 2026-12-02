@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -181,7 +181,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (sfd.ShowDialog(this) == DialogResult.OK && CanTouchUi)
                         {
                             finalFilePath = sfd.FileName;
-                            string outputDir = Path.GetDirectoryName(finalFilePath);
                             string soundName = data.CachedAudio.Name;
 
                             // Step 3: Claim the Extracting state atomically, then initialize logging.
@@ -198,11 +197,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             CancellationToken cancellationToken = BeginCancellableJob();
                             cancellableJobStarted = true;
 
-                            // Initialize the detailed session logger if enabled.
+                            // Initialize the detailed session logger if enabled. It is written to the shared "logs"
+                            // folder beside the executable, like every other log, not next to the saved file.
                             if (chkVerboseLog.Checked)
                             {
-                                string logFile = Path.Combine(outputDir, string.Format(FileConstants.NameFormatExtractionLog, DateTime.Now));
-                                localLogger = new LogWriter(logFile);
+                                string logFileName = string.Format(FileConstants.NameFormatExtractionLog, DateTime.Now);
+                                localLogger = Utilities.CreateLogWriter(logFileName, out _);
 
                                 // Write the standard log header for session identification.
                                 localLogger.WriteTimestamped(LogConstants.SeparatorLine);
@@ -232,8 +232,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     return;
                                 }
 
-                                // Construct a detailed status string for clarity.
-                                string detailedStatus = $"[EXTRACTING] {soundName} | {report.Status} ({report.Percentage}%)";
+                                // Construct a detailed status string for clarity. A negative percentage is the
+                                // "status only" sentinel, which means the message carries no progress figure; it
+                                // must not be printed as a number, and ReportProgress below leaves the bar alone.
+                                string detailedStatus = report.Percentage < 0
+                                    ? $"[EXTRACTING] {soundName} | {report.Status}"
+                                    : $"[EXTRACTING] {soundName} | {report.Status} ({report.Percentage}%)";
                                 lblStatus.Text = detailedStatus;
 
                                 // Synchronize the progress bar value with the report, safely clamping to Maximum.
@@ -356,8 +360,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string context = $"Single file extraction of '{(selectedNode != null ? selectedNode.FullPath : "Unknown")}' to '{(string.IsNullOrEmpty(finalFilePath) ? "N/A" : finalFilePath)}'";
                 string logFilePath = await LogOperationErrorAsync("Single File Extraction", new[] { (context, ex) });
 
-                string userMessage = "An unexpected error occurred during extraction.\n\n" +
-                                        $"Technical details have been saved to the log file:\n{Path.GetFileName(logFilePath)}";
+                string userMessage = "An unexpected error occurred during extraction.\n\n"
+                    + (string.IsNullOrEmpty(logFilePath)
+                        ? "The technical details could not be saved to a log file."
+                        : $"Technical details have been saved to the log file:\n{Path.GetFileName(logFilePath)}");
                 MessageBox.Show(this, userMessage, UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
@@ -454,29 +460,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 if (containerKeys.Count > 1)
                 {
-                    MessageBox.Show("The selection contains more than one FSB container.\nPlease select a single FSB node before rebuilding.", UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("The selection contains more than one FSB container.\n\nPlease select a single FSB node before rebuilding.", UiConstants.MsgInvalidSelection, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
-                // Rebuilding is supported for FSB3, FSB4, and FSB5 formats.
-                char fsbVersion = Utilities.GetFsbVersion(refNodeData.CachedAudio.SourcePath, refNodeData.FsbChunkOffset);
-                if (fsbVersion != '3' && fsbVersion != '4' && fsbVersion != '5')
-                {
-                    MessageBox.Show(
-                        $"Rebuilding is only supported for FSB3, FSB4, and FSB5 format files.\nThe selected container appears to be FSB version '{(fsbVersion == Utilities.INVALID_FSB_VERSION_CHAR ? "Unknown" : fsbVersion.ToString())}'.",
-                        UiConstants.MsgUnsupportedFormat,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
-                    return;
-                }
-
-                // Resolve the same capability profile the Rebuild Manager uses, so the tool check and the format
-                // selector cannot disagree about which service path will run.
+                // The capability profile is the single authority on which containers and codecs can be rebuilt: it
+                // marks FSB1-4 as an in-place legacy patch, FSB5 CELT, GC-ADPCM and IMA ADPCM as codec-specific
+                // splice paths, and the remaining rebuildable FSB5 codecs as fsbankcl targets (others are marked
+                // unsupported). A separate hard-coded version gate used to sit here and refused FSB1/FSB2 even
+                // though both the profile and the legacy service handle them.
                 RebuildFormatProfile formatProfile = RebuildFormatProfile.Create(audioList);
                 if (!formatProfile.CanRebuild)
                 {
+                    // The profile always carries a reason; Unsupported() is its only failing construction path.
                     MessageBox.Show(
-                        formatProfile.Reason,
+                        string.IsNullOrEmpty(formatProfile.Reason)
+                            ? "Rebuilding is not supported for this container."
+                            : formatProfile.Reason,
                         UiConstants.MsgUnsupportedFormat,
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning);
@@ -486,7 +486,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (formatProfile.RequiresFsBank && !Utilities.IsFsBankAvailable())
                 {
                     MessageBox.Show(
-                        $"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\nExpected path: {Utilities.GetFsBankToolPath()}",
+                        $"Rebuild tool '{AppConstants.FsBankExecutable}' not found.\n\nExpected path:\n{Utilities.GetFsBankToolPath()}",
                         UiConstants.MsgToolNotFound,
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
@@ -572,8 +572,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 string context = $"Rebuild manager invocation for node '{(treeViewInfo.SelectedNode != null ? treeViewInfo.SelectedNode.Text : "Unknown")}'";
                 string logFile = await LogOperationErrorAsync("Rebuild Manager", new[] { (context, ex) });
-                string userMessage = "An unexpected error occurred while preparing or launching the rebuild manager.\n\n" +
-                                     $"Technical details have been saved to:\n{Path.GetFileName(logFile)}";
+                string userMessage = "An unexpected error occurred while preparing or launching the rebuild manager.\n\n"
+                    + (string.IsNullOrEmpty(logFile)
+                        ? "The technical details could not be saved to a log file."
+                        : $"Technical details have been saved to:\n{Path.GetFileName(logFile)}");
                 if (CanTouchUi)
                 {
                     MessageBox.Show(this, userMessage, UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -649,15 +651,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _logger = null;
 
                 // If verbose logging is enabled, initialize the logger with a standard header. The flag belongs to a
-                // control, so it is only read while the form can still be touched.
+                // control, so it is only read while the form can still be touched. The log goes to the shared "logs"
+                // folder beside the executable, not next to the rebuilt file, so every run's report is in one place.
                 if (CanTouchUi && chkVerboseLog.Checked)
                 {
                     try
                     {
-                        string outputDir = Path.GetDirectoryName(savePath);
                         string logFileName = string.Format(FileConstants.NameFormatRebuildLog, DateTime.Now);
-                        string logPath = Path.Combine(outputDir, logFileName);
-                        _logger = new LogWriter(logPath);
+                        _logger = Utilities.CreateLogWriter(logFileName, out _);
 
                         // Write the standard log header to provide context and maintain a consistent log format.
                         _logger.WriteTimestamped(LogConstants.SeparatorLine);
@@ -760,10 +761,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // If the rebuilt file is larger than the original, user confirmation is required to avoid corruption.
                 if (result.Status == RebuildStatus.OversizedConfirmationNeeded)
                 {
-                    string warningMessage = "Rebuild Warning: The resulting file is larger than the original.\n\n" +
+                    string warningMessage = "Rebuild Warning:\nThe resulting file is larger than the original.\n\n" +
                                             $" • Original Size: {result.OriginalFsbSize} bytes\n" +
                                             $" • New Size:      {result.NewFsbSize} bytes (+{result.NewFsbSize - result.OriginalFsbSize} bytes)\n\n" +
-                                            "Patching this oversized FSB into a .bank file will likely corrupt it.\n" +
+                                            "Patching this oversized FSB into a .bank file will likely corrupt it.\n\n" +
                                             "This is only safe if you are saving it as a standalone .fsb file.\n\n" +
                                             "Do you want to proceed and save the oversized file?";
 
@@ -821,7 +822,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 string logFile = await LogOperationErrorAsync("Rebuild Process", new[] { ("Batch Operation", ex) });
                 if (CanTouchUi)
                 {
-                    MessageBox.Show(this, $"A critical error occurred during the rebuild process.\n\nDetails have been saved to:\n{logFile}", UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    string detailLine = string.IsNullOrEmpty(logFile)
+                        ? "The details could not be saved to a log file."
+                        : $"Details have been saved to:\n{logFile}";
+
+                    MessageBox.Show(this, $"A critical error occurred during the rebuild process.\n\n{detailLine}", UiConstants.MsgRebuildError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally
@@ -902,9 +907,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // The workspace is deleted above, so the large temporary WAVs are already unreachable. A collection
                 // is issued here because the build allocated multi-megabyte byte arrays that are otherwise kept alive
-                // until the next Gen2 pass.
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
+                // until the next Gen2 pass. It runs off the UI thread: a full blocking collection plus a finalizer
+                // drain on the UI thread froze the window right before the completion dialog, and the collection
+                // does not need the message loop to be running. The body is guarded so an exception that used to be
+                // caught by this method's outer catch cannot escape as an unobserved thread-pool exception.
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                    }
+                    catch (Exception)
+                    {
+                        // A failed collection is only a missed memory-reclaim hint; it must not fail the rebuild.
+                    }
+                });
 
                 // Show the final success message only after all cleanup and UI updates are complete.
                 if (success && CanTouchUi)
@@ -916,7 +934,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string detail = result != null && !string.IsNullOrWhiteSpace(result.Message)
                         ? "\n\n" + result.Message
                         : string.Empty;
-                    MessageBox.Show($"Rebuild Complete!\n\nSaved to: {savePath}{detail}", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show($"Rebuild Complete!\n\nSaved to:\n{savePath}{detail}", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
         }

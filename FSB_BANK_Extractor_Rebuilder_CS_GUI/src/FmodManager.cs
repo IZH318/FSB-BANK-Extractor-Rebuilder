@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -577,6 +577,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region 4. Initialization & Cleanup
 
         /// <summary>
+        /// Output buffer length, in samples, used by the mixer.
+        /// </summary>
+        /// <remarks>
+        /// The default on this machine is 512 samples over 4 buffers, which is about 43 ms at 48 kHz. That delay sits
+        /// between <c>playSound</c> and the moment the first sample reaches the speakers, so every playback - including
+        /// one started by the Play button, which takes no other delay - was heard that much later. Halving the block
+        /// and using three of them brings it to about 16 ms, short enough for a click to be heard immediately while
+        /// still leaving the mixer enough slack to survive a busy UI thread.
+        /// </remarks>
+        private const uint DSP_BUFFER_LENGTH = 256;
+
+        /// <summary>Number of output buffers used by the mixer; see <see cref="DSP_BUFFER_LENGTH"/>.</summary>
+        private const int DSP_BUFFER_COUNT = 3;
+
+        /// <summary>
         /// Initializes the FMOD Studio and Core systems.
         /// </summary>
         /// <returns><c>true</c> if initialization was successful; otherwise, <c>false</c>.</returns>
@@ -592,6 +607,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Create and initialize the FMOD Studio and Core System instances.
                 Utilities.CheckFmodResult(FMOD.Studio.System.create(out _studioSystem));
                 Utilities.CheckFmodResult(_studioSystem.getCoreSystem(out _coreSystem));
+
+                // Shrink the output buffer before the engine opens the device: the setting only applies while the
+                // system is still uninitialized. A failure is not fatal - the default buffer just keeps the larger
+                // delay - so the result is only traced.
+                RESULT bufferResult = _coreSystem.setDSPBufferSize(DSP_BUFFER_LENGTH, DSP_BUFFER_COUNT);
+                if (bufferResult != RESULT.OK)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"FmodManager: setDSPBufferSize({DSP_BUFFER_LENGTH}, {DSP_BUFFER_COUNT}) was refused: {bufferResult}");
+                }
+
                 Utilities.CheckFmodResult(_studioSystem.initialize(MAX_VIRTUAL_CHANNELS, STUDIO_INIT_FLAGS, CORE_INIT_FLAGS, IntPtr.Zero));
 
                 // Published last, so the flag is only ever set once both systems are usable.

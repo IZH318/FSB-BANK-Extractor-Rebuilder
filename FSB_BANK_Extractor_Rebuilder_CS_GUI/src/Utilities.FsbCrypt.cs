@@ -22,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -284,6 +284,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Temp, Delete Queue, Owner Tag & Session Password State
         /// <summary>Prefix of every decrypted copy; the sweep considers only files that carry it.</summary>
         private const string DecryptedCopyPrefix = "fsbdec_";
+
+        /// <summary>
+        /// Name of the dedicated temp sub-folder that holds the decrypted copies.
+        /// </summary>
+        /// <remarks>
+        /// Keeping the plaintext in its own folder is what makes the sweep below safe: it only ever enumerates names
+        /// inside this directory, so a file another program put in the temp root can no longer be deleted by mistake.
+        /// </remarks>
+        private const string DecryptedTempFolderName = "FSBExtractorDecrypted";
 
         /// <summary>
         /// Grace period before a copy that left the session cache is deleted, so a reader that still holds its path
@@ -1620,10 +1629,44 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Returns the directory used for temporary decrypted audio files.
         /// </summary>
+        /// <remarks>
+        /// The copies are plaintext game audio, so they live in a dedicated sub-folder of the temp directory rather than
+        /// in its root. The root is shared with every other process on the machine and inherited its ACL, so a copy
+        /// placed there was readable by other local users and the prefix-based sweep could delete a file that merely
+        /// happened to share the name. A per-user sub-folder keeps both problems inside this program's own directory.
+        /// The folder is created on first use; when it cannot be created the temp root is used, because a decryption
+        /// that works with a wider ACL is still better than one that fails outright.
+        /// </remarks>
         private static string GetTempDirectory()
         {
-            return Path.GetTempPath();
+            if (_decryptedTempDirectory != null)
+            {
+                // The folder can be removed by a temp cleaner mid-session; re-creating it here keeps a later copy from
+                // failing with a storage error that would abort the key search.
+                if (Directory.Exists(_decryptedTempDirectory))
+                {
+                    return _decryptedTempDirectory;
+                }
+            }
+
+            string root = Path.GetTempPath();
+            string dedicated = Path.Combine(root, DecryptedTempFolderName);
+            try
+            {
+                Directory.CreateDirectory(dedicated);
+                _decryptedTempDirectory = dedicated;
+                return dedicated;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"GetTempDirectory: cannot create '{dedicated}' ({ex.Message}); using the temp root.");
+                _decryptedTempDirectory = root;
+                return root;
+            }
         }
+
+        /// <summary>The dedicated temp sub-folder, resolved once so every caller sees the same path.</summary>
+        private static string _decryptedTempDirectory;
 
         #endregion
         #region Algorithm Selection from File
@@ -2628,7 +2671,72 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // The temp directory cannot be enumerated: there is nothing to clean up.
             }
+
+            CleanupLegacyRootCopiesOnce();
         }
+
+        /// <summary>
+        /// Deletes decrypted copies an earlier build left in the temp root, once per process.
+        /// </summary>
+        /// <remarks>
+        /// Copies used to be written next to <see cref="Path.GetTempPath"/> instead of into
+        /// <see cref="DecryptedTempFolderName"/>. The sweep above only enumerates the dedicated folder, so those files
+        /// would otherwise stay forever - plaintext game audio that the previous build would have removed by age or by
+        /// a dead owner tag. Only the prefix is matched, and the same owner/age rules are applied, so a file that is
+        /// not one of these copies is still never touched.
+        /// </remarks>
+        private static void CleanupLegacyRootCopiesOnce()
+        {
+            if (Interlocked.Exchange(ref _legacyRootSweepDone, 1) != 0)
+            {
+                return;
+            }
+
+            string root = Path.GetTempPath();
+            string dedicated = Path.Combine(root, DecryptedTempFolderName);
+            try
+            {
+                foreach (string stalePath in Directory.GetFiles(root, DecryptedCopyPrefix + "*.*"))
+                {
+                    try
+                    {
+                        // Never touch anything inside the dedicated folder from here; the sweep above owns it.
+                        if (string.Equals(Path.GetDirectoryName(stalePath), dedicated, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        string ownerTag;
+                        if (TryReadOwnerTag(Path.GetFileName(stalePath), out ownerTag))
+                        {
+                            if (IsOwnerAlive(ownerTag))
+                            {
+                                continue;
+                            }
+
+                            File.Delete(stalePath);
+                            continue;
+                        }
+
+                        if (DateTime.UtcNow - File.GetLastWriteTimeUtc(stalePath) > DecryptedCopyMaxAge)
+                        {
+                            File.Delete(stalePath);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // A file that is still in use belongs to a running instance and is left alone.
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // The temp root cannot be enumerated: nothing can be done here.
+            }
+        }
+
+        /// <summary>Guards <see cref="CleanupLegacyRootCopiesOnce"/> so the legacy sweep runs once per process.</summary>
+        private static int _legacyRootSweepDone;
 
         #endregion
         #region Deferred Delete Queue
@@ -3316,7 +3424,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A reset is the one point every load passes through, so the sweep of the previous runs belongs here as
             // well: the registration path only runs for a session that decrypts something, which left the plaintext of
             // a crashed run in the temp folder until the next one did.
-            CleanupStaleDecryptedFiles();
+            // It runs on a pool thread because this method is called from the load start on the UI thread: enumerating
+            // the temp folder and opening a process per stale copy froze the window before any progress was reported.
+            // The sweep touches only files listed in that folder, so carrying it out after the caller returns is safe.
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    CleanupStaleDecryptedFiles();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"ResetEncryptedSession: the stale-copy sweep failed: {ex.Message}");
+                }
+            });
 
             // The cached folder scans belong to the file set that just went away, and the folder contents may have
             // been edited between the two loads.
@@ -3988,7 +4109,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         FsbDecryptOutcome sessionOutcome = FsbDecryptOutcome.NotDecrypted;
                         if (!string.IsNullOrEmpty(sessionPassword)
-                            && TryDecryptFsbFile(file, sessionPassword, CancellationToken.None, out _, out sessionOutcome))
+                            && TryDecryptFsbFile(file, sessionPassword, token, out _, out sessionOutcome))
                         {
                             // The session keyword opened this container as well, so it is recorded for the file and
                             // published to the pool the other workers read.
@@ -4009,7 +4130,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     supplied++;
                     suppliedAny = true;
                     FsbDecryptOutcome keywordOutcome;
-                    if (TryDecryptFsbFile(file, keyword, CancellationToken.None, out _, out keywordOutcome))
+                    if (TryDecryptFsbFile(file, keyword, token, out _, out keywordOutcome))
                     {
                         // The per-file answer is written under PasswordLock - the dialog now runs outside it, so a
                         // UI-thread reader (ResetEncryptedSession, ConfirmPassword) can observe these fields - and the
@@ -4053,7 +4174,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     for (int i = pending.Count - 1; i >= 0; i--)
                     {
                         FsbDecryptOutcome retryOutcome;
-                        if (!TryDecryptFsbFile(pending[i], sessionKey, CancellationToken.None, out _, out retryOutcome))
+                        if (!TryDecryptFsbFile(pending[i], sessionKey, token, out _, out retryOutcome))
                         {
                             if (retryOutcome == FsbDecryptOutcome.StorageFailure)
                             {
@@ -4105,7 +4226,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "Add the whole game folder instead of the audio file alone:\n" +
                 "  - Drag the game folder (the folder that contains the game executable and the *_Data folder) into the window, or\n" +
                 "  - Use File > Open Folder... (Ctrl+Shift+O) and select it.\n\n" +
-                "If the automatic search still fails, this container uses a variant the program does not implement.\n" +
+                "If the automatic search still fails, this container uses a variant the program does not implement.\n\n" +
                 "Please report it here:\n" +
                 "https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues";
 
@@ -4412,16 +4533,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 return keys;
             });
-        }
-
-        /// <summary>
-        /// Finds the FMOD settings marker in one asset file and returns every key-like token beside it.
-        /// </summary>
-        /// <param name="assetPath">Asset file to scan.</param>
-        /// <returns>The candidates, possibly empty.</returns>
-        private static List<string> FindKeysInAsset(string assetPath)
-        {
-            return FindKeysInAsset(assetPath, CancellationToken.None, out _);
         }
 
         /// <summary>
@@ -4791,11 +4902,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns><c>true</c> when a decrypted container is available for parsing.</returns>
         public static bool TryDecryptEncryptedFsb(string path, Action<string, int> progressReporter, out string decryptedPath)
         {
+            return TryDecryptEncryptedFsb(path, progressReporter, CancellationToken.None, out decryptedPath);
+        }
+
+        /// <summary>
+        /// Decrypts the container at <paramref name="path"/> so it can be parsed, honouring a cancellation token.
+        /// </summary>
+        /// <param name="path">Container path that could not be read as a plain FSB file.</param>
+        /// <param name="progressReporter">Optional status reporter.</param>
+        /// <param name="token">Token of the load this runs under; cancelling it aborts the decryption.</param>
+        /// <param name="decryptedPath">Receives the decrypted copy path on success.</param>
+        /// <returns><c>true</c> when a decrypted container is available for parsing.</returns>
+        /// <remarks>
+        /// The load path used to pass <see cref="CancellationToken.None"/> to every decryption, so closing the window or
+        /// cancelling a load left a multi-gigabyte plaintext copy streaming to completion.
+        /// </remarks>
+        public static bool TryDecryptEncryptedFsb(string path, Action<string, int> progressReporter,
+            CancellationToken token, out string decryptedPath)
+        {
             decryptedPath = null;
 
             string keyword;
             string sessionPassword;
             bool sessionConfirmed;
+
+            // Cancelled before anything was tried: report "no decrypted copy" without writing one.
+            if (token.IsCancellationRequested)
+            {
+                return false;
+            }
 
             // Only the session state is read under the lock. Decrypting the container used to happen while holding it,
             // which made every analysis worker that met an encrypted container wait for the one before it - one
@@ -4810,11 +4945,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A keyword chosen for this file by the encrypted-file dialog wins over the session default.
             FsbDecryptOutcome outcome = FsbDecryptOutcome.NotDecrypted;
             if (!string.IsNullOrEmpty(keyword)
-                && TryDecryptFsbFile(path, keyword, CancellationToken.None, out decryptedPath, out outcome))
+                && TryDecryptFsbFile(path, keyword, token, out decryptedPath, out outcome))
             {
                 ConfirmPassword();
                 ReportDecrypted(progressReporter, path);
                 return true;
+            }
+
+            // The load was cancelled while the container was being decrypted; do not fall through to the key prompt
+            // and the batch wait, which would run on a load the user already abandoned.
+            if (token.IsCancellationRequested)
+            {
+                return false;
             }
 
             if (outcome == FsbDecryptOutcome.StorageFailure)
@@ -4825,7 +4967,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // A key that already opened one container is reused without asking again.
             if (!string.IsNullOrEmpty(sessionPassword))
             {
-                if (TryDecryptFsbFile(path, sessionPassword, CancellationToken.None, out decryptedPath, out outcome))
+                if (TryDecryptFsbFile(path, sessionPassword, token, out decryptedPath, out outcome))
                 {
                     ConfirmPassword();
                     ReportDecrypted(progressReporter, path);
@@ -4884,7 +5026,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (batchCandidates != null && batchCandidates.Count > 0)
                     {
-                        RunEncryptionBatch(batchCandidates, CancellationToken.None);
+                        RunEncryptionBatch(batchCandidates, token);
                     }
                 }
                 finally
@@ -4898,7 +5040,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             else if (waitForBatch)
             {
                 // Bounded: a batch that never answers must not turn one encrypted container into a hung worker.
-                WaitForBatchAnswers(CancellationToken.None);
+                WaitForBatchAnswers(token);
             }
 
             lock (PasswordLock)
@@ -4907,11 +5049,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             if (!string.IsNullOrEmpty(keyword)
-                && TryDecryptFsbFile(path, keyword, CancellationToken.None, out decryptedPath, out outcome))
+                && TryDecryptFsbFile(path, keyword, token, out decryptedPath, out outcome))
             {
                 ConfirmPassword();
                 ReportDecrypted(progressReporter, path);
                 return true;
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return false;
             }
 
             if (outcome == FsbDecryptOutcome.StorageFailure)

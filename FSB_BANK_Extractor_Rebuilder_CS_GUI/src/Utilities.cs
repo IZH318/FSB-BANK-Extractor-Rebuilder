@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -39,6 +39,140 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     /// </remarks>
     public static partial class Utilities
     {
+        #region Log Storage
+
+        /// <summary>
+        /// The sub-folder of the installation directory that receives every log this application writes.
+        /// </summary>
+        internal const string LogFolderName = "logs";
+
+        /// <summary>
+        /// Returns the folder every log file is written to: <c>logs</c> beside the executable.
+        /// </summary>
+        /// <returns>The log folder path, or <c>null</c> when it cannot be determined.</returns>
+        /// <remarks>
+        /// Logs used to be split three ways - crash reports under <c>%LOCALAPPDATA%</c>, extraction and rebuild logs
+        /// next to the output the user chose, and operation error logs loose in the installation folder - so nothing
+        /// could be collected from one place when a user reported a problem. Everything now lives in a single
+        /// <c>logs</c> folder beside the executable, which is also the folder a portable copy travels with.
+        ///
+        /// A read-only installation (Program Files installed with asInvoker) cannot be written, so this helper only
+        /// reports the folder; each writer falls back to <c>%LOCALAPPDATA%</c> when creating or writing the file
+        /// fails, which keeps the log reachable instead of losing it.
+        /// </remarks>
+        internal static string GetLogDirectory()
+        {
+            string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            if (string.IsNullOrEmpty(baseDirectory))
+            {
+                return null;
+            }
+
+            try
+            {
+                return Path.Combine(baseDirectory, LogFolderName);
+            }
+            catch (ArgumentException)
+            {
+                // A base directory that cannot form a path cannot receive a log either.
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Returns the <c>%LOCALAPPDATA%</c> log folder used when the installation directory cannot be written.
+        /// </summary>
+        /// <returns>The fallback folder path, or <c>null</c> when the profile path is unavailable.</returns>
+        internal static string GetFallbackLogDirectory()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(localAppData))
+            {
+                return null;
+            }
+
+            try
+            {
+                return Path.Combine(localAppData, ApplicationFolderName, LogFolderName);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The application folder created inside the user profile, used only for the read-only-install fallback.
+        /// </summary>
+        internal const string ApplicationFolderName = "FSB_BANK_Extractor";
+
+        /// <summary>
+        /// Opens a log file in the shared <c>logs</c> folder beside the executable.
+        /// </summary>
+        /// <param name="fileName">The log file name. Must not be null or empty.</param>
+        /// <param name="logPath">The path that was actually opened, or <c>null</c> when none could be.</param>
+        /// <returns>A writer; it records nothing when no folder could be opened.</returns>
+        /// <remarks>
+        /// A read-only installation folder (Program Files with asInvoker) cannot receive the file, so the fallback
+        /// folder is tried before giving up. The three verbose logs (batch extraction, single-file extraction and
+        /// rebuild) all open their file here, so none of them can point at the output directory again. The two error
+        /// reports (the crash log in <c>Program.cs</c> and the operation error log) resolve their location through
+        /// <see cref="GetLogDirectory"/> and <see cref="GetFallbackLogDirectory"/> but write through their own code,
+        /// because they must keep working while the rest of the application may already be unusable.
+        ///
+        /// The writer never throws. When both folders fail, the returned writer is closed and <paramref name="logPath"/>
+        /// is <c>null</c>, so a caller can report the failure instead of claiming the log exists.
+        /// </remarks>
+        internal static LogWriter CreateLogWriter(string fileName, out string logPath)
+        {
+            logPath = null;
+
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return new LogWriter(null);
+            }
+
+            string[] candidateDirectories =
+            {
+                GetLogDirectory(),
+                GetFallbackLogDirectory()
+            };
+
+            foreach (string directory in candidateDirectories)
+            {
+                if (string.IsNullOrEmpty(directory))
+                {
+                    continue;
+                }
+
+                string candidatePath;
+                try
+                {
+                    Directory.CreateDirectory(directory);
+                    candidatePath = Path.Combine(directory, fileName);
+                }
+                catch (Exception)
+                {
+                    // A missing, read-only or otherwise unusable location is skipped so the next one can be tried.
+                    continue;
+                }
+
+                var writer = new LogWriter(candidatePath);
+                if (writer.IsOpen)
+                {
+                    logPath = candidatePath;
+                    return writer;
+                }
+
+                writer.Dispose();
+            }
+
+            // Nothing could be opened: every write is discarded, which is what an empty folder list would produce.
+            return new LogWriter(null);
+        }
+
+        #endregion
+
         #region Constants & Magic Numbers
 
         /// <summary>
@@ -186,7 +320,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int SMPL_FIXED_DATA_SIZE = 36;
         private const int SMPL_LOOP_SIZE = 24;
         private const int SMPL_CHUNK_DATA_SIZE = SMPL_FIXED_DATA_SIZE + SMPL_LOOP_SIZE; // 60
-        private const int SMPL_CHUNK_TOTAL_SIZE = 8 + SMPL_CHUNK_DATA_SIZE;             // 68 (tag + size + data)
+        internal const int SMPL_CHUNK_TOTAL_SIZE = 8 + SMPL_CHUNK_DATA_SIZE;             // 68 (tag + size + data)
         private const int SMPL_NANOSECONDS_PER_SECOND = 1000000000;
         private const uint SMPL_MIDI_UNITY_NOTE = 60;
         private const uint SMPL_FORWARD_LOOP_TYPE = 0;

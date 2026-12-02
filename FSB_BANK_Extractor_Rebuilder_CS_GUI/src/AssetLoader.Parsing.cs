@@ -21,7 +21,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -121,7 +121,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!knownVersion && offset == 0)
             {
                 string decryptedPath;
-                if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath))
+                if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, LoadToken, out decryptedPath))
                 {
                     path = decryptedPath;
                     version = Utilities.GetFsbVersion(path, 0);
@@ -212,6 +212,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 List<TreeNode> newNodes = new List<TreeNode>();
                 int numSub = 0;
+                bool subCountFailed = false;
 
                 // Only the handle-creating and handle-deriving Core calls are serialized here. The
                 // per-sub-sound metadata gathering that follows runs outside the lock on purpose:
@@ -235,7 +236,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // releasing the handle read by the sub-sound walk below.
                         containerLease = _fmodManager.RegisterContainer(path, offset, sound);
 
-                        sound.getNumSubSounds(out numSub);
+                        // A failed count must not be mistaken for "this container has no sub-sounds": the branch
+                        // below publishes a single container-level stream for numSub == 0, which would attach a real
+                        // data window to a handle that was never a sub-sound. Record the failure and report it.
+                        subCountFailed = sound.getNumSubSounds(out numSub) != RESULT.OK;
                     }
                 }
 
@@ -247,7 +251,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // sample count, rate, channel count and codec of every sub-sound, while the Core walk below costs
                     // about 23 ms per sub-sound. That walk stays for every other container, for a table that cannot be
                     // read, and for a table that does not account for every sub-sound the container declares.
-                    if (numSub > 0 && !TryAppendFsb5SampleTableNodes(path, offset, numSub, progressReporter, newNodes))
+                    if (!subCountFailed && numSub > 0 && !TryAppendFsb5SampleTableNodes(path, offset, numSub, progressReporter, newNodes))
                     {
                         for (int i = 0; i < numSub; i++)
                         {
@@ -282,6 +286,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // handle is cleared here; releasing it is left to the owning parent handle below.
                             Utilities.SafeClearHandle(ref subSound);
                         }
+                    }
+                    else if (subCountFailed)
+                    {
+                        // The sub-sound count could not be read. The Core walk cannot be driven without it, but the
+                        // handle must not be published as one container-level stream either: that produced a node
+                        // whose metadata, extraction and playback all came from the wrong level. FSB5 is retried from
+                        // its sample table by the caller, so this line only says the Core count is unavailable.
+                        progressReporter($"[WARNING] The sub-sound count of the container at 0x{offset:X} could not be read; it is enumerated from its sample table instead.", 100);
                     }
                     else if (numSub == 0)
                     {
@@ -520,13 +532,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Carry the loop points into the metadata, both as PCM samples and as milliseconds. Extraction uses
             // the sample pair to emit a WAV smpl chunk, which is what keeps the loop across a rebuild.
+            // The type-3 payload is untrusted, so the range is validated against this entry's own sample count
+            // before it is published: an inverted or out-of-range loop used to reach AudioInfo and the rebuild
+            // manifest, where every consumer silently clamped it away while the details panel still showed it.
             if (loopInfos != null && entry.Index >= 0 && entry.Index < loopInfos.Length && loopInfos[entry.Index].HasLoop)
             {
                 Utilities.Fsb5LoopInfo loop = loopInfos[entry.Index];
-                info.LoopStartSamples = loop.LoopStartSample;
-                info.LoopEndSamples = loop.LoopEndSample;
-                info.LoopStart = Utilities.SamplesToMs(loop.LoopStartSample, info.Frequency);
-                info.LoopEnd = Utilities.SamplesToMs(loop.LoopEndSample, info.Frequency);
+                long entrySampleCount = Math.Max(0, entry.SampleCount);
+
+                // Clamp into the entry instead of rejecting it: the legacy path and every downstream consumer clamp
+                // an over-long loop, and an encoder padding the sound to a granule can leave the end a few samples
+                // past the declared count. Rejecting here would drop loops the previous release preserved.
+                long loopStart = Math.Min(loop.LoopStartSample, entrySampleCount);
+                long loopEnd = Math.Min(loop.LoopEndSample, entrySampleCount);
+                if (entrySampleCount > 0 && loopStart < loopEnd)
+                {
+                    info.LoopStartSamples = (uint)loopStart;
+                    info.LoopEndSamples = (uint)loopEnd;
+                    info.LoopStart = Utilities.SamplesToMs((uint)loopStart, info.Frequency);
+                    info.LoopEnd = Utilities.SamplesToMs((uint)loopEnd, info.Frequency);
+                }
+                else
+                {
+                    // Debug-only on purpose: the sub-sound itself is still published successfully, and the only
+                    // user-visible diagnostics channel appends everything to the "Failed items:" list.
+                    System.Diagnostics.Debug.WriteLine(
+                        $"TryCreateFsb5SampleInfo: sample {entry.Index} declares an unusable loop ({loop.LoopStartSample}..{loop.LoopEndSample} of {entrySampleCount} samples); it is ignored.");
+                }
             }
 
             switch (codec)
@@ -1554,13 +1586,51 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         bool isLooping = (mode & ((uint)FsbModeFlags.LoopNormal | (uint)FsbModeFlags.LoopBidi)) != 0;
 
+                        // A loop window is validated before it is published: the header is untrusted, and a start past
+                        // the sample end (or an inverted range) used to reach AudioInfo and the manifest, where every
+                        // consumer silently dropped it. Clamp both ends into the sample and drop the loop when the
+                        // result is empty, so the mouse and sample views agree with what decoding will actually do.
+                        if (isLooping)
+                        {
+                            if (loopStart > lengthSamples)
+                            {
+                                loopStart = lengthSamples;
+                            }
+                            if (loopEnd > lengthSamples)
+                            {
+                                loopEnd = lengthSamples;
+                            }
+                            if (loopEnd <= loopStart)
+                            {
+                                progressReporter(
+                                    $"[WARNING] FSB{version} sample {i} declares an empty or inverted loop ({loopStart}..{loopEnd} of {lengthSamples}); the loop is ignored.",
+                                    100);
+                                isLooping = false;
+                                loopStart = 0;
+                                loopEnd = 0;
+                            }
+                        }
+
+                        // The container-relative offset is kept in 64 bits while it is computed; a value that does not
+                        // fit the published uint would wrap and address the wrong bytes, so it is clamped the same way
+                        // the data length is.
+                        long relativeDataOffset = sampleDataPointer - offset;
+                        if (relativeDataOffset < 0 || relativeDataOffset > uint.MaxValue)
+                        {
+                            progressReporter(
+                                $"[WARNING] FSB{version} sample {i} data offset {relativeDataOffset} is outside the representable range; reporting a zero window.",
+                                100);
+                            relativeDataOffset = 0;
+                            sampleDataLength = 0;
+                        }
+
                         var info = new AudioInfo
                         {
                             Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
                             Index = i,
                             SourcePath = path,
                             FileOffset = offset,
-                            DataOffset = (uint)(sampleDataPointer - offset),
+                            DataOffset = (uint)relativeDataOffset,
                             DataLength = sampleDataLength,
                             CeltLibVersion = sampleCeltVersion,
                             NonInterleaved = (globalMode & LegacyFlagNotInterleaved) != 0,
@@ -1575,7 +1645,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Mode = (MODE)mode,
                             ModeIsFsbSample = true,
                             LoopStart = isLooping ? loopStart : 0,
-                            LoopEnd = isLooping ? (loopEnd > lengthSamples ? lengthSamples : loopEnd) : 0,
+                            LoopEnd = isLooping ? loopEnd : 0,
                             LoopStartSamples = isLooping ? loopStart : 0,
                             LoopEndSamples = isLooping ? loopEnd : 0
                         };

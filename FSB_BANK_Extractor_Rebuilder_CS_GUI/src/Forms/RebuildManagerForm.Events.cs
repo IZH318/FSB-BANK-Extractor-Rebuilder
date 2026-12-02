@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -303,12 +303,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     $"Applied {finalApplyList.Count - errorCount} of {finalApplyList.Count} replacements.");
                                 if (errorCount > 0)
                                 {
-                                    report.Append($"\n\n{errorCount} file(s) could not be used and are marked [ERR]. Fix them before starting the build.");
+                                    report.Append($"\n\n{errorCount} file(s) could not be used and are marked [ERR].\n\nFix them before starting the build.");
                                 }
 
                                 if (longCount > 0)
                                 {
-                                    report.Append($"\n\n{longCount} file(s) are longer than the original. {MSG_LONG_BODY}");
+                                    report.Append($"\n\n{longCount} file(s) are longer than the original.\n\n{MSG_LONG_BODY}");
                                 }
 
                                 MessageBox.Show(report.ToString(), "Result", MessageBoxButtons.OK,
@@ -327,7 +327,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     catch (Exception ex)
                     {
                         SetWorkingState(false, "[ERROR] " + ex.Message);
-                        MessageBox.Show($"An error occurred during auto-match: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show($"An error occurred during auto-match:\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                     finally
                     {
@@ -584,7 +584,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Prevent the build from starting if there are validation errors.
             if (errorCount > 0)
             {
-                MessageBox.Show($"There are {errorCount} file(s) with errors (invalid or not found).\nPlease fix them before starting the build.", "Build Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"There are {errorCount} file(s) with errors (invalid or not found).\n\nPlease fix them before starting the build.", "Build Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 this.DialogResult = DialogResult.None;
                 return;
             }
@@ -603,7 +603,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Confirm with the user if no replacements are selected, as this will only re-encode the original files.
             if (ResultBatchItems.Count == 0)
             {
-                if (MessageBox.Show("No items selected for replacement.\n\nThis will rebuild the FSB with original files using the new encoding format. Proceed?", "Confirm Rebuild", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
+                if (MessageBox.Show("No items selected for replacement.\n\nThis will rebuild the FSB with original files using the new encoding format.\n\nProceed?", "Confirm Rebuild", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 {
                     this.DialogResult = DialogResult.None;
                     return;

@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -104,6 +104,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     rate = info.Frequency;
                 }
 
+                // A format FMOD cannot describe is refused here only for zero channels or negative bits: both leave the
+                // header without a usable frame layout. A zero bit depth is not a failure though: FMOD reports 0 when
+                // it does not know, and the fallback below substitutes 16 bits. A non-byte-aligned bit depth is also
+                // normalized to a byte-aligned fallback below, not rejected.
+                if (ch < 1 || bits < 0)
+                {
+                    Utilities.RecordDiagnostic($"Sub-sound '{info.Name}' was not written: FMOD reported an unusable format ({ch} channels, {bits} bits).");
+                    System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync: sub-sound '{info.Name}' was not written: unusable format ({ch} channels, {bits} bits).");
+                    return -1;
+                }
+
+                // A zero or non-byte-aligned bit depth falls back to the sample's own value and then to 16 bits,
+                // keeping the WAV header byte-aligned.
+                if (bits <= 0 || (bits % 8) != 0)
+                {
+                    int fallbackBits = info.Bits > 0 ? info.Bits : 16;
+                    if ((fallbackBits % 8) != 0)
+                    {
+                        fallbackBits = 16;
+                    }
+                    if (bits != fallbackBits)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"ExtractSoundDataAsync: sub-sound '{info.Name}' reported {bits} bits; using {fallbackBits}.");
+                        bits = fallbackBits;
+                    }
+                }
+
                 // RIFF 8-bit PCM is always unsigned while an FSB payload may store it signed. The in-memory
                 // direct-PCM path already applies this sign flip; the streaming path wrote the raw bytes, so the
                 // same sample changed polarity depending on which path produced it.
@@ -112,12 +139,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The WAV header carries the data length in a signed 32-bit field and counts 36 of its bytes in the RIFF
                 // chunk size, so 'int.MaxValue - 36' is the largest PCM length a header can describe. A longer sound
                 // would make '36 + lenBytes' wrap and publish a file whose declared sizes are bogus, so it is refused
-                // before anything is written. A zero length has nothing to write at all and is refused for every codec:
-                // an FSB5 MPEG sub-sound whose container declares no sample count reports PCMBYTES 0, and the old MPEG
-                // exemption published that as a successful header-only WAV. The caller then falls back to the in-memory
-                // decoder, whose MPEG path reads to EOF and rebuilds the header from the bytes actually decoded.
+                // before anything is written. The loop chunk adds its own 68 bytes to that RIFF total, so a sample
+                // that carries loop points has a lower ceiling; both are checked because the loop is resolved below.
+                // A zero length has nothing to write at all and is refused for every codec: publishing a 44-byte
+                // header alone would report an empty extraction as a success. An FSB5 MPEG sub-sound whose container
+                // declares no sample count reports PCMBYTES 0 and used to hit the old MPEG exemption; the caller's
+                // MPEG plan now routes it to the in-memory decoder or refuses it before this check is reached.
                 const int riffSizeOverhead = 36;
                 bool lengthTooLarge = lenBytes > int.MaxValue - riffSizeOverhead;
+                if (!lengthTooLarge)
+                {
+                    // CreateWavHeader writes '36 + smplSize + length' into the RIFF chunk size and the same total into
+                    // the header it returns, so a length in the window just below the plain ceiling would wrap once the
+                    // loop chunk is present.
+                    int frameSizeForLoop = (ch > 0 ? ch : 1) * ((bits > 0 ? bits : 16) / 8);
+                    int frameCountForLoop = frameSizeForLoop > 0 ? (int)(lenBytes / frameSizeForLoop) : 0;
+                    Utilities.ResolveWavLoopSamples(info, frameCountForLoop, out uint? probeLoopStart, out uint? probeLoopEnd);
+                    if (probeLoopStart.HasValue && probeLoopEnd.HasValue)
+                    {
+                        lengthTooLarge = lenBytes > int.MaxValue - riffSizeOverhead - Utilities.SMPL_CHUNK_TOTAL_SIZE;
+                    }
+                }
                 if (lengthTooLarge || lenBytes == 0)
                 {
                     string reason = lengthTooLarge
@@ -222,6 +264,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             return -1;
                         }
+
+                        // The item is still published as a success below, so the truncation cannot go to the failure
+                        // list: that list is fed by RecordDiagnostic and would name a truncated item under
+                        // "Failed items:" while the run still counts it as written. The status line carries it
+                        // instead, which is where a recoverable notice belongs and which is visible in a release
+                        // build.
+                        progress?.Report(new ProgressReport(
+                            $"[WARNING] {info.Name}: stream ended early, {totalRead} of {lenBytes} PCM bytes decoded.", -1));
+                        System.Diagnostics.Debug.WriteLine(
+                            $"ExtractSoundDataAsync: '{info.Name}' was short: {totalRead}/{lenBytes} bytes.");
 
                         int newFrameCount = frameSize > 0 ? (int)(totalRead / frameSize) : 0;
                         Utilities.ResolveWavLoopSamples(info, newFrameCount, out uint? updatedLoopStart, out uint? updatedLoopEnd);
@@ -364,43 +416,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Thrown when <paramref name="overwriteExisting"/> is <c>false</c> and the destination already exists.
         /// </exception>
         /// <remarks>
-        /// The move happens on the same volume as the destination, so it is a rename rather than a copy. A
-        /// replacement tries <see cref="File.Replace(string, string, string)"/> and falls back to delete-then-move
-        /// on any IOException, PlatformNotSupportedException or UnauthorizedAccessException, not only where the
-        /// volume lacks replace support. That fallback deletes the old file before the move, so a failed move
-        /// leaves no destination file at all, even though it never leaves a truncated one.
+        /// The move happens on the same volume as the destination, so it is a rename rather than a copy. An overwrite
+        /// goes through <see cref="Utilities.ReplaceFileAtomic"/>, which replaces the destination in one step and
+        /// leaves the previous file untouched when that fails. Deleting the destination first and moving afterwards
+        /// was the earlier shape here; it destroyed the user's file whenever the move itself then failed.
         /// </remarks>
         private static void PublishExtractedFile(string partialPath, string outputPath, bool overwriteExisting)
         {
             if (!overwriteExisting)
             {
+                // A caller that did not ask to overwrite must still fail when the destination exists.
                 File.Move(partialPath, outputPath);
                 return;
             }
 
-            if (!File.Exists(outputPath))
-            {
-                File.Move(partialPath, outputPath);
-                return;
-            }
-
-            try
-            {
-                File.Replace(partialPath, outputPath, null);
-            }
-            catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
-            {
-                // A volume without replace support (or a destination with unusual attributes) falls back to
-                // removing the old file first; the scratch file is complete, so the window holds no bad data.
-                File.Delete(outputPath);
-                File.Move(partialPath, outputPath);
-            }
+            Utilities.ReplaceFileAtomic(partialPath, outputPath);
         }
 
         #endregion
         #region Session Log Cleanup
         /// <summary>
-        /// Disposes every per-directory logger created for the current extraction session.
+        /// Disposes the log writer created for the current extraction session.
         /// </summary>
         /// <remarks>
         /// <see cref="LogWriter.Dispose"/> is idempotent, so this is safe to call both when a session
@@ -492,7 +528,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     AppendCsvRecord(record, sb);
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                await Utilities.WriteAllTextAsync(filePath, sb.ToString(), encoding);
+
+                // Write beside the destination and swap it in, so a failed or cancelled export cannot destroy an
+                // existing CSV at that path. Writing straight to filePath truncated it before the first byte
+                // landed, which lost the previous export whenever the write then failed.
+                //
+                // The suffix is appended to the already-complete ".csv" name, so it cannot collide with the audio
+                // scratch path, which is the ".partial" of the WAV being extracted (two different files, and the
+                // two operations are mutually exclusive anyway).
+                string scratchPath = filePath + ".partial";
+                try
+                {
+                    await Utilities.WriteAllTextAsync(scratchPath, sb.ToString(), encoding);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Utilities.ReplaceFileAtomic(scratchPath, filePath);
+                }
+                finally
+                {
+                    Utilities.TryDeleteFile(scratchPath);
+                }
             }, cancellationToken);
         }
 
@@ -582,17 +636,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (data is EventNode eventNode && eventNode.EventObject.isValid())
                         {
-                            eventNode.EventObject.getID(out GUID id);
-                            guid = Utilities.GuidToString(id);
-                            eventNode.EventObject.getLength(out int len);
-                            duration = FormatCsvNumber(len);
+                            // Studio calls are serialised on the shared engine lock:
+                            // this row builder runs on a pool thread and used to race playback, the analyzer and the
+                            // parallel analysis workers, which all take the same lock.
+                            lock (_coreSystemLock)
+                            {
+                                eventNode.EventObject.getID(out GUID id);
+                                guid = Utilities.GuidToString(id);
+                                eventNode.EventObject.getLength(out int len);
+                                duration = FormatCsvNumber(len);
+                            }
                         }
                         else if (data is BankNode bankNode)
                         {
                             if (bankNode.BankObject.isValid())
                             {
-                                bankNode.BankObject.getID(out GUID id);
-                                guid = Utilities.GuidToString(id);
+                                lock (_coreSystemLock)
+                                {
+                                    bankNode.BankObject.getID(out GUID id);
+                                    guid = Utilities.GuidToString(id);
+                                }
                             }
                             source = Utilities.SanitizeCsvField(data.ExtraInfo);
                         }
@@ -632,16 +695,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="value">The numeric value to format. Must not be null.</param>
         /// <param name="format">An optional numeric format string such as "F2"; <c>null</c> uses the value's default format.</param>
-        /// <returns>The formatted value, passed through <see cref="Utilities.SanitizeCsvField"/>.</returns>
+        /// <returns>The formatted value, quoted when it contains a comma, double quote or line break.</returns>
         /// <remarks>
         /// The invariant culture is mandatory rather than cosmetic: on a comma-decimal locale such as de-DE a
         /// plain <c>ToString("F2")</c> renders 1.00 as "1,00", which every comma-separated reader - Excel
-        /// included - treats as two columns and shifts the whole row. Sanitizing the result is belt and
-        /// braces: a field that somehow still carries a separator is quoted instead of splitting the row.
+        /// included - treats as two columns and shifts the whole row.
+        ///
+        /// This does not go through <see cref="Utilities.SanitizeCsvField"/> in full: that helper prefixes an
+        /// apostrophe to a leading <c>+</c>, <c>-</c> or <c>@</c> to defuse spreadsheet formulas, which would turn
+        /// the legitimate number -1 into the text "'-1" and make a numeric column unparseable. A formatted number
+        /// cannot be a formula, so only the quoting half of that helper is needed here, and quoting is applied only
+        /// when the invariant rendering contains a comma, double quote or line break (a custom format string can).
         /// </remarks>
         private static string FormatCsvNumber(IFormattable value, string format = null)
         {
-            return Utilities.SanitizeCsvField(value.ToString(format, CultureInfo.InvariantCulture));
+            string text = value.ToString(format, CultureInfo.InvariantCulture);
+            if (text.IndexOf(',') < 0 && text.IndexOf('"') < 0
+                && text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0)
+            {
+                return text;
+            }
+
+            return "\"" + text.Replace("\"", "\"\"") + "\"";
         }
 
         #endregion

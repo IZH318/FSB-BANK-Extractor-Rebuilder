@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -128,10 +128,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="destinationPath">The file to replace or create. Must not be <c>null</c>.</param>
         /// <remarks>
         /// <c>File.Copy(source, destination, true)</c> truncates the destination before it copies, so a failure in
-        /// the middle leaves a partial file behind. This helper never deletes the destination first: on one volume it
-        /// uses <see cref="File.Replace(string, string, string)"/> and then <c>MoveFileEx</c> with
-        /// <c>MOVEFILE_REPLACE_EXISTING</c>, and otherwise it stages a complete copy beside the destination and moves
-        /// that into place, so a failed replacement leaves the previous file intact.
+        /// the middle leaves a partial file behind. An overwrite here never deletes the previous file first: on the
+        /// same volume the destination is replaced in one step, either by
+        /// <see cref="File.Replace(string, string, string)"/> or by <c>MoveFileEx</c> with
+        /// <c>MOVEFILE_REPLACE_EXISTING</c>; a different volume, or one that refuses both, gets a complete staged
+        /// copy moved into place. Every path therefore leaves the old file intact when the replacement fails.
         /// </remarks>
         public static void ReplaceFileAtomic(string sourcePath, string destinationPath)
         {
@@ -403,6 +404,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (string.IsNullOrEmpty(s))
             {
                 return "";
+            }
+
+            // A leading =, +, -, @ (or a leading tab/CR) makes Excel and LibreOffice treat the cell as a formula.
+            // Names and tags come from container bytes and from filenames, so they are attacker-controlled; a leading
+            // apostrophe is the spreadsheet convention that forces the value to stay text, and it is invisible in the
+            // cell. This has to run before the quoting test below because a neutralised value still needs quoting for
+            // any delimiter it contains.
+            char first = s[0];
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r')
+            {
+                s = "'" + s;
             }
 
             // Check for commas, double quotes, or newlines which require the field to be quoted according to CSV standards.

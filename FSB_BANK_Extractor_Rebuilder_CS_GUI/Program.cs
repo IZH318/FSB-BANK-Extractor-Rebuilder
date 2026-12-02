@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-13
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -37,16 +37,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string LOG_HEADER_SEPARATOR = "================================================================";
 
         /// <summary>
-        /// The application folder created inside the user profile to hold output that must not live in the installation directory.
-        /// </summary>
-        private const string LOG_FOLDER_NAME = "FSB_BANK_Extractor";
-
-        /// <summary>
-        /// The sub-folder that receives the crash log files.
-        /// </summary>
-        private const string LOG_SUBFOLDER_NAME = "logs";
-
-        /// <summary>
         /// 해당 애플리케이션의 주 진입점입니다.
         /// </summary>
         [STAThread]
@@ -65,7 +55,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new FSB_BANK_Extractor_Rebuilder_CS_GUI());
+
+            // The form is constructed before Application.Run installs the message loop, so an exception thrown by its
+            // constructor never reaches Application.ThreadException. Catch it here to record the crash log and show a
+            // single dialog instead of ending the process without a trace.
+            FSB_BANK_Extractor_Rebuilder_CS_GUI mainForm;
+            try
+            {
+                mainForm = new FSB_BANK_Extractor_Rebuilder_CS_GUI();
+            }
+            catch (Exception ex)
+            {
+                string startupLogPath = WriteCrashLog("Main form construction", ex);
+                string startupLogLocation = string.IsNullOrEmpty(startupLogPath)
+                    ? "(no log file could be written)"
+                    : startupLogPath;
+
+                MessageBox.Show(
+                    $"The application could not start.\n\nDetails were written to:\n{startupLogLocation}",
+                    "FSB BANK Extractor - Startup Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return;
+            }
+
+            Application.Run(mainForm);
         }
 
         /// <summary>
@@ -133,21 +147,41 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="details">The text to record, message and stack trace included.</param>
         /// <returns>The path of the log file that was written, or an empty string when no location was writable.</returns>
         /// <remarks>
-        /// The log goes under %LOCALAPPDATA%\FSB_BANK_Extractor\logs rather than next to the executable: the
-        /// installation folder is often read-only (Program Files) or protected by UAC, and a crash log that
-        /// cannot be written is worthless. The temp directory is used as the fallback, and failures to write
-        /// are swallowed because this code runs while the process is already dying.
+        /// The log goes into the <c>logs</c> folder beside the executable, the same folder every other log of this
+        /// application uses. The installation folder is often read-only (Program Files) or protected by UAC, so the
+        /// user profile and then the temp directory are tried as fallbacks; a crash log that cannot be written is
+        /// worthless. Failures to write are swallowed because this code runs while the process is already dying.
         /// </remarks>
         private static string WriteCrashLog(string source, string details)
         {
             string fileName = $"crash_{DateTime.Now:yyyyMMdd_HHmmss}.log";
             string text = BuildCrashLogText(source, details);
 
-            string[] candidateDirectories =
+            string[] candidateDirectories;
+            string tempDirectory;
+            try
             {
-                GetLocalAppDataLogDirectory(),
-                Path.Combine(Path.GetTempPath(), LOG_FOLDER_NAME, LOG_SUBFOLDER_NAME)
-            };
+                tempDirectory = Path.Combine(Path.GetTempPath(), Utilities.ApplicationFolderName, Utilities.LogFolderName);
+            }
+            catch (Exception)
+            {
+                // This runs in the crash handler: a location that cannot even be computed must not escape it.
+                tempDirectory = null;
+            }
+
+            try
+            {
+                candidateDirectories = new[]
+                {
+                    Utilities.GetLogDirectory(),
+                    Utilities.GetFallbackLogDirectory(),
+                    tempDirectory
+                };
+            }
+            catch (Exception)
+            {
+                candidateDirectories = new[] { tempDirectory };
+            }
 
             foreach (string directory in candidateDirectories)
             {
@@ -170,18 +204,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return string.Empty;
-        }
-
-        /// <summary>
-        /// Builds the log directory under the user profile.
-        /// </summary>
-        /// <returns>The log directory, or an empty string when the profile path is unavailable.</returns>
-        private static string GetLocalAppDataLogDirectory()
-        {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return string.IsNullOrEmpty(localAppData)
-                ? string.Empty
-                : Path.Combine(localAppData, LOG_FOLDER_NAME, LOG_SUBFOLDER_NAME);
         }
 
         /// <summary>

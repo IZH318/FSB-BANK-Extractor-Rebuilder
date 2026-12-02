@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -58,7 +58,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, $"An unexpected error occurred:\n{ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
             }
         }
@@ -85,7 +85,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, $"An unexpected error occurred:\n{ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
             }
         }
@@ -144,7 +144,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"An unexpected error occurred: {ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, $"An unexpected error occurred:\n{ex.Message}", UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
             }
         }
@@ -192,8 +192,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private Task _loadTask;
 
         /// <summary>
-        /// Counter bumped by every load, so a continuation that resolves after a newer load started can tell that it
-        /// has been superseded and discard its result instead of replacing the newer tree.
+        /// Counter bumped once by every load and compared after the asset await. A load is entered only through the
+        /// state gate of TryBeginOperation(Loading), and that state is restored to Idle in this method's finally,
+        /// so a newer load cannot start while this one is in flight: the comparison is defensive only and never
+        /// observes a newer generation today.
         /// </summary>
         private int _loadGeneration;
 
@@ -231,9 +233,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///  3) Perform asynchronous asset loading via AssetLoader.
         ///  4) Populate the TreeView with results.
         ///  5) Handle any errors that occurred during the process.
-        /// A run that is cancelled or superseded by a newer one before the splice begins never splices its nodes into
-        /// the TreeView: the generation is snapshotted before the await and compared after it. A cancel that arrives
-        /// once the splice has started is allowed to finish; a close still aborts it through CanTouchUi.
+        /// A run that is cancelled before the splice begins never splices its nodes into the TreeView: cancellation
+        /// and the generation snapshot taken before the await are checked after it. The generation comparison cannot
+        /// currently catch a superseded run, because TryBeginOperation keeps the state at Loading until this
+        /// method's finally, so no second load can start while this one is awaiting. A cancel that arrives once the
+        /// splice has started is allowed to finish; a close still aborts it through CanTouchUi.
         /// </remarks>
         /// <param name="inputPaths">An enumeration of file or directory paths to load.</param>
         private async Task LoadContextAsync(IEnumerable<string> inputPaths)
@@ -371,8 +375,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var result = await loadTask;
 
                     // AssetLoader aborts at a parallel-worker boundary, so a cancelled run still returns - with a node
-                    // list that is only a subset of the input. Neither that subset nor the result of a superseded run
-                    // may be shown, and the bar must not claim a completion that did not happen.
+                    // list that is only a subset of the input. That subset is not shown and the bar does not claim a
+                    // completion that did not happen. The generation comparison is defensive: the load state gate
+                    // keeps a second load out, so it always matches the value taken above.
                     if (cts.IsCancellationRequested || generation != _loadGeneration)
                     {
                         cancelled = true;
@@ -437,11 +442,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         string logFileName = await LogOperationErrorAsync("File Loading", failedFiles);
                         if (CanTouchUi)
                         {
+                            // A null path means the report could not be stored in any folder; the message must not
+                            // claim that it was.
+                            string logLine = string.IsNullOrEmpty(logFileName)
+                                ? "The detailed report could not be saved to a log file."
+                                : $"All errors have been recorded in the following log file:\n{logFileName}";
+
                             MessageBox.Show(
                                 this,
-                                $"{failedFiles.Count} errors occurred during the file loading process.\n\n" +
-                                $"All errors have been recorded in the following log file:\n" +
-                                $"{logFileName}",
+                                $"{failedFiles.Count} errors occurred during the file loading process.\n\n" + logLine,
                                 "File Load Error",
                                 MessageBoxButtons.OK,
                                 MessageBoxIcon.Warning
@@ -514,7 +523,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 // The search index caches the texts and paths it was built from, so it is rebuilt here
                                 // or a query would keep reporting the pre-refresh names.
                                 _searchController.SetDataSource(_originalNodes);
-                                MessageBox.Show("Strings Bank loaded. Node names have been refreshed.", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                MessageBox.Show("Strings Bank loaded.\n\nNode names have been refreshed.", UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             else
                             {
@@ -524,7 +533,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show($"Failed to load strings bank: {ex.Message}", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show($"Failed to load strings bank:\n{ex.Message}", UiConstants.MsgError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }
             }

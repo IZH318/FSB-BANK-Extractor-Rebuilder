@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -71,6 +71,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string StatusInitializing = "[INITIALIZING] Preparing to load files...";
             public const string StatusNoCompatibleFiles = "[READY] Nothing to load: drop a .bank or .fsb file, or a folder that contains one.";
             public const string StatusPlaybackLoading = "[PLAYBACK] Loading audio stream...";
+
+            /// <summary>
+            /// Status shown when the selection carries nothing the engine can start.
+            /// </summary>
+            /// <remarks>
+            /// An event that the runtime refused (an incompatible Studio version, or an FSB-only container) and a
+            /// bank or bus node have no playable object. Loading such a node used to leave the status line on
+            /// "Loading audio stream..." or, after the unbox threw, report a failed playback; neither says the
+            /// selection simply has no audio.
+            /// </remarks>
+            public const string StatusNoPlayableAudio = "[PLAYBACK] This item has no playable audio.";
             public const string StatusExtractionCancelled = "[CANCELLED] Extraction cancelled by user.";
             public const string StatusRebuildCancelled = "[CANCELLED] Rebuild cancelled by user.";
             public const string StatusLoadCancelled = "[CANCELLED] File loading cancelled by user.";
@@ -131,9 +142,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Default File Name Formats
             public const string NameFormatCsvExport = "FmodExport_{0:yyyy-MM-dd_HH-mm-ss-fff}.csv";
-            public const string NameFormatExtractionLog = "ExtractionLog_Single_{0:yyyy-MM-dd_HH-mm-ss}.log";
+            public const string NameFormatExtractionLog = "ExtractionLog_Single_{0:yyyy-MM-dd_HH-mm-ss-fff}.log";
             public const string NameFormatErrorLog = "ErrorLog_{0:yyyy-MM-dd_HH-mm-ss-fff}.log";
-            public const string NameFormatRebuildLog = "RebuildLog_{0:yyyy-MM-dd_HH-mm-ss}.log";
+            public const string NameFormatRebuildLog = "RebuildLog_{0:yyyy-MM-dd_HH-mm-ss-fff}.log";
 
             // Special Path Markers
             public const string PathMarkerSameAsSource = ExtractionService.PATH_FLAG_SAME_AS_SOURCE;
@@ -153,13 +164,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// </summary>
             public const int MainUpdateTimerInterval = 33;
             /// <summary>
+            /// The interval in milliseconds for the FMOD mixer timer.
+            /// </summary>
+            /// <remarks>
+            /// The mixer decodes a streamed sound into the output buffer only when it is ticked, and the buffer covers
+            /// about 16 ms, so this has to be well below that. Measured on the reference machine, the first audible
+            /// block arrived 35-46 ms after playSound at the 33 ms UI cadence and 14-15 ms at 5 ms.
+            /// </remarks>
+            public const int MixerTimerInterval = 5;
+            /// <summary>
             /// The delay in milliseconds for the auto-play debounce timer.
             /// </summary>
-            public const int AutoPlayDebounceTimerInterval = 250;
+            /// <remarks>
+            /// The timer coalesces rapid selection changes (holding an arrow key, dragging through the list) so a
+            /// scrolling user does not start and abandon a playback per item. A single deliberate selection is played
+            /// immediately: the timer is only armed when the previous change was less than this interval ago (see
+            /// IsRapidSelectionChange), so it is no longer pure latency in front of the first sound. The 120 ms value
+            /// sits above the keyboard repeat interval (about 31 ms), so a held key stays on the rapid path; 250 ms
+            /// delayed the start of every selection by a quarter of a second.
+            /// </remarks>
+            public const int AutoPlayDebounceTimerInterval = 120;
             /// <summary>
             /// The maximum value for the playback seek bar, providing a consistent range for position calculation.
             /// </summary>
             public const int SeekBarMax = 1000;
+
+            /// <summary>
+            /// Logical minimum width of the main window, converted to device pixels once the DPI is known.
+            /// </summary>
+            public const int MinWindowWidth = 750;
+
+            /// <summary>
+            /// Logical minimum height of the main window, converted to device pixels once the DPI is known.
+            /// </summary>
+            public const int MinWindowHeight = 480;
             /// <summary>
             /// The maximum number of indices that a single index-range input may expand to.
             /// </summary>

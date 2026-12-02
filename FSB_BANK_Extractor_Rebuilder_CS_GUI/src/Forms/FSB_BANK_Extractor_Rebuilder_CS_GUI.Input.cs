@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -200,10 +200,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return;
             }
 
-            // Update FMOD and playback UI only when idle to prevent conflicts.
+            // The mixer has its own faster timer; only the playback UI is refreshed here.
             if (_currentState == ApplicationState.Idle)
             {
-                _fmodManager.Update();
                 UpdatePlaybackStatus();
             }
 
@@ -213,6 +212,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 TimeSpan ts = _scanStopwatch.Elapsed;
                 lblElapsedTime.Text = string.Format(UiConstants.LblFormatElapsedLong, ts.Hours, ts.Minutes, ts.Seconds, ts.Milliseconds / 10);
             }
+        }
+
+        /// <summary>
+        /// Drives the FMOD mixer on its own, faster cadence.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
+        /// <remarks>
+        /// Kept separate from <see cref="MainUpdateTimer_Tick"/>: the mixer has to run faster than the output buffer
+        /// it fills, while the UI only needs about 30 fps. It runs regardless of the application state, because a
+        /// sound started right after a long load must not wait for the mixer to resume.
+        /// </remarks>
+        private void MixerTimer_Tick(object sender, EventArgs e)
+        {
+            if (_isClosing || this.IsDisposed)
+            {
+                return;
+            }
+
+            _fmodManager?.Update();
         }
 
         /// <summary>

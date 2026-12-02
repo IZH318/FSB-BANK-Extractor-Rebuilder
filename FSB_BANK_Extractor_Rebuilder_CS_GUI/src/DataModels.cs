@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -937,7 +937,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (IsUnsupportedFsb5Codec(fsb5Codec))
             {
                 return Unsupported(
-                    "FSB5 " + codecLabel + " cannot be rebuilt: FMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.",
+                    "FSB5 " + codecLabel + " cannot be rebuilt:\nFMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.",
                     version,
                     fsb5Codec);
             }
@@ -1006,10 +1006,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         private static bool IsUnsupportedFsb5Codec(int codec)
         {
+            // These are the codes the fsbankcl pipeline cannot rebuild: it enumerates the source through FMOD first
+            // (RebuildService.Workflow.SetupWorkspaceAsync), and the bundled FMOD build cannot open FSB5 GC-ADPCM, XMA,
+            // ATRAC9, Opus, IMA ADPCM or VAG. Routing them into the generic path only failed deep inside the workspace
+            // build, so they are rejected up front with a concrete reason instead.
+            //
+            // This is deliberately NOT the same set as AssetLoader.Discovery.IsInHouseFsb5Codec: CELT is absent here
+            // because it has its own same-codec splice path (RebuildService.Fsb5Celt), while VAG is present here but
+            // absent there because this build has no VAG FSB5 parser.
             return codec == Utilities.Fsb5CodecGcadpcm
                 || codec == Utilities.Fsb5CodecXma
                 || codec == Utilities.Fsb5CodecAt9
-                || codec == Utilities.Fsb5CodecOpus;
+                || codec == Utilities.Fsb5CodecOpus
+                || codec == Utilities.Fsb5CodecImaAdpcm
+                || codec == Utilities.Fsb5CodecVag;
         }
 
         private static SOUND_TYPE GetDefaultTargetFormat(int codec)

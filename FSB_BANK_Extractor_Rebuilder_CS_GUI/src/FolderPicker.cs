@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -38,7 +38,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 dialog.GetOptions(out FOS options);
-                dialog.SetOptions(options | FOS.PICKFOLDERS | FOS.FORCEFILESYSTEM | FOS.PATHMUSTEXIST);
+                dialog.SetOptions(options | FOS.PICKFOLDERS | FOS.FORCEFILESYSTEM | FOS.PATHMUSTEXIST | FOS.NOCHANGEDIR);
                 dialog.SetTitle(title);
 
                 int result = dialog.Show(owner);
@@ -83,6 +83,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         [Flags]
         private enum FOS : uint
         {
+            /// <summary>Restores the process working directory after the dialog closes.</summary>
+            NOCHANGEDIR = 0x00000008,
             PICKFOLDERS = 0x00000020,
             FORCEFILESYSTEM = 0x00000040,
             PATHMUSTEXIST = 0x00000800

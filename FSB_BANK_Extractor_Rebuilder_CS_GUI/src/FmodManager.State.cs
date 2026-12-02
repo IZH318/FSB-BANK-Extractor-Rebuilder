@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-14
+ *  - Last Update: 2026-12-03
  */
 
 using FMOD; // Core API
@@ -95,13 +95,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // seek bar on every tick while the user has the playback paused.
                         _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
                     }
+                    else
+                    {
+                        _currentSession.Channel.getPosition(out currentPos, TIMEUNIT.MS);
+                    }
                 }
                 else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
                 {
                     _currentSession.EventInstance.getPlaybackState(out PLAYBACK_STATE state);
                     _currentSession.EventInstance.getPaused(out bool eventPaused);
                     _currentSession.IsPaused = eventPaused;
-                    playing = state == PLAYBACK_STATE.PLAYING || state == PLAYBACK_STATE.STARTING;
+
+                    // SUSTAINING is an audible state: the event is sitting on a sustain point and will resume when the
+                    // parameter moves. Treating it as "finished" made the next tick tear the session down with Stop()
+                    // in the middle of the sound, so it is counted as playing here as well as in TogglePause.
+                    playing = state == PLAYBACK_STATE.PLAYING
+                        || state == PLAYBACK_STATE.STARTING
+                        || state == PLAYBACK_STATE.SUSTAINING;
                     if (playing || eventPaused)
                     {
                         _currentSession.EventInstance.getTimelinePosition(out int pos);
@@ -272,7 +282,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 else if (_currentSession.EventInstance.isValid())
                 {
-                    _currentSession.EventInstance.setTimelinePosition((int)targetMs);
+                    // setTimelinePosition takes an int; an unclamped uint above int.MaxValue used to wrap negative and
+                    // be rejected by FMOD. A session of unknown length can still be given any position, so the value
+                    // is saturated instead of wrapped.
+                    int timelineMs = targetMs > int.MaxValue ? int.MaxValue : (int)targetMs;
+                    _currentSession.EventInstance.setTimelinePosition(timelineMs);
                 }
             }
         }

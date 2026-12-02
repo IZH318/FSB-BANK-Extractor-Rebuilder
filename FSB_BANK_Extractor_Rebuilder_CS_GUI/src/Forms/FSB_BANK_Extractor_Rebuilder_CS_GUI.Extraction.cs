@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -83,7 +83,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             // Show a detailed success message with the standardized format.
                             if (!_isClosing && !IsDisposed)
                             {
-                                string successMessage = $"CSV Export Complete!\n\nSaved to: {sfd.FileName}";
+                                string successMessage = $"CSV Export Complete!\n\nSaved to:\n{sfd.FileName}";
                                 MessageBox.Show(successMessage, UiConstants.MsgSuccess, MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                         }
@@ -101,7 +101,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (!_isClosing && !IsDisposed)
                 {
-                    MessageBox.Show(this, $"An unexpected error occurred while exporting to CSV: {ex.Message}", UiConstants.MsgExportError, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(this, $"An unexpected error occurred while exporting to CSV:\n{ex.Message}", UiConstants.MsgExportError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 RestoreUiAfterError();
             }
@@ -268,7 +268,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         // If the path is invalid, re-prompt the user through the helper rather than by re-raising the
                         // combo-box event, which used to re-enter this same handler.
-                        MessageBox.Show(this, "The previously set custom path is no longer valid. Please select a new one.", "Invalid Path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(this, "The previously set custom path is no longer valid.\n\nPlease select a new one.", "Invalid Path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
                         if (PromptForCustomExtractPath() && !string.IsNullOrEmpty(_customExtractPath))
                         {
@@ -412,10 +412,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     });
 
                     // Step 4: Delegate the extraction task to the ExtractionService.
+                    // Captured before the await so the summary can tell the user whether a log was requested at all.
+                    bool verboseLogRequested = chkVerboseLog.Checked;
+
                     var (successCount, failCount, totalBytes, failures) = await _extractionService.ExtractAsync(
                         extractList,
                         userSelectedPath,
-                        chkVerboseLog.Checked,
+                        verboseLogRequested,
                         progressHandler,
                         cancellationToken
                     );
@@ -460,7 +463,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         if (failures.Count > MaxListedFailures)
                         {
-                            reportMessage += $"\n  ... and {failures.Count - MaxListedFailures} more (see the extraction log).";
+                            // The pointer is only honest when a log was actually requested: with the checkbox off
+                            // nothing was written, and the dialog used to send the user to a file that never existed.
+                            reportMessage += verboseLogRequested
+                                ? $"\n  ... and {failures.Count - MaxListedFailures} more (see the extraction log)."
+                                : $"\n  ... and {failures.Count - MaxListedFailures} more.";
                         }
                     }
 
@@ -487,7 +494,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // An exception here used to escape an async void call and reached the application-level handler, which
                 // announced that the program would close although it keeps running.
                 lblStatus.Text = $"[ERROR] {ex.Message}";
-                MessageBox.Show(this, $"An unexpected error occurred during extraction: {ex.Message}",
+                MessageBox.Show(this, $"An unexpected error occurred during extraction:\n{ex.Message}",
                     UiConstants.MsgExtractionError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 RestoreUiAfterError();
             }

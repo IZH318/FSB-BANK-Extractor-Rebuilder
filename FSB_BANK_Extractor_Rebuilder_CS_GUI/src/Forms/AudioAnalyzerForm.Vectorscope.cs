@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -293,13 +293,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     reader = subSound;
                 }
 
-                // Query the real sample format and the total length of the item once for the whole reader.
+                // Query the real sample format and the total length of the item once for the whole reader. The sample
+                // rate comes from the reader's own handle, the same one the position below is read from, so it always
+                // describes the domain the reader counts in.
                 SOUND_FORMAT format;
                 int channels;
                 int bits;
+                float readerRate;
                 lock (readerLock)
                 {
                     reader.getFormat(out _, out format, out channels, out bits);
+                    reader.getDefaults(out readerRate, out _);
+                }
+                if (readerRate <= 0)
+                {
+                    readerRate = _currentSampleRate;
                 }
                 uint totalBytes;
                 lock (readerLock)
@@ -337,7 +345,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     if (_isFormVisible && !_vectorscopeReadInFlight && IsVectorscopeChannelLive(syncLock))
                     {
                         bool attemptedRead;
-                        bool appended = ReadVectorscopeWindow(reader, syncLock, format, channels, bytesPerSample, bytesPerFrame, totalFrames, ref readerCursor, token, out attemptedRead);
+                        bool appended = ReadVectorscopeWindow(reader, syncLock, format, channels, bytesPerSample, bytesPerFrame, totalFrames, readerRate, ref readerCursor, token, out attemptedRead);
 
                         if (attemptedRead)
                         {
@@ -468,6 +476,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bytesPerSample">The size of one sample in bytes.</param>
         /// <param name="bytesPerFrame">The size of one interleaved frame in bytes.</param>
         /// <param name="totalFrames">The total number of frames in the item.</param>
+        /// <param name="sourceRate">The item's own sample rate, the domain of the position and of every frame count here.</param>
         /// <param name="readerCursor">The frame the next read will return, updated in place.</param>
         /// <param name="token">Cancels the read when the item changes or the form closes.</param>
         /// <param name="attemptedRead">True when a read of at least one block was attempted.</param>
@@ -482,17 +491,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes. A failure to open the handle earlier
         /// already disabled the reader, so the vectorscope keeps the 3.3.1 drawing.
         /// </remarks>
-        private bool ReadVectorscopeWindow(FMOD.Sound reader, object syncLock, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, ref long readerCursor, CancellationToken token, out bool attemptedRead)
+        private bool ReadVectorscopeWindow(FMOD.Sound reader, object syncLock, SOUND_FORMAT format, int channels, int bytesPerSample, int bytesPerFrame, long totalFrames, float sourceRate, ref long readerCursor, CancellationToken token, out bool attemptedRead)
         {
             attemptedRead = false;
             // Never start a read on top of one that is still running.
             _vectorscopeReadInFlight = true;
             try
             {
-                // The newest audible frame: the mixer position minus the output latency, both in PCM frames.
-                // getPosition(TIMEUNIT.PCM), the latency and seekData all work in PCM frames, not bytes. The
-                // liveness check runs under the same lock as the call, so a session torn down on another thread
-                // cannot be read here.
+                // The playback position is the newest audible frame plus the output latency: getPosition(TIMEUNIT.PCM)
+                // and seekData count in the item's own frames, not in bytes. The latency is in mixer output frames and
+                // is converted below. The liveness check runs under the same lock as the call, so a session torn down
+                // on another thread cannot be read here.
                 uint positionFrames;
                 lock (syncLock)
                 {
@@ -503,7 +512,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     _activeChannel.getPosition(out positionFrames, TIMEUNIT.PCM);
                 }
                 long latencyFrames = GetVectorscopeLatencyFrames(syncLock);
-                long targetFrame = positionFrames - latencyFrames;
+
+                // getPosition(TIMEUNIT.PCM), getLength(PCMBYTES), seekData and the frame counts derived from them all
+                // work in the item's own frames, so the position needs no conversion - measured with a 44.1 kHz item
+                // on a 48 kHz mixer, getPosition(PCM) advanced at 44.1 kHz. The latency does not share that domain: it
+                // comes from getDSPBufferSize, whose buffer length is in mixer output frames, so it is converted before
+                // it is subtracted from a position measured in the item's frames.
+                long sourceLatency = ConvertMixerFramesToSource(latencyFrames, sourceRate, syncLock);
+                long targetFrame = positionFrames - sourceLatency;
                 if (targetFrame < 0)
                 {
                     targetFrame = 0;
@@ -662,12 +678,80 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Rate Conversion & Mixer Sample Rate
+        /// <summary>
+        /// Converts a frame count from the mixer's output rate to the item's own sample rate.
+        /// </summary>
+        /// <param name="mixerFrames">A frame count reported at the mixer rate.</param>
+        /// <param name="sourceRate">The item's own sample rate.</param>
+        /// <param name="syncLock">The lock shared with teardown, taken for the one core-system query.</param>
+        /// <returns>The same duration expressed in the item's frames.</returns>
+        /// <remarks>
+        /// A source rate that could not be read, or a mixer rate that is unavailable, leaves the value untouched: the
+        /// two rates are normally equal and a guess would be worse than no conversion.
+        /// </remarks>
+        private long ConvertMixerFramesToSource(long mixerFrames, float sourceRate, object syncLock)
+        {
+            double mixerRate = GetMixerSampleRate(syncLock);
+            if (mixerRate <= 0 || sourceRate <= 0 || Math.Abs(mixerRate - sourceRate) < 0.5)
+            {
+                return mixerFrames;
+            }
+
+            return (long)Math.Round(mixerFrames * sourceRate / mixerRate);
+        }
+
+        /// <summary>
+        /// Returns the mixer's output sample rate, or 0 when it cannot be read.
+        /// </summary>
+        /// <param name="syncLock">The lock shared with teardown, so the query cannot race a release.</param>
+        /// <remarks>
+        /// The rate never changes while the engine runs - this program initialises the core system once and never calls
+        /// setSoftwareFormat - so it is cached after the first successful read. A failure is not cached, so a later
+        /// call can still pick it up.
+        /// </remarks>
+        private double GetMixerSampleRate(object syncLock)
+        {
+            if (_mixerSampleRate > 0)
+            {
+                return _mixerSampleRate;
+            }
+
+            if (!_coreSystem.hasHandle())
+            {
+                return 0;
+            }
+
+            RESULT result;
+            int samplerate;
+            lock (syncLock)
+            {
+                if (!IsAttachedSessionLive())
+                {
+                    return 0;
+                }
+                result = _coreSystem.getSoftwareFormat(out samplerate, out SPEAKERMODE _, out int _);
+            }
+
+            if (result == RESULT.OK && samplerate > 0)
+            {
+                _mixerSampleRate = samplerate;
+                return samplerate;
+            }
+
+            return 0;
+        }
+
+        /// <summary>The mixer output rate, once it has been read successfully.</summary>
+        private double _mixerSampleRate;
+
+        #endregion
         #region Vectorscope Latency Probing
         /// <summary>
-        /// Returns the output latency in PCM frames, derived once from the system DSP buffer size.
+        /// Returns the latency between the mixer position and the audible output, in mixer frames.
         /// </summary>
         /// <param name="syncLock">The lock the reader captured for the whole reader lifetime.</param>
-        /// <returns>The latency in PCM frames, clamped to a non-negative value.</returns>
+        /// <returns>The latency in mixer output frames, clamped to a non-negative value.</returns>
         private long GetVectorscopeLatencyFrames(object syncLock)
         {
             // The buffer size of the mixer never changes, so it is measured once and then cached.

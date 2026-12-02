@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -99,6 +99,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region Folder Cache Limits & Lifetimes
         /// <summary>Number of folder scans that are kept for the containers of the current session.</summary>
         private const int MaxCachedFolders = 32;
+
+        /// <summary>
+        /// Ceiling on the total number of candidate strings held by every cached folder scan.
+        /// </summary>
+        /// <remarks>
+        /// The folder count alone did not bound the memory: each entry may hold up to <see cref="MaxCandidates"/>
+        /// tokens, so 32 entries could retain about 1.9 million strings for the session. This keeps the cache small
+        /// enough to coexist with the decrypted-copy cache on the 32-bit build.
+        /// </remarks>
+        private const int MaxCachedCandidateStrings = 250000;
 
         /// <summary>
         /// How long a folder scan stays valid regardless of the folder's own write time. Editing a file inside a
@@ -900,12 +910,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Counts the candidate strings held by every cached folder scan; the caller holds <see cref="FolderCacheLock"/>.
+        /// </summary>
+        /// <returns>The total number of cached candidate strings.</returns>
+        private static long CountCachedCandidates()
+        {
+            long total = 0;
+            foreach (KeyValuePair<string, FolderCandidateEntry> pair in FolderCandidateCache)
+            {
+                total += pair.Value.Candidates.Count;
+            }
+            return total;
+        }
+
+        /// <summary>
         /// Drops the least recently used folder scan when the cache exceeds its bound; the caller holds
         /// <see cref="FolderCacheLock"/>.
         /// </summary>
         private static void TrimFolderCache()
         {
-            while (FolderCandidateCache.Count > MaxCachedFolders)
+            // Two bounds: the folder count, and the total number of cached candidate strings. The count alone allowed
+            // 32 folders x 60,000 tokens to stay resident, which is hundreds of megabytes of string data on top of the
+            // decrypted-copy cache (the 32-bit build has no room for both).
+            long cachedCandidates = CountCachedCandidates();
+            while (FolderCandidateCache.Count > MaxCachedFolders || cachedCandidates > MaxCachedCandidateStrings)
             {
                 string oldestKey = null;
                 long oldestStamp = long.MaxValue;
@@ -923,6 +951,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
+                cachedCandidates -= FolderCandidateCache[oldestKey].Candidates.Count;
                 FolderCandidateCache.Remove(oldestKey);
 
                 // The gate is deliberately kept: a worker may still be waiting on it or holding it. Dropping it here

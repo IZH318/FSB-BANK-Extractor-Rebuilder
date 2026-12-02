@@ -30,12 +30,13 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -96,6 +97,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A timer used to delay auto-play, preventing rapid playback triggers during quick selections.
         /// </summary>
         private readonly System.Windows.Forms.Timer _autoPlayDebounceTimer;
+
+        /// <summary>
+        /// Drives the FMOD mixer independently of the UI refresh rate.
+        /// </summary>
+        /// <remarks>
+        /// A streamed sound is decoded into the output buffer by <see cref="FmodManager.Update"/> only, so its
+        /// cadence is what decides how soon the first audible block reaches the device. Sharing the 33 ms UI timer
+        /// starved the mixer and delayed every playback; this one runs several times faster.
+        /// </remarks>
+        private readonly System.Windows.Forms.Timer _mixerTimer;
+
         /// <summary>
         /// A stopwatch to measure the duration of long-running operations like loading, extraction, and rebuilding.
         /// </summary>
@@ -199,8 +211,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (!_fmodManager.Initialize())
             {
                 string detail = string.IsNullOrEmpty(NativeFmod.LastLoadError)
-                    ? $"FMOD initialisation failed. Check fmod.dll and fmodstudio.dll in the runtime\\fmod\\native\\{NativeFmod.ArchFolderName} folder."
-                    : $"FMOD initialisation failed. The native modules could not be loaded: {NativeFmod.LastLoadError}";
+                    ? $"FMOD initialisation failed.\n\nCheck fmod.dll and fmodstudio.dll in the runtime\\fmod\\native\\{NativeFmod.ArchFolderName} folder."
+                    : $"FMOD initialisation failed.\n\nThe native modules could not be loaded:\n{NativeFmod.LastLoadError}";
 
                 MessageBox.Show(this, detail, UiConstants.MsgCriticalError, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 initializationFailureStatus = "[ERROR] FMOD initialization failed.";
@@ -232,12 +244,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Set up timers and event handlers for UI updates and interactions.
             treeViewInfo.AfterCheck += TreeViewInfo_AfterCheck;
 
-            // Main UI update timer (approx. 30fps).
+            // Main UI update timer (approx. 30fps). It is started from OnShown rather than here: the constructor still
+            // has work that can throw, and a MessageBox pumped from the constructor (the startup-error dialog shown by
+            // Program.Main) would let this timer tick against a half-built form.
             _mainUpdateTimer = new System.Windows.Forms.Timer { Interval = ControlConstants.MainUpdateTimerInterval };
             _mainUpdateTimer.Tick += MainUpdateTimer_Tick;
-            _mainUpdateTimer.Start();
 
-            // Auto-play debounce timer (approx. 250ms delay).
+            // Mixer timer, driven far faster than the UI tick.
+            // A streamed sound is only decoded into the output buffer by System::update, so the mixer starves
+            // between UI ticks: with both on the 33 ms timer the first audible block of a playback arrived 35-46 ms
+            // after playSound, while at a 5 ms cadence it arrived in 14-15 ms. This timer exists so playback latency
+            // no longer depends on the UI refresh rate.
+            _mixerTimer = new System.Windows.Forms.Timer { Interval = ControlConstants.MixerTimerInterval };
+            _mixerTimer.Tick += MixerTimer_Tick;
+
+            // Auto-play debounce timer; the interval lives in ControlConstants so the delay is defined in one place.
             // This prevents rapid playback triggering when scrolling or clicking quickly through the list.
             _autoPlayDebounceTimer = new System.Windows.Forms.Timer { Interval = ControlConstants.AutoPlayDebounceTimerInterval };
             _autoPlayDebounceTimer.Tick += AutoPlayDebounceTimer_Tick;
@@ -285,10 +306,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Startup & Window Sizing Hooks
+        /// <summary>
+        /// Starts the main update and mixer timers once the window is actually shown.
+        /// </summary>
+        /// <param name="e">The event data.</param>
+        /// <remarks>
+        /// Both timers are created in the constructor but started here so a startup failure that shows its dialog from
+        /// inside the constructor (see <see cref="Program.Main"/>) cannot tick a half-built form.
+        /// </remarks>
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+
+            // MinimumSize is a device-pixel value the font-based auto scaling never touches, so it is converted here
+            // once the DPI is known; at 100 % this reproduces the designer value exactly.
+            this.MinimumSize = new Size(
+                this.LogicalToDeviceUnits(ControlConstants.MinWindowWidth),
+                this.LogicalToDeviceUnits(ControlConstants.MinWindowHeight));
+
+            if (_mainUpdateTimer != null && !_mainUpdateTimer.Enabled)
+            {
+                _mainUpdateTimer.Start();
+            }
+
+            if (_mixerTimer != null && !_mixerTimer.Enabled)
+            {
+                _mixerTimer.Start();
+            }
+        }
+
+        #endregion
         #region Shutdown Guard & Close Sequence
         /// <summary>
         /// Handles the FormClosing event of the Form control.
         /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         /// <remarks>
         /// This method ensures a clean shutdown by performing the following steps in order:
         ///  1) Claim the shutdown atomically, so only one close request can enter it. The claim is taken before the
@@ -306,8 +360,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         ///     (background) thread, a busy task can no longer keep the process alive and the application still
         ///     terminates within a few seconds.
         /// </remarks>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             // Take the shutdown claim before anything else runs. The confirmation dialog below pumps messages, so a
@@ -474,6 +526,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     _mainUpdateTimer?.Stop();
                     _mainUpdateTimer?.Dispose();
+
+                    _mixerTimer?.Stop();
+                    _mixerTimer?.Dispose();
 
                     _autoPlayDebounceTimer?.Stop();
                     _autoPlayDebounceTimer?.Dispose();

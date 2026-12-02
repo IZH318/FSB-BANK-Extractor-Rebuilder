@@ -23,7 +23,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -79,9 +79,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static readonly Color ColorTextWarningLoop = Color.DarkGoldenrod;
 
         // Messages & Extensions
-        private const string MSG_LONG_BODY = "Proceeding may cause unexpected behavior with game event timelines or looping, as these often rely on the original audio's duration. Stability is not guaranteed.";
+        private const string MSG_LONG_BODY = "Proceeding may cause unexpected behavior with game event timelines or looping, as these often rely on the original audio's duration.\n\nStability is not guaranteed.";
         private const string MSG_SHORT_BODY = "NOTE: The new audio is SHORTER. The remaining time might be filled with silence, which could affect looping behavior.";
-        private const string MSG_LOOP_BODY = "This sound has loop points based on the original timeline.\nThe loop may behave unexpectedly if the new audio's length is different.";
+        private const string MSG_LOOP_BODY = "This sound has loop points based on the original timeline.\n\nThe loop may behave unexpectedly if the new audio's length is different.";
 
         private const string OK_MSG_LONG = "OK: No items exceed their original duration.";
         private const string OK_MSG_SHORT = "OK: No items are shorter than their original.";
@@ -92,12 +92,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             "It supports two modes:\n" +
             "1. Exact Match (e.g., Sound_1 -> Sound_1.wav)\n" +
             "2. Smart Match (e.g., Sound_1 -> Sound.wav)\n\n" +
-            "No changes will be applied until you confirm the results.\n" +
+            "No changes will be applied until you confirm the results.\n\n" +
             "Do you want to start scanning?";
 
         private const string MSG_DISCARD_CONFIRM =
             "The list still holds configured replacements.\n\n" +
-            "Closing now discards them without rebuilding. Do you want to close?";
+            "Closing now discards them without rebuilding.\n\nDo you want to close?";
 
         // Supported audio extensions for auto-matching.
         private static readonly string[] SupportedExtensions = { ".wav", ".ogg", ".mp3", ".flac", ".aif", ".aiff", ".m4a" };
@@ -115,6 +115,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int COL_WIDTH_ORIGINAL_INFO = 130;
         private const int COL_WIDTH_BUTTON = 40;
         private const int COL_WIDTH_STATE = 60;
+
+        // Logical minimum window size, scaled to the current DPI by ApplyMinimumSize. It matches the designer value so
+        // a 100 % display behaves exactly as before.
+        private const int MIN_WINDOW_WIDTH = 640;
+        private const int MIN_WINDOW_HEIGHT = 460;
 
         // Core Logic Fields
         /// <summary>
@@ -235,6 +240,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             InitializeGrid();
             PopulateFormatComboBox();
             UpdateWarningPanels();
+            ApplyMinimumSize();
         }
 
         #endregion
@@ -262,6 +268,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             base.OnDpiChanged(e);
             ApplyWarningLabelCaps();
             ApplyColumnWidths();
+            ApplyMinimumSize();
+        }
+
+        /// <summary>
+        /// Scales the window's minimum size for the current DPI.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="System.Windows.Forms.Form.MinimumSize"/> is a device-pixel value that
+        /// <c>AutoScaleMode.Font</c> never scales, so at 150% the floor stayed at its 96-DPI size and the window could
+        /// be shrunk until the grid collapsed to nothing. The logical floor is kept here and converted on every DPI
+        /// change.
+        /// </remarks>
+        private void ApplyMinimumSize()
+        {
+            this.MinimumSize = new Size(
+                this.LogicalToDeviceUnits(MIN_WINDOW_WIDTH),
+                this.LogicalToDeviceUnits(MIN_WINDOW_HEIGHT));
         }
 
         #endregion
@@ -430,13 +453,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             int buttonWidth = this.LogicalToDeviceUnits(COL_WIDTH_BUTTON);
 
+            // The auto-match scan snapshots row indices and resolves them after an await. The unbound text columns
+            // default to SortMode.Automatic, so a header click during the scan reordered the rows and the replacement
+            // was applied to the wrong sub-sound. The grid is not sortable for that reason; it is ordered by IDX.
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = COL_IDX,
                 HeaderText = "IDX",
                 Width = this.LogicalToDeviceUnits(COL_WIDTH_IDX),
                 ReadOnly = true,
-                Frozen = true
+                Frozen = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable
             });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -444,7 +471,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 HeaderText = "Internal Name",
                 Width = this.LogicalToDeviceUnits(COL_WIDTH_INTERNAL_NAME),
                 ReadOnly = true,
-                Frozen = true
+                Frozen = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable
             });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -452,14 +480,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 HeaderText = "Original Info",
                 Width = this.LogicalToDeviceUnits(COL_WIDTH_ORIGINAL_INFO),
                 ReadOnly = true,
-                Frozen = true
+                Frozen = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable
             });
             dgvItems.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = COL_REPLACEMENT_PATH,
                 HeaderText = "Replacement File (Path)",
                 ReadOnly = true,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+                SortMode = DataGridViewColumnSortMode.NotSortable
             });
             dgvItems.Columns.Add(new DataGridViewButtonColumn
             {
@@ -475,7 +505,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 HeaderText = "State",
                 Width = this.LogicalToDeviceUnits(COL_WIDTH_STATE),
                 ReadOnly = true,
-                DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter }
+                DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter },
+                SortMode = DataGridViewColumnSortMode.NotSortable
             });
             dgvItems.Columns.Add(new DataGridViewButtonColumn
             {
@@ -486,6 +517,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Width = buttonWidth,
                 DefaultCellStyle = { ForeColor = Color.Red }
             });
+
+            // The code-created path also needs the DPI pass: it is the branch actually taken (the designer declares no
+            // columns), and ApplyColumnWidths is what raises ColumnHeadersHeight above the fixed 96-DPI value.
+            ApplyColumnWidths();
         }
 
         /// <summary>

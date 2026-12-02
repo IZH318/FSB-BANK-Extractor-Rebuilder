@@ -92,9 +92,19 @@ namespace LibAtrac9.Utilities
         /// <param name="output">The output array that will contain the transformed time or frequency-domain samples</param>
         private void Dct4(double[] input, double[] output)
         {
-            int[] shuffleTable = ShuffleTables[MdctBits];
-            double[] sinTable = SinTables[MdctBits];
-            double[] cosTable = CosTables[MdctBits];
+            // The trig tables are static and grow lazily under TableLock. A second Mdct instance built with a larger
+            // MdctBits appends to those lists while this one reads them, and a List<T> append can replace its backing
+            // array mid-read. Snapshotting the arrays under the lock makes the read consistent; the arrays themselves
+            // are never mutated after they are added.
+            int[] shuffleTable;
+            double[] sinTable;
+            double[] cosTable;
+            lock (TableLock)
+            {
+                shuffleTable = ShuffleTables[MdctBits];
+                sinTable = SinTables[MdctBits];
+                cosTable = CosTables[MdctBits];
+            }
             double[] dctTemp = _scratchDct;
 
             int size = MdctSize;
@@ -120,8 +130,11 @@ namespace LibAtrac9.Utilities
                 int blockHalfSizeBits = blockSizeBits - 1;
                 int blockSize = 1 << blockSizeBits;
                 int blockHalfSize = 1 << blockHalfSizeBits;
-                sinTable = SinTables[blockHalfSizeBits];
-                cosTable = CosTables[blockHalfSizeBits];
+                lock (TableLock)
+                {
+                    sinTable = SinTables[blockHalfSizeBits];
+                    cosTable = CosTables[blockHalfSizeBits];
+                }
 
                 for (int block = 0; block < blockCount; block++)
                 {

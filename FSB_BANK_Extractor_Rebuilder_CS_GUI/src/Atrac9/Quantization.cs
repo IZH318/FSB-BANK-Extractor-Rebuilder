@@ -21,8 +21,14 @@ namespace LibAtrac9
         {
             int subBandIndex = Tables.QuantUnitToCoeffIndex[band];
             int subBandCount = Tables.QuantUnitToCoeffCount[band];
-            double stepSize = Tables.QuantizerStepSize[channel.Precisions[band]];
-            double stepSizeFine = Tables.QuantizerFineStepSize[channel.PrecisionsFine[band]];
+
+            // A corrupt stream can push the precision values past the step-size tables (the coarse table holds 16
+            // entries and the fine precision reaches 17). Clamp to the table bounds so a bad block is decoded with
+            // the nearest valid step instead of throwing IndexOutOfRangeException out of the codec.
+            int precision = Math.Min(Math.Max(channel.Precisions[band], 0), Tables.QuantizerStepSize.Length - 1);
+            int precisionFine = Math.Min(Math.Max(channel.PrecisionsFine[band], 0), Tables.QuantizerFineStepSize.Length - 1);
+            double stepSize = Tables.QuantizerStepSize[precision];
+            double stepSizeFine = Tables.QuantizerFineStepSize[precisionFine];
 
             for (int sb = 0; sb < subBandCount; sb++)
             {

@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -602,14 +602,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public void Update()
         {
-            // Update both FMOD systems within a lock to ensure thread safety.
+            // Update the Studio system within a lock to ensure thread safety. It drives the core system it was created
+            // from, so calling System::update on that core handle as well ran the mixer and the DSP graph a second time
+            // on every tick.
             lock (SyncLock)
             {
                 if (_studioSystem.isValid())
                 {
                     _studioSystem.update();
+                    return;
                 }
 
+                // Without Studio the core system is the only thing that can advance; this is the released/degraded
+                // state, not the normal one.
                 if (_coreSystem.hasHandle())
                 {
                     _coreSystem.update();

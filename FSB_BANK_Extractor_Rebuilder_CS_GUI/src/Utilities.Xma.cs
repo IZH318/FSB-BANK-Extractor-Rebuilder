@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -123,6 +123,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             private readonly long _sizeBits;
             private long _position;
 
+            /// <summary>
+            /// Set by <c>ShowBits</c> when a read needs a byte at or past the end of the backing array, not the
+            /// logical bit size the reader was constructed with. Only the packet-level readers are tested for it:
+            /// <c>FinishPacketStep</c> marks the packet as lost when the flag is set. The frame-reservoir reader is
+            /// built over the full 32 KB <c>XmaBitWriter</c> buffer, so a frame read past its saved bits stays inside
+            /// the array and decodes the zero fill of the unused tail; its flag is never consulted.
+            /// </summary>
+            public bool Truncated { get; private set; }
+
             public XmaBitReader(byte[] buffer, long sizeBits)
             {
                 _buffer = buffer;
@@ -148,11 +157,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 long bytePosition = _position >> 3;
                 int bit = (int)(_position & 7);
+
+                // Only the bytes this read actually needs are required to be present; ShowBits always loads eight so
+                // one shift expression covers any count, which would otherwise flag a fully valid read within the last
+                // few bytes of a packet as truncated.
+                long lastNeededByte = bytePosition + ((bit + count - 1) >> 3);
+                if (lastNeededByte >= _buffer.Length)
+                {
+                    Truncated = true;
+                }
+
                 ulong value = 0;
                 for (int i = 0; i < 8; i++)
                 {
                     long index = bytePosition + i;
-                    value = (value << 8) | (byte)(index >= 0 && index < _buffer.Length ? _buffer[index] : 0);
+                    value = (value << 8) | (index >= 0 && index < _buffer.Length ? _buffer[index] : (byte)0);
                 }
 
                 return (uint)((value << bit) >> (64 - count));
@@ -773,8 +792,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             private int FinishPacketStep(XmaBitReader reader, byte[] buffer)
             {
                 long remaining = _bufferBitSize - reader.BitsCount;
-                if (remaining < 0)
+                if (remaining < 0 || reader.Truncated)
                 {
+                    // A read that ran past the packet means the frame was decoded from zero-padded bits; the same
+                    // treatment as an underrun, so the frame is discarded instead of contributing garbage audio.
                     PacketLoss = true;
                 }
 

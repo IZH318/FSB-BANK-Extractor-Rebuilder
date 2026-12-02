@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -431,12 +431,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 case Utilities.Fsb5CodecOpus:
                     codecName = "Opus";
                     break;
+                case Utilities.Fsb5CodecImaAdpcm:
+                    codecName = "IMA ADPCM";
+                    break;
+                case Utilities.Fsb5CodecVag:
+                    codecName = "VAG";
+                    break;
                 default:
                     return null;
             }
 
             string message = "FSB5 " + codecName + " cannot be rebuilt at present: " +
-                "FMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.";
+                "FMOD cannot enumerate this bank, so the rebuild workspace cannot be built for it.";
             OnLogReceived?.Invoke("[rebuild] " + message);
             return new RebuildResult { Status = RebuildStatus.Failed, Message = message };
         }

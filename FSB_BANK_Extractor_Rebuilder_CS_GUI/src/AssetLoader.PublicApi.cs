@@ -15,7 +15,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Studio API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -156,13 +156,45 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         string fileName = Path.GetFileName(filePath);
 
-                        // With several files in flight, a per-file line only flickers between them and would report
-                        // the order the file was started, not finished. The list is therefore summarised by the
-                        // finished count below, and the detail is shown only while a single file is being analysed.
+                        // A per-sample warning can be emitted up to LegacyMaxSampleCount times for one container, and
+                        // only the last line is ever visible. The first few are forwarded so the cause is visible, and
+                        // the rest are counted and summarised once: forwarding every one would flood the UI queue for
+                        // minutes and allocate a string per warning.
+                        const int MaxForwardedDiagnosticsPerFile = 8;
+                        int forwardedDiagnostics = 0;
+
+                        // With several files in flight, a per-file status line only flickers between them and would
+                        // report the order the file was started, not finished. Diagnostics are different: they are the
+                        // only trace a warning, a skipped chunk or a clamped window leaves, so a bounded number of them
+                        // is forwarded (marked with the file they belong to) while the plain status lines are not.
                         Action<string, int> singleFileProgress = (subStatus, subProgress) =>
                         {
                             if (totalFilesToScan > 1)
                             {
+                                bool isDiagnostic = subStatus != null
+                                    && (subStatus.StartsWith("[WARNING]", StringComparison.Ordinal)
+                                        || subStatus.StartsWith("[ERROR]", StringComparison.Ordinal)
+                                        || subStatus.StartsWith("[INFO]", StringComparison.Ordinal)
+                                        || subStatus.StartsWith("[DECRYPT]", StringComparison.Ordinal));
+                                if (!isDiagnostic)
+                                {
+                                    return;
+                                }
+
+                                if (forwardedDiagnostics >= MaxForwardedDiagnosticsPerFile)
+                                {
+                                    forwardedDiagnostics++;
+                                    if (forwardedDiagnostics == MaxForwardedDiagnosticsPerFile + 1)
+                                    {
+                                        progress?.Report(new ProgressReport(
+                                            $"{fileName} | [WARNING] further diagnostics for this file are suppressed; {subStatus}",
+                                            -1));
+                                    }
+                                    return;
+                                }
+
+                                forwardedDiagnostics++;
+                                progress?.Report(new ProgressReport($"{fileName} | {subStatus}", -1));
                                 return;
                             }
 

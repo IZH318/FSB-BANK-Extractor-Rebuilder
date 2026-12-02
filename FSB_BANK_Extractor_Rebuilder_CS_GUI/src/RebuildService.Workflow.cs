@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -904,8 +904,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // A loop is re-applied when either the manifest or the live source state records one.
                     bool reappliesLoop = targetSubSound.Looping
                         || (originalLoops != null && loopIndex >= 0 && loopIndex < originalLoops.Length && originalLoops[loopIndex].HasLoop);
+                    bool hasUsableLoopPoints = reappliesLoop && (loopStartSample != 0 || loopEndSample != 0);
 
-                    if (reappliesLoop && (loopStartSample != 0 || loopEndSample != 0))
+                    if (hasUsableLoopPoints)
                     {
                         // The loop points describe the original sound, so they can reach past the end of a shorter
                         // replacement; they are validated against the replacement WAV's own sample count first.
@@ -922,6 +923,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 validatedLoops[loopIndex].LoopEndSample = validatedEnd;
                             }
                         }
+
+                        if (!applied)
+                        {
+                            // No usable loop was produced, so the replacement's own loop metadata must not reach the
+                            // encoder: it would loop a sub-sound whose manifest now records none.
+                            Utilities.StripLoopsFromWavFile(targetWavPath);
+                        }
+                    }
+                    else
+                    {
+                        // No loop can be applied here: either the source records none, or it records one but no usable
+                        // sample points were resolved (an old manifest without them). In both cases a replacement that
+                        // already carries loop metadata must not hand it to the encoder, which used to publish a
+                        // looping sound for a target whose manifest and source both say it does not loop.
+                        Utilities.StripLoopsFromWavFile(targetWavPath);
                     }
                 }
             }
@@ -1867,6 +1883,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="output">The destination stream. Must be writable.</param>
         /// <param name="bytesToCopy">The total number of bytes to copy. Must be non-negative.</param>
         /// <returns>A <see cref="Task"/> that represents the asynchronous copy operation.</returns>
+        /// <exception cref="IOException">
+        /// The source ended before <paramref name="bytesToCopy"/> bytes were read. Treating that as a normal
+        /// end-of-input assembled the rebuilt container from a truncated prefix and published it as a success, so the
+        /// shortfall has to fail the patch instead.
+        /// </exception>
         private async Task CopyStreamRangeAsync(Stream input, Stream output, long bytesToCopy)
         {
             byte[] buffer = new byte[AppConstants.BufferSizeXLarge];
@@ -1875,9 +1896,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 int toRead = (int)Math.Min(buffer.Length, bytesToCopy - totalRead);
                 int read = await input.ReadAsync(buffer, 0, toRead).ConfigureAwait(false);
-                if (read == 0) break;
+                if (read == 0)
+                {
+                    break;
+                }
                 await output.WriteAsync(buffer, 0, read).ConfigureAwait(false);
                 totalRead += read;
+            }
+
+            if (totalRead != bytesToCopy)
+            {
+                throw new IOException($"The source stream ended after {totalRead} of {bytesToCopy} bytes; the container changed while it was being patched.");
             }
         }
 

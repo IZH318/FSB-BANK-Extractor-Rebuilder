@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -39,22 +39,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="token">A cancellation token to observe while performing the operation.</param>
         private async Task PopulateDataAsync(CancellationToken token)
         {
-            SetWorkingState(true, "[LOADING] Loading items...");
-            dgvItems.Rows.Clear();
-            if (_sourceList.Count > 0)
-            {
-                dgvItems.RowCount = _sourceList.Count;
-            }
-
-            // Layout is suspended while the rows are filled and resumed again in the finally block below, so the
-            // per-row cell writes do not run layout passes. SuspendLayout does not suppress painting, so the grid
-            // still repaints while the loop below writes the rows.
-            dgvItems.SuspendLayout();
-
-            // Build the grid rows based on the source audio list.
-            // The initial state is set to 'Original' until the user supplies a replacement.
+            // The working state is entered inside the guarded region: the grid calls between here and the loop
+            // (Rows.Clear, RowCount, SuspendLayout) can throw on a very large item list, and leaving without the
+            // matching exit would keep _workingDepth above zero for the dialog's whole lifetime, which makes
+            // IsFormWorking true and disables every control that starts an operation.
             try
             {
+                SetWorkingState(true, "[LOADING] Loading items...");
+                dgvItems.Rows.Clear();
+                if (_sourceList.Count > 0)
+                {
+                    dgvItems.RowCount = _sourceList.Count;
+                }
+
+                // Layout is suspended while the rows are filled and resumed again in the finally block below, so the
+                // per-row cell writes do not run layout passes. SuspendLayout does not suppress painting, so the
+                // grid still repaints while the loop below writes the rows.
+                dgvItems.SuspendLayout();
+
+                // Build the grid rows based on the source audio list.
+                // The initial state is set to 'Original' until the user supplies a replacement.
                 for (int i = 0; i < _sourceList.Count; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -91,12 +95,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Baseline length difference, in milliseconds, that still counts as the same duration.
+        /// </summary>
+        /// <remarks>
+        /// A re-encoded replacement moves by a few milliseconds on its own (encoder frames, delay/padding and
+        /// millisecond rounding), so an exact comparison made every normal replacement look wrong. The check uses the
+        /// larger of this value and 0.5 % of the original, which keeps short and long sounds both meaningful.
+        /// </remarks>
+        private const uint DurationToleranceMs = 5;
+
+        /// <summary>
+        /// Upper bound on that tolerance, so a long sound cannot accept a large difference.
+        /// </summary>
+        private const uint MaxDurationToleranceMs = 50;
+
+        /// <summary>
         /// Checks the duration of a specified audio file against an original duration.
         /// </summary>
         /// <param name="path">The path to the audio file to check.</param>
         /// <param name="originalMs">The original duration in milliseconds to compare against.</param>
         /// <returns>
-        /// Returns 1 if the new audio is longer, -1 if shorter, 0 if the same length, and -2 on error (file not found or invalid format).
+        /// Returns 1 if the new audio is longer, -1 if shorter, 0 if the difference is within the tolerance, and -2 on
+        /// error (file not found or invalid format).
         /// </returns>
         private int CheckDuration(string path, uint originalMs)
         {
@@ -130,17 +150,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return -2;
                 }
 
-                if (newMs > originalMs)
+                // A re-encoded replacement is never bit-exact: encoder frame boundaries (1152 samples per MPEG
+                // frame), delay/padding and the millisecond rounding FMOD applies all move the length by a few ms.
+                // Requiring an exact match flagged every normal replacement as [LONG]/[SHORT] and raised the
+                // blocking warning for it, so the state column carried no signal. The tolerance is capped: at 0.5 %
+                // alone a ten-minute track would accept a three-second difference.
+                uint toleranceMs = Math.Min(
+                    Math.Max(DurationToleranceMs, originalMs / 200),
+                    MaxDurationToleranceMs);
+                uint differenceMs = newMs > originalMs ? newMs - originalMs : originalMs - newMs;
+                if (differenceMs <= toleranceMs)
                 {
-                    return 1;
+                    return 0;
                 }
 
-                if (newMs < originalMs)
-                {
-                    return -1;
-                }
-
-                return 0;
+                return newMs > originalMs ? 1 : -1;
             }
         }
 

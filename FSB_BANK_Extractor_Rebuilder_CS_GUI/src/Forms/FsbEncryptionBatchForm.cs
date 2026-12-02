@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -206,6 +206,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         /// <summary>Rows already queued, so a second click does not duplicate work.</summary>
         private readonly HashSet<(int Index, bool Verify)> _queued = new HashSet<(int Index, bool Verify)>();
+
+        /// <summary>
+        /// Row/keyword pairs that were already put through a full decryption.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="_queued"/> only prevents duplicates while a job is pending. A keyword that failed verification for
+        /// a row left that row unsolved, so the next keyword found by "Search All" queued the same row again, and the
+        /// same pair could be retried on a later pass. A pair that was already tried is skipped: the answer cannot
+        /// change within one search, and the retries cost a full container decryption each.
+        /// </remarks>
+        private readonly HashSet<(int Index, string Keyword)> _triedKeywordPairs = new HashSet<(int Index, string Keyword)>();
 
         /// <summary>Guards the queue and the queued set.</summary>
         private readonly object _queueLock = new object();
@@ -693,7 +704,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     Font = _boldFont
                 },
                 Path = new Label { AutoSize = false, AutoEllipsis = true, ForeColor = SystemColors.GrayText },
-                Box = new TextBox { AutoSize = false },
+                // The keyword is shown as it is typed so it can be checked and edited directly.
+                // UseSystemPasswordChar is disabled so the row shows the value while typing or after Search.
+                Box = new TextBox { AutoSize = false, UseSystemPasswordChar = false },
                 Search = new Button { Text = "Search", FlatStyle = FlatStyle.System },
                 Check = new Button { Text = "Check", FlatStyle = FlatStyle.System },
                 Status = new Label
@@ -1277,6 +1290,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         continue;
                     }
 
+                    // A pair already decrypted in this search is not retried: the outcome cannot change, and each
+                    // attempt is a full container decryption.
+                    if (!_triedKeywordPairs.Add((i, keyword)))
+                    {
+                        continue;
+                    }
+
                     Enqueue(new Job { Index = i, Verify = true, Keyword = keyword, AssignOnSuccess = true });
                 }
             }
@@ -1493,6 +1513,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _stopped = true;
                 _queue.Clear();
                 _queued.Clear();
+                // The pairs describe attempts of the run that is stopping, so the next run starts with none.
+                _triedKeywordPairs.Clear();
             }
 
             // Clearing the queue only stops the work that has not started; the token stops what a worker is doing
@@ -1526,7 +1548,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (unverified > 0)
             {
                 string question = unverified + " keyword(s) not verified.\n\n"
-                    + "Those files may fail to open. Accept the keywords anyway?";
+                    + "Those files may fail to open.\n\nAccept the keywords anyway?";
                 if (MessageBox.Show(question, "Unverified Keywords", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.No)
                 {
                     return;

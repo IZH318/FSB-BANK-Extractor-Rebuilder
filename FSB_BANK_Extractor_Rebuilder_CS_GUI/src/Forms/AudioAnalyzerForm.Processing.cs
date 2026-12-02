@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -282,6 +282,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (snapshot == null || snapshot.Pcm == null || snapshot.Frames < 1 || snapshot.Channels < 1)
                 {
+                    // Nothing was measured, so the panel must not present zero as a reading.
+                    _statDcOffsetMeasured = false;
                     return 0.0f;
                 }
 
@@ -290,6 +292,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 int frames = Math.Min(snapshot.Frames, samples.Length / channels);
                 if (frames < 1)
                 {
+                    _statDcOffsetMeasured = false;
                     return 0.0f;
                 }
 
@@ -304,6 +307,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 }
 
+                _statDcOffsetMeasured = true;
                 return (float)(sum / ((double)frames * channels));
             }
             finally

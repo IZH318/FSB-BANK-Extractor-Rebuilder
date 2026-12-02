@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -142,6 +142,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <returns>A task that completes once the attempt installed its session, was superseded, or failed.</returns>
         private async Task RunPlaybackBodyAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
+            // Whether this attempt has a previous native stream that still has to be released. A first play has
+            // none, so waiting for one before it is pure latency in front of the very first sound.
+            bool hadSessionToRelease;
+            lock (SyncLock)
+            {
+                hadSessionToRelease = _currentSession != null;
+            }
+
             // Step 1: Cancel any existing playback tasks and stop current audio.
             // Stop() cancels the previous attempt's token, so work already in flight observes the stop
             // request and can no longer publish a session, and disposes the previous session under SyncLock.
@@ -182,13 +190,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // selection silent until the user stopped and started again; the wait is not about the new handle's open
             // state - WaitForSoundReady covers that - but about the previous stream's asynchronous release, which the
             // open state of a different handle cannot report. The 3.3.1 upstream code had exactly this wait.
-            try
+            //
+            // The wait only applies when there was a previous session: with nothing to release it was a flat delay
+            // in front of the very first sound of a selection, which is what made the first item feel late.
+            if (hadSessionToRelease)
             {
-                await Task.Delay(PlaybackResetDelayMs, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                try
+                {
+                    await Task.Delay(PlaybackResetDelayMs, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
             }
 
             PlaybackSession newSession = null;
@@ -356,6 +370,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 else if (selection is EventNode eventNode)
                 {
                     newSession = new PlaybackSession(isEvent: true);
+
+                    // An EventNode whose Studio object was never attached - an FSB-only container, or a bank the
+                    // runtime rejected as an incompatible Studio version - yields an invalid handle. That is a
+                    // "nothing to play" answer, not a playback error: the previous shape threw during the unbox,
+                    // the catch below then called StopIfCurrent, and clicking such an event therefore stopped
+                    // whatever was already playing. Step 1 calls Stop() before the selection is examined, so the
+                    // previous playback is already torn down by this point; the only thing avoided here is
+                    // publishing an empty session.
                     EventDescription evt = eventNode.EventObject;
                     if (evt.isValid())
                     {
@@ -401,7 +423,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         if (newSession.Channel.hasHandle())
                         {
-                            onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
+                            // A throwing listener must not undo a playback that already started: the exception used to
+                            // reach the catch below, which discarded this very session and reported a failed play.
+                            try
+                            {
+                                onPlaybackStart?.Invoke(_coreSystem, newSession.Channel, newSession.PlayableSound);
+                            }
+                            catch (Exception ex)
+                            {
+                                System.Diagnostics.Debug.WriteLine(
+                                    $"FmodManager: the playback-start listener failed (the session keeps playing): {ex.Message}");
+                            }
                         }
                     }
                     else
@@ -727,18 +759,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     _currentSession.Channel.isPlaying(out playing);
                     _currentSession.Channel.getPaused(out paused);
+
+                    // A channel that ran to its end reports paused=true as well as playing=false, so the paused flag
+                    // alone cannot tell a user pause from a completed item. Resuming the second one is a no-op that
+                    // still reports success, which left the Play button doing nothing until Stop was pressed.
+                    // A real pause keeps the position it was taken at; a finished channel is rewound to zero.
+                    if (paused && !playing)
+                    {
+                        _currentSession.Channel.getPosition(out uint pausePos, TIMEUNIT.MS);
+                        if (pausePos == 0 && _currentSession.TotalLengthMs > 0)
+                        {
+                            paused = false;
+                        }
+                    }
                 }
                 else if (_currentSession.IsEvent && _currentSession.EventInstance.isValid())
                 {
                     _currentSession.EventInstance.getPlaybackState(out PLAYBACK_STATE s);
-                    playing = (s == PLAYBACK_STATE.PLAYING);
+
+                    // SUSTAINING is an audible state (the event is sitting on a sustain point), so pausing must still
+                    // pause it. Treating it as "not playing" made TogglePause report failure and the caller restart
+                    // the event from the beginning.
+                    playing = s == PLAYBACK_STATE.PLAYING
+                        || s == PLAYBACK_STATE.SUSTAINING
+                        || s == PLAYBACK_STATE.STARTING;
                     _currentSession.EventInstance.getPaused(out paused);
                 }
 
-                // Toggle the paused state based on the current state. A paused channel reports "not playing", so the
+                // Toggle the paused state from the flags read above. A paused channel reports "not playing", so the
                 // resume branch has to be reachable from the paused flag alone and not from the playing flag.
+                //
+                // A channel that ran to its end reports paused=true and playing=false just like a user pause, but it is
+                // rewound to position 0. The position check above therefore clears the paused flag for it, so its
+                // toggle falls through to false below and the caller starts a fresh playback instead of resuming a
+                // finished item.
                 if (paused)
                 {
+                    // A paused session is alive by definition; nothing else can leave a channel paused.
                     if (_currentSession.Channel.hasHandle())
                     {
                         _currentSession.Channel.setPaused(false);
@@ -765,6 +822,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return true;
                 }
 
+                // Neither playing nor paused: the item finished, so there is nothing to toggle. Reporting success here
+                // is what left the Play button inert; the caller restarts playback when this returns false.
                 return false;
             }
         }

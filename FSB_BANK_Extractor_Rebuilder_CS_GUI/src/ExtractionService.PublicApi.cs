@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -226,17 +226,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 var audioInfo = item.Audio;
                                 int currentFileIndex = Interlocked.Increment(ref processedCount);
 
-                                // Declared outside the try so the failure handler can address the one log writer that
-                                // belongs to this item's directory.
-                                string logDirectory = null;
-
                                 try
                                 {
                                     // Step 4: For each audio item, determine output path and initialize logger.
                                     string finalDir;
                                     bool isStandaloneFsb = item.IsStandaloneFsb;
 
-                                    // Determine the final output directory and log file path based on user settings.
+                                    // Determine the final output directory based on user settings. The log location no
+                                    // longer depends on it: every log goes to the "logs" folder beside the executable.
                                     if (userSelectedPath == PATH_FLAG_SAME_AS_SOURCE)
                                     {
                                         string sourceDir = Path.GetDirectoryName(audioInfo.SourcePath);
@@ -246,7 +243,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
                                                 Utilities.AvailableStemUnits(sourceDir, string.Empty, 0));
                                             finalDir = Path.Combine(sourceDir, fsbFolderName);
-                                            logDirectory = finalDir;
                                         }
                                         else
                                         {
@@ -258,7 +254,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 Path.GetFileNameWithoutExtension(item.FsbNodeText),
                                                 Utilities.AvailableStemUnits(bankFolder, string.Empty, 0));
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
-                                            logDirectory = bankFolder;
                                         }
                                     }
                                     else
@@ -269,7 +264,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
                                                 Utilities.AvailableStemUnits(userSelectedPath, string.Empty, 0));
                                             finalDir = Path.Combine(userSelectedPath, fsbFolderName);
-                                            logDirectory = finalDir;
                                         }
                                         else
                                         {
@@ -281,7 +275,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 Path.GetFileNameWithoutExtension(item.FsbNodeText),
                                                 Utilities.AvailableStemUnits(bankFolder, string.Empty, 0));
                                             finalDir = Path.Combine(bankFolder, fsbNodeName);
-                                            logDirectory = bankFolder;
                                         }
                                     }
                                     // Sub-sounds can share a name, so a unique base name is required to avoid
@@ -293,32 +286,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     Directory.CreateDirectory(finalDir);
                                     string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName);
 
-                                    // Initialize a logger for the target directory if verbose logging is enabled.
+                                    // Initialize a logger for the session if verbose logging is enabled. Every log lives
+                                    // in the single "logs" folder beside the executable, so one report collects them
+                                    // all; the output folder is recorded inside the log instead.
                                     if (enableVerboseLog)
                                     {
-                                        _loggers.GetOrAdd(logDirectory, path =>
+                                        // The key must be stable for the whole session and must never be null: a null
+                                        // key would make GetOrAdd throw. The primary folder is the key even when the
+                                        // writer itself falls back, so every lookup below finds the same entry.
+                                        string logRoot = Utilities.GetLogDirectory() ?? Utilities.GetFallbackLogDirectory();
+
+                                        // A read-only installation folder must not turn every item into a failure: the
+                                        // writer falls back on its own when the folder it is given cannot be opened.
+                                        if (!string.IsNullOrEmpty(logRoot))
                                         {
-                                            // The name used to be second-precision, but two runs started within the same second
-                                            // opened the same file; the milliseconds suffix keeps each run's log separate.
-                                            string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
-                                            string logFile = Path.Combine(path, logFileName);
-                                            var newLogger = new LogWriter(logFile);
-                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteTimestamped($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteTimestamped($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
-                                            newLogger.WriteTimestamped($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
-                                            newLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
-                                            newLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                                            newLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                                            newLogger.WriteTimestamped($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
-                                            newLogger.WriteTimestamped($"[TARGET]  Output Root:     {path}");
-                                            newLogger.WriteTimestamped($"[QUEUE]   Total Files:     {_totalFilesForSession}");
-                                            newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                            newLogger.WriteTimestamped("");
-                                            newLogger.WriteVerbatim(LOG_TSV_HEADER);
-                                            return newLogger;
-                                        });
+                                            _loggers.GetOrAdd(logRoot, _ =>
+                                            {
+                                                // The name carries milliseconds so two runs started within the same
+                                                // second cannot open the same file.
+                                                string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
+                                                LogWriter newLogger = Utilities.CreateLogWriter(logFileName, out _);
+                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                newLogger.WriteTimestamped($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                newLogger.WriteTimestamped($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
+                                                newLogger.WriteTimestamped($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
+                                                newLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
+                                                newLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                                newLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                                                newLogger.WriteTimestamped($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
+                                                newLogger.WriteTimestamped($"[TARGET]  Output Root:     {(userSelectedPath == PATH_FLAG_SAME_AS_SOURCE ? "same as source" : userSelectedPath)}");
+                                                newLogger.WriteTimestamped($"[QUEUE]   Total Files:     {_totalFilesForSession}");
+                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                newLogger.WriteTimestamped("");
+                                                newLogger.WriteVerbatim(LOG_TSV_HEADER);
+                                                return newLogger;
+                                            });
+                                        }
                                     }
 
                                     Stopwatch sw = Stopwatch.StartNew();
@@ -400,7 +404,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     }
 
                                     // Step 7: Log the result of the operation.
-                                    if (writtenBytes >= 0 && enableVerboseLog && _loggers.TryGetValue(logDirectory, out var logger))
+                                    if (writtenBytes >= 0 && enableVerboseLog
+                                        && (Utilities.GetLogDirectory() ?? Utilities.GetFallbackLogDirectory()) is string successLogRoot
+                                        && _loggers.TryGetValue(successLogRoot, out var logger))
                                     {
                                         // Log detailed information about the successful extraction.
                                         var details = audioNode.GetDetails();
@@ -455,9 +461,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     // log when verbose logging is on, where every successful row already goes.
                                     failedExtractions.Add((audioInfo.Name, ex));
 
-                                    // Only the writer of this item's own directory is written to. The loop over every
-                                    // open writer this replaces copied one bank's failure into another bank's log.
-                                    if (enableVerboseLog && logDirectory != null && _loggers.TryGetValue(logDirectory, out LogWriter failureLogger))
+                                    // There is at most one writer for the session; a failure row goes into it like
+                                    // every other row, so one log file holds the whole run.
+                                    if (enableVerboseLog
+                                        && (Utilities.GetLogDirectory() ?? Utilities.GetFallbackLogDirectory()) is string failureLogRoot
+                                        && _loggers.TryGetValue(failureLogRoot, out LogWriter failureLogger))
                                     {
                                         // Exactly the thirteen values the success row above emits, so the row keeps the
                                         // column count of LOG_TSV_HEADER. The message goes in the free-text Result

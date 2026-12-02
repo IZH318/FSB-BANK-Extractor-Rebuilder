@@ -13,7 +13,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -208,9 +208,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             DrawStatDataRow(g, startX, startY + (rowH * 2), totalW, "Min RMS", minRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 3), totalW, "Current RMS", currentRmsVals);
             DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clip Events", clipVals, clipCounts: _statClipCount);
+            // A DC offset can only be measured when the vectorscope reader published a PCM window; an FMOD event,
+            // an item without a source identity or a container FMOD cannot open leaves it unmeasured. Printing
+            // 0.0000% in that case was a correct-looking measurement of nothing, so an unavailable value is
+            // reported as such.
+            string dcText = _statDcOffsetMeasured ? $"{_statDcOffset * 100:F4}%" : "n/a";
             DrawStatRowDynamic(g, y: startY + (rowH * 5),
                 cols: new[] { startX, startX + (int)(totalW * 0.45f) },
-                vals: new[] { "DC Offset", $"{_statDcOffset * 100:F4}%" });
+                vals: new[] { "DC Offset", dcText });
         }
 
         /// <summary>

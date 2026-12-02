@@ -16,7 +16,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -265,20 +265,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 if (IsValidFsbHeader(buffer, i, bytesRead, fileLength - (bufferStartOffset + i)))
                                 {
                                     offsets.Add(bufferStartOffset + i);
+                                    if (offsets.Count >= MaxFsbChunksPerContainer)
+                                    {
+                                        Utilities.RecordDiagnostic($"'{Path.GetFileName(targetPath)}': the container holds more than {MaxFsbChunksPerContainer} embedded FSB chunks; the scan stops there.");
+                                        return offsets;
+                                    }
                                 }
                             }
                         }
 
-                        if (fs.Position < fs.Length)
+                        if (fs.Position < fs.Length && bytesRead == buffer.Length)
                         {
+                            // A full window keeps the previous overlap so a header straddling the boundary is seen.
                             fs.Seek(-FsbSpecs.ScanOverlapSize, SeekOrigin.Current);
                             scanStart = Math.Max(0, FsbSpecs.ScanOverlapSize - MIN_HEADER_CHECK_SIZE + 1);
+                        }
+                        else if (fs.Position < fs.Length)
+                        {
+                            // A short read did not fill the buffer, so nothing is carried over: the next read starts at
+                            // index 0 with fresh bytes and the whole new window must be scanned. (Rewinding here would
+                            // re-read the same bytes, because a short stream keeps returning the same count.)
+                            scanStart = 0;
                         }
                     }
                 }
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                // A mid-scan read failure is not "this file has no chunks": the list built so far is a prefix, and
+                // returning it silently hid every chunk after the failure point from the tree and the load summary.
+                System.Diagnostics.Debug.WriteLine($"ScanFileForFsbOffsets: scanning '{targetPath}' failed after {offsets.Count} chunk(s): {ex.Message}");
+                Utilities.RecordDiagnostic($"'{Path.GetFileName(targetPath)}': the container scan stopped early after an I/O error; later chunks may be missing.");
             }
             return offsets;
         }
@@ -308,7 +325,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool hasPlaintextChunks = fsbOffsets.Count > 0;
             string decryptedPath = null;
             bool hasDecryptedCopy = Utilities.HasEncryptedPayload(path)
-                && Utilities.TryDecryptEncryptedFsb(path, progressReporter, out decryptedPath);
+                && Utilities.TryDecryptEncryptedFsb(path, progressReporter, LoadToken, out decryptedPath);
 
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (!hasPlaintextChunks)
@@ -346,13 +363,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // those chunks used to be dropped here even though the in-house sample-table walk
                 // (ParseFsb5CeltFallback) enumerates them correctly. They are therefore let through so the codec
                 // dispatch inside ParseFsbFromSource decides, exactly as it does for a standalone .fsb.
-                string rawName = GetFsbInternalName(path, offset);
+                string rawName = GetFsbInternalName(path, offset, out bool openedAsSingleStream);
                 char fsbVersion = Utilities.GetFsbVersion(path, offset);
                 bool isLegacyContainer = fsbVersion >= FSB_VERSION_1 && fsbVersion <= FSB_VERSION_4;
                 bool isInHouseFsb5 = fsbVersion == FSB_VERSION_5
                     && (offset > uint.MaxValue || IsInHouseFsb5Codec(Utilities.ReadFsb5Codec(path, offset)));
 
-                if (rawName == null && !isLegacyContainer && !isInHouseFsb5)
+                // openedAsSingleStream covers the remaining valid FSB5 shape: a container with no sub-sounds, for which
+                // the name probe cannot return anything because it requires numSubSounds > 0. Without this the chunk
+                // was reported as unopenable and dropped, while the same bytes parsed correctly as a standalone .fsb.
+                if (rawName == null && !isLegacyContainer && !isInHouseFsb5 && !openedAsSingleStream)
                 {
                     // Whatever is left is either a stray signature inside audio data or a container this build
                     // cannot open at all. It is reported instead of being dropped without a trace.
@@ -463,6 +483,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private const int MaxFsb1SampleCount = 1 << 20;
 
+        /// <summary>
+        /// Hard ceiling for the number of embedded FSB chunks a single container scan will register.
+        /// </summary>
+        /// <remarks>
+        /// Every accepted offset costs a node and at least one FMOD open, so a crafted container that repeats a
+        /// plausible 16-32 byte pseudo-header would otherwise register tens of millions of chunks and exhaust memory
+        /// and handles. Real banks hold a handful of chunks, so this is far above any legitimate file.
+        /// </remarks>
+        private const int MaxFsbChunksPerContainer = 4096;
+
         #endregion
         #region FSB Header Validation
         /// <summary>
@@ -503,9 +533,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     uint sampleHeadersSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x0C);
-                    uint dataSize = BitConverter.ToUInt32(buffer, index + FsbSpecs.Offset_0x14);
 
-                    if (sampleHeadersSize == 0 || dataSize == 0)
+                    // The table must exist and describe at least one entry, but the data section may legitimately be
+                    // empty: a bank whose entries all carry no payload still declares those entries, and the parser
+                    // publishes them. Rejecting dataSize == 0 here made such a container visible as a standalone .fsb
+                    // and invisible when embedded in a .bank.
+                    if (sampleHeadersSize == 0)
+                    {
+                        return false;
+                    }
+
+                    // The table itself has to fit in the bytes that follow this offset. Without this bound a crafted
+                    // run could declare a multi-gigabyte table and pass the scan, costing a createSound attempt before
+                    // the container parser rejected it; the FSB1 branch already applies the same check.
+                    if ((long)sampleHeadersSize > remainingFileBytes - MIN_HEADER_CHECK_SIZE)
                     {
                         return false;
                     }
