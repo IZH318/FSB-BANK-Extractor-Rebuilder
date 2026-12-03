@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-04
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -69,8 +69,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Status Bar Messages
             public const string StatusReady = "[READY] Waiting for next operation.";
             public const string StatusInitializing = "[INITIALIZING] Preparing to load files...";
+
+            /// <summary>
+            /// Status shown while a previous result tree is being cleared in chunks before a new load starts.
+            /// </summary>
+            public const string StatusClearingResults = "[INITIALIZING] Clearing previous results...";
             public const string StatusNoCompatibleFiles = "[READY] Nothing to load: drop a .bank or .fsb file, or a folder that contains one.";
             public const string StatusPlaybackLoading = "[PLAYBACK] Loading audio stream...";
+
+            /// <summary>
+            /// Status shown while loaded nodes are inserted into the TreeView in batches. The arguments are the
+            /// number of nodes inserted so far and the total.
+            /// </summary>
+            public const string StatusInsertingNodesFormat = "[FINALIZING] {0:N0} / {1:N0} nodes";
 
             /// <summary>
             /// Status shown when the selection carries nothing the engine can start.
@@ -188,6 +199,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// The maximum value for the playback seek bar, providing a consistent range for position calculation.
             /// </summary>
             public const int SeekBarMax = 1000;
+
+            /// <summary>
+            /// Number of tree nodes added per AddRange call while a load is spliced into the TreeView.
+            /// </summary>
+            /// <remarks>
+            /// Kept small so the elapsed-time check below can stop inside a slice; one call is only a fraction
+            /// of <see cref="LoadProgressSliceMs"/> at the measured insertion rate.
+            /// </remarks>
+            public const int LoadInsertChunkSize = 100;
+
+            /// <summary>
+            /// Work budget in milliseconds between progress updates while a load is spliced into the TreeView.
+            /// </summary>
+            /// <remarks>
+            /// When the budget expires, the status line is updated with the real number of inserted nodes and the
+            /// message loop is given a turn. A 50 ms budget produces counters that advance by a few hundred nodes
+            /// instead of steps of 1,000 while the window stays responsive.
+            /// </remarks>
+            public const int LoadProgressSliceMs = 50;
+
+            /// <summary>
+            /// Percentage of the load progress bar completed by the background analysis; the tree splice fills
+            /// the rest.
+            /// </summary>
+            /// <remarks>
+            /// AssetLoader reports its own progress up to 98 while it builds the logical structure, but the tree splice
+            /// that follows is the larger visible part of the load. Mapping the analysis into the first half leaves the
+            /// bar room to advance while the nodes are inserted instead of sitting at 98 until the splice ends.
+            /// </remarks>
+            public const int LoadAnalysisProgressPercent = 50;
+
+            /// <summary>
+            /// Number of tree nodes removed per batch while a previous result tree is cleared.
+            /// </summary>
+            /// <remarks>
+            /// WinForms deletes tree nodes on the UI thread. The old tree is therefore removed in bounded batches
+            /// with a yield between them; 1,000 nodes keeps one slice far below the roughly five seconds after
+            /// which Windows marks the window as not responding.
+            /// </remarks>
+            public const int TreeClearBatchSize = 1000;
 
             /// <summary>
             /// Logical minimum width of the main window, converted to device pixels once the DPI is known.

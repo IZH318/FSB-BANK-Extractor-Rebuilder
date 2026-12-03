@@ -14,12 +14,13 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-04
  */
 
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -290,18 +291,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             lblStatus.Text = UiConstants.StatusInitializing;
 
-            // Clear existing data from the UI controls.
-            treeViewInfo.BeginUpdate();
-            try
-            {
-                treeViewInfo.Nodes.Clear();
-                listViewDetails.Items.Clear();
-                _originalNodes.Clear();
-            }
-            finally
-            {
-                treeViewInfo.EndUpdate();
-            }
+            // Clear existing data from the UI controls. The tree is cleared in chunks: destroying a large
+            // previous result set node by node on the UI thread is the same WinForms cost that makes a reload
+            // freeze for seconds, so the clear yields to the message loop like the load splice does.
+            await ClearLoadedTreeAsync();
+            listViewDetails.Items.Clear();
+            _originalNodes.Clear();
 
             // Step 2: Unload all previously loaded banks to ensure a clean slate for FMOD system.
             if (_fmodManager.StudioSystem.isValid())
@@ -364,7 +359,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             lblStatus.Text = report.Status;
                         }
-                        ReportProgress(report.Percentage);
+
+                        if (report.Percentage >= 0)
+                        {
+                            // AssetLoader reports its own 0-100 progress; the tree splice that follows owns the rest
+                            // of the bar. Without the split the bar sat at 98 for the whole insertion.
+                            int analysisShare = progressBar.Maximum * ControlConstants.LoadAnalysisProgressPercent / 100;
+                            ReportProgress(report.Percentage * analysisShare / 100);
+                        }
                     });
 
                     int generation = ++_loadGeneration;
@@ -391,24 +393,142 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     // Step 4: Populate the TreeView with the loaded nodes.
-                    // Batch updates are used to improve performance.
+                    //
+                    // WinForms inserts every node of an AddRange call on the UI thread. A bank with tens of thousands
+                    // of sub-sounds therefore froze the window for the whole insertion - seconds of UI-thread time,
+                    // longer while the CPU is busy - which Windows turns into "Not Responding" once the block passes
+                    // roughly five seconds. The children are moved into the tree in bounded batches with a yield
+                    // between them, so the message loop keeps running and the window stays usable while the tree fills.
+                    //
+                    // The splice is the commit point of the load: a cancel that arrives here cannot un-splice a
+                    // partially built tree, so it is allowed to finish. A close still aborts, because CanTouchUi
+                    // turns false as soon as _isClosing is set.
+                    if (!CanTouchUi)
+                    {
+                        return;
+                    }
+
+                    // Detach every descendant from its parent before anything is attached. The loader builds the whole
+                    // hierarchy off-screen, so this walk is managed-only and cheap. It must cover every level: adding
+                    // a node that still carries its own children inserts the entire subtree in one native call, which
+                    // is exactly the freeze this method avoids (the loaded shape is file root -> FSB container ->
+                    // tens of thousands of sample nodes, so detaching only the root's direct children changed nothing).
+                    var pendingChildren = new Queue<KeyValuePair<TreeNode, TreeNode[]>>();
+                    var detachStack = new Stack<TreeNode>();
+                    foreach (TreeNode root in loadedNodes)
+                    {
+                        detachStack.Push(root);
+                    }
+
+                    int nodesToInsert = 0;
+                    while (detachStack.Count > 0)
+                    {
+                        TreeNode node = detachStack.Pop();
+                        if (node.Nodes.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        TreeNode[] children = new TreeNode[node.Nodes.Count];
+                        for (int i = 0; i < children.Length; i++)
+                        {
+                            children[i] = node.Nodes[i];
+                        }
+                        node.Nodes.Clear();
+                        pendingChildren.Enqueue(new KeyValuePair<TreeNode, TreeNode[]>(node, children));
+                        nodesToInsert += children.Length;
+
+                        // A parent is queued before its children are pushed, so the FIFO walk below always adds a
+                        // node to the tree before that node is used as a parent.
+                        foreach (TreeNode child in children)
+                        {
+                            detachStack.Push(child);
+                        }
+                    }
+
+                    int nodesInserted = 0;
+
                     treeViewInfo.BeginUpdate();
                     try
                     {
+                        // The roots are empty now, so this is a handful of native items even for many files.
                         treeViewInfo.Nodes.AddRange(loadedNodes.ToArray());
-                        foreach (TreeNode n in treeViewInfo.Nodes)
+
+                        var progressSlice = Stopwatch.StartNew();
+
+                        while (pendingChildren.Count > 0)
                         {
-                            _originalNodes.Add(n);
+                            if (!CanTouchUi)
+                            {
+                                break;
+                            }
+
+                            KeyValuePair<TreeNode, TreeNode[]> entry = pendingChildren.Dequeue();
+                            TreeNode parent = entry.Key;
+                            TreeNode[] children = entry.Value;
+
+                            int offset = 0;
+                            while (offset < children.Length)
+                            {
+                                if (!CanTouchUi)
+                                {
+                                    break;
+                                }
+
+                                int count = Math.Min(ControlConstants.LoadInsertChunkSize, children.Length - offset);
+                                TreeNode[] batch = new TreeNode[count];
+                                Array.Copy(children, offset, batch, 0, count);
+                                parent.Nodes.AddRange(batch);
+                                offset += count;
+                                nodesInserted += count;
+
+                                if (progressSlice.ElapsedMilliseconds >= ControlConstants.LoadProgressSliceMs)
+                                {
+                                    if (!cts.IsCancellationRequested)
+                                    {
+                                        lblStatus.Text = string.Format(
+                                            UiConstants.StatusInsertingNodesFormat, nodesInserted, nodesToInsert);
+                                    }
+
+                                    if (nodesToInsert > 0)
+                                    {
+                                        // The analysis filled the first share of the bar; the splice owns the rest.
+                                        int maximum = progressBar.Maximum;
+                                        int analysisShare = maximum * ControlConstants.LoadAnalysisProgressPercent / 100;
+                                        int completed = analysisShare
+                                            + (int)((long)nodesInserted * (maximum - analysisShare) / nodesToInsert);
+                                        ReportProgress(completed);
+                                    }
+
+                                    // A timer-backed delay rather than Task.Yield: with Yield the UI thread
+                                    // ran the whole loop without answering the window's sent messages, so the
+                                    // window stayed unresponsive despite the await. The delay lets the counter
+                                    // repaint with the real count after each short work slice.
+                                    await Task.Delay(1);
+                                    progressSlice.Restart();
+                                }
+                            }
                         }
-                        _searchController.SetDataSource(_originalNodes);
+
+                        if (CanTouchUi)
+                        {
+                            foreach (TreeNode n in treeViewInfo.Nodes)
+                            {
+                                _originalNodes.Add(n);
+                            }
+                            _searchController.SetDataSource(_originalNodes);
+
+                            // Ensure the progress bar reflects completion safely.
+                            progressBar.Value = progressBar.Maximum;
+                        }
                     }
                     finally
                     {
-                        treeViewInfo.EndUpdate();
+                        if (!treeViewInfo.IsDisposed)
+                        {
+                            treeViewInfo.EndUpdate();
+                        }
                     }
-
-                    // Ensure the progress bar reflects completion safely.
-                    progressBar.Value = progressBar.Maximum;
                 }
             }
             catch (OperationCanceledException)
@@ -472,6 +592,89 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     lblStatus.Text = cancelled
                         ? UiConstants.StatusLoadCancelled
                         : $"[READY] {loadedNodes.Count} files loaded. ({failedFiles.Count} failures)";
+                }
+            }
+        }
+
+        #endregion
+        #region Chunked Tree Clearing
+        /// <summary>
+        /// Removes every node from the tree without blocking the message loop for the whole deletion.
+        /// </summary>
+        /// <remarks>
+        /// WinForms deletes the nodes of a cleared tree one by one on the UI thread; with a large bank a single
+        /// Nodes.Clear() froze the window for seconds on a reload. The nodes are therefore removed post-order - a
+        /// node is removed only after its children are gone, so no removal carries a subtree - and the walk yields
+        /// to the message loop between batches. Closing the window stops the walk; the close path disposes the tree
+        /// and the nodes that are still attached to it.
+        /// </remarks>
+        private async Task ClearLoadedTreeAsync()
+        {
+            var stack = new Stack<TreeNode>();
+            foreach (TreeNode root in treeViewInfo.Nodes)
+            {
+                stack.Push(root);
+            }
+
+            if (stack.Count == 0 || !CanTouchUi)
+            {
+                return;
+            }
+
+            lblStatus.Text = UiConstants.StatusClearingResults;
+
+            int removedSinceYield = 0;
+
+            treeViewInfo.BeginUpdate();
+            try
+            {
+                while (stack.Count > 0)
+                {
+                    if (!CanTouchUi)
+                    {
+                        break;
+                    }
+
+                    TreeNode node = stack.Peek();
+                    if (node.Nodes.Count > 0)
+                    {
+                        TreeNode child = node.Nodes[node.Nodes.Count - 1];
+                        if (child.Nodes.Count > 0)
+                        {
+                            // Descend first: removing a node that still owns children would delete its whole
+                            // subtree in one native call.
+                            stack.Push(child);
+                            continue;
+                        }
+
+                        node.Nodes.RemoveAt(node.Nodes.Count - 1);
+                    }
+                    else
+                    {
+                        stack.Pop();
+                        if (node.Parent != null)
+                        {
+                            node.Parent.Nodes.Remove(node);
+                        }
+                        else
+                        {
+                            treeViewInfo.Nodes.Remove(node);
+                        }
+                    }
+
+                    removedSinceYield++;
+                    if (removedSinceYield >= ControlConstants.TreeClearBatchSize)
+                    {
+                        removedSinceYield = 0;
+                        await Task.Delay(1);
+                    }
+                }
+            }
+            finally
+            {
+                if (!treeViewInfo.IsDisposed)
+                {
+                    treeViewInfo.EndUpdate();
                 }
             }
         }
