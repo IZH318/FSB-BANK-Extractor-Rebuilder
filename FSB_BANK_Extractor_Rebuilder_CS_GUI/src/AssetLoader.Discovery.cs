@@ -326,6 +326,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string decryptedPath = null;
             bool hasDecryptedCopy = Utilities.HasEncryptedPayload(path)
                 && Utilities.TryDecryptEncryptedFsb(path, progressReporter, LoadToken, out decryptedPath);
+            if (hasDecryptedCopy)
+            {
+                Utilities.RegisterOriginalSourcePath(decryptedPath, path);
+            }
 
             progressReporter($"[ANALYZING] Found {fsbOffsets.Count} potential FSB chunk(s). Validating...", 30);
             if (!hasPlaintextChunks)

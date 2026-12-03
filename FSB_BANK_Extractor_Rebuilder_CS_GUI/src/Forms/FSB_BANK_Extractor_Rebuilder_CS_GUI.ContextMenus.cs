@@ -80,7 +80,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // The node's own source path, not the TreeView breadcrumb: pasting FullPath into Explorer never
                 // resolved to a file.
                 string path = treeViewInfo.SelectedNode.Tag is AudioDataNode audio
-                    ? audio.CachedAudio.SourcePath
+                    ? Utilities.GetDisplaySourcePath(audio.CachedAudio)
                     : treeViewInfo.SelectedNode.FullPath;
                 CopyToClipboard(path);
             }
@@ -211,7 +211,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 localLogger.WriteTimestamped($"[TOOL]    App Version:     {AppVersion} ({AppLastUpdate})");
                                 localLogger.WriteTimestamped($"[TOOL]    Developer:       {AppDeveloper}");
                                 localLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FmodFullVersion}");
-                                localLogger.WriteTimestamped($"[SOURCE]  File:        {data.CachedAudio.SourcePath}");
+                                localLogger.WriteTimestamped($"[SOURCE]  File:        {Utilities.GetDisplaySourcePath(data.CachedAudio)}");
                                 localLogger.WriteTimestamped($"[SOURCE]  Sound:       {data.CachedAudio.Name} (Index: {data.CachedAudio.Index})");
                                 localLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
                                 localLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
@@ -494,7 +494,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Determine the display name for the Rebuild Manager window.
-                string bankName = Path.GetFileName(refNodeData.CachedAudio.SourcePath);
+                string bankName = Path.GetFileName(Utilities.GetDisplaySourcePath(refNodeData.CachedAudio));
                 string fsbName = "";
                 TreeNode parentNode = selectedNode.Tag is AudioDataNode ? selectedNode.Parent : selectedNode;
 
@@ -543,7 +543,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     return;
                                 }
 
-                                if (!string.Equals(Path.GetFullPath(refNodeData.CachedAudio.SourcePath), Path.GetFullPath(sfd.FileName), StringComparison.OrdinalIgnoreCase))
+                                // Compare against the container the user loaded. For an encrypted source the read
+                                // path is a decrypted temporary copy, so comparing that would let the original
+                                // container be overwritten.
+                                if (!string.Equals(
+                                    Path.GetFullPath(Utilities.GetDisplaySourcePath(refNodeData.CachedAudio)),
+                                    Path.GetFullPath(sfd.FileName),
+                                    StringComparison.OrdinalIgnoreCase))
                                 {
                                     selectedPath = sfd.FileName;
                                     break;
@@ -669,7 +675,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _logger.WriteTimestamped($"[ENGINE]  FMOD API:        {FmodFullVersion}");
                         _logger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
                         _logger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                        _logger.WriteTimestamped($"[SOURCE]  Base File:       {refNode.CachedAudio.SourcePath}");
+                        _logger.WriteTimestamped($"[SOURCE]  Base File:       {Utilities.GetDisplaySourcePath(refNode.CachedAudio)}");
                         _logger.WriteTimestamped($"[SOURCE]  Offset:          0x{refNode.FsbChunkOffset:X}");
                         _logger.WriteTimestamped($"[TARGET]  Output File:     {savePath}");
                         _logger.WriteTimestamped($"[CONFIG]  Format:          {options.EncodingFormat}");

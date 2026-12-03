@@ -207,6 +207,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Rows already queued, so a second click does not duplicate work.</summary>
         private readonly HashSet<(int Index, bool Verify)> _queued = new HashSet<(int Index, bool Verify)>();
 
+        /// <summary>Jobs a worker has taken off the queue and is still running.</summary>
+        private readonly HashSet<(int Index, bool Verify)> _runningJobs = new HashSet<(int Index, bool Verify)>();
+
         /// <summary>
         /// Row/keyword pairs that were already put through a full decryption.
         /// </summary>
@@ -455,7 +458,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             };
             ApplyDefaultButtonSize(_cancel);
 
-            _buttonPanel = new Panel { Dock = DockStyle.Bottom, Height = DefaultButtonHeight + 18 };
+            _buttonPanel = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = LogicalToDeviceUnits(DefaultButtonHeight + 18)
+            };
 
             _buttonPanel.Controls.Add(_searchAll);
             _buttonPanel.Controls.Add(_ok);
@@ -563,6 +570,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Layout Management
         /// <summary>
+        /// Re-sizes the buttons and the rows after the window moved to a monitor with another DPI.
+        /// </summary>
+        /// <param name="e">The DPI change event data.</param>
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+
+            // The pool and the button panel were sized for the old scale; rebuild them for the new one.
+            foreach (Button button in new[] { _searchAll, _ok, _cancel })
+            {
+                if (button != null)
+                {
+                    ApplyDefaultButtonSize(button);
+                }
+            }
+
+            foreach (RowControls row in _pool)
+            {
+                ApplyDefaultButtonSize(row.Search);
+                ApplyDefaultButtonSize(row.Check);
+            }
+
+            _buttonPanel.Height = LogicalToDeviceUnits(DefaultButtonHeight + 18);
+            _firstVisible = -1;
+            RebuildLayout();
+            LayoutButtons();
+        }
+
+        /// <summary>
         /// Sizes the canvas, grows the row pool and binds the rows that are on screen.
         /// </summary>
         private void RebuildLayout()
@@ -575,14 +611,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _layingOut = true;
             try
             {
-                int width = Math.Max(MinimumContentWidth, _rowPanel.ClientSize.Width);
-                var size = new Size(width, (_paths.Count * RowHeight) + (TopMargin * 2));
+                int rowHeight = LogicalToDeviceUnits(RowHeight);
+                int topMargin = LogicalToDeviceUnits(TopMargin);
+                int width = Math.Max(LogicalToDeviceUnits(MinimumContentWidth), _rowPanel.ClientSize.Width);
+                var size = new Size(width, (_paths.Count * rowHeight) + (topMargin * 2));
 
                 bool needsRebind = _firstVisible < 0;
 
                 // The extra rows cover the partially scrolled rows at the top and bottom; keeping the pool
                 // small keeps the number of controls - and so the cost of every resize step - low.
-                int needed = Math.Max(1, (_rowPanel.ClientSize.Height / RowHeight) + 2);
+                int needed = Math.Max(1, (_rowPanel.ClientSize.Height / rowHeight) + 2);
                 while (_pool.Count < needed)
                 {
                     AddPoolRow();
@@ -622,13 +660,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="width">Canvas width.</param>
         private void RelayoutBoundRows(int width)
         {
+            int rowHeight = LogicalToDeviceUnits(RowHeight);
+            int topMargin = LogicalToDeviceUnits(TopMargin);
             _canvas.SuspendLayout();
 
             foreach (RowControls row in _pool)
             {
                 if (row.BoundIndex >= 0)
                 {
-                    SetRowBounds(row, (row.BoundIndex * RowHeight) + TopMargin, width);
+                    SetRowBounds(row, (row.BoundIndex * rowHeight) + topMargin, width);
                 }
             }
 
@@ -639,11 +679,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gives a button its default designer size, widening it only when the caption would be clipped.
         /// </summary>
         /// <param name="button">Button to size.</param>
-        private static void ApplyDefaultButtonSize(Button button)
+        private void ApplyDefaultButtonSize(Button button)
         {
-            int captionWidth = TextRenderer.MeasureText(button.Text, button.Font).Width + 20;
+            int captionWidth = TextRenderer.MeasureText(button.Text, button.Font).Width + LogicalToDeviceUnits(20);
 
-            button.Size = new Size(Math.Max(DefaultButtonWidth, captionWidth), DefaultButtonHeight);
+            button.Size = new Size(
+                Math.Max(LogicalToDeviceUnits(DefaultButtonWidth), captionWidth),
+                LogicalToDeviceUnits(DefaultButtonHeight));
         }
 
         /// <summary>
@@ -653,12 +695,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             int width = _buttonPanel.ClientSize.Width;
             int middle = _buttonPanel.ClientSize.Height / 2;
+            int margin = LogicalToDeviceUnits(12);
+            int gap = LogicalToDeviceUnits(8);
 
-            _searchAll.Location = new Point(12, Math.Max(0, middle - (_searchAll.Height / 2)));
+            _searchAll.Location = new Point(margin, Math.Max(0, middle - (_searchAll.Height / 2)));
             _cancel.Location = new Point(
-                Math.Max(12, width - _cancel.Width - 12), Math.Max(0, middle - (_cancel.Height / 2)));
+                Math.Max(margin, width - _cancel.Width - margin), Math.Max(0, middle - (_cancel.Height / 2)));
             _ok.Location = new Point(
-                Math.Max(12, _cancel.Left - _ok.Width - 8), Math.Max(0, middle - (_ok.Height / 2)));
+                Math.Max(margin, _cancel.Left - _ok.Width - gap), Math.Max(0, middle - (_ok.Height / 2)));
         }
 
         /// <summary>
@@ -677,7 +721,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // The last row is the highest index the list holds: returning the count itself named a row that does not
             // exist, and the rebind then hid every pooled row for a frame at the bottom of the list.
-            int first = (-top) / RowHeight;
+            int first = (-top) / LogicalToDeviceUnits(RowHeight);
             return Math.Max(0, Math.Min(first, _paths.Count - 1));
         }
 
@@ -839,7 +883,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     continue;
                 }
 
-                SetRowBounds(row, (index * RowHeight) + TopMargin, width);
+                SetRowBounds(row, (index * LogicalToDeviceUnits(RowHeight)) + LogicalToDeviceUnits(TopMargin), width);
 
                 // The index is stored before the text is assigned: the assignment raises TextChanged, which writes
                 // the value back through that index.
@@ -925,25 +969,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void SetRowBounds(RowControls row, int top, int width)
         {
             // Three columns: the number, everything describing the container, then the search button.
-            int middleLeft = NumberLeft + _numberColumnWidth + NumberGap;
-            int middleWidth = Math.Max(160, width - middleLeft - RowPadding);
+            int numberLeft = LogicalToDeviceUnits(NumberLeft);
+            int numberGap = LogicalToDeviceUnits(NumberGap);
+            int rowPadding = LogicalToDeviceUnits(RowPadding);
+            int statusWidth = LogicalToDeviceUnits(StatusWidth);
+            int buttonGap = LogicalToDeviceUnits(ButtonGap);
+            int buttonHeight = LogicalToDeviceUnits(DefaultButtonHeight);
+            int pathHeight = LogicalToDeviceUnits(16);
+            int actionGap = LogicalToDeviceUnits(5);
 
-            int nameWidth = Math.Max(120, middleWidth - StatusWidth - RowPadding);
-            int buttonsWidth = row.Search.Width + ButtonGap + row.Check.Width;
-            int boxWidth = Math.Max(120, middleWidth - buttonsWidth - RowPadding);
+            int middleLeft = numberLeft + _numberColumnWidth + numberGap;
+            int middleWidth = Math.Max(LogicalToDeviceUnits(160), width - middleLeft - rowPadding);
 
-            int pathTop = top + _lineHeight + 1;
-            int actionTop = pathTop + 16 + 5;
+            int nameWidth = Math.Max(LogicalToDeviceUnits(120), middleWidth - statusWidth - rowPadding);
+            int buttonsWidth = row.Search.Width + buttonGap + row.Check.Width;
+            int boxWidth = Math.Max(LogicalToDeviceUnits(120), middleWidth - buttonsWidth - rowPadding);
 
-            row.Number.SetBounds(NumberLeft, top, _numberColumnWidth, _lineHeight);
+            int pathTop = top + _lineHeight + LogicalToDeviceUnits(1);
+            int actionTop = pathTop + pathHeight + actionGap;
+
+            row.Number.SetBounds(numberLeft, top, _numberColumnWidth, _lineHeight);
             row.Name.SetBounds(middleLeft, top, nameWidth, _lineHeight);
-            row.Status.SetBounds(middleLeft + middleWidth - StatusWidth, top, StatusWidth, _lineHeight);
-            row.Path.SetBounds(middleLeft, pathTop, middleWidth, 16);
-            row.Box.SetBounds(middleLeft, actionTop, boxWidth, DefaultButtonHeight);
+            row.Status.SetBounds(middleLeft + middleWidth - statusWidth, top, statusWidth, _lineHeight);
+            row.Path.SetBounds(middleLeft, pathTop, middleWidth, pathHeight);
+            row.Box.SetBounds(middleLeft, actionTop, boxWidth, buttonHeight);
             row.Check.SetBounds(
-                middleLeft + middleWidth - row.Check.Width, actionTop, row.Check.Width, DefaultButtonHeight);
+                middleLeft + middleWidth - row.Check.Width, actionTop, row.Check.Width, buttonHeight);
             row.Search.SetBounds(
-                row.Check.Left - ButtonGap - row.Search.Width, actionTop, row.Search.Width, DefaultButtonHeight);
+                row.Check.Left - buttonGap - row.Search.Width, actionTop, row.Search.Width, buttonHeight);
         }
 
         /// <summary>
@@ -1004,6 +1057,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void Enqueue(Job job)
         {
             bool alreadyQueued;
+            bool alreadyRunning;
 
             lock (_queueLock)
             {
@@ -1011,6 +1065,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // row are two independent requests, and keying on the row alone silently dropped whichever of the
                 // two was clicked second.
                 alreadyQueued = !_queued.Add(job.Key);
+                alreadyRunning = _runningJobs.Contains(job.Key);
 
                 if (alreadyQueued)
                 {
@@ -1029,7 +1084,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             if (alreadyQueued)
             {
-                SetRowOutcome(job.Index, RowOutcome.AlreadyQueued);
+                // A running row is already doing the work; overwriting its "Searching/Checking" line with
+                // "Already queued" made the progress display contradict the worker.
+                if (!alreadyRunning)
+                {
+                    SetRowOutcome(job.Index, RowOutcome.AlreadyQueued);
+                }
                 return;
             }
 
@@ -1165,6 +1225,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
 
                     job = _queue.Dequeue();
+                    _runningJobs.Add(job.Key);
                 }
 
                 try
@@ -1190,6 +1251,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     lock (_queueLock)
                     {
                         _queued.Remove(job.Key);
+                        _runningJobs.Remove(job.Key);
                     }
                 }
             }
@@ -1513,6 +1575,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _stopped = true;
                 _queue.Clear();
                 _queued.Clear();
+                _runningJobs.Clear();
                 // The pairs describe attempts of the run that is stopping, so the next run starts with none.
                 _triedKeywordPairs.Clear();
             }

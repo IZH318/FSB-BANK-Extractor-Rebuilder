@@ -201,7 +201,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         private string GetInitialSaveDirectory(NodeData nodeData = null)
         {
-            string sourcePath = (nodeData as AudioDataNode)?.CachedAudio.SourcePath;
+            var selectedAudio = nodeData as AudioDataNode;
+            string sourcePath = selectedAudio != null
+                ? Utilities.GetDisplaySourcePath(selectedAudio.CachedAudio)
+                : null;
             if (string.IsNullOrEmpty(sourcePath))
             {
                 // Fall back to the first audio node found anywhere in the loaded set: the walk below starts at
@@ -211,7 +214,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 FindCheckedAudioNodesRecursive(_originalNodes, audioNodes, false);
                 if (audioNodes.Count > 0 && audioNodes[0].Tag is AudioDataNode firstAudio)
                 {
-                    sourcePath = firstAudio.CachedAudio.SourcePath;
+                    sourcePath = Utilities.GetDisplaySourcePath(firstAudio.CachedAudio);
                 }
             }
 

@@ -225,6 +225,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     if (packetLength == 0)
                     {
+                        // FSB5 pads each sub-sound's data window to a 32-byte boundary with zero bytes. Those
+                        // trailing bytes also parse as zero-length packets, but they are alignment padding, not
+                        // DTX: synthesising them adds silence at the end, and ResolveOpusPreSkip then trims the
+                        // same number of real frames from the front. Stop when only padding remains.
+                        if (IsAllZero(payload, position, payload.Length - position))
+                        {
+                            break;
+                        }
+
                         // A zero-length packet is discontinuous transmission, not the end of the stream: it stands
                         // for one silent frame of the stream's own duration. libopus synthesises that frame when it
                         // is handed no data, which keeps its state consistent; the samples are then zeroed so the
@@ -376,6 +385,32 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             return (int)(frames - declaredInDecodeDomain);
+        }
+
+        /// <summary>
+        /// Reports whether a byte range contains only zero bytes.
+        /// </summary>
+        /// <param name="data">Buffer to inspect. Must not be <c>null</c>.</param>
+        /// <param name="offset">First byte to inspect.</param>
+        /// <param name="count">Number of bytes to inspect.</param>
+        /// <returns><c>true</c> when every byte in the range is zero.</returns>
+        /// <remarks>
+        /// FSB5 stores each sub-sound's data in a 32-byte aligned window and pads the tail with zeroes.
+        /// A zero-length Opus packet and the alignment padding have the same two-byte shape, so the decoder
+        /// treats a zero-length packet as padding only when every byte after it is zero as well; a real DTX
+        /// packet in the middle of the stream is followed by actual packet data.
+        /// </remarks>
+        private static bool IsAllZero(byte[] data, int offset, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (data[offset + i] != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>

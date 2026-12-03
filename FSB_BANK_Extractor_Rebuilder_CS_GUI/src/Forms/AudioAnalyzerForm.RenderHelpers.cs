@@ -336,14 +336,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string feedbackText = " ";
             Brush feedbackBrush = _palette.Label;
 
-            // Check integrated loudness compliance.
+            // Check integrated loudness compliance. FMOD reports -infinity for a silent item, and a raw float
+            // interpolation would draw "-Infinity LUFS" as if it were a measurement.
             if (standard.TargetIntegratedLoudness.HasValue)
             {
                 float targetLoudness = standard.TargetIntegratedLoudness.Value;
                 float measuredLoudness = _loudnessInfo.integratedloudness;
                 float diff = measuredLoudness - targetLoudness;
 
-                if (Math.Abs(diff) <= 0.5f)
+                if (float.IsNaN(measuredLoudness) || float.IsInfinity(measuredLoudness))
+                {
+                    feedbackText = "Loudness: n/a";
+                    feedbackBrush = _palette.ValueNormal;
+                }
+                else if (Math.Abs(diff) <= 0.5f)
                 {
                     colorIntegrated = _palette.ValueOk;
                     feedbackText = "Loudness: OK";
@@ -368,13 +374,30 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Draw each loudness metric row.
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 0), "Integrated", $"{_loudnessInfo.integratedloudness:F1} LUFS", colorIntegrated);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 1), "Short-Term Max", $"{_statMaxShortTermLUFS:F1} LUFS", _palette.ValueNormal);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 2), "Momentary Max", $"{_statMaxMomentaryLUFS:F1} LUFS", _palette.ValueNormal);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 3), "True Peak Max", $"{_statMaxTruePeak:F2} dBTP", colorTruePeak);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 0), "Integrated", FormatLoudness(_loudnessInfo.integratedloudness, "LUFS"), colorIntegrated);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 1), "Short-Term Max", FormatLoudness(_statMaxShortTermLUFS, "LUFS"), _palette.ValueNormal);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 2), "Momentary Max", FormatLoudness(_statMaxMomentaryLUFS, "LUFS"), _palette.ValueNormal);
+            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 3), "True Peak Max", FormatLoudness(_statMaxTruePeak, "dBTP", "F2"), colorTruePeak);
 
             // Draw the feedback text at the bottom.
             g.DrawString(feedbackText, _fontTitle, feedbackBrush, bounds.X + (bounds.Width / 2), bounds.Bottom - 55, _palette.Center);
+        }
+
+        /// <summary>
+        /// Formats a loudness/true-peak value, showing "n/a" for a non-finite measurement.
+        /// </summary>
+        /// <param name="value">Measured value.</param>
+        /// <param name="unit">Unit suffix, such as "LUFS" or "dBTP".</param>
+        /// <param name="format">Numeric format; defaults to one decimal place.</param>
+        /// <returns>The formatted value, or "n/a" when the measurement is NaN or infinite.</returns>
+        private static string FormatLoudness(float value, string unit, string format = "F1")
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value))
+            {
+                return "n/a";
+            }
+
+            return value.ToString(format, CultureInfo.InvariantCulture) + " " + unit;
         }
 
         #endregion

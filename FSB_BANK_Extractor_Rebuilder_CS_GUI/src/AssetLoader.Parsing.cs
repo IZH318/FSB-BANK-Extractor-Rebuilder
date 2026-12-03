@@ -120,10 +120,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool knownVersion = version >= FSB_VERSION_1 && version <= FSB_VERSION_5;
             if (!knownVersion && offset == 0)
             {
+                string originalSourcePath = path;
                 string decryptedPath;
                 if (Utilities.TryDecryptEncryptedFsb(path, progressReporter, LoadToken, out decryptedPath))
                 {
                     path = decryptedPath;
+                    Utilities.RegisterOriginalSourcePath(decryptedPath, originalSourcePath);
                     version = Utilities.GetFsbVersion(path, 0);
                 }
             }
@@ -518,6 +520,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ? codecLabel.ToLowerInvariant() + "_" + entry.Index
                     : entry.Name,
                 SourcePath = path,
+                OriginalSourcePath = Utilities.GetOriginalSourcePath(path),
                 FileOffset = offset,
                 Index = entry.Index,
                 DataOffset = entry.DataOffset,
@@ -1629,6 +1632,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             Name = string.IsNullOrEmpty(name) ? $"Sample_{i}" : name,
                             Index = i,
                             SourcePath = path,
+                            OriginalSourcePath = Utilities.GetOriginalSourcePath(path),
                             FileOffset = offset,
                             DataOffset = (uint)relativeDataOffset,
                             DataLength = sampleDataLength,

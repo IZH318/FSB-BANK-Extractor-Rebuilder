@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -122,7 +122,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </remarks>
         public static AudioInfo GetAudioInfo(Sound sub, int index, string path, long fsbChunkOffset, object fmodLock)
         {
-            var info = new AudioInfo { Index = index, SourcePath = path, FileOffset = fsbChunkOffset };
+            var info = new AudioInfo
+            {
+                Index = index,
+                SourcePath = path,
+                OriginalSourcePath = GetOriginalSourcePath(path),
+                FileOffset = fsbChunkOffset
+            };
 
             // Everything that touches the native handle is grouped under the lock; the loop correction and the data
             // window below read the file instead and stay outside it.

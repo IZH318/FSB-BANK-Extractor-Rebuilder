@@ -426,12 +426,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             CancellationToken cancellationToken = default(CancellationToken))
         {
             var audioInfo = targetNode.CachedAudio;
-            string sourcePath = audioInfo.SourcePath;
+
+            // Two paths on purpose: the workspace NAME follows the container the user loaded, while every read
+            // uses the path the loader actually parsed. For an encrypted container those differ - the read path
+            // is the decrypted copy - and reading the original here would copy ciphertext into the build.
+            string ioSourcePath = audioInfo.SourcePath;
+            string displaySourcePath = Utilities.GetDisplaySourcePath(audioInfo);
             long fsbOffset = targetNode.FsbChunkOffset;
 
             // Generate a workspace name from the full source path and offset, so two containers that share a file
             // name in different folders never share an extracted-audio folder.
-            string workspacePath = GetWorkspacePath(sourcePath, fsbOffset);
+            string workspacePath = GetWorkspacePath(displaySourcePath, fsbOffset);
 
             // Step 1: Initialize the workspace directory.
             progress?.Report(new ProgressReport("Initializing workspace...", 5));
@@ -461,7 +466,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             progress?.Report(new ProgressReport("Reading source FSB data...", 10));
             string tempFsbPath = Path.Combine(workspacePath, SOURCE_FSB_FILE_NAME);
 
-            using (var sourceFs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
+            using (var sourceFs = new FileStream(ioSourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, AppConstants.BufferSizeSmall, true))
             using (var destFs = new FileStream(tempFsbPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, true))
             {
                 long lengthToRead = await CalculateFsbLengthAsync(sourceFs, fsbOffset).ConfigureAwait(false);
@@ -1533,6 +1538,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <exception cref="InvalidDataException">Thrown when the rebuilt file is not a valid FSB5 file.</exception>
         private async Task PatchFileWithNewFsbAsync(AudioDataNode targetNode, string newFsbPath, string finalSavePath)
         {
+            // Reading uses the parsed path; the overwrite guard uses the container the user loaded.
             string sourcePath = targetNode.CachedAudio.SourcePath;
             long fsbOffset = targetNode.FsbChunkOffset;
 
@@ -1542,7 +1548,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Patching over the source container is never allowed: the source is still open for reading.
-            if (string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(
+                Path.GetFullPath(Utilities.GetDisplaySourcePath(targetNode.CachedAudio)),
+                Path.GetFullPath(finalSavePath),
+                StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("The rebuilt file cannot overwrite the source container. Choose a different output path.");
             }
@@ -1606,9 +1615,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     destFs.Flush(true);
                 }
 
-                // A RIFF bank carries the container length in its header and the FSB length in the SND chunk.
-                // Both become stale when the rebuilt FSB has a different size, so patch them before publishing.
-                PatchRiffSizes(tempPath, fsbOffset, oldFsbLength, newFsbLength);
+                // A RIFF bank carries the container length in its header and the FSB length in the chunk that
+                // holds it. Both become stale when the rebuilt FSB has a different size, so patch them before
+                // publishing. A container whose size field cannot be updated is not published as a success.
+                if (!PatchRiffSizes(tempPath, fsbOffset, oldFsbLength, newFsbLength, out string riffReason))
+                {
+                    throw new InvalidDataException(
+                        "The rebuilt FSB was written, but the container's size field could not be updated: " +
+                        riffReason + ". The output was left unchanged.");
+                }
 
                 ReplaceOutputFile(tempPath, finalSavePath);
             }
@@ -1738,28 +1753,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// file that no longer exists. Non-RIFF containers (standalone FSB files, FSB1~4 banks with a different header)
         /// are left untouched.
         /// </remarks>
-        private static void PatchRiffSizes(string path, long fsbOffset, long oldFsbLength, long newFsbLength)
+        private static bool PatchRiffSizes(string path, long fsbOffset, long oldFsbLength, long newFsbLength, out string reason)
         {
+            reason = null;
+
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 if (fs.Length < 12)
                 {
-                    return;
+                    // Not a RIFF container (a standalone FSB is longer than 12 bytes), so no size field exists.
+                    return true;
                 }
 
                 byte[] header = new byte[12];
                 if (fs.Read(header, 0, header.Length) != header.Length
                     || Encoding.ASCII.GetString(header, 0, 4) != WAV_RIFF_SIGNATURE)
                 {
-                    return;
+                    // A standalone FSB carries no RIFF header to update.
+                    return true;
                 }
 
                 long fileLength = fs.Length;
-                if (fileLength - 8 <= uint.MaxValue)
+                if (fileLength - 8 > uint.MaxValue)
                 {
-                    fs.Seek(4, SeekOrigin.Begin);
-                    WriteLittleEndianUInt32(fs, (uint)(fileLength - 8));
+                    reason = "the RIFF size exceeds the 32-bit field";
+                    return false;
                 }
+
+                fs.Seek(4, SeekOrigin.Begin);
+                WriteLittleEndianUInt32(fs, (uint)(fileLength - 8));
 
                 long delta = newFsbLength - oldFsbLength;
                 long chunkOffset = 12;
@@ -1777,23 +1799,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     uint chunkSize = BitConverter.ToUInt32(chunkHeader, 4);
                     long bodyOffset = chunkOffset + 8;
 
-                    if (chunkId == "SND " && fsbOffset >= bodyOffset && fsbOffset < bodyOffset + chunkSize)
+                    // The rebuilt FSB can sit in the SND chunk, in another RIFF chunk, or at the start of a
+                    // standalone FSB. Patch the size field of whichever chunk actually contains it; the old
+                    // shape only looked at "SND " and silently left any other layout with a stale length.
+                    if (fsbOffset >= bodyOffset && fsbOffset < bodyOffset + chunkSize)
                     {
-                        // When the SND chunk reaches the end of the file, its length is exactly the remaining
-                        // bytes. That also repairs a source whose SND size was already stale (the v3.3.1 bank
-                        // outputs). Otherwise the size changes by the rebuilt FSB's size difference.
-                        bool sndReachesEnd = bodyOffset + chunkSize + (chunkSize & 1) >= fileLength;
+                        // When the containing chunk reaches the end of the file, its length is exactly the
+                        // remaining bytes. That also repairs a source whose chunk size was already stale (the
+                        // v3.3.1 bank outputs). Otherwise it changes by the rebuilt FSB's size difference.
+                        bool chunkReachesEnd = bodyOffset + chunkSize + (chunkSize & 1) >= fileLength;
                         bool fsbReachesEnd = fsbOffset + oldFsbLength >= fileLength;
-                        long newSize = (sndReachesEnd || fsbReachesEnd)
+                        long newSize = (chunkReachesEnd || fsbReachesEnd)
                             ? fileLength - bodyOffset
                             : (long)chunkSize + delta;
-                        if (newSize >= 0 && newSize <= uint.MaxValue)
+                        if (newSize < 0 || newSize > uint.MaxValue)
                         {
-                            fs.Seek(chunkOffset + 4, SeekOrigin.Begin);
-                            WriteLittleEndianUInt32(fs, (uint)newSize);
+                            reason = string.Format(
+                                "the rebuilt size {0} does not fit the '{1}' chunk's 32-bit size field",
+                                newSize,
+                                chunkId.Trim());
+                            return false;
                         }
 
-                        break;
+                        fs.Seek(chunkOffset + 4, SeekOrigin.Begin);
+                        WriteLittleEndianUInt32(fs, (uint)newSize);
+                        return true;
                     }
 
                     long nextOffset = bodyOffset + chunkSize + (chunkSize & 1);
@@ -1804,6 +1834,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     chunkOffset = nextOffset;
                 }
+
+                reason = string.Format(
+                    "no RIFF chunk contains the rebuilt FSB at offset 0x{0:X}", fsbOffset);
+                return false;
             }
         }
 

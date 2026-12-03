@@ -371,7 +371,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (extractList.Count > 0 && extractList[0].Tag is AudioDataNode firstData)
                     {
-                        reportRootPath = Path.GetDirectoryName(firstData.CachedAudio.SourcePath);
+                        reportRootPath = Path.GetDirectoryName(Utilities.GetDisplaySourcePath(firstData.CachedAudio));
                     }
                     else
                     {

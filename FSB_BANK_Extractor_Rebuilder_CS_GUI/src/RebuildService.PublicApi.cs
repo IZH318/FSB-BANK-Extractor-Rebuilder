@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -211,6 +211,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Rebuild Workflow Core
         /// <summary>
+        /// Runs one blocking garbage collection on the thread pool.
+        /// </summary>
+        /// <returns>A task that completes when the collection and finalizer drain finish.</returns>
+        /// <remarks>
+        /// The rebuild allocates multi-megabyte WAV and FSB buffers. The collection is only a reclaim hint, but it
+        /// must not run on the captured UI context: the finalizer drain can take seconds on a large heap.
+        /// </remarks>
+        private static Task CollectGarbageAsync()
+        {
+            return Task.Run(() =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            });
+        }
+
+        /// <summary>
         /// Runs the rebuild workflow and returns its result without releasing the workspace it used.
         /// </summary>
         /// <param name="targetNode">The audio data node representing the target FSB container. Must not be null.</param>
@@ -268,7 +285,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Fail fast when the destination is the source container; the patch step refuses this later anyway.
-                if (string.Equals(Path.GetFullPath(targetNode.CachedAudio.SourcePath), Path.GetFullPath(finalSavePath), StringComparison.OrdinalIgnoreCase))
+                // The comparison uses the container the user loaded: for an encrypted source the read path is a
+                // decrypted temporary copy, and comparing that would let the original be overwritten.
+                if (string.Equals(
+                    Path.GetFullPath(Utilities.GetDisplaySourcePath(targetNode.CachedAudio)),
+                    Path.GetFullPath(finalSavePath),
+                    StringComparison.OrdinalIgnoreCase))
                 {
                     return new RebuildResult { Status = RebuildStatus.Failed, Message = "The rebuilt file cannot overwrite the source container. Choose a different output path.", WorkspacePath = workspacePath };
                 }
@@ -353,9 +375,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     rebuiltFsbPath = Path.Combine(workspacePath, REBUILT_FSB_FILE_NAME);
                     string buildListPath = Path.Combine(workspacePath, BUILD_LIST_FILE_NAME);
 
-                    // Force garbage collection to release memory before starting the build process.
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
+                    // Release the extracted WAV buffers before starting the build. This runs on the pool: a full
+                    // blocking collection and finalizer drain on the captured UI context froze the window.
+                    await CollectGarbageAsync().ConfigureAwait(false);
 
                     if (originalFsbSize <= 0)
                     {
@@ -442,8 +464,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 // Step 5: Finalize the operation and perform cleanup.
                 LogAndReport(PHASE_CLEANUP + " " + MSG_FINALIZING, PROGRESS_OFFSET_CLEANUP);
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
+                await CollectGarbageAsync().ConfigureAwait(false);
 
                 return CreateSuccessResult(workspacePath);
             }
@@ -468,7 +489,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // kept in a field; it can be the GUID-suffixed sibling chosen when the old folder was locked.
                 if (string.IsNullOrEmpty(workspacePath))
                 {
-                    workspacePath = _activeWorkspacePath ?? GetWorkspacePath(targetNode.CachedAudio.SourcePath, targetNode.FsbChunkOffset);
+                    workspacePath = _activeWorkspacePath ?? GetWorkspacePath(
+                        Utilities.GetDisplaySourcePath(targetNode.CachedAudio), targetNode.FsbChunkOffset);
                 }
 
                 if (cancelled)

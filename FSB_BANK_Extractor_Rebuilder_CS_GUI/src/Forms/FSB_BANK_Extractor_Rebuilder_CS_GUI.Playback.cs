@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Windows.Forms;
 using FMOD;
@@ -102,7 +103,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private async void PlaySelection()
         {
-            if (_currentSelection == null || _isClosing)
+            // Keep the item this attempt was started for. The selection can change while the await below runs,
+            // and the continuation must describe the sound that actually started, not whatever is selected by then.
+            NodeData selection = _currentSelection;
+            if (selection == null || _isClosing)
             {
                 return;
             }
@@ -116,7 +120,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 // Capture the identity of the selected audio item (null for events) so the analyzer can
                 // attach its vectorscope reader to the same container and sub-sound.
-                AudioInfo? playbackInfo = (_currentSelection as AudioDataNode)?.CachedAudio;
+                AudioInfo? playbackInfo = (selection as AudioDataNode)?.CachedAudio;
 
                 // Define a callback to attach the audio analyzer when playback starts.
                 Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart = (core, channel, sound) =>
@@ -178,8 +182,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     }
                 };
 
-                // Start playback via the FMOD manager.
-                await _fmodManager.PlaySelectionAsync(_currentSelection, targetVolume, isLooping, onPlaybackStart);
+                // Start playback via the FMOD manager. The result distinguishes a started sound from a selection
+                // that has nothing to play and from an engine failure, so the status line no longer claims a
+                // sound is playing after a failed load or open.
+                PlaybackAttemptResult playback = await _fmodManager.PlaySelectionAsync(
+                    selection, targetVolume, isLooping, onPlaybackStart);
 
                 // A close that landed during the await may already have disposed the form.
                 if (_isClosing || IsDisposed || !IsHandleCreated)
@@ -187,23 +194,35 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Update the status label with the name of the playing sound.
-                //
-                // PlaySelectionAsync returns normally both when playback started and when the selection had nothing
-                // an engine could start: an event whose Studio handle is invalid (an FSB-only container, or a bank
-                // the runtime refused as an incompatible Studio version), a bank node, or a bus node. Reporting
-                // "playing" for those was a claim the status line never corrected. The question is asked of the
-                // selection rather than of GetPlaybackStatus because a sound that is already over reports "not
-                // playing" too, and that one did play.
-                if (!CanSelectionPlay(_currentSelection))
+                // A late continuation must not overwrite the status line of a load/extract/rebuild that started
+                // while this attempt was preparing.
+                if (_currentState != ApplicationState.Idle)
                 {
-                    lblStatus.Text = UiConstants.StatusNoPlayableAudio;
+                    return;
                 }
-                else if (_currentSelection is AudioDataNode adn)
+
+                if (playback.Outcome == PlaybackAttemptOutcome.Failed)
+                {
+                    lblStatus.Text = $"[ERROR] Playback failed: {playback.Error}";
+                    return;
+                }
+
+                if (playback.Outcome == PlaybackAttemptOutcome.NothingToPlay)
+                {
+                    // An audio item that produced no session is a decode/open failure; every other selection
+                    // (container, bus, invalid Studio event) simply has nothing the engine can start.
+                    lblStatus.Text = selection is AudioDataNode
+                        ? "[ERROR] Playback failed: the audio could not be decoded."
+                        : UiConstants.StatusNoPlayableAudio;
+                    return;
+                }
+
+                // Playback started for the captured selection. Name that item, not the one selected by now.
+                if (selection is AudioDataNode adn)
                 {
                     lblStatus.Text = $"[PLAYBACK] Now Playing: {adn.CachedAudio.Name}";
                 }
-                else if (_currentSelection is EventNode)
+                else if (selection is EventNode)
                 {
                     lblStatus.Text = "[PLAYBACK] Playing FMOD Event";
                 }
@@ -217,29 +236,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 lblStatus.Text = $"[ERROR] Playback failed: {ex.Message}";
             }
-        }
-
-        /// <summary>
-        /// Reports whether the given selection carries something the playback engine can start.
-        /// </summary>
-        /// <param name="selection">The node that was just sent to the playback manager.</param>
-        /// <returns><c>true</c> for an audio node, or for an event with a valid Studio handle.</returns>
-        /// <remarks>
-        /// <see cref="FmodManager.PlaySelectionAsync"/> completes without error for a selection it could not start,
-        /// because that is not a playback failure: a bank container, a mixer bus, or an event whose Studio object was
-        /// never attached all have no sound of their own. This predicate changes no engine state and starts nothing;
-        /// the validity call it makes is a read. It must also not depend on whether a start succeeded, because a
-        /// finished or still-decoding stream would both answer "not playing" while having played.
-        /// </remarks>
-        private static bool CanSelectionPlay(NodeData selection)
-        {
-            if (selection is AudioDataNode)
-            {
-                return true;
-            }
-
-            var eventNode = selection as EventNode;
-            return eventNode != null && eventNode.EventObject.isValid();
         }
 
         #endregion
@@ -382,6 +378,46 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Rebuilds the tree context menu for the node that is selected when the menu opens.
+        /// </summary>
+        private void TreeViewContextMenu_Opening(object sender, CancelEventArgs e)
+        {
+            if (_isClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            if (treeViewInfo.SelectedNode?.Tag is NodeData data)
+            {
+                SetupContextMenu(data);
+            }
+            else
+            {
+                ResetContextMenuState();
+            }
+        }
+
+        /// <summary>
+        /// Disables every node-specific menu item so a node without <see cref="NodeData"/> cannot reuse the
+        /// enablement of the node that was selected before it.
+        /// </summary>
+        private void ResetContextMenuState()
+        {
+            extractContextMenuItem.Enabled = false;
+            copyGuidContextMenuItem.Enabled = false;
+            copyPathContextMenuItem.Enabled = false;
+
+            ToolStripMenuItem managerItem = treeViewContextMenu.Items
+                .OfType<ToolStripMenuItem>()
+                .FirstOrDefault(item => item.Text == UiConstants.MenuRebuildManager);
+            if (managerItem != null)
+            {
+                managerItem.Enabled = false;
+            }
+        }
+
+        /// <summary>
         /// Configures the visibility and enabled state of context menu items based on the selected node type.
         /// </summary>
         /// <param name="data">The <see cref="NodeData"/> of the selected node.</param>
@@ -390,11 +426,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Determine the type of the selected node.
             bool isAudio = data is AudioDataNode;
             bool isContainer = data is FsbFileNode || data is BankNode;
-            bool hasGuid = data is EventNode || data is BankNode;
+
+            // A GUID only exists when the Studio object behind the node was actually attached. A bank the
+            // runtime refused (FSB-only container, incompatible Studio version, load failure) leaves the
+            // node with a default handle, and enabling Copy GUID for it produced a menu item that did nothing.
+            bool guidAvailable = (data is EventNode eventNode && eventNode.EventObject.isValid())
+                || (data is BankNode bankNode && bankNode.BankObject.isValid());
 
             // Enable/disable menu items based on context.
             extractContextMenuItem.Enabled = isAudio;
-            copyGuidContextMenuItem.Enabled = hasGuid;
+            copyGuidContextMenuItem.Enabled = guidAvailable;
 
             // Only an audio node has a filesystem path to copy; for a container the handler can only produce the
             // TreeView breadcrumb, which reads like a path but is not one.
@@ -740,8 +781,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     _isUpdatingChecks = false;
                     _isUpdatingSearchChecks = false;
+                    lvSearchResults.EndUpdate();
                 }
-                lvSearchResults.EndUpdate();
             }
             else
             {
@@ -776,8 +817,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 finally
                 {
                     _isUpdatingChecks = false;
+                    treeViewInfo.EndUpdate();
                 }
-                treeViewInfo.EndUpdate();
             }
         }
 

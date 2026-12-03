@@ -166,7 +166,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             break;
                         }
 
+                        // Opening the container uses the path the loader parsed; the user-facing failure lines use
+                        // the container the user loaded, which differs for a decrypted copy.
                         string containerPath = group.Key.SourcePath;
+                        string displayContainerPath = Utilities.GetOriginalSourcePath(containerPath);
                         long containerOffset = group.Key.Offset;
                         Sound parentFsbSound = new Sound();
                         bool parentLoaded = false;
@@ -178,7 +181,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             foreach (AudioNodeInfo skipped in group)
                             {
-                                failedExtractions.Add((containerPath,
+                                failedExtractions.Add((displayContainerPath,
                                     new ArgumentOutOfRangeException(nameof(containerOffset), $"Container offset {containerOffset} is negative.")));
                             }
                             System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' is negative.");
@@ -232,15 +235,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     string finalDir;
                                     bool isStandaloneFsb = item.IsStandaloneFsb;
 
+                                    // The output folder follows the container the user loaded, not the decrypted temporary
+                                    // copy the loader had to read. Otherwise a same-as-source extraction would write its
+                                    // WAVs into the temp folder and name them after "fsbdec_…".
+                                    string displaySourcePath = Utilities.GetDisplaySourcePath(audioInfo);
+
                                     // Determine the final output directory based on user settings. The log location no
                                     // longer depends on it: every log goes to the "logs" folder beside the executable.
                                     if (userSelectedPath == PATH_FLAG_SAME_AS_SOURCE)
                                     {
-                                        string sourceDir = Path.GetDirectoryName(audioInfo.SourcePath);
+                                        string sourceDir = Path.GetDirectoryName(displaySourcePath);
                                         if (isStandaloneFsb)
                                         {
                                             string fsbFolderName = Utilities.SanitizeFileName(
-                                                Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
+                                                Path.GetFileNameWithoutExtension(displaySourcePath),
                                                 Utilities.AvailableStemUnits(sourceDir, string.Empty, 0));
                                             finalDir = Path.Combine(sourceDir, fsbFolderName);
                                         }
@@ -261,7 +269,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         if (isStandaloneFsb)
                                         {
                                             string fsbFolderName = Utilities.SanitizeFileName(
-                                                Path.GetFileNameWithoutExtension(audioInfo.SourcePath),
+                                                Path.GetFileNameWithoutExtension(displaySourcePath),
                                                 Utilities.AvailableStemUnits(userSelectedPath, string.Empty, 0));
                                             finalDir = Path.Combine(userSelectedPath, fsbFolderName);
                                         }
@@ -434,7 +442,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         string loopRange = $"{audioInfo.LoopStart} - {audioInfo.LoopEnd}";
 
                                         logger.LogTSV(LogWriter.LogLevel.INFO,
-                                            SanitizeLogValue(Path.GetFileName(audioInfo.SourcePath)),
+                                            SanitizeLogValue(Path.GetFileName(Utilities.GetDisplaySourcePath(audioInfo))),
                                             SanitizeLogValue(audioInfo.Name),
                                             "OK",
                                             SanitizeLogValue(encoding),
@@ -471,7 +479,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // column count of LOG_TSV_HEADER. The message goes in the free-text Result
                                         // column and the elapsed time keeps its numeric column.
                                         failureLogger.LogTSV(LogWriter.LogLevel.ERROR,
-                                            SanitizeLogValue(Path.GetFileName(audioInfo.SourcePath)),
+                                            SanitizeLogValue(Path.GetFileName(Utilities.GetDisplaySourcePath(audioInfo))),
                                             SanitizeLogValue(audioInfo.Name),
                                             SanitizeLogValue($"FAIL: {ex.Message}"),
                                             SanitizeLogValue(audioInfo.Type.ToString()),

@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -173,7 +173,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _sourceNodes = originalNodes ?? new List<TreeNode>();
 
             _index.Clear();
-            BuildIndexRecursive(_sourceNodes, _index);
+            BuildIndexRecursive(_sourceNodes, _index, string.Empty);
         }
 
         /// <summary>
@@ -390,7 +390,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <param name="nodes">The collection of TreeNodes to index. Must not be <c>null</c>.</param>
         /// <param name="target">The flat list the entries are appended to. Must not be <c>null</c>.</param>
-        private static void BuildIndexRecursive(IEnumerable<TreeNode> nodes, List<IndexedNode> target)
+        /// <remarks>
+        /// The path is accumulated during the walk instead of calling <see cref="TreeNode.FullPath"/> for every node.
+        /// FullPath walks the parent chain again for each node, so indexing a large bank cost O(n * depth) native
+        /// reads and allocations inside the load's UI continuation.
+        /// </remarks>
+        private static void BuildIndexRecursive(IEnumerable<TreeNode> nodes, List<IndexedNode> target, string parentPath)
         {
             foreach (TreeNode node in nodes)
             {
@@ -401,18 +406,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     type = data.Type.ToString();
                 }
 
+                string text = node.Text ?? string.Empty;
+                string fullPath = string.IsNullOrEmpty(parentPath) ? text : parentPath + "\\" + text;
+
                 target.Add(new IndexedNode
                 {
                     Node = node,
-                    Text = node.Text ?? string.Empty,
+                    Text = text,
                     Type = type,
-                    FullPath = node.FullPath
+                    FullPath = fullPath
                 });
 
                 // Continue the index into child nodes if they exist.
                 if (node.Nodes.Count > 0)
                 {
-                    BuildIndexRecursive(node.Nodes.Cast<TreeNode>(), target);
+                    BuildIndexRecursive(node.Nodes.Cast<TreeNode>(), target, fullPath);
                 }
             }
         }

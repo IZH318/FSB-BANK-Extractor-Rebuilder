@@ -17,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -122,7 +122,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 _detailsListView.Items.Clear();
                 _detailsListView.Groups.Clear();
-                _groups.Clear();
                 return;
             }
 
@@ -133,8 +132,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _detailsListView.Items.Clear();
                 _detailsListView.Groups.Clear();
 
-                // Groups are rebuilt lazily: only the categories the selection actually produces get a header.
-                _groups.Clear();
+                // The group instances stay in _groups; AddDetailItem re-adds the ones the new selection uses.
+                // Clearing that cache here destroyed and re-created the same headers on every selection.
 
                 // Retrieve the structured details key-value pairs from the selected data node. Studio-backed nodes
                 // call the native API here, so the read is serialised with background playback and analysis.
@@ -202,6 +201,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 grp = new ListViewGroup(groupName, groupName);
                 _groups.Add(groupName, grp);
+            }
+
+            // The view's group collection is cleared per selection, so a cached instance has to be re-attached
+            // before an item can reference it.
+            if (_detailsListView.Groups.IndexOf(grp) < 0)
+            {
                 _detailsListView.Groups.Add(grp);
             }
 

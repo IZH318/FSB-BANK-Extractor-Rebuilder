@@ -15,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -232,7 +232,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 #region Completion Check & Result
                 if (replaced == 0)
                 {
-                    return LegacyNoChangesResult(container.SourcePath, finalSavePath);
+                    // The empty-batch case returned above, so reaching this with a non-empty batch means every
+                    // requested replacement was skipped (missing index, duplicate data, or a payload that does
+                    // not fit). Reporting that as success with "nothing to replace" told the user the opposite
+                    // of what happened; the container is left untouched and the run fails with the reason.
+                    // The batch-count test in the failure message below therefore cannot be true here: only the
+                    // "none of the requested replacements" wording is reachable, the other branch is dead code.
+                    return LegacyFailure(batchReplacements.Count == 0
+                        ? "There was nothing to replace, so the original container is kept unchanged."
+                        : "None of the requested replacements could be applied; the original container is kept unchanged.");
                 }
 
                 try

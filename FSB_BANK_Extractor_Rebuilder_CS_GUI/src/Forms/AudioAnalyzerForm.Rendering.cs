@@ -340,6 +340,65 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Sample Rate Resolution
+        /// <summary>
+        /// Returns the rate the channel DSPs process at: the mixer rate, falling back to the sound's own rate.
+        /// </summary>
+        /// <remarks>
+        /// The FFT and loudness DSPs run on the mixer's output rate, not the source sound's rate. Mapping their bins
+        /// with <see cref="_currentSampleRate"/> shifted every displayed frequency when a 44.1 kHz sound was played
+        /// through a 48 kHz mixer. The analyzer's position code already uses the same mixer rate.
+        /// </remarks>
+        private float GetAnalysisSampleRate()
+        {
+            // Resolved once when the sound is attached, not per paint: the query takes the FMOD lock, and the
+            // mixer rate never changes while the engine runs.
+            return _analysisSampleRate > 0 ? _analysisSampleRate : _currentSampleRate;
+        }
+
+        /// <summary>
+        /// Reads the mixer output rate once and caches it, returning 0 when it cannot be read.
+        /// </summary>
+        /// <returns>The mixer rate in hertz, or 0.</returns>
+        /// <remarks>
+        /// This runs from the attach path only. <see cref="GetMixerSampleRate"/> additionally requires the
+        /// vectorscope reader's session to be live, which is not yet true while a sound is being attached, so it
+        /// is not used here.
+        /// </remarks>
+        private float ResolveMixerRate()
+        {
+            if (_mixerSampleRate > 0)
+            {
+                return (float)_mixerSampleRate;
+            }
+
+            if (!_coreSystem.hasHandle())
+            {
+                return 0;
+            }
+
+            RESULT result;
+            int sampleRate;
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (!_coreSystem.hasHandle())
+                {
+                    return 0;
+                }
+
+                result = _coreSystem.getSoftwareFormat(out sampleRate, out SPEAKERMODE _, out int _);
+            }
+
+            if (result == RESULT.OK && sampleRate > 0)
+            {
+                _mixerSampleRate = sampleRate;
+                return sampleRate;
+            }
+
+            return 0;
+        }
+
+        #endregion
         #region Tool & Detailed Stats Drawing
         /// <summary>
         /// Dispatches the drawing call to the appropriate rendering method based on the selected tool.
@@ -358,7 +417,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     DrawSpectrum(g, bounds);
                     break;
                 case AnalysisTool.Spectrogram:
-                    DrawSpectrogram(g, bounds, _currentSampleRate / 2.0f);
+                    DrawSpectrogram(g, bounds, GetAnalysisSampleRate() / 2.0f);
                     break;
             }
         }
@@ -492,9 +551,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="bounds">The rectangular area where the spectrum will be drawn.</param>
         private void DrawSpectrum(Graphics g, Rectangle bounds)
         {
-            // The logarithmic frequency mapping below divides by the sample rate. A sound that reported no rate
-            // would turn the bin index into NaN, which casts to int.MinValue and indexes outside the spectrum.
-            if (_currentSampleRate <= 0)
+            // The logarithmic frequency mapping below divides by the rate the DSP actually ran at. A sound that
+            // reported no rate would turn the bin index into NaN, which casts to int.MinValue and indexes outside
+            // the spectrum.
+            float analysisRate = GetAnalysisSampleRate();
+            if (analysisRate <= 0)
             {
                 return;
             }
@@ -532,7 +593,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
 
                 // Draw X-Axis (Frequency) on a logarithmic scale.
-                float nyquist = _currentSampleRate / 2.0f;
+                float nyquist = analysisRate / 2.0f;
                 float[] freqMarkers = { 100, 1000, 5000, 10000, 20000 };
                 foreach (float freq in freqMarkers)
                 {
@@ -565,35 +626,60 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     AppTheme.FFT_BOTTOM,
                     AppTheme.FFT_TOP))
                 {
-                    // Iterate through each horizontal pixel of the graph area.
+                    // Iterate through each horizontal pixel of the graph area. Adjacent columns with the same
+                    // integer bar height are drawn as one rectangle: a FillRectangle per pixel column was
+                    // thousands of native GDI+ calls per second on a maximized window.
+                    int runStart = -1;
+                    int runHeight = 0;
                     for (int x = 0; x < graphRect.Width; x++)
                     {
                         // Map the pixel's x-coordinate to a logarithmic frequency.
                         float xRatio = (float)x / graphRect.Width;
                         float freq = 20.0f * (float)Math.Pow(nyquist / 20.0, xRatio);
-                        int bin = (int)(freq * numBins / _currentSampleRate);
+                        int bin = (int)(freq * numBins / analysisRate);
 
-                        if (bin < 0 || bin >= numBins)
+                        int barHeight = 0;
+                        if (bin >= 0 && bin < numBins)
                         {
+                            // Convert the magnitude from the FFT bin to decibels, compensating the gain the window removed.
+                            float magnitude = spectrum[bin] / AnalysisSettings.FFT_WINDOW_COHERENT_GAIN;
+                            float db = 20 * (float)Math.Log10(magnitude + 1e-9);
+                            float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
+                            if (yRatio < 0)
+                            {
+                                yRatio = 0;
+                            }
+
+                            float h = yRatio * graphRect.Height;
+                            if (h > 1)
+                            {
+                                barHeight = (int)h;
+                            }
+                        }
+
+                        if (barHeight == runHeight)
+                        {
+                            if (runStart < 0 && barHeight > 0)
+                            {
+                                runStart = x;
+                            }
                             continue;
                         }
 
-                        // Convert the magnitude from the FFT bin to decibels, compensating the gain the window removed.
-                        float magnitude = spectrum[bin] / AnalysisSettings.FFT_WINDOW_COHERENT_GAIN;
-                        float db = 20 * (float)Math.Log10(magnitude + 1e-9);
-                        float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
-                        if (yRatio < 0)
+                        if (runStart >= 0 && runHeight > 0)
                         {
-                            yRatio = 0;
+                            g.FillRectangle(barBrush, graphRect.Left + runStart, graphRect.Bottom - runHeight,
+                                x - runStart, runHeight);
                         }
 
-                        float h = yRatio * graphRect.Height;
+                        runStart = barHeight > 0 ? x : -1;
+                        runHeight = barHeight;
+                    }
 
-                        // Draw the vertical bar with the shared gradient.
-                        if (h > 1)
-                        {
-                            g.FillRectangle(barBrush, graphRect.Left + x, graphRect.Bottom - h, 1, h);
-                        }
+                    if (runStart >= 0 && runHeight > 0)
+                    {
+                        g.FillRectangle(barBrush, graphRect.Left + runStart, graphRect.Bottom - runHeight,
+                            graphRect.Width - runStart, runHeight);
                     }
                 }
             }
@@ -611,7 +697,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // Every row of the spectrogram is a frequency derived from the sample rate; without a valid rate there
             // is no row to draw and the bin index would be undefined.
-            if (_currentSampleRate <= 0 || nyquist <= 0)
+            if (nyquist <= 0)
             {
                 return;
             }
@@ -672,7 +758,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         _spectrogramPixelsInitialized = true;
                     }
 
-                    Marshal.Copy(bitmapData.Scan0, pixels, 0, pixelBytes);
+                    // `pixels` is the master copy: the bitmap was last written from it, and a (re)created bitmap
+                    // clears it through the initialization block above. Copying the bitmap back into the buffer
+                    // every frame was a full-surface memcpy that never changed a byte.
 
                     // Advance the display by the columns the wall clock produced since the previous snapshot was
                     // consumed, so a resize, a split drag or an uncovered window never scrolls the history and a
@@ -695,9 +783,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             WriteSpectrogramColumn(pixels, stride, columnOffset: column, height: height, nyquist: nyquist);
                         }
-                    }
 
-                    Marshal.Copy(pixels, 0, bitmapData.Scan0, pixelBytes);
+                        // Only a frame that changed columns needs the upload; the initialization block above
+                        // already pushed the cleared buffer when the bitmap was (re)created.
+                        Marshal.Copy(pixels, 0, bitmapData.Scan0, pixelBytes);
+                    }
                 }
                 finally
                 {
@@ -883,7 +973,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 double freq = 20 * Math.Pow(nyquist / 20, logY);
 
                 // The snapshot carries its own bin count, which bounds the read for this column.
-                int binIndex = (int)(freq * numBins / _currentSampleRate);
+                int binIndex = (int)(freq * numBins / (nyquist * 2.0));
                 if (binIndex < 0 || binIndex >= numBins)
                 {
                     continue;

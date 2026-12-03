@@ -454,7 +454,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return keys;
             }
 
-            const int MinPasswordLength = MinTokenLength;
+            // The recovered key may be shorter than a token kept from a string scan: games do use four- and
+            // five-character keys ("fmod", "sfx1"), and this stage is the only automatic path that can produce
+            // them. The container itself rejects a wrong candidate, so the lower bound costs little.
+            const int MinPasswordLength = 4;
             const int MaxPasswordLength = MaxTokenLength;
             int window = Math.Min(cipher.Length, 4096);
             var counts = new int[256];

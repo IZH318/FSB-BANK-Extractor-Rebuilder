@@ -605,7 +605,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                         // Add fields in the exact order of the header.
                         fields.Add(FormatCsvNumber(info.Index));
-                        fields.Add(Utilities.SanitizeCsvField(Path.GetFileName(info.SourcePath)));
+                        fields.Add(Utilities.SanitizeCsvField(Path.GetFileName(Utilities.GetDisplaySourcePath(info))));
                         fields.Add(FormatCsvNumber(info.LengthMs));
                         fields.Add(FormatCsvNumber(info.LengthPcm));
                         fields.Add(encoding);

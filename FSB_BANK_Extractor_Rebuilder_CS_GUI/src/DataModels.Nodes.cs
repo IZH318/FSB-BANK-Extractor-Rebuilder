@@ -142,7 +142,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Add basic information.
             details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Name: {info.Name}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Source File: {Path.GetFileName(info.SourcePath)}"));
+            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Source File: {Path.GetFileName(Utilities.GetDisplaySourcePath(info))}"));
             details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Index: {info.Index}"));
             details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Length: {info.LengthMs} ms ({info.LengthPcm} samples)"));
 

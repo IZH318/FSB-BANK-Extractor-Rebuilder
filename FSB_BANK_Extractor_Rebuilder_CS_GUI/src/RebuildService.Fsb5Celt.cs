@@ -459,6 +459,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 Name = string.IsNullOrEmpty(entry.Name) ? "celt_" + entry.Index : entry.Name,
                 SourcePath = path,
+                OriginalSourcePath = Utilities.GetOriginalSourcePath(path),
                 FileOffset = fsbOffset,
                 Index = entry.Index,
                 DataOffset = entry.DataOffset,

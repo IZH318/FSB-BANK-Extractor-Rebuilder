@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -34,6 +34,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Validation messages displayed to the user.
         private const string MSG_EMPTY_INPUT_CAPTION = "Empty Input";
         private const string MSG_EMPTY_INPUT_TEXT = "Please enter a value.";
+        private const string MSG_INVALID_INPUT_CAPTION = "Invalid Input";
+        private const string MSG_INVALID_INPUT_TEXT = "Use only numbers and ranges, such as: 1, 3, 5-10";
 
         // Input format separators used to detect ranges or lists.
         private const string SEPARATOR_COMMA = ",";
@@ -144,20 +146,74 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         private void btnOk_Click(object sender, EventArgs e)
         {
+            string input = txtInput.Text.Trim();
+
             // Validate the user input to ensure a value is provided before processing.
-            if (string.IsNullOrWhiteSpace(txtInput.Text))
+            if (input.Length == 0)
             {
                 MessageBox.Show(MSG_EMPTY_INPUT_TEXT, MSG_EMPTY_INPUT_CAPTION, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
+            // The parent parses the text after the dialog closes. Validating the shape here keeps a typo from
+            // closing the dialog and then failing with a second modal after the user has lost the input.
+            if (!IsValidIndexText(input))
+            {
+                MessageBox.Show(MSG_INVALID_INPUT_TEXT, MSG_INVALID_INPUT_CAPTION, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                txtInput.Focus();
+                return;
+            }
+
             // Capture the valid input and the selected operation mode for the parent form.
-            InputString = txtInput.Text;
+            InputString = input;
             IsJumpMode = rdoJump.Checked;
 
             // Signal successful completion to the caller and close the dialog.
             this.DialogResult = DialogResult.OK;
             this.Close();
+        }
+
+        /// <summary>
+        /// Reports whether the text has the comma-separated number/range shape the parent parser expects. Only that
+        /// syntax is checked; the <c>MaxIndexSelectionCount</c> expansion limit the parent parser applies as well
+        /// is not, so input such as <c>1-200000</c> passes here and is rejected by the parent only after this
+        /// dialog has already closed.
+        /// </summary>
+        /// <param name="text">Trimmed input text.</param>
+        /// <returns><c>true</c> when every comma-separated part is a number or a number range, whatever number of indices it expands to.</returns>
+        private static bool IsValidIndexText(string text)
+        {
+            string[] parts = text.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (string part in parts)
+            {
+                string value = part.Trim();
+                if (value.Length == 0)
+                {
+                    continue;
+                }
+
+                if (value.Contains(SEPARATOR_RANGE))
+                {
+                    string[] range = value.Split('-');
+                    if (range.Length != 2
+                        || !int.TryParse(range[0], out _)
+                        || !int.TryParse(range[1], out _))
+                    {
+                        return false;
+                    }
+                }
+                else if (!int.TryParse(value, out _))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         #endregion

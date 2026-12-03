@@ -28,6 +28,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -43,6 +45,71 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Length of the FSB signature the decryption is validated against.
         /// </summary>
         private const int FSB_SIGNATURE_SIZE = 4;
+
+        #endregion
+        #region Original Source Path Registry
+        /// <summary>Guards the decrypted-path to original-container map.</summary>
+        private static readonly object OriginalSourcePathLock = new object();
+
+        /// <summary>Maps a decrypted temporary copy back to the container the user loaded.</summary>
+        private static readonly Dictionary<string, string> OriginalSourcePaths =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Records that a decrypted copy was made from an original container.
+        /// </summary>
+        /// <param name="readPath">Path of the decrypted copy the loader will read.</param>
+        /// <param name="originalPath">Container path the user selected.</param>
+        internal static void RegisterOriginalSourcePath(string readPath, string originalPath)
+        {
+            if (string.IsNullOrEmpty(readPath) || string.IsNullOrEmpty(originalPath))
+            {
+                return;
+            }
+
+            lock (OriginalSourcePathLock)
+            {
+                OriginalSourcePaths[readPath] = originalPath;
+            }
+        }
+
+        /// <summary>
+        /// Returns the original container path for a decrypted copy, or the given path when it is not mapped.
+        /// </summary>
+        /// <param name="readPath">Path the loader is reading.</param>
+        /// <returns>The original path, or <paramref name="readPath"/>.</returns>
+        internal static string GetOriginalSourcePath(string readPath)
+        {
+            if (string.IsNullOrEmpty(readPath))
+            {
+                return readPath;
+            }
+
+            lock (OriginalSourcePathLock)
+            {
+                return OriginalSourcePaths.TryGetValue(readPath, out string originalPath) ? originalPath : readPath;
+            }
+        }
+
+        /// <summary>Drops the decrypted-path aliases of the previous load.</summary>
+        internal static void ClearOriginalSourcePaths()
+        {
+            lock (OriginalSourcePathLock)
+            {
+                OriginalSourcePaths.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Returns the path to show the user and to base output folders on: the original container when
+        /// <see cref="AudioInfo.SourcePath"/> is a decrypted temporary copy, otherwise that path itself.
+        /// </summary>
+        /// <param name="info">Audio metadata to inspect.</param>
+        /// <returns>The original container path, or the read path when no original is recorded.</returns>
+        public static string GetDisplaySourcePath(AudioInfo info)
+        {
+            return string.IsNullOrEmpty(info.OriginalSourcePath) ? info.SourcePath : info.OriginalSourcePath;
+        }
 
         #endregion
         #region Key Prompt Provider Contract
@@ -1361,7 +1428,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             Success = 1,
 
             /// <summary>The copy could not be written or read back; the keyword was never judged.</summary>
-            StorageFailure = 2
+            StorageFailure = 2,
+
+            /// <summary>The process ran out of memory while validating a candidate.</summary>
+            ResourceExhausted = 3
         }
 
         /// <summary>
@@ -1440,6 +1510,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             try
             {
                 chosen = ChooseAlgorithmFromFile(sourcePath, password);
+            }
+            catch (OutOfMemoryException)
+            {
+                // A large container can exhaust a 32-bit process while a candidate is being validated. That is
+                // not a wrong keyword and not a storage failure; the caller stops the search with a distinct
+                // message instead of reporting "I/O error".
+                outcome = FsbDecryptOutcome.ResourceExhausted;
+                return false;
             }
             catch (Exception ex) when (IsDecryptionStorageFailure(ex))
             {
@@ -1653,6 +1731,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string dedicated = Path.Combine(root, DecryptedTempFolderName);
             try
             {
+                // Prefer a folder whose ACL names the current user only and stops inheriting the temp root's
+                // entries. If the ACL cannot be applied (unusual filesystem, existing folder owned elsewhere),
+                // fall back to the plain directory so decryption still works.
+                if (TryCreatePrivateDecryptedDirectory(dedicated))
+                {
+                    _decryptedTempDirectory = dedicated;
+                    return dedicated;
+                }
+
                 Directory.CreateDirectory(dedicated);
                 _decryptedTempDirectory = dedicated;
                 return dedicated;
@@ -1662,6 +1749,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 System.Diagnostics.Debug.WriteLine($"GetTempDirectory: cannot create '{dedicated}' ({ex.Message}); using the temp root.");
                 _decryptedTempDirectory = root;
                 return root;
+            }
+        }
+
+        /// <summary>
+        /// Creates or tightens the decrypted-copy folder so only the current user can read it.
+        /// </summary>
+        /// <param name="path">Dedicated folder under the temp root.</param>
+        /// <returns><c>true</c> when the folder exists with the private ACL.</returns>
+        /// <remarks>
+        /// The plaintext is game audio, and a temp directory can be redirected to a location other users can
+        /// reach. The DACL protects the folder from inheritance and grants full control to the current user
+        /// only; the caller falls back to the ordinary folder when this cannot be applied.
+        /// </remarks>
+        private static bool TryCreatePrivateDecryptedDirectory(string path)
+        {
+            try
+            {
+                SecurityIdentifier currentUser = WindowsIdentity.GetCurrent().User;
+                if (currentUser == null)
+                {
+                    return false;
+                }
+
+                DirectorySecurity security = new DirectorySecurity();
+                security.SetAccessRuleProtection(true, false);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    currentUser,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+
+                if (Directory.Exists(path))
+                {
+                    Directory.SetAccessControl(path, security);
+                }
+                else
+                {
+                    Directory.CreateDirectory(path, security);
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"TryCreatePrivateDecryptedDirectory: cannot protect '{path}' ({ex.Message}).");
+                return false;
             }
         }
 
@@ -2541,9 +2676,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 };
             }
 
-            // The first sweep runs here, on the worker that claimed the registration and on no other: it takes the
-            // cache lock only for the snapshot it needs, so no caller holds that lock across the walk.
-            CleanupStaleDecryptedFiles();
+            // The first sweep is queued once on the pool: it walks the temp folder and interrogates the owner of
+            // every copy it finds, and doing that inline blocked the worker that published the copy (and consumed
+            // part of the key-search budget).
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    CleanupStaleDecryptedFiles();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        $"RegisterDecryptedCleanup: the stale-copy sweep failed: {ex.Message}");
+                }
+            });
         }
 
         /// <summary>
@@ -3379,6 +3526,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 _decryptionStorageFailure = null;
                 BatchKeys.Clear();
                 BatchAttempted.Clear();
+                ClearOriginalSourcePaths();
                 FsbPassword = null;
 
                 // A batch of the load that just went away owns no answer for the new file set: its claim is dropped
@@ -3818,6 +3966,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     RegisterSharedEncryptionKey(candidate);
                     keyword = candidate;
                     return true;
+                }
+
+                if (attemptOutcome == FsbDecryptOutcome.ResourceExhausted)
+                {
+                    // Every further candidate would allocate the same large buffer again. Stop and say why
+                    // instead of presenting the failure as a missing key or a storage error.
+                    Utilities.RecordDiagnostic(
+                        "The keyword search ran out of memory while validating a candidate; not all candidates were tried.");
+                    return false;
                 }
 
                 if (attemptOutcome == FsbDecryptOutcome.StorageFailure)

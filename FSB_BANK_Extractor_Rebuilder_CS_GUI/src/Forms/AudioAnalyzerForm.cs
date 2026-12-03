@@ -605,6 +605,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private bool _isInitialized = false;
         private uint _totalLengthMs = 0;
         private float _currentSampleRate = 48000;
+
+        /// <summary>
+        /// Rate the channel DSPs process at, resolved once when a sound is attached. Zero means "not resolved",
+        /// in which case the frequency axis falls back to <see cref="_currentSampleRate"/>.
+        /// </summary>
+        private float _analysisSampleRate;
+
         private int _lastChannelCount = 0;
         private string _audioInfoString = "";
 
@@ -616,6 +623,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private long[] _clipResetTime;
         private float _smoothingFactor = 0.7f;
         private int _peakHoldTimeMs = 2000;
+
+        /// <summary>
+        /// Shortest time a clip indicator stays lit. The clip hold used to borrow the Peak Hold slider, so
+        /// setting that slider to zero (for a fast peak marker) also disabled the clip indicator entirely.
+        /// </summary>
+        private const int MinimumClipHoldMs = 500;
 
         /// <summary>
         /// The peak marker level held per channel. A new maximum takes over immediately; once
@@ -1068,6 +1081,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             _currentSampleRate = Math.Max(_currentSampleRate, 8000.0f);
 
+            // The channel DSPs run at the mixer's output rate, so the frequency axis is mapped with that rate.
+            // The rate itself is a property of the engine, so it is cached; it is resolved here, outside any paint,
+            // and falls back to the sound's own rate when the query fails.
+            _mixerSampleRate = 0;
+            _analysisSampleRate = ResolveMixerRate();
+
             // The DSP units are created and attached, and the sound format is queried, under the shared
             // lock. Each hold only covers these short native calls: no drawing or allocation happens here.
             SOUND_FORMAT format = SOUND_FORMAT.NONE;
@@ -1268,6 +1287,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _activeSound = new FMOD.Sound();
             _coreSystem = new FMOD.System();
             _activeSoundLiveness = null;
+            _analysisSampleRate = 0;
 
             // Keep the vectorscope/static waveform reader from opening the old item again.
             _sourcePath = null;
@@ -1310,6 +1330,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             renderTimer.Stop();
             _isInitialized = false;
             _audioInfoString = "";
+
+            // The next attach resolves the mixer rate again; a stale value from the previous item must not be reused.
+            _analysisSampleRate = 0;
 
             // Hide UI controls related to analysis.
             cmbView1.Visible = false;

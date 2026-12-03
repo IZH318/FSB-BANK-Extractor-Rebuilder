@@ -24,6 +24,55 @@ using FMOD.Studio; // Studio API
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
+    /// <summary>
+    /// The result of one playback attempt.
+    /// </summary>
+    public enum PlaybackAttemptOutcome
+    {
+        /// <summary>A session was installed and playback started.</summary>
+        Started,
+
+        /// <summary>The selection has nothing an engine can start (a container, a bus, or an invalid event).</summary>
+        NothingToPlay,
+
+        /// <summary>The engine reported an error while loading or starting the sound.</summary>
+        Failed
+    }
+
+    /// <summary>
+    /// Carries the outcome of one playback attempt and, when it failed, the engine's message.
+    /// </summary>
+    public struct PlaybackAttemptResult
+    {
+        /// <summary>What the attempt achieved.</summary>
+        public PlaybackAttemptOutcome Outcome;
+
+        /// <summary>The engine error that made the attempt fail, or <c>null</c>.</summary>
+        public string Error;
+
+        /// <summary>The selection had nothing to play.</summary>
+        public static PlaybackAttemptResult Nothing
+        {
+            get { return new PlaybackAttemptResult { Outcome = PlaybackAttemptOutcome.NothingToPlay }; }
+        }
+
+        /// <summary>Playback started.</summary>
+        public static PlaybackAttemptResult Started
+        {
+            get { return new PlaybackAttemptResult { Outcome = PlaybackAttemptOutcome.Started }; }
+        }
+
+        /// <summary>
+        /// Builds a failed result.
+        /// </summary>
+        /// <param name="error">The engine error message. Can be <c>null</c>.</param>
+        /// <returns>A result whose outcome is <see cref="PlaybackAttemptOutcome.Failed"/>.</returns>
+        public static PlaybackAttemptResult Failure(string error)
+        {
+            return new PlaybackAttemptResult { Outcome = PlaybackAttemptOutcome.Failed, Error = error };
+        }
+    }
+
     public partial class FmodManager
     {
         /// <summary>
@@ -62,11 +111,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="isLooping">Indicates whether the sound should loop continuously.</param>
         /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts. Can be null.</param>
         /// <exception cref="InvalidOperationException">The manager was not initialized, so there is no engine to play on.</exception>
-        public Task PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
+        public Task<PlaybackAttemptResult> PlaySelectionAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
             if (selection == null)
             {
-                return Task.CompletedTask;
+                return Task.FromResult(PlaybackAttemptResult.Nothing);
             }
 
             // Failing fast here keeps the "no engine" case where the caller can report it: without a system every
@@ -84,7 +133,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 if (_disposed)
                 {
-                    return Task.CompletedTask;
+                    return Task.FromResult(PlaybackAttemptResult.Nothing);
                 }
 
                 _activePlaybackBodies++;
@@ -107,11 +156,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// lets <see cref="Dispose"/> proceed. The continuation runs on the pool (<c>ConfigureAwait(false)</c>), which
         /// is what keeps a shutdown waiting on the UI thread from being blocked by the body's own continuations.
         /// </remarks>
-        private async Task AwaitPlaybackBodyAsync(Task body)
+        private async Task<PlaybackAttemptResult> AwaitPlaybackBodyAsync(Task<PlaybackAttemptResult> body)
         {
             try
             {
-                await body.ConfigureAwait(false);
+                return await body.ConfigureAwait(false);
             }
             finally
             {
@@ -140,8 +189,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="isLooping">Indicates whether the sound should loop continuously.</param>
         /// <param name="onPlaybackStart">A callback action to execute when playback successfully starts. Can be null.</param>
         /// <returns>A task that completes once the attempt installed its session, was superseded, or failed.</returns>
-        private async Task RunPlaybackBodyAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
+        private async Task<PlaybackAttemptResult> RunPlaybackBodyAsync(NodeData selection, float volume, bool isLooping, Action<FMOD.System, FMOD.Channel, FMOD.Sound> onPlaybackStart)
         {
+            PlaybackAttemptOutcome outcome = PlaybackAttemptOutcome.NothingToPlay;
+
             // Whether this attempt has a previous native stream that still has to be released. A first play has
             // none, so waiting for one before it is pure latency in front of the very first sound.
             bool hadSessionToRelease;
@@ -201,7 +252,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
                 catch (OperationCanceledException)
                 {
-                    return;
+                    return PlaybackAttemptResult.Nothing;
                 }
             }
 
@@ -325,7 +376,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // A freshly opened stream is not playable yet, and handing it to playSound anyway is what
                         // produced "ERR_NOTREADY" when sounds were switched quickly. The sound's own open state says
                         // when it is ready, so this waits for it instead of sleeping for a fixed guess.
-                        WaitForSoundReady(newSession.LoadedSound, token);
+                        if (!WaitForSoundReady(newSession.LoadedSound, token))
+                        {
+                            throw new InvalidOperationException("FMOD reported an error while opening the sound.");
+                        }
 
                         // Step 5: Configure the channel and start playback if the sound was loaded successfully.
                         if (!token.IsCancellationRequested && !_disposed && res == RESULT.OK && newSession.LoadedSound.hasHandle())
@@ -416,6 +470,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             _isPlaying = true;
                             _currentTotalLengthMs = newSession.TotalLengthMs;
                             installed = true;
+                            outcome = PlaybackAttemptOutcome.Started;
                         }
                     }
 
@@ -448,15 +503,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
             catch (OperationCanceledException)
             {
+                // A newer play, a stop, or shutdown superseded this attempt; that is not a playback error.
                 DiscardSession(newSession);
+                return PlaybackAttemptResult.Nothing;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 DiscardSession(newSession);
                 StopIfCurrent(generation);
-                // We do not re-throw here to avoid crashing the application on a playback error.
-                // Errors are handled by stopping playback and resetting state.
+                // The caller reports this instead of leaving a "Now Playing" line for a sound that never started.
+                return PlaybackAttemptResult.Failure(ex.Message);
             }
+
+            return outcome == PlaybackAttemptOutcome.Started
+                ? PlaybackAttemptResult.Started
+                : PlaybackAttemptResult.Nothing;
         }
 
         #endregion
@@ -509,13 +570,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <c>playSound</c> too early. Every read runs under <see cref="SyncLock"/>, and the sleep between two reads
         /// runs outside it so the UI tick is never blocked.
         /// </remarks>
-        private void WaitForSoundReady(Sound sound, CancellationToken token)
+        private bool WaitForSoundReady(Sound sound, CancellationToken token)
         {
             for (int waited = 0; waited <= PLAYBACK_READY_TIMEOUT_MS; waited += PLAYBACK_READY_POLL_STEP_MS)
             {
                 if (token.IsCancellationRequested || _disposed || !sound.hasHandle())
                 {
-                    return;
+                    // The caller's own result/handle gate decides; this is not an open error.
+                    return true;
                 }
 
                 OPENSTATE state;
@@ -523,28 +585,37 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     if (_disposed || !sound.hasHandle())
                     {
-                        return;
+                        return true;
                     }
 
                     // A refused query tells us nothing about readiness, so the caller's own result handling decides.
                     if (sound.getOpenState(out state, out uint percentBuffered, out bool starving, out bool diskBusy) != RESULT.OK)
                     {
-                        return;
+                        return true;
                     }
+                }
+
+                // OPENSTATE.ERROR is a failed open, not a ready stream. Handing it to playSound is what made a
+                // broken stream report "Now Playing" with no audio and no error.
+                if (state == OPENSTATE.ERROR)
+                {
+                    return false;
                 }
 
                 if (state != OPENSTATE.LOADING && state != OPENSTATE.CONNECTING && state != OPENSTATE.BUFFERING)
                 {
-                    return;
+                    return true;
                 }
 
                 if (waited >= PLAYBACK_READY_TIMEOUT_MS)
                 {
-                    return;
+                    return true;
                 }
 
                 System.Threading.Thread.Sleep(PLAYBACK_READY_POLL_STEP_MS);
             }
+
+            return true;
         }
 
         #endregion

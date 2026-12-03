@@ -201,7 +201,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         if (rawPeak >= AnalysisSettings.CLIP_THRESHOLD)
                         {
                             _statClipCount[i]++;
-                            _clipResetTime[i] = _spectrogramClock.ElapsedMilliseconds + _peakHoldTimeMs;
+                            _clipResetTime[i] = _spectrogramClock.ElapsedMilliseconds
+                                + Math.Max(_peakHoldTimeMs, MinimumClipHoldMs);
                         }
 
                         // Hold the peak marker: a new maximum takes the marker over immediately, and once the

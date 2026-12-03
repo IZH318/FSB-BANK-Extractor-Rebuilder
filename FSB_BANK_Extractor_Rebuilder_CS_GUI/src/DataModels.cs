@@ -605,6 +605,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public string SourcePath;
 
         /// <summary>
+        /// The container path the user actually loaded, when <see cref="SourcePath"/> points at a decrypted
+        /// temporary copy. <c>null</c> or empty for an ordinary source file.
+        /// </summary>
+        public string OriginalSourcePath;
+
+        /// <summary>
         /// The file offset of the parent FSB container.
         /// </summary>
         public long FileOffset;

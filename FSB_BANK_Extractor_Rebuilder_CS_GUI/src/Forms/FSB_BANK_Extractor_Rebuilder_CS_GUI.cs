@@ -201,6 +201,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Studio objects and must be serialised with the background playback thread.
             _fmodManager = new FmodManager();
             _fmodManager.PlaybackStopped += OnFmodPlaybackStopped;
+
+            // The tree menu is shared by every node, so its item state has to be rebuilt from the node that is
+            // selected when it opens. Rebuilding only on NodeMouseClick left the previous node's enabled items
+            // in place when a node without NodeData (the "Events (n)" group or a "[Not parsed]" placeholder)
+            // was right-clicked.
+            treeViewContextMenu.Opening += TreeViewContextMenu_Opening;
             _detailsViewController = new DetailsViewController(listViewDetails, _fmodManager.SyncLock);
             _searchController = new SearchController();
 
@@ -319,11 +325,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             base.OnShown(e);
 
-            // MinimumSize is a device-pixel value the font-based auto scaling never touches, so it is converted here
-            // once the DPI is known; at 100 % this reproduces the designer value exactly.
-            this.MinimumSize = new Size(
-                this.LogicalToDeviceUnits(ControlConstants.MinWindowWidth),
-                this.LogicalToDeviceUnits(ControlConstants.MinWindowHeight));
+            // MinimumSize is a device-pixel value the font-based auto scaling never touches, so it is converted
+            // whenever the window's DPI is known (startup and a move to another monitor).
+            ApplyMinimumSize();
 
             if (_mainUpdateTimer != null && !_mainUpdateTimer.Enabled)
             {
@@ -334,6 +338,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 _mixerTimer.Start();
             }
+        }
+
+        /// <summary>
+        /// Re-applies the minimum window size when the window moves to a monitor with a different DPI.
+        /// </summary>
+        /// <param name="e">The DPI change event data.</param>
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            ApplyMinimumSize();
+        }
+
+        /// <summary>
+        /// Converts the logical minimum window size to device pixels for the current DPI.
+        /// </summary>
+        private void ApplyMinimumSize()
+        {
+            MinimumSize = new Size(
+                LogicalToDeviceUnits(ControlConstants.MinWindowWidth),
+                LogicalToDeviceUnits(ControlConstants.MinWindowHeight));
         }
 
         #endregion
