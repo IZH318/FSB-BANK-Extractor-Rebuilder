@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-04
  */
 
 using System;
@@ -471,6 +471,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool jobsDrained = WaitForJobsToFinish(TimeSpan.FromSeconds(5));
 
             CleanupResources(jobsDrained);
+
+            // Ending the process here is safe once the drain above completed: every tracked task has finished, so no
+            // worker can still be writing a file, and the resources this form owns were released above. What remains
+            // is the form's own disposal, and WinForms tears a TreeView down node by node on this thread - with a
+            // large bank that dominates shutdown and leaves the window frozen for seconds. Terminating skips only
+            // that teardown; the OS reclaims the controls, and ProcessExit still runs the temporary-file cleanup. A
+            // drain that timed out keeps the normal path below, because an abandoned worker may be mid-write and
+            // must not be cut off by the shutdown itself.
+            if (jobsDrained)
+            {
+                Environment.Exit(0);
+            }
 
             // Drain-timeout path only: return so the normal message loop ends. Application.Run returns, Main returns
             // and the process exits on its own; no Process.Kill() is issued, so an in-flight write is never truncated
