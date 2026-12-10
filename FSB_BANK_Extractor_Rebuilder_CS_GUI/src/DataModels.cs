@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -1064,6 +1064,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Gets or sets the compression quality (primarily for Vorbis).
         /// </summary>
         public int Quality { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the Vorbis quality search is skipped and the bank is encoded once
+        /// at <see cref="Quality"/>.
+        /// </summary>
+        /// <remarks>
+        /// The search tries several qualities to make the rebuilt bank fit the original chunk exactly. Each trial
+        /// encodes every sub-sound, so a bank of twenty thousand samples needs hours per trial and the search turned
+        /// a rebuild into days. A caller that only needs the bank rebuilt sets this to trade the best quality for a
+        /// single pass; the size check, the loop restoration and the padding all still run.
+        /// </remarks>
+        public bool SkipQualitySearch { get; set; }
 
         /// <summary>
         /// Forces the FSB5 CELT libcelt revision; any known value overrides the automatic probe, and zero means auto.

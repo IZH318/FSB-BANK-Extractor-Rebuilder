@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -40,14 +40,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The warning raised when replacement targets pointed at sub-sound indices the rebuilt container does not hold.
         /// </summary>
         private const string MSG_SKIPPED_UNMAPPED_TARGETS_FORMAT = "[WARNING] {0} replacement(s) targeted a sub-sound index the rebuilt container does not contain and were skipped.";
-
-        #endregion
-        #region fsbankcl Build Timeout
-        /// <summary>
-        /// Maximum time a single fsbankcl.exe build may run before it is terminated. A hung build would otherwise
-        /// leave the whole rebuild waiting on an exit that never arrives.
-        /// </summary>
-        private const int FSBANKCL_TIMEOUT_MS = 30 * 60 * 1000;
 
         #endregion
         #region Per-Run Warning State
@@ -300,27 +292,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var outputTask = ConsumeStreamReaderAsync(process.StandardOutput, totalFiles, progress, processOutput);
                     var errorTask = ConsumeStreamReaderAsync(process.StandardError, -1, null, processError);
 
-                    // The tool is a native program that can stop making progress; without a bound the rebuild waited
-                    // forever for an exit that never came. The exit is polled while the readers drain the pipes, so a
-                    // hung build is terminated and reported instead of blocking the batch.
-                    if (!await WaitForExitAsync(process, FSBANKCL_TIMEOUT_MS, cancellationToken).ConfigureAwait(false))
-                    {
-                        try
-                        {
-                            process.Kill();
-                        }
-                        catch (Exception)
-                        {
-                            // The process may already have ended between the poll and the kill.
-                        }
-
-                        // The pipe readers are drained before the process is disposed, so they cannot fault against a
-                        // stream that is being closed under them.
-                        await DrainReadersAsync(outputTask, errorTask).ConfigureAwait(false);
-
-                        throw new Exception(
-                            $"fsbankcl.exe did not finish within {FSBANKCL_TIMEOUT_MS / 1000} seconds and was terminated.");
-                    }
+                    // The exit is polled while the readers drain the pipes. There is deliberately no time bound: a
+                    // bank of twenty thousand sub-sounds needs hours to encode, and cutting it off at a fixed
+                    // duration failed a build that was still making progress. Only a cancel ends the wait early.
+                    await WaitForExitAsync(process, cancellationToken).ConfigureAwait(false);
 
                     // The readers end as soon as the process is gone and the pipes are closed. The join is still
                     // bounded: a grandchild that inherited the pipe handles keeps them open after the parent exits,
@@ -406,22 +381,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Waits for a child process to exit without blocking the calling thread.
         /// </summary>
         /// <param name="process">Process to wait for. Must have been started.</param>
-        /// <param name="timeoutMs">Maximum time to wait, in milliseconds.</param>
         /// <param name="cancellationToken">Terminates the process when the user cancels the rebuild. Can be default.</param>
-        /// <returns><c>true</c> when the process has exited, <c>false</c> on timeout.</returns>
         /// <remarks>
-        /// A cancelled wait terminates the process itself, so the cancel reaches the child even when no one calls
-        /// <see cref="ForceKillChildProcess"/>. The caller recognises the cancellation from the token and from the
-        /// exit code the killed process reports, so no exception is raised here.
+        /// The wait has no time limit: how long a build legitimately takes depends on how much audio the container
+        /// holds, so a fixed bound ends a run that is still working. A cancel terminates the process itself, so the
+        /// request reaches the child even when no one calls <see cref="ForceKillChildProcess"/>. The caller
+        /// recognises the cancellation from the token and from the exit code the killed process reports, so no
+        /// exception is raised here.
         /// </remarks>
-        private static async Task<bool> WaitForExitAsync(Process process, int timeoutMs, CancellationToken cancellationToken)
+        private static async Task WaitForExitAsync(Process process, CancellationToken cancellationToken)
         {
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            while (stopwatch.ElapsedMilliseconds < timeoutMs)
+            while (true)
             {
                 if (process.HasExited)
                 {
-                    return true;
+                    return;
                 }
 
                 if (cancellationToken.IsCancellationRequested)
@@ -438,13 +412,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // The process may already have ended between the poll and the kill.
                     }
 
-                    return true;
+                    return;
                 }
 
                 await Task.Delay(100).ConfigureAwait(false);
             }
-
-            return process.HasExited;
         }
 
         /// <summary>

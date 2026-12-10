@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -475,6 +475,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // was reported as a user cancel and lost its message, which is the whole point of validating before
                 // publishing. Only a cancellation raised by the workflow itself is reported as cancelled.
                 bool cancelled = ex is OperationCanceledException;
+
+                // An AggregateException only names the container; the reason the rebuild failed is its inner
+                // exception, which the report below has to carry or the failure looks unexplained.
+                if (ex is AggregateException aggregate)
+                {
+                    AggregateException flat = aggregate.Flatten();
+                    var details = new List<string>();
+                    foreach (Exception inner in flat.InnerExceptions)
+                    {
+                        details.Add(inner.GetType().Name + ": " + inner.Message);
+                    }
+
+                    OnLogReceived?.Invoke(LOG_STATUS_PREFIX + "[ERROR] " + string.Join(" | ", details));
+                }
 
                 // A failure that races a cancel keeps its own status and message, but names the concurrency so it
                 // cannot be mistaken for an ordinary failure of a run the user never stopped.

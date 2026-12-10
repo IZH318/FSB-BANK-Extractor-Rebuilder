@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file ExtractionService.cs
  * @brief Encapsulates the logic for extracting audio data from FMOD containers to standard file formats.
  * @author (Github) IZH318 (https://github.com/IZH318)
@@ -30,7 +30,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -80,6 +80,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// partial data in a sibling file means a failed decode never truncates an existing output.
         /// </summary>
         private const string PARTIAL_FILE_SUFFIX = ".partial";
+
+        /// <summary>
+        /// Number of parallel shards one container group is split into. Each shard opens its own parent
+        /// Sound, so a sub-sound is never read through a handle another shard is using at the same time.
+        /// </summary>
+        private const int MaxParallelContainerShards = 32;
 
         /// <summary>
         /// The prefix for the extraction log file name.
@@ -143,6 +149,36 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// A lock object guarding access to the per-session set of reserved output paths.
         /// </summary>
         private readonly object _outputPathsLock = new object();
+
+        /// <summary>
+        /// Serializes the first creation of the session log writer so parallel shards cannot each open
+        /// a writer for the same log folder and leave the losing writer undisposed.
+        /// </summary>
+        private readonly object _loggerCreationLock = new object();
+
+        /// <summary>
+        /// Serializes the in-memory fallback decoder. Its native libraries are not safe to drive from
+        /// several shards at once, and the fallback is rare enough that this does not cost throughput.
+        /// </summary>
+        private readonly SemaphoreSlim _inMemoryFallbackGate = new SemaphoreSlim(1, 1);
+
+        /// <summary>
+        /// One independently processed slice of a container group. A container with many sub-sounds is
+        /// split into several shards, each with its own parent FMOD Sound handle.
+        /// </summary>
+        private sealed class ContainerShard
+        {
+            public string SourcePath { get; }
+            public long Offset { get; }
+            public List<AudioNodeInfo> Items { get; }
+
+            public ContainerShard(string sourcePath, long offset, List<AudioNodeInfo> items)
+            {
+                SourcePath = sourcePath;
+                Offset = offset;
+                Items = items;
+            }
+        }
 
         /// <summary>
         /// Tracks the output paths already assigned during the current extraction session so that

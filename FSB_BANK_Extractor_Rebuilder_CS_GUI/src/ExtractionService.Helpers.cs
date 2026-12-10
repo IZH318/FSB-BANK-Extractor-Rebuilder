@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file ExtractionService.Helpers.cs
  * @brief Partial of the extraction service: decode and report helpers.
  * @author (Github) IZH318 (https://github.com/IZH318)
@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -296,8 +296,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                     }
 
-                    // Flush to the device before publishing, so the moved file is never a partially written one.
-                    fs.Flush(true);
+                    // Flush the managed buffer to the OS before publishing. A device-level flush (fsync) here
+                    // costs tens of milliseconds per file and dominated bulk-extraction time; the .partial name
+                    // plus the atomic move already keep a killed process from publishing a half-written WAV.
+                    fs.Flush(false);
                     bytesWritten = fs.Length;
                 }
 

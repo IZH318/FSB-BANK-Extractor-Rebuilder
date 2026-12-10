@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -545,6 +545,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetFsb5LoopInfos(tempFsbPath, 0);
 
                 // Configure the bitstream estimate tolerance and the parallelism multiplier for oversubscription.
+                // Largest gap between a bitstream sub-sound's declared PCM length and the bytes it really decodes
+                // to that is still treated as an estimate rather than a truncated stream. The sample table rounds a
+                // bitstream duration up to whole frames, so a container can declare a length the frames do not
+                // reach: measured on the Hard Reset corpus the shortfall is whole MPEG Layer III frames (1152
+                // samples per channel), two of them in the worst case. Eight 16-bit stereo frames are well inside
+                // this bound, while a genuinely truncated stream loses far more and stays refused.
+                const uint maxBitstreamLengthSlack = 8 * 1152 * 2 * 2;
                 int maxParallelism = Environment.ProcessorCount * THREAD_MULTIPLIER;
 
                 // The token stops the loop between sub-sounds: the decode of the one in flight still finishes, so a
@@ -648,9 +655,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                         if (totalRead < lenBytes)
                                         {
-                                            // The header already declares lenBytes; publishing a shorter data chunk
-                                            // would hand fsbankcl a contradictory WAV.
-                                            throw new InvalidOperationException($"Sub-sound '{name}' produced {totalRead} of {lenBytes} PCM bytes.");
+                                            // The declared PCM length is an estimate: the sample table rounds a bitstream
+                                            // duration up to whole frames, and FMOD decodes that stream into signed PCM16
+                                            // for this container. Either way a container can declare more PCM bytes than
+                                            // its frames produce. Rewrite the header from what was really read when the
+                                            // shortfall is only a few frames; a larger gap means the stream is genuinely
+                                            // truncated and must still be refused.
+                                            if (totalRead > 0 && lenBytes - totalRead <= maxBitstreamLengthSlack)
+                                            {
+                                                int bitDepthShort = bits > 0 ? bits : DEFAULT_BIT_DEPTH;
+                                                byte[] corrected = Utilities.CreateWavHeader(
+                                                    (int)totalRead, (int)rate, ch, bitDepthShort, false,
+                                                    hasLoop ? loopStartSample : (uint?)null,
+                                                    hasLoop ? loopEndSample : (uint?)null);
+                                                wavFs.Position = 0;
+                                                wavFs.Write(corrected, 0, corrected.Length);
+                                                wavFs.SetLength(corrected.Length + totalRead);
+                                            }
+                                            else
+                                            {
+                                                // The header already declares lenBytes; publishing a shorter data chunk
+                                                // would hand fsbankcl a contradictory WAV.
+                                                throw new InvalidOperationException($"Sub-sound '{name}' produced {totalRead} of {lenBytes} PCM bytes.");
+                                            }
                                         }
                                     }
 
@@ -1228,6 +1255,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Perform binary search for optimal Vorbis quality.
             int minQuality = 0;
             int maxQuality = 100;
+
+            // A caller that only needs the bank rebuilt encodes once at the requested quality: the search range
+            // collapses to that one value, so the loop below runs a single trial and the size check, loop
+            // restoration and padding that follow still apply.
+            if (options.SkipQualitySearch)
+            {
+                int fixedQuality = options.Quality < 0 ? 0 : (options.Quality > 100 ? 100 : options.Quality);
+                minQuality = fixedQuality;
+                maxQuality = fixedQuality;
+            }
             int bestKnownQuality = -1;
             string bestKnownGoodFilePath = null;
 

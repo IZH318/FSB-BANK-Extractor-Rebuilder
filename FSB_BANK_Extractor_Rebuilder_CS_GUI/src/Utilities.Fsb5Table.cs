@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -343,9 +343,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     {
                         return null;
                     }
-                    if (tableStart < 0 || dataStart + dataSize > stream.Length)
+                    if (tableStart < 0 || dataStart < 0 || dataStart > stream.Length)
                     {
                         return null;
+                    }
+
+                    // Some archives do not store the final 32-byte alignment padding of the data section,
+                    // so the declared data size can be a few bytes longer than the file. Clamp only a short
+                    // tail; a larger shortfall still means the payload itself is truncated and must be rejected.
+                    long availableDataBytes = stream.Length - dataStart;
+                    if ((long)dataSize > availableDataBytes)
+                    {
+                        long missingBytes = (long)dataSize - availableDataBytes;
+                        if (missingBytes > Fsb5DataTailPaddingSlack)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                $"ParseFsb5SampleTable: FSB5 data section declares {dataSize} bytes but only {availableDataBytes} are present; rejecting the {missingBytes}-byte shortfall.");
+                            return null;
+                        }
+
+                        System.Diagnostics.Debug.WriteLine(
+                            $"ParseFsb5SampleTable: FSB5 data section declares {dataSize} bytes but only {availableDataBytes} are present; treating {missingBytes} bytes as missing tail padding.");
+                        dataSize = (uint)availableDataBytes;
                     }
 
                     byte[] table = ReadBytesAt(stream, tableStart, (int)sampleHeadersSize);
@@ -711,6 +730,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Bytes a sample header table may carry past its last entry (32-byte alignment padding).
         /// </summary>
         private const int Fsb5TablePaddingSlack = 32;
+
+        /// <summary>
+        /// Bytes the declared FSB5 data section may extend past the file and still be treated as missing
+        /// trailing alignment padding rather than a truncated sample payload.
+        /// </summary>
+        private const int Fsb5DataTailPaddingSlack = 32;
 
         #endregion
         #region Name Table Layout & Resolution

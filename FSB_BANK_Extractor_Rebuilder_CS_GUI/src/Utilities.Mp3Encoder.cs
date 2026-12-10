@@ -24,7 +24,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -185,6 +185,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Bitrate Ladder
+        /// <summary>
+        /// Lists the bitrates to try for a stream at <paramref name="sampleRate"/>, highest first.
+        /// </summary>
+        /// <remarks>
+        /// Rates below 32 kbps are only defined for MPEG-2 Layer III, which is what LAME produces for 16, 22.05 and
+        /// 24 kHz input. A container built at 32 kbps leaves the sub-sound no slack at all: its slot is exactly the
+        /// frame count times the frame size, and a re-encode adds the encoder delay and padding frames, so the result
+        /// no longer fits and the whole replacement is dropped. Offering 24 and 16 kbps keeps the stream version and
+        /// the sample rate while giving the encoder roughly a quarter and a half of the slot to spare. The ladder
+        /// stops at 16 kbps because LAME drops to MPEG-2.5 below it, which is a different stream version.
+        /// </remarks>
+        /// <param name="sampleRate">Sample rate of the stream being replaced.</param>
+        /// <returns>The candidate bitrates, highest first.</returns>
+        private static int[] GetMp3Bitrates(int sampleRate)
+        {
+            if (sampleRate == 16000 || sampleRate == 22050 || sampleRate == 24000)
+            {
+                return new[] { 320, 256, 192, 160, 128, 112, 96, 80, 64, 56, 48, 32, 24, 16 };
+            }
+
+            return new[] { 320, 256, 192, 160, 128, 112, 96, 80, 64, 56, 48, 32 };
+        }
+
+        #endregion
         #region MP3 Encoding Entry Point
         /// <summary>
         /// Encodes interleaved PCM16 audio as MPEG Layer III frames.
@@ -227,7 +252,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             int frames = pcm.Length / channels;
-            int[] bitrates = { 320, 256, 192, 160, 128, 112, 96, 80, 64, 56, 48, 32 };
+            int[] bitrates = GetMp3Bitrates(sampleRate);
 
             // One buffer shared by the encode and flush calls of an attempt, unless the probe could not confirm that it
             // produces the same bytes; see ProbeLameSharedOutputBuffer. The bundled LAME's mono path reads past the

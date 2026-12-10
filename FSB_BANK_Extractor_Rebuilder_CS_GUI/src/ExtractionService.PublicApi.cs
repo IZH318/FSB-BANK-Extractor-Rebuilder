@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -69,10 +69,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         /// <remarks>
         /// Processing steps:
-        ///  1) Group nodes by their source FSB container to enable reuse.
-        ///  2) Iterate through each container group.
-        ///  3) Open the parent FSB container once per group.
-        ///  4) For each audio item in the group, determine output path and initialize logger.
+        ///  1) Group nodes by their source FSB container to enable reuse, then split each group into shards.
+        ///  2) Process the shards concurrently, up to the configured shard limit.
+        ///  3) Open the parent FSB container once per shard.
+        ///  4) For each audio item in the shard, determine output path and initialize logger.
         ///  5) Extract the sub-sound using the open container handle.
         ///  6) Fallback to individual file extraction if container reuse fails.
         ///  7) Log the result and handle exceptions.
@@ -126,12 +126,29 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int totalFiles = extractList.Count;
             int processedCount = 0;
 
-            // Group snapshot items by their source FSB container to enable reuse.
-            // This is a key optimization: by opening a container once, we avoid repeated file I/O
-            // and header parsing for every single sub-sound within it.
-            var groupedNodes = extractList
-                .GroupBy(dto => (SourcePath: dto.Audio.SourcePath, Offset: dto.Audio.FileOffset))
-                .ToList();
+            // Group snapshot items by their source FSB container to enable reuse, then split each group
+            // into shards. Every shard opens its own parent Sound handle, which lets the shards process
+            // their items concurrently without sharing a native stream handle.
+            var groupedNodes = new List<ContainerShard>();
+            foreach (var containerGroup in extractList
+                .GroupBy(dto => (SourcePath: dto.Audio.SourcePath, Offset: dto.Audio.FileOffset)))
+            {
+                var containerItems = containerGroup.ToList();
+                int shardCount = Math.Min(MaxParallelContainerShards, containerItems.Count);
+                for (int shardIndex = 0; shardIndex < shardCount; shardIndex++)
+                {
+                    var shardItems = new List<AudioNodeInfo>();
+                    for (int itemIndex = shardIndex; itemIndex < containerItems.Count; itemIndex += shardCount)
+                    {
+                        shardItems.Add(containerItems[itemIndex]);
+                    }
+
+                    groupedNodes.Add(new ContainerShard(
+                        containerGroup.Key.SourcePath,
+                        containerGroup.Key.Offset,
+                        shardItems));
+                }
+            }
 
             try
             {
@@ -147,30 +164,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // This entire block is executed on a background thread.
                 await Task.Run(async () =>
                 {
-                    // Step 2: Iterate through each container group.
-                    for (int groupIndex = 0; groupIndex < groupedNodes.Count; groupIndex++)
+                    // Step 2: Process every shard concurrently. Each shard owns its parent Sound handle, while
+                    // the shared FMOD lock still serializes the native calls themselves.
+                    var shardTasks = new List<Task>();
+                    using (var shardGate = new SemaphoreSlim(MaxParallelContainerShards))
+                    {
+                        for (int groupIndex = 0; groupIndex < groupedNodes.Count; groupIndex++)
+                        {
+                            int capturedGroupIndex = groupIndex;
+                            shardTasks.Add(Task.Run(async () =>
+                            {
+                                await shardGate.WaitAsync().ConfigureAwait(false);
+                                try
+                                {
+                                    await ProcessContainerShardAsync(capturedGroupIndex).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    shardGate.Release();
+                                }
+                            }));
+                        }
+
+                        await Task.WhenAll(shardTasks).ConfigureAwait(false);
+                    }
+
+                    async Task ProcessContainerShardAsync(int groupIndex)
                     {
                         var group = groupedNodes[groupIndex];
 
-                        // Cancellation is honoured between items and between groups, and a cancellation token
-                        // passed into the extractor also aborts an item in flight, so no output file is left half written.
+                        // Cancellation is honoured between items and between shards, and the token passed into the
+                        // decoder aborts the item in flight too, so no output file is left half written.
                         if (cancellationToken.IsCancellationRequested)
                         {
-                            // The items of the groups that are never visited are cancelled work as well. Leaving them
-                            // unaccounted is what made the return below report them as successes: they were subtracted
-                            // neither as failures nor as cancellations.
-                            for (int unvisited = groupIndex; unvisited < groupedNodes.Count; unvisited++)
-                            {
-                                Interlocked.Add(ref cancelledCount, groupedNodes[unvisited].Count());
-                            }
-                            break;
+                            Interlocked.Add(ref cancelledCount, group.Items.Count);
+                            return;
                         }
 
                         // Opening the container uses the path the loader parsed; the user-facing failure lines use
                         // the container the user loaded, which differs for a decrypted copy.
-                        string containerPath = group.Key.SourcePath;
+                        string containerPath = group.SourcePath;
                         string displayContainerPath = Utilities.GetOriginalSourcePath(containerPath);
-                        long containerOffset = group.Key.Offset;
+                        long containerOffset = group.Offset;
                         Sound parentFsbSound = new Sound();
                         bool parentLoaded = false;
 
@@ -179,13 +214,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         // so they bypass parent container loading and delegate directly to individual in-memory extraction.
                         if (containerOffset < 0)
                         {
-                            foreach (AudioNodeInfo skipped in group)
+                            foreach (AudioNodeInfo skipped in group.Items)
                             {
                                 failedExtractions.Add((displayContainerPath,
                                     new ArgumentOutOfRangeException(nameof(containerOffset), $"Container offset {containerOffset} is negative.")));
                             }
                             System.Diagnostics.Debug.WriteLine($"Container offset {containerOffset} of '{containerPath}' is negative.");
-                            continue;
+                            return;
                         }
 
                         bool canStreamParent = containerOffset <= uint.MaxValue;
@@ -198,7 +233,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         {
                             if (canStreamParent)
                             {
-                                // Step 3: Open the parent FSB container once per group.
+                                // Step 3: Open the parent FSB container once per shard.
                                 lock (_coreSystemLock)
                                 {
                                     CREATESOUNDEXINFO ex = new CREATESOUNDEXINFO
@@ -215,8 +250,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 }
                             }
 
-                            // Iterate through all items belonging to this container.
-                            foreach (AudioNodeInfo item in group)
+                            // Iterate through all items belonging to this shard.
+                            foreach (AudioNodeInfo item in group.Items)
                             {
                                 // A cancelled run skips this and every remaining item of the shard.
                                 if (cancellationToken.IsCancellationRequested)
@@ -237,7 +272,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                                     // The output folder follows the container the user loaded, not the decrypted temporary
                                     // copy the loader had to read. Otherwise a same-as-source extraction would write its
-                                    // WAVs into the temp folder and name them after "fsbdec_…".
+                                    // WAVs into the temp folder and name them after "fsbdec_??.
                                     string displaySourcePath = Utilities.GetDisplaySourcePath(audioInfo);
 
                                     // Determine the final output directory based on user settings. The log location no
@@ -308,28 +343,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // writer falls back on its own when the folder it is given cannot be opened.
                                         if (!string.IsNullOrEmpty(logRoot))
                                         {
-                                            _loggers.GetOrAdd(logRoot, _ =>
+                                            lock (_loggerCreationLock)
                                             {
-                                                // The name carries milliseconds so two runs started within the same
-                                                // second cannot open the same file.
-                                                string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
-                                                LogWriter newLogger = Utilities.CreateLogWriter(logFileName, out _);
-                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                                newLogger.WriteTimestamped($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
-                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                                newLogger.WriteTimestamped($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
-                                                newLogger.WriteTimestamped($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
-                                                newLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
-                                                newLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
-                                                newLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
-                                                newLogger.WriteTimestamped($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
-                                                newLogger.WriteTimestamped($"[TARGET]  Output Root:     {(userSelectedPath == PATH_FLAG_SAME_AS_SOURCE ? "same as source" : userSelectedPath)}");
-                                                newLogger.WriteTimestamped($"[QUEUE]   Total Files:     {_totalFilesForSession}");
-                                                newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
-                                                newLogger.WriteTimestamped("");
-                                                newLogger.WriteVerbatim(LOG_TSV_HEADER);
-                                                return newLogger;
-                                            });
+                                                _loggers.GetOrAdd(logRoot, _ =>
+                                                {
+                                                    // The name carries milliseconds so two runs started within the same
+                                                    // second cannot open the same file.
+                                                    string logFileName = $"{LOG_FILE_PREFIX}{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}{LOG_FILE_EXTENSION}";
+                                                    LogWriter newLogger = Utilities.CreateLogWriter(logFileName, out _);
+                                                    newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                    newLogger.WriteTimestamped($"[SESSION] Extraction Log Started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
+                                                    newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                    newLogger.WriteTimestamped($"[TOOL]    App Version:     {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppVersion} ({FSB_BANK_Extractor_Rebuilder_CS_GUI.AppLastUpdate})");
+                                                    newLogger.WriteTimestamped($"[TOOL]    Developer:       {FSB_BANK_Extractor_Rebuilder_CS_GUI.AppDeveloper}");
+                                                    newLogger.WriteTimestamped($"[ENGINE]  FMOD API:        {FSB_BANK_Extractor_Rebuilder_CS_GUI.FmodFullVersion}");
+                                                    newLogger.WriteTimestamped($"[SYSTEM]  OS Version:      {Environment.OSVersion}");
+                                                    newLogger.WriteTimestamped($"[SYSTEM]  Processor Count: {Environment.ProcessorCount} Cores");
+                                                    newLogger.WriteTimestamped($"[PATH]    Exec Path:       {AppDomain.CurrentDomain.BaseDirectory}");
+                                                    newLogger.WriteTimestamped($"[TARGET]  Output Root:     {(userSelectedPath == PATH_FLAG_SAME_AS_SOURCE ? "same as source" : userSelectedPath)}");
+                                                    newLogger.WriteTimestamped($"[QUEUE]   Total Files:     {_totalFilesForSession}");
+                                                    newLogger.WriteTimestamped(LOG_HEADER_SEPARATOR);
+                                                    newLogger.WriteTimestamped("");
+                                                    newLogger.WriteVerbatim(LOG_TSV_HEADER);
+                                                    return newLogger;
+                                                });
+                                            }
                                         }
                                     }
 
@@ -377,7 +415,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                                 lock (_coreSystemLock)
                                                 {
                                                     // 'subSound' is a borrowed child of the parent container, so only its
-                                                    // wrapper handle is cleared; the parent is released after the group.
+                                                    // wrapper handle is cleared; the parent is released after the shard.
                                                     Utilities.SafeClearHandle(ref subSound);
                                                 }
                                             }
@@ -390,7 +428,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         // The streaming attempt writes only its .partial scratch file and leaves outputPath
                                         // untouched; this clears any file already at the reserved path before the fallback writes there.
                                         Utilities.TryDeleteFile(outputPath);
-                                        writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
+
+                                        // The in-memory decoders share native state, so only one shard may run one at a time.
+                                        await _inMemoryFallbackGate.WaitAsync().ConfigureAwait(false);
+                                        try
+                                        {
+                                            writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
+                                        }
+                                        finally
+                                        {
+                                            _inMemoryFallbackGate.Release();
+                                        }
                                     }
 
                                     if (writtenBytes < 0)
@@ -498,7 +546,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         }
                         finally
                         {
-                            // Clean up the parent container after processing all items in the group.
+                            // Clean up the parent container after processing all items in the shard.
                             lock (_coreSystemLock)
                             {
                                 Utilities.SafeRelease(ref parentFsbSound);
@@ -537,7 +585,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             int failedItems = failedExtractions.Count(f => f.Context != DiagnosticFailureContext);
             int failCount = failedItems;
 
-            // Success is what was actually processed: the items skipped between items and between groups were counted
+            // Success is what was actually processed: the items skipped between items and between shards were counted
             // as cancellations above, so an abandoned run never reports its unvisited items as successes.
             return (Math.Max(0, totalFiles - failedItems - cancelledCount), failCount, totalExtractedBytes, failures);
         }
@@ -705,6 +753,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                 using (var fs = new FileStream(fallbackPartialPath, FileMode.Create, FileAccess.Write, FileShare.None, AppConstants.BufferSizeSmall, FileOptions.Asynchronous))
                                 {
                                     await fs.WriteAsync(wavData, 0, wavData.Length);
+                                    // Publish after a device-level flush: the .partial name and the atomic move below
+                                    // already prevent a half-written WAV from being published.
                                     fs.Flush(true);
                                 }
 
