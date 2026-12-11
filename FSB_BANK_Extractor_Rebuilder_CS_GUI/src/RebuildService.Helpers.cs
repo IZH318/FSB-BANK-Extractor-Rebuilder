@@ -252,6 +252,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             string qualityArg = options.EncodingFormat == SOUND_TYPE.VORBIS ? FSBANKCL_QUALITY_PREFIX + options.Quality : "";
+
+            // A user-chosen temporary folder also owns the encoder cache, which otherwise lands in Documents.
+            // Passing no argument at all keeps the tool's own default, and that default follows a redirected
+            // Documents folder, which a hard-coded path would not.
+            // The switch has to follow the source argument: the tool reads the source as the cache directory when
+            // the switch comes first.
+            string cacheSuffix = "";
+            if (AppSettings.HasCustomTempFolder)
+            {
+                string cacheDirectory = AppSettings.FsBankCacheDir;
+                try
+                {
+                    Directory.CreateDirectory(cacheDirectory);
+                    cacheSuffix = " " + FSBANKCL_CACHE_PREFIX + QuoteArgument(cacheDirectory);
+                }
+                catch (Exception)
+                {
+                    // A cache folder that cannot be created must not stop the build; the tool falls back to its default.
+                    cacheSuffix = "";
+                }
+            }
+
             var totalFiles = File.ReadLines(sourceAudioPath).Count();
 
             // The tool is a native program that lives in the shared runtime\fmod\fsbank folder; the rebuild
@@ -266,7 +288,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     process.StartInfo.FileName = fsBankToolPath;
                     process.StartInfo.Arguments =
-                        $"-o {QuoteArgument(outputPath)} -format {formatArg} {qualityArg} {QuoteArgument(sourceAudioPath)}";
+                        $"-o {QuoteArgument(outputPath)} -format {formatArg} {qualityArg} {QuoteArgument(sourceAudioPath)}{cacheSuffix}";
                     process.StartInfo.RedirectStandardOutput = true;
                     process.StartInfo.RedirectStandardError = true;
                     process.StartInfo.UseShellExecute = false;

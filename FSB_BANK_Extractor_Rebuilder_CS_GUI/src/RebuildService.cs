@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-11-16
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -43,7 +43,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #region 1. Constants and Fields
 
         // File and Directory Names.
-        private const string TEMP_ROOT_FOLDER_NAME = "FsbRebuildTool";
         private const string AUDIO_SOURCE_FOLDER_NAME = "AudioSource";
         private const string SOURCE_FSB_FILE_NAME = "source.fsb";
         private const string REBUILT_FSB_FILE_NAME = "rebuilt.fsb";
@@ -92,6 +91,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string FSBANKCL_FORMAT_FADPCM = "fadpcm";
         private const string FSBANKCL_FORMAT_PCM = "pcm";
         private const string FSBANKCL_QUALITY_PREFIX = "-q ";
+        private const string FSBANKCL_CACHE_PREFIX = "-cache_dir ";
 
         // Status and Log Messages.
         private const string LOG_STATUS_PREFIX = "[STATUS] ";

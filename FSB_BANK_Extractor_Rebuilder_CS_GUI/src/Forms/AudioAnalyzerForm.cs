@@ -22,7 +22,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -896,8 +896,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             InitializeComponent();
             InitializeCustomResources();
+            ApplySavedSettings();
             InitializeDynamicViewControls();
             InitializeLoudnessStandardsAndComboBox();
+            ApplySavedLoudnessStandard();
             UpdateSettingsLabels();
             UpdateSplitLabels();
 
@@ -925,6 +927,71 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Perform an initial layout update.
             UpdateControlLayout();
+        }
+
+        /// <summary>
+        /// Applies the saved display settings to the fields and controls.
+        /// </summary>
+        private void ApplySavedSettings()
+        {
+            _panel1Tool = ParseToolName(AppSettings.AnalyzerPanel1, AnalysisTool.Spectrum);
+            _panel2Tool = ParseToolName(AppSettings.AnalyzerPanel2, AnalysisTool.Spectrogram);
+
+            _smoothingFactor = AppSettings.MeterResponse;
+            _peakHoldTimeMs = AppSettings.PeakHoldMs;
+            _splitRatio = AppSettings.SplitRatio;
+
+            trackSmoothing.Value = ToTrackValue(_smoothingFactor * 100f, trackSmoothing.Minimum, trackSmoothing.Maximum);
+            trackPeakHold.Value = ToTrackValue(_peakHoldTimeMs, trackPeakHold.Minimum, trackPeakHold.Maximum);
+            trackViewSplit.Value = ToTrackValue(_splitRatio * 100f, trackViewSplit.Minimum, trackViewSplit.Maximum);
+        }
+
+        /// <summary>
+        /// Applies the saved loudness standard to the selection.
+        /// </summary>
+        private void ApplySavedLoudnessStandard()
+        {
+            int index = _loudnessStandards.FindIndex(
+                standard => string.Equals(standard.Name, AppSettings.LoudnessStandard, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                comboBoxStandards.SelectedIndex = index;
+            }
+        }
+
+        /// <summary>
+        /// Parses an analysis tool name, falling back when the stored value is unknown.
+        /// </summary>
+        /// <param name="name">The stored tool name.</param>
+        /// <param name="fallback">The tool to use when the name is unknown.</param>
+        /// <returns>The parsed tool.</returns>
+        private static AnalysisTool ParseToolName(string name, AnalysisTool fallback)
+        {
+            AnalysisTool parsed;
+            return Enum.TryParse(name, true, out parsed) ? parsed : fallback;
+        }
+
+        /// <summary>
+        /// Converts a setting value to a track bar position inside its range.
+        /// </summary>
+        /// <param name="value">The value to convert.</param>
+        /// <param name="minimum">The track bar minimum.</param>
+        /// <param name="maximum">The track bar maximum.</param>
+        /// <returns>The clamped integer position.</returns>
+        private static int ToTrackValue(float value, int minimum, int maximum)
+        {
+            int rounded = (int)Math.Round(value);
+            if (rounded < minimum)
+            {
+                return minimum;
+            }
+
+            if (rounded > maximum)
+            {
+                return maximum;
+            }
+
+            return rounded;
         }
 
         #endregion

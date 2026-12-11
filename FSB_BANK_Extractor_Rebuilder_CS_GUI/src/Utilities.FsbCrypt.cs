@@ -22,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -1727,7 +1727,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            string root = Path.GetTempPath();
+            string root = AppSettings.EffectiveTempFolder;
             string dedicated = Path.Combine(root, DecryptedTempFolderName);
             try
             {

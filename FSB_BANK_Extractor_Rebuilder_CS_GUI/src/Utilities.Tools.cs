@@ -14,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, vgmstream-cli
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -180,7 +180,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return batchedWav;
             }
 
-            string tempRoot = Path.Combine(Path.GetTempPath(), "fsbvgm_" + Guid.NewGuid().ToString("N"));
+            string tempRoot = Path.Combine(AppSettings.EffectiveTempFolder, "fsbvgm_" + Guid.NewGuid().ToString("N"));
             string containerPath = info.SourcePath;
             bool carved = false;
 

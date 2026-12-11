@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -149,6 +149,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void extractContextMenuItem_Click(object sender, EventArgs e)
         {
             if (!CanTouchUi || _currentState != ApplicationState.Idle)
+            {
+                return;
+            }
+
+            if (!AppSettings.EnsureUsable(this))
             {
                 return;
             }
@@ -399,6 +404,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private async void RebuildManagerContextMenuItem_Click(object sender, EventArgs e)
         {
             if (!CanTouchUi || _currentState != ApplicationState.Idle)
+            {
+                return;
+            }
+
+            if (!AppSettings.EnsureUsable(this))
             {
                 return;
             }

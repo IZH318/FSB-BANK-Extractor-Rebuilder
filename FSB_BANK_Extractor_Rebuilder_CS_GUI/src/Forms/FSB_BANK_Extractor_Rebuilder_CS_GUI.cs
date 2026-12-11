@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-12-04
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -277,7 +277,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Configure playback controls.
             trackSeek.Minimum = 0;
             trackSeek.Maximum = ControlConstants.SeekBarMax;
+
+            // Restore the saved options before their handlers are attached, so applying the saved state is not
+            // mistaken for a user change and persisted again.
+            chkAutoPlay.Checked = AppSettings.AutoPlayOnSelect;
+            chkLoop.Checked = AppSettings.ForceLoop;
+            chkVerboseLog.Checked = AppSettings.VerboseLog;
+            chkAutoPlay.CheckedChanged += BehaviorOption_CheckedChanged;
+            chkVerboseLog.CheckedChanged += BehaviorOption_CheckedChanged;
             chkLoop.CheckedChanged += chkLoop_CheckedChanged;
+            chkLoop.CheckedChanged += BehaviorOption_CheckedChanged;
 
             // Enable global key previews for shortcuts like Ctrl+F.
             this.KeyPreview = true;
@@ -295,7 +304,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 UiConstants.ExtractModeCustom,
                 UiConstants.ExtractModeAsk
             });
-            cmbExtractLocation.SelectedIndex = 0;
+            _customExtractPath = AppSettings.CustomExtractPath ?? string.Empty;
+            cmbExtractLocation.SelectedIndex = AppSettings.ExtractModeIndex;
+            cmbExtractLocation.Tag = cmbExtractLocation.SelectedIndex;
             cmbExtractLocation.SelectedIndexChanged += CmbExtractLocation_SelectedIndexChanged;
 
             // Register the form closing event for resource cleanup.
@@ -666,8 +677,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             SetupAdditionalContextMenu();
             SetupManualBankLoader();
             SetupHelpMenu();
+            SetupSettingsMenu();
             SetupAnalyzerMenu();
             SetupCancelButton();
+        }
+
+        #endregion
+        #region Behavior Option Persistence
+        /// <summary>
+        /// Persists the playback and logging options whenever one of their check boxes changes.
+        /// </summary>
+        /// <param name="sender">The source of the event.</param>
+        /// <param name="e">The event data.</param>
+        private void BehaviorOption_CheckedChanged(object sender, EventArgs e)
+        {
+            AppSettings.SaveBehaviorSettings(chkAutoPlay.Checked, chkLoop.Checked, chkVerboseLog.Checked);
         }
 
         #endregion
@@ -918,6 +942,49 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             ToolStripMenuItem analyzerItem = new ToolStripMenuItem(UiConstants.MenuAudioAnalyzer);
             analyzerItem.Click += (s, e) => ShowAudioAnalyzer();
             toolsMenu.DropDownItems.Add(analyzerItem);
+        }
+
+        /// <summary>
+        /// Adds the Settings item to the File menu.
+        /// </summary>
+        private void SetupSettingsMenu()
+        {
+            if (menuStrip1 == null || menuStrip1.Items.Count == 0)
+            {
+                return;
+            }
+
+            if (!(menuStrip1.Items[0] is ToolStripMenuItem fileMenu))
+            {
+                return;
+            }
+
+            ToolStripMenuItem settingsItem = new ToolStripMenuItem(UiConstants.MenuSettings);
+            settingsItem.Click += (s, e) => ShowSettingsForm();
+
+            int exitIndex = fileMenu.DropDownItems.IndexOf(exitToolStripMenuItem);
+            if (exitIndex != -1)
+            {
+                fileMenu.DropDownItems.Insert(exitIndex, settingsItem);
+                fileMenu.DropDownItems.Insert(exitIndex + 1, new ToolStripSeparator());
+            }
+            else
+            {
+                fileMenu.DropDownItems.Add(settingsItem);
+            }
+        }
+
+        #endregion
+        #region Settings Dialog
+        /// <summary>
+        /// Opens the settings dialog. Confirmed values are saved and used by the next operation.
+        /// </summary>
+        private void ShowSettingsForm()
+        {
+            using (var form = new SettingsForm())
+            {
+                form.ShowDialog(this);
+            }
         }
 
         #endregion

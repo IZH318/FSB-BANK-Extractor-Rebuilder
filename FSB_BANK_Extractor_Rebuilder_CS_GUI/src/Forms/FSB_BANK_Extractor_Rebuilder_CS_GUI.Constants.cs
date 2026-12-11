@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-04
+ *  - Last Update: 2026-12-11
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -109,6 +109,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const string MenuRebuildManager = "Rebuild Manager...";
             public const string MenuTools = "Tools";
             public const string MenuAudioAnalyzer = "Audio Analyzer...";
+            public const string MenuSettings = "Settings...";
             public const string MenuHelp = "Help";
             public const string MenuAbout = "About";
 
@@ -162,7 +163,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Temporary Directory Names
             public const string TempCleanupDirPrefix = "FsbRebuildTool_Trash_";
-            public const string TempDirName = "FsbRebuildTool";
         }
 
         /// <summary>

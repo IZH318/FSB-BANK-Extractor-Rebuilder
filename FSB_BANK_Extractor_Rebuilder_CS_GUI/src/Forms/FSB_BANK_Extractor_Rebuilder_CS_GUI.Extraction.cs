@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -188,6 +188,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // For other modes, just save the selection.
             cmbExtractLocation.Tag = (int)selectedMode;
+            AppSettings.SaveExtractSettings(GetExtractModeName(selectedMode), _customExtractPath);
+        }
+
+        /// <summary>
+        /// Maps the combo box mode to the name stored in the settings file.
+        /// </summary>
+        /// <param name="mode">The selected mode.</param>
+        /// <returns>The canonical mode name.</returns>
+        private static string GetExtractModeName(ExtractLocationMode mode)
+        {
+            switch (mode)
+            {
+                case ExtractLocationMode.CustomPath:
+                    return "customPath";
+                case ExtractLocationMode.AskEveryTime:
+                    return "askEveryTime";
+                default:
+                    return "sameAsSource";
+            }
         }
 
         /// <summary>
@@ -206,28 +225,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return false;
             }
 
-            using (var fbd = new FolderBrowserDialog())
+            string picked = FolderPicker.ShowDialog(Handle, "Select a custom folder for all future extractions.");
+            if (picked == null)
             {
-                fbd.Description = "Select a custom folder for all future extractions.";
-                if (!string.IsNullOrEmpty(_customExtractPath) && Directory.Exists(_customExtractPath))
-                {
-                    fbd.SelectedPath = _customExtractPath;
-                }
-
-                if (fbd.ShowDialog(this) != DialogResult.OK)
-                {
-                    return false;
-                }
-
-                // The picker's own message loop can dispatch a close; do not touch the setting or the form after it.
-                if (!CanTouchUi)
-                {
-                    return false;
-                }
-
-                _customExtractPath = fbd.SelectedPath;
-                return true;
+                return false;
             }
+
+            // The picker's own message loop can dispatch a close; do not touch the setting or the form after it.
+            if (!CanTouchUi)
+            {
+                return false;
+            }
+
+            _customExtractPath = picked;
+            // Remember the folder while the mode already points at a custom target.
+            AppSettings.SaveExtractSettings(
+                GetExtractModeName((ExtractLocationMode)cmbExtractLocation.SelectedIndex),
+                _customExtractPath);
+            return true;
         }
 
         /// <summary>
@@ -246,21 +261,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             switch (selectedMode)
             {
                 case ExtractLocationMode.AskEveryTime:
-                    // Show a folder browser dialog for each extraction.
-                    using (var fbd = new FolderBrowserDialog())
+                {
+                    // Show the explorer-style folder picker for each extraction.
+                    string pickedPath = FolderPicker.ShowDialog(Handle, "Select a folder where the extracted files will be saved.");
+                    if (pickedPath != null)
                     {
-                        fbd.Description = "Select a folder where the extracted files will be saved.";
-
-                        if (fbd.ShowDialog(this) == DialogResult.OK)
+                        if (!CanTouchUi)
                         {
-                            if (!CanTouchUi)
-                            {
-                                return null;
-                            }
-                            basePath = fbd.SelectedPath;
+                            return null;
                         }
+
+                        basePath = pickedPath;
                     }
+
                     break;
+                }
 
                 case ExtractLocationMode.CustomPath:
                     // Use the previously saved custom path.
@@ -330,6 +345,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             bool stateClaimed = false;
             try
             {
+                // A configured temporary folder is re-checked here: when it is gone the user is told with a
+                // dialog and either continues in the default temp folder or stops this extraction.
+                if (!AppSettings.EnsureUsable(this))
+                {
+                    return;
+                }
+
                 // Step 1: Collect the list of nodes to be extracted.
                 // This filters the selection by checkbox state; checked extraction reads the backing
                 // TreeNodes regardless of which view is currently visible.
@@ -415,7 +437,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     // Captured before the await so the summary can tell the user whether a log was requested at all.
                     bool verboseLogRequested = chkVerboseLog.Checked;
 
-                    var (successCount, failCount, totalBytes, failures) = await _extractionService.ExtractAsync(
+                    var (successCount, failCount, skippedCount, totalBytes, failures) = await _extractionService.ExtractAsync(
                         extractList,
                         userSelectedPath,
                         verboseLogRequested,
@@ -434,9 +456,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // A cancelled run reports how much of it completed rather than pretending the whole set ran.
                     bool cancelled = cancellationToken.IsCancellationRequested;
+                    string skippedStatusSuffix = skippedCount > 0 ? $", Skipped: {skippedCount}" : "";
                     lblStatus.Text = cancelled
-                        ? $"{UiConstants.StatusExtractionCancelled} Success: {successCount}, Failed: {failCount}"
-                        : $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}";
+                        ? $"{UiConstants.StatusExtractionCancelled} Success: {successCount}, Failed: {failCount}{skippedStatusSuffix}"
+                        : $"[COMPLETE] Extraction finished. Success: {successCount}, Failed: {failCount}{skippedStatusSuffix}";
 
                     // Report the extracted volume in gigabytes once it reaches 1 GB, so the number stays readable.
                     string extractedSizeText = (totalBytes >= AppConstants.BytesToGigabytes)
@@ -446,8 +469,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     string reportMessage = (cancelled ? "Extraction Cancelled.\n\n" : "Process Complete!\n\n") +
                                            $"Total Processed: {extractList.Count}\n" +
                                            $"Success: {successCount}\n" +
-                                           $"Failed: {failCount}\n\n" +
-                                           $"Extracted Size: {extractedSizeText}\n" +
+                                           $"Failed: {failCount}\n" +
+                                           (skippedCount > 0 ? $"Skipped: {skippedCount}\n" : "") +
+                                           $"\nExtracted Size: {extractedSizeText}\n" +
                                            $"Elapsed Time: {_scanStopwatch.Elapsed:hh\\:mm\\:ss\\.ff}\n\n" +
                                            $"Output Location:\n{reportRootPath}";
 

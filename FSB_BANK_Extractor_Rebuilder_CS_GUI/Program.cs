@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -55,6 +55,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // The temporary folder decides where every temporary artifact is written, so it has to be loaded
+            // before the first window can start a load, an extraction or a rebuild.
+            AppSettings.Load();
 
             // The form is constructed before Application.Run installs the message loop, so an exception thrown by its
             // constructor never reaches Application.ThreadException. Catch it here to record the crash log and show a

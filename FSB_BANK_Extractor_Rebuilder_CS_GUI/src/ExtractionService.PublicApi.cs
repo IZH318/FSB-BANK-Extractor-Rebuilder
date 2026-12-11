@@ -87,10 +87,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </param>
         /// <returns>
         /// A task that represents the asynchronous operation. The task result contains the count of successful
-        /// extractions, the count of failed extractions, the total bytes written to disk, and one line per failure
-        /// naming the item and the cause.
+        /// extractions, the count of failed extractions, the count of items skipped because the target already
+        /// existed, the total bytes written to disk, and one line per failure naming the item and the cause.
         /// </returns>
-        public Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
+        public Task<(int SuccessCount, int FailCount, int SkippedCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
             List<TreeNode> extractList,
             string userSelectedPath,
             bool enableVerboseLog,
@@ -107,7 +107,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Batch Extraction Session Pipeline
-        public async Task<(int SuccessCount, int FailCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
+        public async Task<(int SuccessCount, int FailCount, int SkippedCount, long TotalBytes, IReadOnlyList<string> Failures)> ExtractAsync(
             IReadOnlyList<AudioNodeInfo> extractList,
             string userSelectedPath,
             bool enableVerboseLog,
@@ -117,6 +117,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             long totalExtractedBytes = 0;
             var failedExtractions = new ConcurrentBag<(string Context, Exception ex)>();
             int cancelledCount = 0;
+            int skippedCount = 0;
 
             // Reset state for the new extraction session. Any writer retained from a previous run is
             // disposed before the map is cleared so its file handle is never leaked.
@@ -125,6 +126,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _reservedOutputPaths.Clear();
             int totalFiles = extractList.Count;
             int processedCount = 0;
+
+            // Overwrite is the only policy that needs the publish step to replace an existing file; the other
+            // policies always write to a path this session reserved, which does not exist yet.
+            bool overwriteExisting = AppSettings.DuplicatePolicy == "overwrite";
 
             // Group snapshot items by their source FSB container to enable reuse, then split each group
             // into shards. Every shard opens its own parent Sound handle, which lets the shards process
@@ -327,7 +332,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         : Utilities.SanitizeFileName(audioInfo.Name,
                                             Utilities.AvailableStemUnits(finalDir, ".wav", Utilities.OUTPUT_NAME_RESERVED_TAIL_UNITS));
                                     Directory.CreateDirectory(finalDir);
-                                    string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName);
+                                    bool skipDuplicate;
+                                    string outputPath = ReserveUniqueOutputPath(finalDir, outputBaseName, out skipDuplicate);
+                                    if (skipDuplicate)
+                                    {
+                                        // The saved policy keeps the file that is already there, so this item is
+                                        // neither extracted nor counted as a failure.
+                                        Interlocked.Increment(ref skippedCount);
+                                        continue;
+                                    }
 
                                     // Initialize a logger for the session if verbose logging is enabled. Every log lives
                                     // in the single "logs" folder beside the executable, so one report collects them
@@ -408,7 +421,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         {
                                             try
                                             {
-                                                writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
+                                                writtenBytes = await ExtractSoundDataAsync(subSound, audioInfo, outputPath, singleFileProgressHandler, overwriteExisting, cancellationToken);
                                             }
                                             finally
                                             {
@@ -426,14 +439,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                     if (writtenBytes < 0)
                                     {
                                         // The streaming attempt writes only its .partial scratch file and leaves outputPath
-                                        // untouched; this clears any file already at the reserved path before the fallback writes there.
+                                        // untouched; this deletes any file already at the reserved path before the fallback
+                                        // starts, so that file is gone if the fallback then fails or the run is cancelled.
                                         Utilities.TryDeleteFile(outputPath);
 
                                         // The in-memory decoders share native state, so only one shard may run one at a time.
                                         await _inMemoryFallbackGate.WaitAsync().ConfigureAwait(false);
                                         try
                                         {
-                                            writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, false, cancellationToken);
+                                            writtenBytes = await ExtractSingleWavAsync(audioInfo, outputPath, singleFileProgressHandler, overwriteExisting, cancellationToken);
                                         }
                                         finally
                                         {
@@ -587,7 +601,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Success is what was actually processed: the items skipped between items and between shards were counted
             // as cancellations above, so an abandoned run never reports its unvisited items as successes.
-            return (Math.Max(0, totalFiles - failedItems - cancelledCount), failCount, totalExtractedBytes, failures);
+            return (Math.Max(0, totalFiles - failedItems - cancelledCount - skippedCount), failCount, skippedCount, totalExtractedBytes, failures);
         }
 
         #endregion

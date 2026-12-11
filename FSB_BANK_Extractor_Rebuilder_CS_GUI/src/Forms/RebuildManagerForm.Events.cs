@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -133,7 +133,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <remarks>
         /// Execution Flow:
         /// 1) Confirm the scan intent with the user.
-        /// 2) Select the source directory via a FolderBrowserDialog.
+        /// 2) Select the source directory via the explorer-style folder picker.
         /// 3) Scan the folder asynchronously for exact and smart matches.
         /// 4) Present the results and determine the application strategy.
         /// 5) Apply the selected matches to the grid items.
@@ -157,14 +157,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return;
                 }
 
-                // Step 2: Select the source directory via a FolderBrowserDialog.
-                using (var fbd = new FolderBrowserDialog { Description = "Select folder containing replacement audio files." })
+                // Step 2: Select the source directory via the explorer-style folder picker.
+                string selectedFolder = FolderPicker.ShowDialog(Handle, "Select folder containing replacement audio files.");
+                if (selectedFolder == null)
                 {
-                    if (fbd.ShowDialog(this) != DialogResult.OK)
-                    {
-                        return;
-                    }
+                    return;
+                }
 
+                {
                     // Dispose cancels the source, so it is read once here and every continuation below uses the local.
                     CancellationTokenSource cts = _cts;
                     if (cts == null)
@@ -193,7 +193,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                             rowSnapshot.Add((i, dgvItems.Rows[i].Cells[COL_INTERNAL_NAME].Value?.ToString() ?? string.Empty));
                         }
 
-                        var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(fbd.SelectedPath, rowSnapshot, progress, cts.Token);
+                        var (exactMatchesRaw, smartMatchesRaw) = await ScanAndMatchFilesAsync(selectedFolder, rowSnapshot, progress, cts.Token);
 
                         var exactMatches = new List<(DataGridViewRow Row, string Path)>();
                         foreach (var match in exactMatchesRaw)
@@ -515,6 +515,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // The grid is still being populated or applied, so its state cells would be read half written and the
             // build would run without the replacements that are about to be set on it.
             if (IsFormWorking)
+            {
+                this.DialogResult = DialogResult.None;
+                return;
+            }
+
+            if (!AppSettings.EnsureUsable(this))
             {
                 this.DialogResult = DialogResult.None;
                 return;

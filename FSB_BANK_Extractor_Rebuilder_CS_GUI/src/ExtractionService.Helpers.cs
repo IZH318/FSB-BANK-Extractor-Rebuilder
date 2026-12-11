@@ -455,23 +455,43 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         #endregion
         #region Output Path Reservation
         /// <summary>
-        /// Reserves a unique output path for an extracted Waveform Audio file within the current session.
+        /// Reserves an output path for an extracted Waveform Audio file within the current session.
         /// </summary>
         /// <remarks>
         /// Sub-sounds can share the same internal name, and name sanitization can also collapse distinct names
-        /// into the same value. Appending an incremental numeric suffix (e.g. "_1", "_2") when a path is already
-        /// reserved or already exists on disk prevents one extracted sound from silently overwriting another.
+        /// into the same value. A name already reserved by this session always receives an incremental numeric
+        /// suffix (e.g. "_1", "_2"), so one extracted sound cannot overwrite another. A name that only exists on
+        /// disk from an earlier run follows the saved duplicate policy: rename (suffix), overwrite, or skip.
         /// </remarks>
         /// <param name="directory">The target directory for the output file. Must not be null.</param>
         /// <param name="baseName">The sanitized base name of the sound, without an extension. Must not be null.</param>
-        /// <returns>A path that has been reserved for this session and does not exist on disk.</returns>
-        private string ReserveUniqueOutputPath(string directory, string baseName)
+        /// <param name="skip"><c>true</c> when the existing file must be left alone and the item skipped.</param>
+        /// <returns>A path reserved for this session, or <c>null</c> when the item is skipped.</returns>
+        private string ReserveUniqueOutputPath(string directory, string baseName, out bool skip)
         {
+            skip = false;
+
             lock (_outputPathsLock)
             {
                 string candidate = Path.Combine(directory, baseName + WAV_EXTENSION);
-                int suffix = 1;
 
+                if (!_reservedOutputPaths.Contains(candidate) && File.Exists(candidate))
+                {
+                    string policy = AppSettings.DuplicatePolicy;
+                    if (policy == "skip")
+                    {
+                        skip = true;
+                        return null;
+                    }
+
+                    if (policy == "overwrite")
+                    {
+                        _reservedOutputPaths.Add(candidate);
+                        return candidate;
+                    }
+                }
+
+                int suffix = 1;
                 while (!_reservedOutputPaths.Add(candidate) || File.Exists(candidate))
                 {
                     candidate = Path.Combine(directory, $"{baseName}_{suffix++}{WAV_EXTENSION}");

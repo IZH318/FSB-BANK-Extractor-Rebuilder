@@ -56,7 +56,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string workspaceName = Utilities.TruncateComponent(
                 $"{sourceStem}_{sourceKey}_{fsbOffset}_{_workspaceInstanceKey}_workspace",
                 WORKSPACE_NAME_MAX_UNITS);
-            return Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME, workspaceName);
+            return Path.Combine(AppSettings.RebuildRoot, workspaceName);
         }
 
         /// <summary>
@@ -396,7 +396,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             try
             {
-                string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), TEMP_ROOT_FOLDER_NAME))
+                string root = Path.GetFullPath(AppSettings.RebuildRoot)
                     .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 return Path.GetFullPath(workspacePath).StartsWith(root, StringComparison.OrdinalIgnoreCase);
             }

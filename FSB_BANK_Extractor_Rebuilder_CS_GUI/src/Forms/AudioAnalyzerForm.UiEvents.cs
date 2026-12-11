@@ -14,7 +14,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -35,6 +35,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
         private void AudioAnalyzerForm_FormClosing(object sender, FormClosingEventArgs e)
         {
+            // Remember the display settings for the next time the analyzer opens.
+            string standard = _selectedStandard.Name;
+            if (string.IsNullOrEmpty(standard) && comboBoxStandards.SelectedItem is LoudnessStandard selected)
+            {
+                standard = selected.Name;
+            }
+
+            AppSettings.SaveAnalyzerSettings(
+                _panel1Tool.ToString(),
+                _panel2Tool.ToString(),
+                _smoothingFactor,
+                _peakHoldTimeMs,
+                _splitRatio,
+                standard);
+
             // Ensure all resources are cleaned up when the form closes. The GDI+ objects themselves are released by
             // Dispose(bool), which always runs after this handler. The reader is drained here because the FMOD systems
             // are released right after this window closes, and the reader no longer shares the lock that used to

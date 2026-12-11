@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -438,8 +438,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 try
                 {
-                    string tempPath = Path.GetTempPath();
-                    string targetDir = Path.Combine(tempPath, FileConstants.TempDirName);
+                    string targetDir = AppSettings.RebuildRoot;
 
                     if (Directory.Exists(targetDir))
                     {
@@ -465,7 +464,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                     // Trash folders left behind by the previous version of this cleanup live in the system temp
                     // folder, not under the current rebuild root, so they are still swept here.
-                    foreach (string trash in Directory.GetDirectories(tempPath, $"{FileConstants.TempCleanupDirPrefix}*"))
+                    foreach (string trash in Directory.GetDirectories(Path.GetTempPath(), $"{FileConstants.TempCleanupDirPrefix}*"))
                     {
                         try
                         {
