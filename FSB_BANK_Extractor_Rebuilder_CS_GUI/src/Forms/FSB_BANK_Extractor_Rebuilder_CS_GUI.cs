@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -675,9 +675,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void InitializeUiLogic()
         {
             SetupAdditionalContextMenu();
-            SetupManualBankLoader();
-            SetupHelpMenu();
-            SetupSettingsMenu();
             SetupAnalyzerMenu();
             SetupCancelButton();
         }
@@ -847,73 +844,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
         }
 
-        #endregion
-        #region Menu Commands & Handlers
-        /// <summary>
-        /// Adds a menu item for manually loading a strings.bank file.
-        /// </summary>
-        private void SetupManualBankLoader()
-        {
-            ToolStripMenuItem manualLoadItem = new ToolStripMenuItem(UiConstants.MenuLoadStrings);
-            manualLoadItem.Click += (s, e) => LoadStringsBankManually();
-
-            // Insert the item into the "File" menu. The position is derived from a real item instead of a fixed
-            // index, so adding or reordering designer entries cannot silently move it somewhere unrelated.
-            if (menuStrip1.Items.Count > 0 && menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
-            {
-                int anchorIndex = fileMenu.DropDownItems.IndexOf(toolStripSeparator2);
-                if (anchorIndex != -1)
-                {
-                    fileMenu.DropDownItems.Insert(anchorIndex, manualLoadItem);
-                }
-                else
-                {
-                    fileMenu.DropDownItems.Add(manualLoadItem);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Adds "Help" and "About" items to the main menu strip.
-        /// </summary>
-        private void SetupHelpMenu()
-        {
-            if (menuStrip1 == null || menuStrip1.Items.Count == 0)
-            {
-                return;
-            }
-
-            if (menuStrip1.Items[0] is ToolStripMenuItem fileMenu)
-            {
-                // Create Help menu item with F1 shortcut.
-                ToolStripMenuItem helpItem = new ToolStripMenuItem(UiConstants.MenuHelp);
-                helpItem.ShortcutKeys = Keys.F1;
-                helpItem.Click += (s, e) => ShowHelpForm();
-
-                // Create About menu item.
-                ToolStripMenuItem aboutItem = new ToolStripMenuItem(UiConstants.MenuAbout);
-                aboutItem.Click += (s, e) => ShowAboutDialog();
-
-                // Insert the new items before the "Exit" menu item.
-                ToolStripSeparator separator = new ToolStripSeparator();
-                int exitIndex = fileMenu.DropDownItems.IndexOf(exitToolStripMenuItem);
-
-                if (exitIndex != -1)
-                {
-                    fileMenu.DropDownItems.Insert(exitIndex, helpItem);
-                    fileMenu.DropDownItems.Insert(exitIndex + 1, aboutItem);
-                    fileMenu.DropDownItems.Insert(exitIndex + 2, separator);
-                }
-                else
-                {
-                    // Fallback if "Exit" is not found.
-                    fileMenu.DropDownItems.Add(new ToolStripSeparator());
-                    fileMenu.DropDownItems.Add(helpItem);
-                    fileMenu.DropDownItems.Add(aboutItem);
-                }
-            }
-        }
-
         /// <summary>
         /// Adds the "Audio Analyzer" tool to the "Tools" menu.
         /// </summary>
@@ -931,11 +861,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 }
             }
 
-            // If it doesn't exist, create it.
+            // If it doesn't exist, create it after the existing top-level menus (File, View).
             if (toolsMenu == null)
             {
                 toolsMenu = new ToolStripMenuItem(UiConstants.MenuTools);
-                menuStrip1.Items.Insert(1, toolsMenu);
+                menuStrip1.Items.Add(toolsMenu);
             }
 
             // Add the analyzer menu item.
@@ -944,34 +874,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             toolsMenu.DropDownItems.Add(analyzerItem);
         }
 
+        #endregion
+        #region Menu Commands & Handlers
         /// <summary>
-        /// Adds the Settings item to the File menu.
+        /// Event handler for the fixed "Load Strings Bank (Manual)..." menu item.
         /// </summary>
-        private void SetupSettingsMenu()
+        private void loadStringsBankToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (menuStrip1 == null || menuStrip1.Items.Count == 0)
-            {
-                return;
-            }
+            LoadStringsBankManually();
+        }
 
-            if (!(menuStrip1.Items[0] is ToolStripMenuItem fileMenu))
-            {
-                return;
-            }
+        /// <summary>
+        /// Event handler for the fixed "Settings..." menu item.
+        /// </summary>
+        private void settingsToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            ShowSettingsForm();
+        }
 
-            ToolStripMenuItem settingsItem = new ToolStripMenuItem(UiConstants.MenuSettings);
-            settingsItem.Click += (s, e) => ShowSettingsForm();
+        /// <summary>
+        /// Event handler for the fixed "Help" menu item.
+        /// </summary>
+        private void helpToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            ShowHelpForm();
+        }
 
-            int exitIndex = fileMenu.DropDownItems.IndexOf(exitToolStripMenuItem);
-            if (exitIndex != -1)
-            {
-                fileMenu.DropDownItems.Insert(exitIndex, settingsItem);
-                fileMenu.DropDownItems.Insert(exitIndex + 1, new ToolStripSeparator());
-            }
-            else
-            {
-                fileMenu.DropDownItems.Add(settingsItem);
-            }
+        /// <summary>
+        /// Event handler for the fixed "About" menu item.
+        /// </summary>
+        private void aboutToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            ShowAboutDialog();
         }
 
         #endregion

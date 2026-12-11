@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -105,13 +105,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Menu Item Texts
             public const string MenuSelectAll = "Select All";
             public const string MenuIndexTools = "Index Tools (Select/Jump)...";
-            public const string MenuLoadStrings = "Load Strings Bank (Manual)...";
             public const string MenuRebuildManager = "Rebuild Manager...";
             public const string MenuTools = "Tools";
             public const string MenuAudioAnalyzer = "Audio Analyzer...";
-            public const string MenuSettings = "Settings...";
-            public const string MenuHelp = "Help";
-            public const string MenuAbout = "About";
 
             // Context Menu (Search Results) Texts
             public const string CtxMenuOpenFileLocation = "Open File Location";
