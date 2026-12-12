@@ -316,6 +316,26 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return fsb5CeltResult;
                 }
 
+                // FSB5 IMA ADPCM has no fsbankcl target and FMOD cannot enumerate the bank. The managed IMA
+                // encoder re-encodes each replacement and splices it into the original data window.
+                RebuildResult fsb5ImaResult = await Task.Run(
+                    () => TryRebuildFsb5ImaContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken),
+                    cancellationToken);
+                if (fsb5ImaResult != null)
+                {
+                    return fsb5ImaResult;
+                }
+
+                // FSB5 GC-ADPCM has the same constraint; its managed encoder uses the coefficient table
+                // stored in the FSB5 sample entry and splices the result into the original window.
+                RebuildResult fsb5GcAdpcmResult = await Task.Run(
+                    () => TryRebuildFsb5GcAdpcmContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken),
+                    cancellationToken);
+                if (fsb5GcAdpcmResult != null)
+                {
+                    return fsb5GcAdpcmResult;
+                }
+
                 // FSB5 MPEG has no fsbankcl encoder. When the user asks to keep MPEG, the replacement is
                 // re-encoded with LAME (Layer III) or TwoLAME (Layer II) and spliced into the original MPEG data
                 // window; other targets still use the generic fsbankcl path below.

@@ -598,7 +598,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     ? "Encoding Options (preserved)"
                     : _formatProfile.Kind == RebuildFormatKind.Fsb5Celt
                         ? "Encoding Options (fixed)"
-                        : "Encoding Options (unavailable)";
+                        : _formatProfile.Kind == RebuildFormatKind.Fsb5GcAdpcm
+                            ? "Encoding Options (fixed)"
+                            : _formatProfile.Kind == RebuildFormatKind.Fsb5Ima
+                                ? "Encoding Options (fixed)"
+                                : "Encoding Options (unavailable)";
                 lblFmt.Text = "Source:";
             }
 
@@ -660,6 +664,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 lblFormatInfo.ForeColor = ColorTextWarningLoop;
                 lblFormatInfo.Text = GetCeltFormatText();
+                return;
+            }
+
+            if (_formatProfile.Kind == RebuildFormatKind.Fsb5Ima)
+            {
+                lblFormatInfo.ForeColor = SystemColors.ControlText;
+                lblFormatInfo.Text = _formatProfile.SourceFormatLabel +
+                    " is preserved. IMA ADPCM is re-encoded and spliced into the original data window.";
+                return;
+            }
+
+            if (_formatProfile.Kind == RebuildFormatKind.Fsb5GcAdpcm)
+            {
+                lblFormatInfo.ForeColor = SystemColors.ControlText;
+                lblFormatInfo.Text = _formatProfile.SourceFormatLabel +
+                    " is preserved. GC-ADPCM is re-encoded and spliced into the original data window.";
                 return;
             }
 

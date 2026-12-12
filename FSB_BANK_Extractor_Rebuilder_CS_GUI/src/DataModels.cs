@@ -797,6 +797,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>FSB5 CELT, re-encoded with the source libcelt revision and spliced into the original data window.</summary>
         Fsb5Celt,
 
+        /// <summary>FSB5 GC-ADPCM, re-encoded and spliced into the original data window.</summary>
+        Fsb5GcAdpcm,
+
+        /// <summary>FSB5 IMA ADPCM, re-encoded and spliced into the original data window.</summary>
+        Fsb5Ima,
+
         /// <summary>FSB5 built by fsbankcl, with a selectable target format.</summary>
         Fsb5Generic,
 
@@ -940,6 +946,40 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 };
             }
 
+            if (fsb5Codec == Utilities.Fsb5CodecGcadpcm)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5GcAdpcm,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "GC-ADPCM (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
+            if (fsb5Codec == Utilities.Fsb5CodecImaAdpcm)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Ima,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "IMA ADPCM (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
             if (IsUnsupportedFsb5Codec(fsb5Codec))
             {
                 return Unsupported(
@@ -1039,17 +1079,15 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private static bool IsUnsupportedFsb5Codec(int codec)
         {
             // These are the codes the fsbankcl pipeline cannot rebuild: it enumerates the source through FMOD first
-            // (RebuildService.Workflow.SetupWorkspaceAsync), and the bundled FMOD build cannot open FSB5 GC-ADPCM, XMA,
-            // ATRAC9, IMA ADPCM or VAG. Routing them into the generic path only failed deep inside the workspace
-            // build, so they are rejected up front with a concrete reason instead.
+            // (RebuildService.Workflow.SetupWorkspaceAsync), and the bundled FMOD build cannot open FSB5 XMA, ATRAC9
+            // or VAG. CELT, GC-ADPCM and IMA ADPCM have their own same-codec splice paths and Opus has an in-house
+            // decode workspace, so none of those four is rejected here.
             //
             // This is deliberately NOT the same set as AssetLoader.Discovery.IsInHouseFsb5Codec: CELT is absent here
             // because it has its own same-codec splice path (RebuildService.Fsb5Celt), while VAG is present here but
             // absent there because this build has no VAG FSB5 parser.
-            return codec == Utilities.Fsb5CodecGcadpcm
-                || codec == Utilities.Fsb5CodecXma
+            return codec == Utilities.Fsb5CodecXma
                 || codec == Utilities.Fsb5CodecAt9
-                || codec == Utilities.Fsb5CodecImaAdpcm
                 || codec == Utilities.Fsb5CodecVag;
         }
 

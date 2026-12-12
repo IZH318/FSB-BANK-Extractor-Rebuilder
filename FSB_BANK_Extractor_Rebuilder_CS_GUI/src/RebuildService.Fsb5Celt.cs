@@ -419,17 +419,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string codecName;
             switch (codec)
             {
-                case Utilities.Fsb5CodecGcadpcm:
-                    codecName = "GC-ADPCM";
-                    break;
                 case Utilities.Fsb5CodecXma:
                     codecName = "XMA";
                     break;
                 case Utilities.Fsb5CodecAt9:
                     codecName = "ATRAC9";
-                    break;
-                case Utilities.Fsb5CodecImaAdpcm:
-                    codecName = "IMA ADPCM";
                     break;
                 case Utilities.Fsb5CodecVag:
                     codecName = "VAG";
