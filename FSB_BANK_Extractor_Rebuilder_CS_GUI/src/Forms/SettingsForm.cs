@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-13
  */
 
 using System;
@@ -233,12 +233,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                         return;
                     }
 
-                    MessageBox.Show(
-                        this,
-                        "This folder cannot be used as the temporary folder.\n\n" + reason,
-                        "Invalid Folder",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                    ShowInvalidFolder(reason);
                 }
 
                 // The picker was cancelled: keep whatever value the field had before it opened.
@@ -276,7 +271,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string reason;
             if (!AppSettings.Validate(_pathBox.Text, out normalized, out reason))
             {
-                ShowError(reason);
+                ClearError();
+                ShowInvalidFolder(reason);
                 _pathBox.Focus();
                 _pathBox.SelectAll();
                 return;
@@ -299,6 +295,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Error Display
+        /// <summary>
+        /// Shows the standard modal rejection for a temporary folder.
+        /// </summary>
+        /// <param name="reason">The reason the folder cannot be used.</param>
+        private void ShowInvalidFolder(string reason)
+        {
+            MessageBox.Show(
+                this,
+                "This folder cannot be used as the temporary folder.\n\n" + reason,
+                "Invalid Folder",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+
         /// <summary>
         /// Shows an error below the folder group. The dialog grows only while the error is visible, so a
         /// successful apply never leaves an empty row under the group.
