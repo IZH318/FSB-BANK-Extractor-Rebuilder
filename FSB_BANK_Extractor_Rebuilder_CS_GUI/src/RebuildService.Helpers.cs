@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -246,9 +246,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 case SOUND_TYPE.FADPCM:
                     formatArg = FSBANKCL_FORMAT_FADPCM;
                     break;
-                default:
+                case SOUND_TYPE.OPUS:
+                    formatArg = FSBANKCL_FORMAT_OPUS;
+                    break;
+                case SOUND_TYPE.USER:
+                case SOUND_TYPE.WAV:
                     formatArg = FSBANKCL_FORMAT_PCM;
                     break;
+                default:
+                    throw new NotSupportedException(
+                        "fsbankcl cannot encode the requested FSB5 target format: " + options.EncodingFormat + ".");
             }
 
             string qualityArg = options.EncodingFormat == SOUND_TYPE.VORBIS ? FSBANKCL_QUALITY_PREFIX + options.Quality : "";

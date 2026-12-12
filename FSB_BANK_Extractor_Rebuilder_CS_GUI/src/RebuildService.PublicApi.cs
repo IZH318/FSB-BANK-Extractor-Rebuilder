@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -314,6 +314,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 if (fsb5CeltResult != null)
                 {
                     return fsb5CeltResult;
+                }
+
+                // FSB5 MPEG has no fsbankcl encoder. When the user asks to keep MPEG, the replacement is
+                // re-encoded with LAME (Layer III) or TwoLAME (Layer II) and spliced into the original MPEG data
+                // window; other targets still use the generic fsbankcl path below.
+                RebuildResult fsb5MpegResult = await Task.Run(
+                    () => TryRebuildFsb5MpegContainer(targetNode, batchReplacements, finalSavePath, progress, options, cancellationToken),
+                    cancellationToken);
+                if (fsb5MpegResult != null)
+                {
+                    return fsb5MpegResult;
                 }
 
                 // FSB5 in-house codecs that FMOD cannot enumerate and fsbankcl cannot encode have no workspace.

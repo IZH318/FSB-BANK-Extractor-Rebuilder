@@ -13,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -427,9 +427,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     break;
                 case Utilities.Fsb5CodecAt9:
                     codecName = "ATRAC9";
-                    break;
-                case Utilities.Fsb5CodecOpus:
-                    codecName = "Opus";
                     break;
                 case Utilities.Fsb5CodecImaAdpcm:
                     codecName = "IMA ADPCM";

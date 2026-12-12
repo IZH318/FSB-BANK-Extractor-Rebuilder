@@ -23,7 +23,7 @@
  *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -628,6 +628,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 return "FADPCM";
             }
 
+            if (format == SOUND_TYPE.OPUS)
+            {
+                return "Opus";
+            }
+
+            if (format == SOUND_TYPE.MPEG)
+            {
+                return "MPEG (same codec)";
+            }
+
             return format.ToString();
         }
 
@@ -678,6 +688,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
                     ". Target: FADPCM. Fast fixed-quality encoding; size and quality differ from Vorbis.";
+            }
+            else if (choice.Format == SOUND_TYPE.OPUS)
+            {
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
+                    ". Target: Opus. Fixed-quality encoding; size and quality differ from Vorbis.";
+            }
+            else if (choice.Format == SOUND_TYPE.MPEG)
+            {
+                lblFormatInfo.Text = "Source: " + _formatProfile.SourceFormatLabel +
+                    ". Target: MPEG (same codec). The replacement is re-encoded with LAME and spliced in place.";
             }
             else
             {

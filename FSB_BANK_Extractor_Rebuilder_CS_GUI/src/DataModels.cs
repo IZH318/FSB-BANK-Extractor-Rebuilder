@@ -16,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -948,6 +948,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     fsb5Codec);
             }
 
+            if (fsb5Codec == Utilities.Fsb5CodecMpeg)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Generic,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = codecLabel + " (source)",
+                    CanSelectFormat = true,
+                    CanRebuild = true,
+                    RequiresFsBank = true,
+                    DefaultFormat = SOUND_TYPE.MPEG,
+                    AllowedFormats = new List<SOUND_TYPE>
+                    {
+                        SOUND_TYPE.MPEG,
+                        SOUND_TYPE.VORBIS,
+                        SOUND_TYPE.FADPCM,
+                        SOUND_TYPE.USER,
+                        SOUND_TYPE.OPUS
+                    },
+                    Reason = string.Empty
+                };
+            }
+
             return new RebuildFormatProfile
             {
                 FsbVersion = version,
@@ -963,7 +988,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 {
                     SOUND_TYPE.VORBIS,
                     SOUND_TYPE.FADPCM,
-                    SOUND_TYPE.USER
+                    SOUND_TYPE.USER,
+                    SOUND_TYPE.OPUS
                 },
                 Reason = string.Empty
             };
@@ -1014,7 +1040,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             // These are the codes the fsbankcl pipeline cannot rebuild: it enumerates the source through FMOD first
             // (RebuildService.Workflow.SetupWorkspaceAsync), and the bundled FMOD build cannot open FSB5 GC-ADPCM, XMA,
-            // ATRAC9, Opus, IMA ADPCM or VAG. Routing them into the generic path only failed deep inside the workspace
+            // ATRAC9, IMA ADPCM or VAG. Routing them into the generic path only failed deep inside the workspace
             // build, so they are rejected up front with a concrete reason instead.
             //
             // This is deliberately NOT the same set as AssetLoader.Discovery.IsInHouseFsb5Codec: CELT is absent here
@@ -1023,7 +1049,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             return codec == Utilities.Fsb5CodecGcadpcm
                 || codec == Utilities.Fsb5CodecXma
                 || codec == Utilities.Fsb5CodecAt9
-                || codec == Utilities.Fsb5CodecOpus
                 || codec == Utilities.Fsb5CodecImaAdpcm
                 || codec == Utilities.Fsb5CodecVag;
         }
@@ -1036,6 +1061,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     return SOUND_TYPE.VORBIS;
                 case Utilities.Fsb5CodecFadpcm:
                     return SOUND_TYPE.FADPCM;
+                case Utilities.Fsb5CodecMpeg:
+                    return SOUND_TYPE.MPEG;
+                case Utilities.Fsb5CodecOpus:
+                    return SOUND_TYPE.OPUS;
                 case Utilities.Fsb5CodecPcm8:
                 case Utilities.Fsb5CodecPcm16:
                 case Utilities.Fsb5CodecPcm24:

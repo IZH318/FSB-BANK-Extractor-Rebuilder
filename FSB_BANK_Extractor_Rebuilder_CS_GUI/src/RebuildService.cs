@@ -19,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -90,6 +90,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const string FSBANKCL_FORMAT_VORBIS = "vorbis";
         private const string FSBANKCL_FORMAT_FADPCM = "fadpcm";
         private const string FSBANKCL_FORMAT_PCM = "pcm";
+        private const string FSBANKCL_FORMAT_OPUS = "opus";
         private const string FSBANKCL_QUALITY_PREFIX = "-q ";
         private const string FSBANKCL_CACHE_PREFIX = "-cache_dir ";
 

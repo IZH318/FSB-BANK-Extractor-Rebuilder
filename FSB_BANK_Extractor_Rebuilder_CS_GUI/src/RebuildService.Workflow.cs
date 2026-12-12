@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, Newtonsoft.Json
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-12
  */
 
 using System;
@@ -408,6 +408,114 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         #endregion
         #region Workspace Setup & Path Resolution
+        private sealed class WorkspaceBuildResult
+        {
+            public FsbManifest Manifest { get; set; }
+            public List<string> Paths { get; set; }
+        }
+
+        /// <summary>
+        /// Builds the rebuild workspace for an FSB5 Opus source using the in-house libopus decoder.
+        /// </summary>
+        /// <remarks>
+        /// The generic workspace path enumerates sub-sounds through FMOD, which cannot open FSB5 Opus. The
+        /// sample table and the in-house decoder already describe every sub-sound, so this path decodes each
+        /// one to a WAV and writes the same manifest/build list the generic path produces.
+        /// </remarks>
+        private WorkspaceBuildResult BuildFsb5OpusWorkspace(string tempFsbPath, string audioSourcePath,
+            IProgress<ProgressReport> progress, CancellationToken cancellationToken)
+        {
+            List<Utilities.Fsb5SampleEntry> entries = Utilities.ParseFsb5SampleTable(tempFsbPath, 0);
+            if (entries == null || entries.Count == 0)
+            {
+                throw new InvalidDataException("The FSB5 Opus sample table could not be parsed.");
+            }
+
+            Utilities.Fsb5LoopInfo[] loopInfos = Utilities.GetFsb5LoopInfos(tempFsbPath, 0);
+            var manifest = new FsbManifest
+            {
+                BuildFormat = SOUND_TYPE.OPUS,
+                SubSounds = new List<SubSoundManifestInfo>()
+            };
+            var paths = new List<string>();
+            int total = entries.Count;
+            int processed = 0;
+
+            foreach (Utilities.Fsb5SampleEntry entry in entries.OrderBy(e => e.Index))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (entry.DataLength == 0)
+                {
+                    throw new InvalidDataException(
+                        string.Format("The FSB5 Opus sub-sound '{0}' has no payload.", entry.Name));
+                }
+
+                var info = new AudioInfo
+                {
+                    Name = string.IsNullOrEmpty(entry.Name) ? "opus_" + entry.Index : entry.Name,
+                    SourcePath = tempFsbPath,
+                    OriginalSourcePath = tempFsbPath,
+                    FileOffset = 0,
+                    Index = entry.Index,
+                    DataOffset = entry.DataOffset,
+                    DataLength = entry.DataLength,
+                    Channels = Math.Max(1, entry.Channels),
+                    Frequency = entry.Frequency > 0 ? entry.Frequency : 48000,
+                    Bits = 16,
+                    Format = SOUND_FORMAT.BITSTREAM,
+                    Fsb5Codec = Utilities.Fsb5CodecOpus,
+                    Type = SOUND_TYPE.OPUS,
+                    LengthPcm = (uint)Math.Max(0, entry.SampleCount)
+                };
+
+                bool hasLoop = loopInfos != null && entry.Index >= 0 && entry.Index < loopInfos.Length
+                    && loopInfos[entry.Index].HasLoop;
+                if (hasLoop)
+                {
+                    int rate = info.Frequency;
+                    info.LoopStartSamples = loopInfos[entry.Index].LoopStartSample;
+                    info.LoopEndSamples = loopInfos[entry.Index].LoopEndSample;
+                    info.LoopStart = Utilities.SamplesToMs(info.LoopStartSamples, rate);
+                    info.LoopEnd = Utilities.SamplesToMs(info.LoopEndSamples, rate);
+                }
+
+                byte[] wav = Utilities.TryDecodeOpusToWav(info);
+                if (wav == null || wav.Length <= 44)
+                {
+                    throw new InvalidDataException(
+                        string.Format("The FSB5 Opus sub-sound '{0}' could not be decoded.", info.Name));
+                }
+
+                string indexFolder = entry.Index.ToString("D3");
+                string subDirectoryPath = Path.Combine(audioSourcePath, indexFolder);
+                Directory.CreateDirectory(subDirectoryPath);
+                string wavStem = Utilities.SanitizeFileName(
+                    info.Name, Utilities.AvailableStemUnits(subDirectoryPath, EXTENSION_WAV, 0));
+                string fileNameOnly = wavStem + EXTENSION_WAV;
+                string fullWavPath = Path.Combine(subDirectoryPath, fileNameOnly);
+                File.WriteAllBytes(fullWavPath, wav);
+
+                manifest.SubSounds.Add(new SubSoundManifestInfo
+                {
+                    Index = entry.Index,
+                    Name = info.Name,
+                    OriginalFileName = Path.Combine(indexFolder, fileNameOnly),
+                    Looping = hasLoop,
+                    LoopStartSamples = hasLoop ? info.LoopStartSamples : 0,
+                    LoopEndSamples = hasLoop ? info.LoopEndSamples : 0
+                });
+                paths.Add(fullWavPath);
+
+                processed++;
+                int subProgress = 15 + (int)(((float)processed / total) * 80);
+                progress?.Report(new ProgressReport(
+                    string.Format("Extracting original sound {0}/{1}...", processed, total), subProgress));
+            }
+
+            return new WorkspaceBuildResult { Manifest = manifest, Paths = paths };
+        }
+
         /// <summary>
         /// Prepares the temporary workspace directory and extracts all original sub-sounds (in parallel except the FSB5 Opus path).
         /// </summary>
@@ -491,8 +599,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Step 3: Analyze FSB and extract sub-sounds; the FSB5 Opus path decodes sequentially, the rest in parallel.
             // This task is CPU-intensive and benefits from offloading to a background thread.
-            var buildData = await Task.Run(() =>
+            WorkspaceBuildResult buildData;
+            if (Utilities.ReadFsb5Codec(tempFsbPath, 0) == Utilities.Fsb5CodecOpus)
             {
+                buildData = await Task.Run(
+                    () => BuildFsb5OpusWorkspace(tempFsbPath, audioSourcePath, progress, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                buildData = await Task.Run(() =>
+                {
                 var finalManifest = new FsbManifest { SubSounds = new List<SubSoundManifestInfo>() };
                 var finalPaths = new List<string>();
 
@@ -532,7 +649,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // If there are no sub-sounds in the container, return the empty manifest.
                 if (totalNumSubSounds <= 0)
                 {
-                    return new { Manifest = finalManifest, Paths = finalPaths };
+                    return new WorkspaceBuildResult { Manifest = finalManifest, Paths = finalPaths };
                 }
 
                 // Prepare for parallel extraction.
@@ -716,8 +833,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 finalManifest.SubSounds = sortedResults.Select(r => r.Info).ToList();
                 finalPaths.AddRange(sortedResults.Select(r => r.Path));
 
-                return new { Manifest = finalManifest, Paths = finalPaths };
+                return new WorkspaceBuildResult { Manifest = finalManifest, Paths = finalPaths };
             }).ConfigureAwait(false);
+            }
 
             // Step 4: Generate build configuration files.
             progress?.Report(new ProgressReport("Generating build files...", 95));
@@ -1714,7 +1832,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 // Recomputing the length from the header fields it was just derived from can never disagree, so the
                 // only meaningful comparison is the one against the file the tool actually wrote: a data section
                 // that was cut short leaves the header claiming more bytes than are there.
-                if (chunkLength > availableLength)
+                // The FSB5 sample-table reader accepts a declared data section that is up to 32 bytes longer
+                // than the file (the Hard Reset access-hack tail), so validation must use the same allowance;
+                // a larger shortfall still means the data section was not written completely.
+                const int fsb5TailPaddingSlack = 32;
+                if (chunkLength > availableLength + fsb5TailPaddingSlack)
                 {
                     throw new InvalidDataException(
                         $"The rebuilt FSB declares {chunkLength} bytes but only {availableLength} were written; the data section was not written completely.");
