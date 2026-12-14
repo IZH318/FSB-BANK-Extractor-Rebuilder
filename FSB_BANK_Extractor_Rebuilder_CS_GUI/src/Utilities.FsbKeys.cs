@@ -1,6 +1,7 @@
 /**
  * @file Utilities.FsbKeys.cs
  * @brief Derives candidate keywords from the container and the files and folders around it.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * A password protected container carries no key of its own: FMOD mixes each byte with a keystream built from the
@@ -21,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

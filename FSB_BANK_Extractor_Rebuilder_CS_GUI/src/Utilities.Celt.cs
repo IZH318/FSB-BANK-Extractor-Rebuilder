@@ -1,6 +1,7 @@
 ﻿/**
  * @file Utilities.Celt.cs
  * @brief Partial of the Utilities helper class: in-house decoding of legacy FSB3/FSB4 CELT sub-sounds.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. FMOD cannot open FSB3/FSB4 containers at all, and its current
@@ -23,7 +24,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libcelt
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

@@ -1,6 +1,7 @@
 ﻿/**
  * @file Utilities.VorbisEncoder.cs
  * @brief Partial of the Utilities helper class: in-process Ogg Vorbis encoding for legacy FSB rebuilds.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * FSB3/4 Vorbis samples store a complete Ogg stream, so a replacement can be produced with the bundled libvorbis
@@ -14,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libvorbis, libogg
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-15
  */
 
 using System;

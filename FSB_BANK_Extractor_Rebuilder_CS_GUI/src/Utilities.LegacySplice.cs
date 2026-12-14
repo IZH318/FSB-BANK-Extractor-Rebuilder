@@ -1,6 +1,7 @@
 ﻿/**
  * @file Utilities.LegacySplice.cs
  * @brief Partial of the Utilities helper class: in-place payload replacement inside legacy FSB1/2/3/4 containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. Legacy containers must keep their version, sample count, names and
@@ -14,7 +15,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-15
  */
 
 using System;

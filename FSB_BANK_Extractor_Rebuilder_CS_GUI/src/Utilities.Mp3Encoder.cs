@@ -1,6 +1,7 @@
 /**
  * @file Utilities.Mp3Encoder.cs
  * @brief Partial of the Utilities helper class: MPEG Layer III encoding for legacy FSB rebuilds.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * Some FSB3/4 banks store MPEG Layer III samples. A LAME build bundled in runtime\mp3\x86|x64 is called in-process
@@ -24,7 +25,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libmp3lame
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-15
  */
 
 using System;

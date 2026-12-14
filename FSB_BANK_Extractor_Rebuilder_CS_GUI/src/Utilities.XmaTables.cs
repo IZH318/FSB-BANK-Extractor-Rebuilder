@@ -1,6 +1,7 @@
 /**
  * @file Utilities.XmaTables.cs
  * @brief Static tables for the managed XMA (WMA Pro) decoder.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * Generated from the WMA Pro / XMA tables published in FFmpeg's wmaprodec.c/wmaprodata.h
@@ -11,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-15
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI

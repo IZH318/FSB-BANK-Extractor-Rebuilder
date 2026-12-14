@@ -1,6 +1,7 @@
 /**
  * @file RebuildService.Fsb5Mpeg.cs
  * @brief Partial of the RebuildService class: same-codec rebuild path for FSB5 MPEG containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * fsbankcl has no MPEG encoder, so an FSB5 MPEG container cannot be rebuilt through the generic FSB5
@@ -12,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libmp3lame, TwoLAME
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-15
  */
 
 using System;

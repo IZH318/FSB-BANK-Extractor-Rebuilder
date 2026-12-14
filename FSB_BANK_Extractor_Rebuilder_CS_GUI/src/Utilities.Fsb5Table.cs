@@ -1,6 +1,7 @@
 ﻿/**
  * @file Utilities.Fsb5Table.cs
  * @brief Partial of the Utilities helper class: FSB5 sample-table reader.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. FMOD cannot open FSB5 banks whose samples use a codec its build
@@ -21,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-15
  */
 
 using System;

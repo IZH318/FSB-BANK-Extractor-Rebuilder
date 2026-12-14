@@ -21,7 +21,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

@@ -1,6 +1,7 @@
 /**
  * @file RebuildService.Fsb5Ima.cs
  * @brief Partial of the RebuildService class: same-codec rebuild path for FSB5 IMA ADPCM containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * fsbankcl has no IMA ADPCM target and FMOD cannot enumerate an FSB5 IMA bank, so the generic FSB5
@@ -12,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-15
  */
 
 using System;

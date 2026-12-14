@@ -1,6 +1,7 @@
 /**
  * @file NativeLibraryBitness.cs
  * @brief One PE-header bitness probe used by the FMOD, CELT, LAME and Vorbis loaders before a native library is loaded by path.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * FMOD, CELT, LAME, Vorbis (libogg/libvorbis), Opus and TwoLAME each ship an x86 and an x64 build in their own
@@ -13,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-15
  */
 
 using System;

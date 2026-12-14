@@ -1,6 +1,7 @@
 /**
  * @file Utilities.Xma.cs
  * @brief Partial of the Utilities helper class: managed XMA1/XMA2 decoding.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. XMA is the Xbox 360 audio codec: a WMA Pro core
@@ -16,7 +17,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

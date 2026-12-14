@@ -1,6 +1,7 @@
 /**
  * @file Utilities.At9.cs
  * @brief Partial of the Utilities helper class: managed ATRAC9 (FSB5) decoding.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. FSB5 stores ATRAC9 samples as raw superframes and keeps
@@ -11,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: LibAtrac9
- *  - Last Update: 2026-11-23
+ *  - Last Update: 2026-12-15
  */
 
 using System;

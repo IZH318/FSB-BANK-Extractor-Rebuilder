@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System.Collections.Generic;

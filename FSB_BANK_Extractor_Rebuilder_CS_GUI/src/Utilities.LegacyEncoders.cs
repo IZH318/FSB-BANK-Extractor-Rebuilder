@@ -1,6 +1,7 @@
 ﻿/**
  * @file Utilities.LegacyEncoders.cs
  * @brief Partial of the Utilities helper class: encoders that produce payloads for legacy FSB1/2/3/4 codecs.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. A legacy container must keep the codec each sample was stored with,
@@ -21,7 +22,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt, TwoLAME, libmp3lame, libvorbis, libogg
- *  - Last Update: 2026-11-25
+ *  - Last Update: 2026-12-15
  */
 
 using System;

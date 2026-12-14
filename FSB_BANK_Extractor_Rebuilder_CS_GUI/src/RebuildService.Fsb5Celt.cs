@@ -1,6 +1,7 @@
 /**
  * @file RebuildService.Fsb5Celt.cs
  * @brief Partial of the RebuildService class: same-codec rebuild path for FSB5 CELT containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * FSB5 CELT cannot use the fsbankcl pipeline: the bundled tool has no CELT encoder, and FMOD does not enumerate
@@ -13,7 +14,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core API, libcelt
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-15
  */
 
 using System;

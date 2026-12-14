@@ -1,6 +1,7 @@
 /**
  * @file Utilities.Vag.cs
  * @brief Partial of the Utilities helper class: in-house decoding of legacy FSB VAG (PlayStation ADPCM) audio.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * One part of the partial <c>Utilities</c> class. SONY/PS2 VAG payloads in FSB3/FSB4 containers are plain 16-byte
@@ -18,7 +19,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

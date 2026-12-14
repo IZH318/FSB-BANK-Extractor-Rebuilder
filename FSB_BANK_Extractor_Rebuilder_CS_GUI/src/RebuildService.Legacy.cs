@@ -1,6 +1,7 @@
 /**
  * @file RebuildService.Legacy.cs
  * @brief Partial of the RebuildService class: rebuild path for legacy FSB1/2/3/4 containers.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * FSB5 containers keep using their own FSB5 output paths - the fsbankcl pipeline for the formats it encodes, and a
@@ -15,7 +16,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

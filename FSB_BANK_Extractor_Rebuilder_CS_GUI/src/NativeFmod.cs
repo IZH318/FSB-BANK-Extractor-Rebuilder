@@ -1,6 +1,7 @@
 /**
  * @file NativeFmod.cs
  * @brief Selects and preloads the FMOD native build that matches the process bitness.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * The x86 and x64 FMOD builds share the same file names (`fmod.dll`, `fmodstudio.dll`), so both cannot sit next to
@@ -11,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio native libraries (fmod.dll, fmodstudio.dll)
- *  - Last Update: 2026-11-24
+ *  - Last Update: 2026-12-15
  */
 
 using System;

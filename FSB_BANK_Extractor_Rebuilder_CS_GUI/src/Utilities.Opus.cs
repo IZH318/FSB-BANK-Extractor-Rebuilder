@@ -1,6 +1,7 @@
 /**
  * @file Utilities.Opus.cs
  * @brief Partial of the Utilities helper class: in-house decoding of FSB5 Opus (codec 17) audio.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * FSB5 stores Opus as a sequence of 2-byte little-endian packet lengths followed by the packet payload, so the
@@ -12,7 +13,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: libopus
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;

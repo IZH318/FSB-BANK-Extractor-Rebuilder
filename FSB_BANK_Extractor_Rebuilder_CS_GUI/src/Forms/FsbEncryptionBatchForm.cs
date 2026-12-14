@@ -1,6 +1,7 @@
 /**
  * @file FsbEncryptionBatchForm.cs
  * @brief Lists every encrypted container at once and collects a keyword for each.
+ * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
  * An encrypted container hides even its signature, so its keyword has to come from the user or from the game's own
@@ -19,7 +20,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-15
  */
 
 using System;
