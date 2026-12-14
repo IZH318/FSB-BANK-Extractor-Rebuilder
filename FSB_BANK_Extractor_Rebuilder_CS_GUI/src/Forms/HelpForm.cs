@@ -4,10 +4,9 @@
  * @author (GitHub) IZH318 (https://github.com/IZH318)
  *
  * @details
- * This form uses a TabControl to separate help content by language (Korean and English).
- * The content has been thoroughly revised based on a deep analysis of the application's codebase.
- * It now accurately reflects features like the Hybrid Parsing Engine, FSB1-5 rebuilding,
- * and the automatic temp-file cleanup, ensuring users have precise technical information.
+ * This form uses a TreeView outline combined with a styled RichTextBox viewer.
+ * The content is maintained in plain text for effortless editing and parsed into
+ * sections, sub-sections, and indented items to ensure clean visual readability.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
@@ -15,12 +14,32 @@
  *  - Last Update: 2026-12-14
  */
 
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     public partial class HelpForm : Form
     {
+        #region Native Interop, Language State & Fields
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wp, IntPtr lp);
+        private const int WM_SETREDRAW = 0x000B;
+
+        private enum HelpLanguage
+        {
+            Korean,
+            English
+        }
+
+        private HelpLanguage _language = HelpLanguage.Korean;
+        private List<HelpSection> _sections = new List<HelpSection>();
+
+        #endregion
         #region Dialog Construction
         /// <summary>
         /// Initializes a new instance of the HelpForm class.
@@ -28,547 +47,956 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public HelpForm()
         {
             InitializeComponent();
-            LoadHelpContent();
+            InitializeHelpUi();
         }
 
         #endregion
-        #region Language Selection & Text Loading
+        #region UI Initialization, Language Selection & Text Loading
+        private void InitializeHelpUi()
+        {
+            cmbLanguage.Items.Clear();
+            cmbLanguage.Items.Add("한국어(Korean)");
+            cmbLanguage.Items.Add("English");
+            cmbLanguage.SelectedIndex = 0;
+
+            btnExpandAll.Click += (sender, args) => treeViewSections.ExpandAll();
+            btnCollapseAll.Click += (sender, args) => treeViewSections.CollapseAll();
+            btnGitHubIssues.Click += (sender, args) => OpenGitHubIssues();
+            treeViewSections.AfterSelect += TreeViewSections_AfterSelect;
+            cmbLanguage.SelectedIndexChanged += CmbLanguage_SelectedIndexChanged;
+            lblLanguage.SizeChanged += (sender, args) => cmbLanguage.Left = lblLanguage.Right + 6;
+
+            ApplyLanguage(HelpLanguage.Korean, 0);
+        }
+
+        private void CmbLanguage_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            HelpLanguage targetLanguage = cmbLanguage.SelectedIndex == 1 ? HelpLanguage.English : HelpLanguage.Korean;
+            if (targetLanguage == _language)
+            {
+                return;
+            }
+
+            int sectionIndex = GetSelectedTopSectionIndex();
+            ApplyLanguage(targetLanguage, sectionIndex);
+        }
+
+        private void ApplyLanguage(HelpLanguage language, int sectionIndex)
+        {
+            _language = language;
+            _sections = ParseHelpText(GetHelpText(language), language);
+
+            bool isKorean = language == HelpLanguage.Korean;
+            Text = isKorean ? "도움말 및 라이선스 정보" : "Help & License Information";
+            lblLanguage.Text = isKorean ? "언어(Language):" : "Language:";
+            lblLanguage.PerformLayout();
+            cmbLanguage.Left = lblLanguage.Right + 6;
+            btnExpandAll.Text = isKorean ? "모두 펼치기" : "Expand All";
+            btnCollapseAll.Text = isKorean ? "모두 접기" : "Collapse All";
+            btnGitHubIssues.Text = isKorean ? "GitHub 피드백" : "GitHub Feedback";
+
+            BuildTree(sectionIndex);
+        }
+
+        #endregion
+        #region GitHub Issues Link
+        private const string GitHubIssuesUrl = "https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues";
+
+        private void OpenGitHubIssues()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = GitHubIssuesUrl,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        #endregion
+        #region Navigation Tree
+        private int GetSelectedTopSectionIndex()
+        {
+            TreeNode node = treeViewSections.SelectedNode;
+            if (node == null)
+            {
+                return 0;
+            }
+
+            while (node.Parent != null)
+            {
+                node = node.Parent;
+            }
+
+            return node.Index;
+        }
+
+        private void BuildTree(int sectionIndex)
+        {
+            treeViewSections.BeginUpdate();
+            try
+            {
+                treeViewSections.Nodes.Clear();
+
+                foreach (HelpSection section in _sections)
+                {
+                    TreeNode sectionNode = new TreeNode(section.Title)
+                    {
+                        Tag = section,
+                        ToolTipText = section.Title
+                    };
+
+                    if (section.SubSections.Count > 1)
+                    {
+                        foreach (HelpSubSection sub in section.SubSections)
+                        {
+                            if (!string.IsNullOrEmpty(sub.Title))
+                            {
+                                TreeNode subNode = new TreeNode(sub.Title)
+                                {
+                                    Tag = sub,
+                                    ToolTipText = sub.Title
+                                };
+                                sectionNode.Nodes.Add(subNode);
+                            }
+                        }
+                    }
+
+                    treeViewSections.Nodes.Add(sectionNode);
+                }
+            }
+            finally
+            {
+                treeViewSections.EndUpdate();
+            }
+
+            if (treeViewSections.Nodes.Count == 0)
+            {
+                richTextBoxContent.Clear();
+                return;
+            }
+
+            int safeIndex = Math.Max(0, Math.Min(sectionIndex, treeViewSections.Nodes.Count - 1));
+            TreeNode targetNode = treeViewSections.Nodes[safeIndex];
+            targetNode.Expand();
+            treeViewSections.SelectedNode = targetNode;
+        }
+
+        #endregion
+        #region Content Rendering
+        private void TreeViewSections_AfterSelect(object sender, TreeViewEventArgs e)
+        {
+            if (e.Node == null)
+            {
+                return;
+            }
+
+            if (e.Node.Tag is HelpSection section)
+            {
+                ShowSection(section);
+            }
+            else if (e.Node.Tag is HelpSubSection subSection)
+            {
+                HelpSection parent = e.Node.Parent?.Tag as HelpSection;
+                ShowSubSection(parent, subSection);
+            }
+        }
+
+        private void ShowSection(HelpSection section)
+        {
+            SuspendUpdate();
+            try
+            {
+                richTextBoxContent.Clear();
+
+                AppendContent(section.Title + "\n", FontStyle.Bold, 12.0f, Color.FromArgb(16, 54, 120));
+                AppendDivider();
+
+                if (!string.IsNullOrEmpty(section.Overview))
+                {
+                    AppendContent(section.Overview + "\n", FontStyle.Regular, 9.5f, Color.FromArgb(40, 40, 40));
+                    if (section.SubSections.Count > 0)
+                    {
+                        AppendContent("\n", FontStyle.Regular, 9.5f);
+                    }
+                }
+
+                for (int i = 0; i < section.SubSections.Count; i++)
+                {
+                    HelpSubSection sub = section.SubSections[i];
+
+                    if (!string.IsNullOrEmpty(sub.Title))
+                    {
+                        AppendContent("[" + sub.Title + "]\n", FontStyle.Bold, 10.0f, Color.FromArgb(30, 80, 150));
+                    }
+
+                    for (int j = 0; j < sub.Items.Count; j++)
+                    {
+                        RenderItem(sub.Items[j]);
+
+                        if (j < sub.Items.Count - 1)
+                        {
+                            AppendContent("\n", FontStyle.Regular, 9.5f);
+                        }
+                    }
+
+                    if (i < section.SubSections.Count - 1)
+                    {
+                        AppendContent("\n", FontStyle.Regular, 9.5f);
+                    }
+                }
+
+                richTextBoxContent.SelectionStart = 0;
+                richTextBoxContent.SelectionLength = 0;
+                richTextBoxContent.ScrollToCaret();
+            }
+            finally
+            {
+                ResumeUpdate();
+            }
+        }
+
+        private void ShowSubSection(HelpSection parent, HelpSubSection subSection)
+        {
+            SuspendUpdate();
+            try
+            {
+                richTextBoxContent.Clear();
+
+                string title = parent != null ? parent.Title + " > " + subSection.Title : subSection.Title;
+                AppendContent(title + "\n", FontStyle.Bold, 12.0f, Color.FromArgb(16, 54, 120));
+                AppendDivider();
+
+                for (int j = 0; j < subSection.Items.Count; j++)
+                {
+                    RenderItem(subSection.Items[j]);
+
+                    if (j < subSection.Items.Count - 1)
+                    {
+                        AppendContent("\n", FontStyle.Regular, 9.5f);
+                    }
+                }
+
+                richTextBoxContent.SelectionStart = 0;
+                richTextBoxContent.SelectionLength = 0;
+                richTextBoxContent.ScrollToCaret();
+            }
+            finally
+            {
+                ResumeUpdate();
+            }
+        }
+
+        private void RenderItem(HelpItem item)
+        {
+            if (!string.IsNullOrEmpty(item.Label))
+            {
+                AppendContent(item.Label + ":\n", FontStyle.Bold, 9.5f, Color.FromArgb(20, 20, 20));
+
+                if (!string.IsNullOrEmpty(item.Description))
+                {
+                    AppendContent("  • " + item.Description + "\n", FontStyle.Regular, 9.5f, Color.FromArgb(50, 50, 50));
+                }
+            }
+            else if (!string.IsNullOrEmpty(item.Description))
+            {
+                AppendContent("• " + item.Description + "\n", FontStyle.Regular, 9.5f, Color.FromArgb(50, 50, 50));
+            }
+
+            foreach (string subText in item.SubItems)
+            {
+                AppendContent("  • " + subText + "\n", FontStyle.Regular, 9.5f, Color.FromArgb(60, 60, 60));
+            }
+        }
+
+        #endregion
+        #region Rich Text Styling & Redraw
+        private void AppendContent(string text, FontStyle style, float emSize = 9.5f, Color? color = null)
+        {
+            using (Font font = new Font(richTextBoxContent.Font.FontFamily, emSize, style))
+            {
+                richTextBoxContent.SelectionFont = font;
+                richTextBoxContent.SelectionColor = color ?? Color.Black;
+                richTextBoxContent.AppendText(text);
+            }
+        }
+
+        private void AppendDivider()
+        {
+            using (Font dividerFont = new Font("Consolas", 8.0f, FontStyle.Regular))
+            {
+                richTextBoxContent.SelectionFont = dividerFont;
+                richTextBoxContent.SelectionColor = Color.FromArgb(210, 215, 225);
+                richTextBoxContent.AppendText(new string('─', 60) + "\n");
+            }
+        }
+
+        private void SuspendUpdate()
+        {
+            SendMessage(richTextBoxContent.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private void ResumeUpdate()
+        {
+            SendMessage(richTextBoxContent.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+            richTextBoxContent.Invalidate();
+        }
+
+        #endregion
+        #region Help Text Parsing
+        private static List<HelpSection> ParseHelpText(string text, HelpLanguage language)
+        {
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] lines = normalized.Split('\n');
+
+            List<HelpSection> sections = new List<HelpSection>();
+            List<string> preamble = new List<string>();
+
+            HelpSection currentSection = null;
+            HelpSubSection currentSubSection = null;
+            HelpItem currentItem = null;
+
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.TrimEnd();
+
+                if (line.StartsWith("● ", StringComparison.Ordinal))
+                {
+                    currentSection = new HelpSection
+                    {
+                        Title = line.Substring(2).Trim()
+                    };
+                    sections.Add(currentSection);
+
+                    currentSubSection = new HelpSubSection { Title = string.Empty };
+                    currentSection.SubSections.Add(currentSubSection);
+                    currentItem = null;
+                    continue;
+                }
+
+                if (currentSection == null)
+                {
+                    if (!line.StartsWith("=====", StringComparison.Ordinal))
+                    {
+                        if (!string.IsNullOrWhiteSpace(line))
+                        {
+                            preamble.Add(line);
+                        }
+                        else if (preamble.Count > 0)
+                        {
+                            preamble.Add(string.Empty);
+                        }
+                    }
+                    continue;
+                }
+
+                if (IsSubGroupLine(line))
+                {
+                    string groupTitle = line.Substring(4).Trim();
+                    if (groupTitle.EndsWith(":", StringComparison.Ordinal) || groupTitle.EndsWith("：", StringComparison.Ordinal))
+                    {
+                        groupTitle = groupTitle.Substring(0, groupTitle.Length - 1).Trim();
+                    }
+
+                    currentSubSection = new HelpSubSection { Title = groupTitle };
+                    currentSection.SubSections.Add(currentSubSection);
+                    currentItem = null;
+                    continue;
+                }
+
+                if (line.StartsWith("  - ", StringComparison.Ordinal) ||
+                    line.StartsWith("  * ", StringComparison.Ordinal))
+                {
+                    currentItem = new HelpItem();
+                    SplitItemText(line.Substring(4).Trim(), currentItem);
+                    currentSubSection.Items.Add(currentItem);
+                    continue;
+                }
+
+                if (line.StartsWith("    * ", StringComparison.Ordinal) ||
+                    line.StartsWith("    - ", StringComparison.Ordinal))
+                {
+                    if (currentItem != null)
+                    {
+                        currentItem.SubItems.Add(line.Substring(6).Trim());
+                    }
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(line) && currentSubSection.Items.Count == 0)
+                {
+                    if (string.IsNullOrEmpty(currentSection.Overview))
+                    {
+                        currentSection.Overview = line;
+                    }
+                    else
+                    {
+                        currentSection.Overview += "\n" + line;
+                    }
+                }
+            }
+
+            string overview = string.Join("\n", preamble).Trim();
+            if (overview.Length > 0)
+            {
+                HelpSection intro = new HelpSection
+                {
+                    Title = language == HelpLanguage.Korean ? "0. 프로그램 개요" : "0. Overview",
+                    Overview = overview
+                };
+                intro.SubSections.Add(new HelpSubSection());
+                sections.Insert(0, intro);
+            }
+
+            foreach (HelpSection sec in sections)
+            {
+                sec.SubSections.RemoveAll(s => string.IsNullOrEmpty(s.Title) && s.Items.Count == 0);
+                if (sec.SubSections.Count == 0)
+                {
+                    sec.SubSections.Add(new HelpSubSection());
+                }
+            }
+
+            return sections;
+        }
+
+        private static bool IsSubGroupLine(string line)
+        {
+            if (!line.StartsWith("  * ", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string text = line.Substring(4).Trim();
+            return text.EndsWith(":", StringComparison.Ordinal) || text.EndsWith("：", StringComparison.Ordinal);
+        }
+
+        private static void SplitItemText(string text, HelpItem item)
+        {
+            int colon = text.IndexOf(':');
+            int fullWidthColon = text.IndexOf('：');
+            if (fullWidthColon >= 0 && (colon < 0 || fullWidthColon < colon))
+            {
+                colon = fullWidthColon;
+            }
+
+            if (colon > 0)
+            {
+                item.Label = text.Substring(0, colon).Trim();
+                item.Description = text.Substring(colon + 1).Trim();
+            }
+            else
+            {
+                item.Label = string.Empty;
+                item.Description = text.Trim();
+            }
+        }
+
+        #endregion
+        #region Help Content Models
+        private sealed class HelpSection
+        {
+            public string Title;
+            public string Overview;
+            public readonly List<HelpSubSection> SubSections = new List<HelpSubSection>();
+        }
+
+        private sealed class HelpSubSection
+        {
+            public string Title = string.Empty;
+            public readonly List<HelpItem> Items = new List<HelpItem>();
+        }
+
+        private sealed class HelpItem
+        {
+            public string Label;
+            public string Description;
+            public readonly List<string> SubItems = new List<string>();
+        }
+
+        #endregion
+        #region Help Text Content
         /// <summary>
-        /// Loads and assigns the help and license content to the form's controls.
+        /// Returns the documentation text for the selected language.
         /// </summary>
-        private void LoadHelpContent()
+        private string GetHelpText(HelpLanguage language)
         {
             string helpTextKR =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) 사용 설명서 (KR) =====\n\n" +
-                "본 프로그램은 FMOD 오디오 엔진과 자체 FSB 파서를 결합해 FSB1~5와 .bank 내부 FSB를 분석·재생·추출하고, 지원 범위에서 원본 오디오를 교체해 리빌드하는 GUI 도구입니다.\n\n\n" +
+                "FSB1~5와 .bank 내부 FSB를 분석·재생·추출하고, 지원 범위에서 원본 오디오를 교체해 리빌드하는 GUI 프로그램입니다.\n\n" +
+                "FMOD Engine은 Firelight Technologies Pty Ltd.의 제품입니다.\n\n\n" +
 
                 "● 1. 파일 불러오기 및 초기화\n" +
-                "  - 파일/폴더 열기: File > Open File... 또는 Open Folder...를 사용하거나, 탐색기에서 파일/폴더를 프로그램 창으로 드래그 앤 드롭합니다.\n" +
-                "  - 폴더 선택: Windows 탐색기 스타일 선택기를 사용하며, 정션·심볼릭 링크 폴더는 건너뜁니다. Windows 긴 경로를 지원합니다.\n" +
-                "  - 재귀 탐색: 폴더를 불러오면 하위 폴더의 .bank와 .fsb를 모두 검색합니다.\n" +
-                "  - 컨테이너 열거: .bank 내부 FSB와 한 파일에 이어 붙은 여러 FSB 청크를 64MiB 이하 파일에서 컨테이너/자식 노드로 표시합니다.\n" +
-                "  - 지원 컨테이너: FSB1, FSB2, FSB3, FSB4, FSB5와 .bank 내부 FSB를 읽습니다.\n" +
-                "  - 다단계 진행률: 로딩 중 [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING] 단계가 상태 표시줄에 표시됩니다.\n" +
-                "  - Strings Bank:\n" +
-                "    * 같은 폴더의 *.strings.bank를 자동 감지해 이벤트·버스 이름을 복원하며, File > Load Strings Bank (Manual)...로 직접 지정할 수도 있습니다.\n" +
-                "  - 임시 파일 정리:\n" +
-                "    * 시작 시 이전 세션의 임시 워크스페이스와 복호화 사본을 정리하며, Temporary Folder를 지정한 경우 해당 폴더 아래에서 정리합니다.\n" +
-                "  - 암호화 파일:\n" +
-                "    * 암호화된 FSB/BANK를 발견하면 Encrypted files 대화상자가 열리며, 키 입력·Search·Check 또는 자동 키 탐색을 사용할 수 있습니다(● 9 참조).\n" +
+                "  - 파일/폴더 열기: File > Open File... / Open Folder... 또는 탐색기에서 파일/폴더를 창으로 드래그 앤 드롭.\n" +
+                "  - 폴더 선택: Windows 탐색기 스타일 선택기, 정션·심볼릭 링크 폴더 건너뜀, Windows 긴 경로 지원.\n" +
+                "  - 재귀 탐색: 폴더 로드 시 하위 폴더의 .bank·.fsb 검색.\n" +
+                "  - 컨테이너 열거: .bank 내부 FSB와 같은 파일에 이어 붙은 FSB 청크를 64MiB 이하 파일에서 컨테이너/자식 노드로 표시(최대 4,096개 청크).\n" +
+                "  - 지원 컨테이너: FSB1~5, .bank 내부 FSB.\n" +
+                "  - 진행 단계: 로딩 중 [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]를 상태 표시줄에 표시.\n" +
+                "  - Strings Bank: 같은 폴더의 *.strings.bank 자동 감지로 이벤트·버스 이름 복원. File > Load Strings Bank (Manual)...로 직접 지정.\n" +
+                "  - 임시 파일 정리: 시작 시 이전 세션의 임시 워크스페이스·복호화 사본 정리. Temporary Folder 지정 시 해당 폴더 아래에서 정리.\n" +
+                "  - 암호화 파일: 암호화된 FSB/BANK 발견 시 Encrypted files 창. 행별 키 입력·Check·Search, 하단 Search All Automatically(빈 행 포함 검색). 찾은 키는 다른 행에 재사용하며, OK 적용 시 빈 행은 건너뜀(9. 암호화 파일 및 키 탐색 참조).\n" +
                 "  - 로그:\n" +
-                "    * 오류·크래시·추출·리빌드 로그는 실행 파일 옆 logs 폴더에 저장됩니다.\n" +
-                "    * 쓰기 불가 시 %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs로 폴백하며, 크래시 로그만 %TEMP%\\FSB_BANK_Extractor\\logs까지 폴백합니다.\n" +
-                "    * 상세 로그는 Verbose Log Save로 켭니다.\n\n" +
+                "    * 오류·크래시·추출·리빌드 로그: 실행 파일 옆 logs 폴더.\n" +
+                "    * 쓰기 불가 시 %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs로 폴백, 크래시 로그는 %TEMP%\\FSB_BANK_Extractor\\logs까지 폴백.\n" +
+                "    * 상세 로그: Verbose Log Save.\n\n" +
 
-                "● 2. 구조 탐색 및 하이브리드 파싱\n" +
-                "  - FSB1~4는 자체 바이너리 파서, FSB5는 FMOD API와 자체 샘플 테이블 파서를 함께 사용합니다.\n" +
-                "  - 지원 디코딩:\n" +
-                "    * 비압축/ADPCM: PCM 8/16/24/32-bit·Float, FSB IMA·Xbox IMA, VAG, GC-ADPCM.\n" +
-                "    * 압축/기타: MPEG Layer II/III(NLayer 폴백 포함), CELT 0.6.1/0.11.0, Ogg Vorbis·FSB5 Vorbis, FADPCM, ATRAC9, XMA1/XMA2, Opus.\n" +
-                "  - FSB5에서 FMOD가 열지 못하는 CELT·ATRAC9·XMA·IMA·GC-ADPCM·Opus도 자체 파서로 열거하며, 샘플 테이블·코덱·주파수·채널·루프를 복원합니다.\n" +
-                "  - .bank 내 단일 스트림 FSB5도 정상 열거·추출·리빌드합니다.\n" +
-                "  - 선언 dataSize보다 최대 32바이트 짧은 끝 패딩도 정상 처리합니다.\n" +
-                "  - FSB5 엔트리 변형: 8+4바이트 엔트리와 NonInterleaved 플래그를 처리합니다.\n" +
-                "  - FSB5 특수 케이스: numSubSounds 0 단일 스트림, dataSize 0 청크, free-format MPEG 64MiB 이하를 처리합니다.\n" +
-                "  - 상세 정보: 우측 패널에서 포맷, 채널, 비트 심도, 샘플레이트, 루프 구간, 데이터 오프셋/크기, GUID와 확장 메타데이터를 표시합니다.\n" +
-                "  - 스마트 검색:\n" +
-                "    * Ctrl+F 입력이 멈춘 뒤 500ms 디바운스 후 결과를 리스트로 표시하며, 최대 5,000건까지 표시하고 초과 시 상태 표시줄에 알립니다. 결과에서 재생·추출·리빌드·Open File Location·Copy Name/Path/GUID를 사용할 수 있습니다.\n" +
-                "  - 트리/검색 결과 우클릭 메뉴는 선택한 노드 종류에 맞는 항목만 표시합니다.\n\n" +
+                "● 2. 구조 탐색 및 파싱\n" +
+                "  - 파싱: FSB1~4는 자체 바이너리 파서, FSB5는 FMOD API + 자체 샘플 테이블 파서.\n" +
+                "  - 비압축 및 ADPCM 코덱: PCM 8/16/24/32-bit·Float, FSB IMA·Xbox IMA, VAG, GC-ADPCM.\n" +
+                "  - 압축 및 특수 코덱: MPEG Layer II/III(NLayer 폴백 포함), CELT 0.6.1/0.11.0, Ogg Vorbis·FSB5 Vorbis, FADPCM, ATRAC9, XMA1/XMA2, Opus.\n" +
+                "  - 자체 파서:\n" +
+                "    * FMOD가 열지 못하는 CELT·ATRAC9·XMA·IMA·GC-ADPCM·Opus도 자체 파서로 열거.\n" +
+                "    * 샘플 테이블·코덱·주파수·채널·루프 메타데이터 복원.\n" +
+                "  - 단일 스트림: .bank 내 단일 스트림 FSB5도 열거·추출·리빌드.\n" +
+                "  - 끝 패딩: 선언 dataSize보다 최대 32바이트 짧은 끝 패딩 처리.\n" +
+                "  - FSB5 엔트리 변형: 8+4바이트 엔트리, NonInterleaved 플래그.\n" +
+                "  - FSB5 특수 케이스: numSubSounds 0 단일 스트림, dataSize 0 청크, free-format MPEG 64MiB 이하.\n" +
+                "  - Details 패널: 포맷, 채널, 비트 심도, 샘플레이트, 루프 구간, 데이터 오프셋/크기, GUID, 확장 메타데이터.\n" +
+                "  - 검색 필터 (Ctrl+F):\n" +
+                "    * 500ms 디바운스 후 결과를 리스트로 표시.\n" +
+                "    * 최대 5,000건, 초과 시 상태 표시줄 알림.\n" +
+                "    * 결과에서 재생·추출·리빌드·Open File Location·Copy Name/Path/GUID.\n" +
+                "  - 우클릭 메뉴: 선택한 노드 종류에 맞는 항목만 표시.\n\n" +
 
-                "● 3. 오디오 재생 시스템\n" +
-                "  - 재생 경로:\n" +
-                "    * FSB 오디오는 FMOD Core API, Studio 이벤트·뱅크는 Studio API로 재생합니다.\n" +
-                "    * FSB3/4와 자체 디코딩 코덱은 메모리 버퍼/직접 디코드 경로를 사용합니다.\n" +
-                "  - 재생/일시정지, 정지, 타임라인 탐색, 볼륨(0~100%)을 제공합니다.\n" +
-                "  - 기본값: Auto-Play 켜짐, 볼륨 70%, Force Loop·Verbose Log Save 꺼짐.\n" +
-                "  - Auto-Play:\n" +
-                "    * 첫 선택은 즉시 재생합니다. 빠른 연속 선택은 120ms 디바운스 후 이전 세션을 정리하고, 정리 후 50ms 지연해 재생합니다.\n" +
-                "  - Force Loop:\n" +
-                "    * 원본 루프 설정과 무관하게 재생을 강제로 반복하며, 원본에 루프 구간이 있으면 그 구간을, 없으면 전체를 반복합니다.\n" +
-                "  - 재생 실패:\n" +
-                "    * 상태 표시줄과 로그에 사유를 남기며, 암호화·미지원 코덱은 먼저 추출/복호화 상태를 확인하세요.\n\n" +
+                "● 3. 오디오 재생\n" +
+                "  - 재생 경로: FSB 오디오는 FMOD Core API, Studio 이벤트·뱅크는 Studio API, FSB3/4·자체 디코딩 코덱은 메모리 버퍼/직접 디코드. 5ms 믹서 타이머.\n" +
+                "  - 재생 제어: 재생/일시정지, 정지, 타임라인 탐색, 볼륨(0~100%).\n" +
+                "  - 기본값: Auto-Play on Select 켜짐, 볼륨 70%, Force Loop·Verbose Log Save 꺼짐.\n" +
+                "  - Auto-Play (자동 재생):\n" +
+                "    * 첫 선택 즉시 재생.\n" +
+                "    * 빠른 연속 선택은 120ms 디바운스 후 이전 세션 정리, 50ms 지연 후 재생.\n" +
+                "  - Force Loop (강제 반복):\n" +
+                "    * 원본 루프와 무관하게 반복.\n" +
+                "    * 루프 구간이 있으면 해당 구간, 없으면 전체 반복.\n" +
+                "  - 재생 실패: 상태 표시줄·로그에 원인 기록. 암호화·미지원 코덱은 추출/복호화 상태 먼저 확인.\n\n" +
 
-                "● 4. 추출 시스템\n" +
-                "  - Extract Checked / Extract All로 체크/전체 항목을 WAV로 추출하고, 컨텍스트 메뉴의 Extract This Item...은 Save As로 단일 파일을 저장합니다.\n" +
+                "● 4. 파일 추출\n" +
+                "  - 추출: Extract Checked / Extract All → WAV. 우클릭 메뉴의 Extract This Item...은 Save As로 단일 저장.\n" +
                 "  - 저장 위치: Same as source file(원본 폴더 구조), Custom path(지정 폴더), Ask every time(매번 선택).\n" +
-                "  - 중복 파일 이름 정책: Rename automatically(_1, _2), Overwrite, Skip. 같은 세션 안의 충돌은 정책과 무관하게 접미사를 사용할 수 있으며, 건너뛴 항목은 Skipped로 별도 집계합니다.\n" +
-                "  - 파일명 규칙:\n" +
-                "    * 이름 없는 사운드: Sub_{Index}.wav로 저장합니다.\n" +
-                "    * Windows 예약어: _CON_ 형태로 감쌉니다.\n" +
-                "    * 긴 이름: _hXXXXXXXX 해시를 포함한 120자(UTF-16) 이내로 줄입니다.\n" +
+                "  - 중복 파일 정책:\n" +
+                "    * Rename automatically(_1, _2), Overwrite, Skip.\n" +
+                "    * 같은 세션 충돌은 정책과 무관하게 접미사.\n" +
+                "    * 건너뛴 항목은 Skipped로 별도 집계.\n" +
+                "  - 파일명 정규화 규칙:\n" +
+                "    * 이름 없는 사운드: Sub_{Index}.wav.\n" +
+                "    * Windows 예약어: _CON_ 형태로 감쌈.\n" +
+                "    * 긴 이름: _hXXXXXXXX 해시 포함 120자(UTF-16) 이내.\n" +
                 "  - WAV 변환:\n" +
-                "    * FSB1~5와 .bank 내부 FSB를 표준 WAV(RIFF)로 변환하며, 자체 디코더가 처리하는 코덱은 외부 CLI 없이 추출됩니다.\n" +
-                "    * 레거시 FSB3~4 Ogg/CELT 중 자체 디코더가 처리하지 못하는 경우 vgmstream\\vgmstream-cli.exe 폴백이 필요합니다.\n" +
+                "    * FSB1~5·.bank 내부 FSB를 RIFF WAV로 변환.\n" +
+                "    * 자체 디코더 코덱은 외부 CLI 없이 직접 추출.\n" +
+                "    * 레거시 FSB3~4 Ogg/CELT 중 미지원은 vgmstream\\vgmstream-cli.exe 폴백.\n" +
                 "  - 진행 및 오류 처리:\n" +
-                "    * 진행률과 현재 파일/용량을 상태 표시줄에 표시하고 취소를 지원하며, 손상·절단 패킷은 불완전 WAV를 저장하지 않고 실패로 기록합니다. 64MiB를 넘는 MPEG 페이로드도 유효한 선언 샘플 수가 있으면 경고 후 그 길이로 스트리밍합니다. Cancel 버튼 또는 ESC로 중단할 수 있습니다.\n" +
-                "  - Verbose Log Save: ExtractionLog_*.log / ExtractionLog_Single_*.log TSV 로그를 실행 파일 옆 logs 폴더에 기록합니다.\n\n" +
+                "    * 상태 표시줄에 진행률·현재 파일/용량, Cancel/ESC로 중단.\n" +
+                "    * 손상·절단 패킷은 불완전 WAV를 저장하지 않고 실패 기록.\n" +
+                "    * 64MiB 초과 MPEG는 유효한 선언 샘플 수가 있으면 경고 후 스트리밍.\n" +
+                "  - 상세 로그 (Verbose Log Save): ExtractionLog_*.log / ExtractionLog_Single_*.log TSV를 실행 파일 옆 logs 폴더에 기록.\n\n" +
 
-                "● 5. 리빌드 및 리패킹\n" +
-                "  * 공통:\n" +
-                "  - 리빌드 전 원본 .bank/.fsb를 반드시 백업하세요. 결과는 임시 파일에 먼저 기록하고 검증 후 원자적으로 교체합니다.\n" +
-                "  - Rebuild Manager에서 교체 파일 목록, Target format, Auto-Match, 시작/취소를 관리합니다.\n" +
-                "  - START BUILD 진행:\n" +
-                "    * [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
-                "  - Auto-Match: 1단계 Exact Match(내부 이름과 파일명 일치), 2단계 Smart Match(숫자 접미사 제거)로 후보를 찾고 적용 범위를 확인합니다.\n" +
-                "  - 교체 오디오 적응:\n" +
-                "    * 채널·샘플레이트를 원본에 맞춥니다.\n" +
-                "    * 모노↔스테레오 변환과 Catmull-Rom 리샘플링을 지원합니다.\n" +
-                "    * 원본 루프·이름·인덱스·샘플 테이블은 가능한 범위에서 보존합니다.\n" +
-                "    * 지원 입력: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a.\n" +
+                "● 5. 오디오 리빌드 (교체)\n" +
+                "  * 공통 규칙:\n" +
+                "  - 원본 백업: 리빌드 전 .bank/.fsb 백업. 일부 게임 엔진은 크기·해시 검사로 거부할 수 있음. 임시 파일 작성·검증 후 최종 파일 교체.\n" +
+                "  - Rebuild Manager: 교체 파일 목록, Target format, Auto-Match, 시작/취소.\n" +
+                "  - 빌드 단계: [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
+                "  - Auto-Match: 1단계 Exact Match(내부 이름·파일명 일치), 2단계 Smart Match(숫자 접미사 제거). 검색 후 확인 창에서 적용 항목 선택.\n" +
+                "  - 교체 파일 적용:\n" +
+                "    * 채널·샘플레이트를 원본에 맞춤.\n" +
+                "    * 모노↔스테레오 변환, Catmull-Rom 리샘플링.\n" +
+                "    * 원본 루프·이름·인덱스·샘플 테이블은 가능한 범위에서 유지.\n" +
+                "    * 지원 입력 포맷: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a.\n" +
                 "  - 길이 초과 처리:\n" +
-                "    * 원본보다 긴 오디오는 경고 후 진행 여부를 확인합니다. 결과가 원본 데이터 창을 넘으면 FSB5 일반/Opus는 확인 후 독립 .fsb 또는 .bank 마지막 청크에 더 크게 저장할 수 있고, 중간 청크·Legacy·직접 기록은 원본 유지 또는 실패합니다.\n" +
-                "  - 길이 허용 오차: 5ms 또는 원본의 0.5%, 최대 50ms. 이를 넘으면 [LONG]/[SHORT]로 표시합니다.\n" +
-                "  - 루프 정리: 루프 없는 원본에 잘못 들어간 smpl 루프는 교체 시 제거합니다.\n" +
-                "  - Name Table: 원본에 이름 테이블이 없던 FSB5는 빌드 도구가 붙인 임시 Name Table을 제거하고 저장합니다.\n" +
-                "  * FSB5:\n" +
+                "    * 원본보다 긴 오디오는 경고 후 진행 여부 확인.\n" +
+                "    * 결과가 원본 창을 넘으면 FSB5 일반/Opus는 확인 후 독립 .fsb 또는 .bank 마지막 청크에 확장 저장.\n" +
+                "    * 중간 청크·레거시 FSB·직접 기록은 창 확장 불가 → 원본 유지 또는 실패.\n" +
+                "  - 길이 허용 오차: 5ms 또는 원본의 0.5%, 최대 50ms. 초과 시 [LONG]/[SHORT], 사용 불가 [ERR].\n" +
+                "  - 루프 정리: 루프 없는 원본에 잘못 들어간 smpl 루프는 교체 시 제거.\n" +
+                "  - 이름 테이블: 원본에 이름 테이블이 없던 FSB5는 빌드 도구가 붙인 임시 이름 테이블을 제거하고 저장.\n" +
+                "  - 2-컨테이너 .bank: 선택한 FSB만 다시 만들고, 다른 컨테이너 인덱스는 경고 후 건너뜀.\n" +
+                "  * FSB5 리빌드:\n" +
                 "  - 일반 FSB5:\n" +
-                "    * fsbankcl.exe로 Vorbis, FADPCM, PCM(16-bit), Opus 중 선택해 빌드합니다.\n" +
-                "    * PCM8/24/32/Float 소스는 이 4종으로 변환합니다.\n" +
-                "    * Vorbis는 원본 크기 이하가 되도록 품질을 자동 탐색합니다.\n" +
-                "  - FSB5 CELT:\n" +
-                "    * libcelt로 같은 코덱을 직접 재인코딩해 원본 위치에 기록합니다(1~2채널, 32~96kHz). 0.6.1/0.11.0 판별이 불확실하면 시작 시 버전 선택 창이 뜨며, 취소하면 중단합니다.\n" +
+                "    * fsbankcl.exe로 Vorbis, FADPCM, PCM(16-bit), Opus 중 선택해 빌드.\n" +
+                "    * PCM8/24/32/Float 소스는 이 4종으로 변환.\n" +
+                "    * Vorbis는 원본 크기 이하가 되도록 품질 자동 조정.\n" +
+                "  - FSB5 CELT: libcelt로 같은 코덱을 직접 재인코딩해 원본 위치에 기록(1~2채널, 32~96kHz). 0.6.1/0.11.0 자동 판별 실패 시 버전 선택 창, 취소 시 중단.\n" +
                 "  - FSB5 MPEG:\n" +
-                "    * MPEG 동일 코덱 splice를 지원합니다.\n" +
-                "    * MPEG/Vorbis/FADPCM/PCM/Opus 대상 선택도 지원합니다.\n" +
-                "    * 새 MPEG가 원본 창보다 크면 실패합니다.\n" +
-                "    * 비MPEG 소스에서 MPEG로의 변환은 차단됩니다.\n" +
-                "  - FSB5 IMA/GC-ADPCM:\n" +
-                "    * 같은 코덱으로 재인코딩해 원본 샘플 테이블·이름·레이트·채널·샘플 수·오프셋/길이·루프를 유지하고 페이로드만 교체합니다. 인코딩 결과가 원본 영역을 넘으면 해당 항목은 원본을 유지하고 경고합니다. IMA는 1·2채널 Xbox IMA와 3채널 이상/NonInterleaved FSB IMA 레이아웃을 지원합니다.\n" +
+                "    * MPEG 동일 코덱 재인코딩 후 원본 데이터 창에 직접 기록(LAME). Rebuild Manager 진입에는 fsbankcl.exe 필요. 대상 MPEG/Vorbis/FADPCM/PCM/Opus 선택.\n" +
+                "    * 새 MPEG가 원본 창보다 크면 실패.\n" +
+                "    * 비MPEG → MPEG 변환 차단.\n" +
+                "  - FSB5 IMA / GC-ADPCM:\n" +
+                "    * 같은 코덱으로 재인코딩, 샘플 테이블·이름·레이트·채널·샘플 수·오프셋/길이·루프 유지, 페이로드만 교체.\n" +
+                "    * 인코딩 결과가 원본 영역을 넘으면 해당 항목은 원본 유지 + 경고. 교체 시도가 모두 초과하면 Failed.\n" +
+                "    * IMA: 1·2채널 Xbox IMA, 3채널 이상/NonInterleaved FSB IMA 레이아웃.\n" +
                 "  - FSB5 Opus:\n" +
-                "    * Opus 소스/타깃과 Vorbis/FADPCM/PCM 변환을 지원하며, 44.1kHz 표기 소스는 48kHz로 변환해 처리합니다. Opus 유효 레이트는 8/12/16/24/48kHz입니다. Opus 소스 재빌드는 새 FSB5를 만들므로 GUID·헤더 플래그 등 컨테이너 메타데이터가 재생성됩니다.\n" +
-                "  - 리빌드 불가:\n" +
-                "    * FSB5 XMA/ATRAC9: 디코드·추출만 지원합니다.\n" +
-                "    * FSB5 VAG: 파서/경로가 없어 지원하지 않습니다.\n" +
-                "  - 실행 경로:\n" +
-                "    * FSB5 일반 경로: runtime\\fmod\\fsbank의 fsbankcl.exe와 Qt/코덱 DLL이 필요합니다.\n" +
-                "    * CELT/IMA/GC 전용 경로: fsbankcl 없이 동작합니다.\n" +
-                "    * FSB5 MPEG: Rebuild Manager 진입에 fsbankcl.exe가 필요합니다.\n" +
-                "  * 레거시 FSB:\n" +
-                "  - FSB1~4: 원본 컨테이너 구조와 코덱을 유지하는 인플레이스 splice를 지원하며, fsbankcl.exe 없이 자체 인코더로 동작합니다.\n" +
-                "    * 대상: PCM8/16, IMA/Xbox IMA, VAG, GC-ADPCM, CELT 0.6.1/0.11, Ogg Vorbis, MP2/MP3\n" +
+                "    * Opus 소스/타깃, Vorbis/FADPCM/PCM 변환.\n" +
+                "    * 44.1kHz 표기 소스는 48kHz로 변환(Opus 유효 레이트: 8/12/16/24/48kHz).\n" +
+                "    * Opus 소스 재빌드는 새 FSB5를 만들므로 GUID·헤더 플래그 등 메타데이터 재생성. 44.1→48kHz 변환 시 루프 포인트를 시간 기준으로 조정.\n" +
+                "  - 리빌드 불가: FSB5 XMA/ATRAC9(디코드·추출만 지원), FSB5 VAG(파서/경로 미지원).\n" +
+                "  - 필요 DLL: FSB5 일반 경로는 runtime\\fmod\\fsbank의 fsbankcl.exe와 Qt/코덱 DLL, CELT/IMA/GC 경로는 fsbankcl 없이 동작. 기본 %TEMP% 사용 시 fsbankcl 캐시는 Documents\\FMOD SoundBank Generator\\Cache.\n" +
+                "  * 레거시 FSB (FSB1~4):\n" +
+                "  - 인플레이스 splice: 원본 구조·코덱 유지, fsbankcl 없이 자체 인코더로 패치.\n" +
+                "    * 대상 포맷: PCM8/16, IMA/Xbox IMA, VAG, GC-ADPCM, MP2/MP3. CELT 0.6.1/0.11·Ogg Vorbis는 FSB3~4만.\n" +
                 "  - 레거시 리빌드 제한:\n" +
-                "    * PCM24/32/Float: 레거시 파서가 PCM8/PCM16만 읽어 리빌드할 수 없습니다.\n" +
-                "    * XMA: 목록은 열릴 수 있지만 빌드 시 No encoder: XMA is decode-only로 실패하며 원본은 변경되지 않습니다.\n" +
-                "    * 비인터리브 IMA/VAG/GC-ADPCM: 교체 파일의 블록 수가 원본과 같아야 합니다.\n" +
-                "    * GC-ADPCM: 계수 테이블이 있는 샘플만 인코딩합니다.\n" +
-                "    * 중복 서브사운드: 다른 사운드와 데이터를 공유하는 중복 항목(FSOUND_DUPLICATE)은 원본을 변경하지 않고 건너뛰며, 공유 원본을 수정하라는 안내를 표시합니다.\n" +
-                "    * Vorbis/CELT는 1~2채널(CELT 32~96kHz), 다채널 MPEG는 4채널 이상 짝수 채널입니다.\n" +
-                "    * 16·22.05·24kHz MPEG-2는 원본 용량에 맞춰 24·16kbps까지 내려갑니다.\n\n" +
+                "    * PCM24/32/Float: 레거시 파서는 PCM8/PCM16만 읽어 리빌드 불가.\n" +
+                "    * XMA: 'No encoder: XMA is decode-only'로 실패, 원본 유지.\n" +
+                "    * Non-interleaved IMA/VAG/GC-ADPCM: 교체 파일 블록 수가 원본과 같아야 함.\n" +
+                "    * GC-ADPCM: 계수 테이블이 있는 샘플만 인코딩.\n" +
+                "    * 중복 서브사운드: 다른 사운드와 데이터를 공유하는 중복 항목(FSOUND_DUPLICATE)은 원본 유지·건너뜀.\n" +
+                "    * Vorbis/CELT: 1~2채널(CELT 32~96kHz), 다채널 MPEG: 4채널 이상 짝수.\n" +
+                "    * 16·22.05·24kHz MPEG-2는 원본 용량에 맞춰 24·16kbps까지 하향.\n\n" +
 
-                "● 6. 데이터 관리 및 내보내기\n" +
-                "  - Select All: 현재 트리/검색 결과의 항목을 일괄 체크합니다.\n" +
-                "  - Index Tools...: Jump to Index(번호로 이동), Select Range(예: 1-10, 15, 20-30, 최대 100,000개)로 대량 선택합니다.\n" +
-                "  - CSV Export(Ctrl+Shift+C): 이름, 인덱스, 경로, 포맷, 채널, 비트 심도, 주파수, 루프, GUID, 확장 메타데이터를 UTF-8(BOM) CSV로 저장하며 수식 오작동을 방어합니다.\n" +
-                "  - Copy Name/Path/GUID:\n" +
-                "    * 노드 종류에 맞는 값을 클립보드로 복사하며, 암호화 파일의 Path는 복호화 임시 경로가 아니라 표시용 원본 경로를 사용합니다.\n" +
-                "  - Details 패널: 포맷·채널·샘플레이트·비트 심도·루프·3D Sound·Music Channel·Metadata Tags·Sync Points·오프셋/크기·Bank/Event/Bus 경로·GUID를 표시합니다.\n" +
-                "  - 대용량 처리:\n" +
-                "    * 추출은 최대 32개 작업으로 병렬화합니다.\n" +
-                "    * 4 GiB를 넘는 컨테이너 오프셋은 64비트로 계산하고, 재생·추출은 인메모리 폴백으로 처리합니다.\n" +
-                "    * 트리는 100개 단위로 로드하고 1,000개 단위로 해제합니다.\n" +
-                "    * 5~6배 추출 속도 향상은 작업에 사용한 PC와 테스트 데이터 기준입니다.\n\n" +
+                "● 6. 탐색 · 메타데이터 · 내보내기\n" +
+                "  - Select All: 현재 트리/검색 결과 전체 체크.\n" +
+                "  - Index Tools...: Jump to Index(번호 이동), Select Range(예: 1-10, 15, 20-30, 최대 100,000개).\n" +
+                "  - CSV 내보내기 (Ctrl+Shift+C): 이름·인덱스·경로·포맷·채널·비트 심도·주파수·루프·GUID·확장 메타데이터를 UTF-8(BOM) CSV로 저장. 엑셀 수식 오작동 방어, 암호화 원본 경로 유지.\n" +
+                "  - 클립보드: 노드 종류에 맞는 Name / Path / GUID. 암호화 파일 Path는 표시용 원본 경로.\n" +
+                "  - Details 패널: 포맷·채널·샘플레이트·비트 심도·루프·3D Sound·Music Channel·Metadata Tags·Sync Points·오프셋/크기·Bank/Event/Bus 경로·GUID.\n" +
+                "  - 대용량 데이터 처리:\n" +
+                "    * 추출은 최대 32개 작업 병렬.\n" +
+                "    * 4GiB 초과 컨테이너 오프셋은 64비트, 재생·추출은 인메모리 폴백.\n" +
+                "    * 트리는 100개 단위 로드, 1,000개 단위 해제.\n\n" +
 
                 "● 7. 오디오 분석기\n" +
-                "  - Tools > Audio Analyzer...에서 열며, 재생 중인 오디오와 연동됩니다.\n" +
-                "  - 분석 화면:\n" +
-                "    * Oscilloscope, Spectrum, Spectrogram을 두 패널에 배치하고 분할 슬라이더로 크기를 조절하며, 정적 파형·Lissajous 벡터스코프도 표시합니다.\n" +
-                "  - 채널별 RMS/Peak, 클리핑 횟수, DC Offset, 샘플 피크, 최대/최소 RMS를 표시합니다.\n" +
-                "  - 라우드니스:\n" +
-                "    * EBU R 128, ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770 표준을 지원하며, Integrated/Short-term/Momentary LUFS와 True Peak(dBTP)를 표시합니다.\n" +
+                "  - 실행: Tools > Audio Analyzer..., 재생 중 오디오와 실시간 연동.\n" +
+                "  - 화면 구성:\n" +
+                "    * Oscilloscope/Spectrum/Spectrogram 2개 패널, 슬라이더로 분할 비율 조절.\n" +
+                "    * 정적 파형 + 위상 Lissajous 벡터스코프.\n" +
+                "  - 측정 항목: 채널별 RMS/Peak, Clip Events(렌더 틱 기준), DC Offset, 샘플 피크, 최대/최소 RMS.\n" +
+                "  - 방송 표준: EBU R 128, ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770. Integrated/Short-term/Momentary LUFS, True Peak(dBTP).\n" +
                 "  - 미터 제어:\n" +
-                "    * Meter Response(0~99%, 기본 70%)·Peak Hold(0~3000ms, 기본 2000ms)·View Split·Loudness Standard를 조정할 수 있으며, Reset으로 누적 측정을 초기화하고 메인 볼륨 변경 시 분석 데이터가 리셋됩니다.\n" +
-                "  - 클립/표시 제한:\n" +
-                "    * 클립 LED는 최소 500ms 점등하며, DC Offset·LUFS·True Peak를 측정할 수 없으면 n/a로 표시합니다. 16ms 출력 버퍼와 16ms 렌더 타이머를 사용합니다.\n" +
-                "  - 벡터스코프 지연과 FFT·스펙트럼·스펙트로그램 주파수 축은 출력 샘플레이트 기준으로 보정합니다.\n\n" +
+                "    * Meter Response(0~99%, 기본 70%), Peak Hold(0~3000ms, 기본 2000ms), View Split, Loudness Standard.\n" +
+                "    * Reset으로 누적 측정 초기화, 메인 볼륨 변경 시 분석 데이터 리셋.\n" +
+                "  - 클립/표시: 클립 LED 최소 500ms 점등, DC Offset·LUFS·True Peak 측정 불가 시 n/a. 16ms 출력 버퍼·16ms 렌더 타이머.\n\n" +
 
-                "● 8. 설정\n" +
-                "  - File > Settings...에서 Temporary Folder와 Duplicate File Names를 설정합니다.\n" +
+                "● 8. 환경 설정\n" +
+                "  - 접근: File > Settings...에서 Temporary Folder, Duplicate File Names 설정.\n" +
                 "  - Temporary Folder:\n" +
-                "    * 빈 값/Default: Windows 임시 폴더를 사용합니다.\n" +
-                "    * Browse...: 실패 시 MessageBox 후 폴더 선택 창을 다시 엽니다.\n" +
-                "    * 직접 입력: 실패 시 MessageBox 후 Settings를 유지하고 경로 입력으로 포커스를 돌립니다.\n" +
-                "    * 거부 대상: 드라이브 루트, Windows/Program Files, 사용자 프로필 루트, 앱 설치 폴더, 쓰기 불가 폴더.\n" +
+                "    * 빈 값/Default: Windows 기본 임시 폴더.\n" +
+                "    * Browse...: 실패 시 MessageBox 후 폴더 선택 창 재오픈.\n" +
+                "    * 직접 입력: 실패 시 MessageBox 후 Settings 유지 + 경로 입력 포커스.\n" +
+                "    * 거부 대상: 드라이브 루트·Windows/Program Files·사용자 프로필 루트·앱 설치 폴더·파일 경로·쓰기 불가 경로·워크스페이스명 포함 260자 초과.\n" +
                 "    * 사용 범위: 리빌드 워크스페이스, 복호화 사본, vgmstream 임시 폴더, fsbankcl 캐시.\n" +
-                "  - 실행 중 Temporary Folder를 사용할 수 없으면 기본 임시 폴더로 계속할지 물어봅니다.\n" +
-                "  - Duplicate File Names: Rename automatically, Overwrite, Skip 중 선택합니다.\n" +
-                "  - 기타 설정:\n" +
-                "    * Analyzer 표시 설정은 Analyzer 패널에서 변경합니다.\n" +
-                "    * Auto-Play·Force Loop·Verbose Log Save는 각 체크박스에서 변경합니다.\n" +
-                "    * 위 설정은 settings.json에 저장됩니다.\n" +
-                "    * settings.json은 실행 파일 옆에 저장되고, 쓰기 불가 시 %LOCALAPPDATA%\\FSB_BANK_Extractor로 폴백합니다.\n\n" +
+                "  - Temporary Folder 확인: 실행 중 사용할 수 없으면 기본 임시 폴더로 계속할지 확인.\n" +
+                "  - Duplicate File Names: Rename automatically, Overwrite, Skip.\n" +
+                "  - 저장: settings.json(실행 파일 옆, 쓰기 불가 시 %LOCALAPPDATA%\\FSB_BANK_Extractor 폴백).\n\n" +
 
                 "● 9. 암호화 파일 및 키 탐색\n" +
-                "  - 암호화된 FSB/BANK를 불러오면 Encrypted files 대화상자에 파일 번호, 파일명, 폴더, 키 입력, Search, Check가 표시됩니다.\n" +
-                "    * OK 또는 Ctrl+Enter로 진행하며, 실패 시 최대 3회까지 키를 다시 입력할 수 있습니다.\n" +
-                "    * Search All Automatically는 찾은 키를 다른 항목에도 검증·적용합니다.\n" +
+                "  - Encrypted files 창: 암호화된 FSB/BANK를 열면 파일 번호·이름·폴더·키 입력·Search·Check·Search All Automatically 표시.\n" +
+                "    * OK/Ctrl+Enter, 실패 시 최대 3회 재입력.\n" +
+                "    * Search All Automatically: 찾은 키를 다른 항목에도 교차 적용.\n" +
                 "  - 키 검증:\n" +
-                "    * FSB 매직·버전·샘플 수·헤더/데이터 크기·코덱 ID까지 확인하며, 64바이트 사전 확인이 실패해도 조건에 따라 전체 검증으로 폴백합니다.\n" +
-                "  - 비밀번호 입력:\n" +
-                "    * 입력란은 입력값을 그대로 표시하며 고해상도 DPI에서도 행이 잘리지 않도록 스케일링합니다. 키 인코딩은 Windows-1252를 사용합니다.\n" +
-                "  - 복호화 사본:\n" +
-                "    * %TEMP%\\FSBExtractorDecrypted 또는 설정한 Temporary Folder에 저장하며, 현재 사용자만 접근할 수 있도록 제한합니다.\n" +
-                "  - Search:\n" +
-                "    * 컨테이너 자체, 같은 폴더와 하위 폴더, 게임 루트를 단계적으로 탐색하며, Unity *.assets에서는 FMODStudioSettings 마커 주변 후보를 탐색합니다.\n" +
+                "    * FSB 매직·버전·서브사운드 수·헤더/데이터 크기·코덱 ID 유효성 확인.\n" +
+                "    * 64바이트 사전 확인이 판정 보류(inconclusive)면 전체 검증으로 폴백. 양쪽 64바이트 검사가 -1이면 폴백 안 함.\n" +
+                "  - 비밀번호 입력: 입력값 그대로 표시, High DPI 스케일링, Windows-1252 인코딩. Windows-1252 밖 문자는 ?로 변환될 수 있음.\n" +
+                "  - 복호화 사본: %TEMP%\\FSBExtractorDecrypted 또는 설정한 Temporary Folder에 저장, 현재 사용자만 접근 가능. 64KB 청크 스트리밍.\n" +
+                "  - Search (자동 탐색):\n" +
+                "    * 1차: 동일 폴더 Unity *.assets, 컨테이너 내부 문자열·4자 이상 반복 0 바이트.\n" +
+                "    * 2차: 폴더·하위 디렉터리·게임 설치 루트.\n" +
                 "  - 자동 탐색 제한:\n" +
-                "    * 검색 루트 1회당 15초, Unity *.assets를 1GiB·64KB 스트림으로 읽고, 후보 60,000개·파일당 2MiB·총 64MiB·깊이 12·최대 8스레드로 제한됩니다.\n" +
-                "  - 키 재사용:\n" +
-                "    * 검증된 키는 세션 키/공유 풀에 저장되어 같은 세션의 다른 파일에 우선 적용되며, 키를 찾지 못한 항목은 행이 빈 채로 남고 빈 행은 건너뜁니다.\n" +
-                "  - 캐시/공유 키:\n" +
-                "    * 폴더별 검색 캐시(최대 32개)를 재사용합니다.\n" +
-                "    * 공유 키 풀(최대 256개)에서 검색당 최대 16개를 시도합니다.\n" +
-                "  - 리빌드 출력:\n" +
-                "    * 복호화는 임시 사본에서 수행되며, 결과는 재암호화되지 않은 평문이므로 원본을 덮어쓰지 말고 다른 이름/위치에 저장하세요.\n\n" +
+                "    * 검색 루트 1회 15초, Unity *.assets 1GiB·64KB 스트림.\n" +
+                "    * 후보 60,000개, 파일당 2MiB, 총 64MiB, 깊이 12, 최대 8스레드.\n" +
+                "    * 폴더 4,096개, Unity asset당 마커 32개와 후보 64개, 폴더당 후보 4,096개.\n" +
+                "  - 키 재사용: 검증된 키는 세션/공유 풀에 저장해 같은 세션의 다른 파일에 우선 사용. 공유 키 풀(최대 256개, 탐색당 16개)을 먼저 대조하고, 폴더 캐시(부분 1분·완전 2분, 최대 32개)를 재사용.\n" +
+                "  - 리빌드 출력: 복호화는 임시 사본에서 수행, 결과는 재암호화되지 않은 평문. 원본 덮어쓰기 금지, 다른 이름/위치에 저장.\n\n" +
 
-                "● 10. 단축키\n" +
-                "  - Ctrl+O: 파일 열기\n" +
-                "  - Ctrl+Shift+O: 폴더 열기\n" +
-                "  - Ctrl+E: 체크 항목 추출\n" +
-                "  - Ctrl+Shift+E: 전체 항목 추출\n" +
-                "  - Ctrl+Shift+C: CSV 내보내기\n" +
-                "  - Ctrl+F: 검색\n" +
-                "  - Alt+F4: 종료\n" +
-                "  - F1: 도움말\n\n" +
+                "● 10. 단축키 모음\n" +
+                "  - Ctrl+O: 파일 열기 (Open File)\n" +
+                "  - Ctrl+Shift+O: 폴더 열기 (Open Folder)\n" +
+                "  - Ctrl+E: 체크 항목 추출 (Extract Checked)\n" +
+                "  - Ctrl+Shift+E: 전체 항목 추출 (Extract All)\n" +
+                "  - Ctrl+Shift+C: CSV 내보내기 (Export CSV)\n" +
+                "  - Ctrl+F: 검색 창 포커스 (Search)\n" +
+                "  - ESC: 진행 중인 추출 또는 작업 취소 (Cancel)\n" +
+                "  - F1: 도움말 열기 (Help)\n" +
+                "  - Alt+F4: 프로그램 종료 (Exit)\n\n" +
 
-                "● 11. 문제 해결\n" +
-                "  - 목록이 비어 있음:\n" +
-                "    * 암호화 파일이거나 FMOD/자체 파서가 지원하지 않는 레이아웃일 수 있습니다. Encrypted files와 로그를 확인하세요.\n" +
-                "  - 소리가 나지 않음:\n" +
-                "    * 미지원 코덱·암호화·손상된 페이로드일 수 있습니다. 먼저 WAV 추출이 되는지 확인하세요.\n" +
-                "  - FSB5 리빌드 실패:\n" +
-                "    * fsbankcl.exe와 Qt6Core/Gui/Network/Widgets, libfsbvorbis64, opus DLL이 runtime\\fmod\\fsbank에 있는지 확인하고, 대상 포맷과 원본 크기/창을 확인하세요.\n" +
-                "  - FSB5 CELT 리빌드:\n" +
-                "    * 버전 판별이 불확실하면 0.6.1/0.11.0 강제 선택 창이 뜨며, 취소하면 빌드하지 않습니다.\n" +
-                "  - XMA/AT9:\n" +
-                "    * 디코드·추출만 지원하며 리빌드는 인코더 부재로 실패합니다.\n" +
-                "  - FMOD 초기화 실패:\n" +
-                "    * 실행 파일과 같은 아키텍처의 runtime\\fmod\\native DLL이 있는지 확인하세요.\n" +
-                "    * GitHub 소스 배포본에는 FMOD 런타임과 FSBank DLL이 포함되지 않으므로 별도로 준비해야 합니다.\n" +
-                "  - 상세 원인:\n" +
-                "    * logs의 ErrorLog/Crash/Extraction/Rebuild 로그와 Verbose Log Save를 확인하세요.\n\n" +
+                "● 11. 문제 해결 (FAQ)\n" +
+                "  - 목록이 비어 있음: 암호화 파일 또는 미지원 레이아웃. Encrypted files 창·로그 확인.\n" +
+                "  - 소리가 나지 않음: 미지원 코덱·암호화·손상 페이로드. WAV 추출부터 확인.\n" +
+                "  - FSB5 리빌드 실패: fsbankcl.exe·Qt6Core/Gui/Network/Widgets·libfsbvorbis64·opus DLL이 runtime\\fmod\\fsbank에 있는지 확인하고, 대상 포맷·원본 크기/창 확인.\n" +
+                "  - FSB5 CELT 리빌드 오류: 0.6.1/0.11.0 판별 불확실 시 버전 선택 창, 취소 시 빌드 안 함.\n" +
+                "  - XMA/AT9 리빌드 불가: 디코드·추출만 지원, 인코더 없음.\n" +
+                "  - FMOD 초기화 실패: 실행 파일과 같은 아키텍처(x64 exe는 x64, x86 exe는 x86)의 runtime\\fmod\\native DLL 확인. GitHub 릴리스 ZIP·소스 트리 모두 FMOD 런타임·FSBank DLL 미포함, 별도 준비.\n" +
+                "  - Opus DLL: runtime\\opus\\x86\\opus.dll(x86) / runtime\\opus\\x64\\opus.dll(x64) 확인. FSBank용은 runtime\\fmod\\fsbank\\opus.dll.\n" +
+                "  - 상세 로그: logs 폴더의 ErrorLog_*, crash_*, ExtractionLog_*, RebuildLog_* 파일과 Verbose Log Save.\n\n" +
 
-                "● 12. 라이선스 및 저작권 정보\n" +
-                "  - 프로젝트 코드 (FMOD 엔진 제외): GNU General Public License v3.0 — LICENSE\n" +
+                "● 12. 라이선스\n" +
+                "  * 프로그램:\n" +
+                "  - 프로그램 소스 코드: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
                 "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
-                "  - 아이콘: Google AI Studio의 Gemini 2.5 Flash Image 모델로 생성\n" +
-                "  - MIT:\n" +
-                "    * LibAtrac9 — LICENSES\\LIBATRAC9_LICENSE.txt\n" +
-                "    * NLayer — LICENSES\\NLAYER_LICENSE.txt\n" +
-                "    * Newtonsoft.Json — LICENSES\\NEWTONSOFT_JSON_LICENSE.txt\n" +
-                "    * guessfsb — LICENSES\\GUESSFSB_LICENSE.txt\n" +
-                "    * VGAudio — LICENSES\\VGAUDIO_LICENSE.txt\n" +
-                "    * Fmod5Sharp — LICENSES\\FMOD5SHARP_LICENSE.txt\n" +
-                "  - LGPL-2.1-or-later:\n" +
-                "    * FFmpeg XMA — LICENSES\\FFMPEG_XMA_LICENSE.txt\n" +
-                "    * TwoLAME — LICENSES\\TWOLAME_LICENSE.txt\n" +
-                "  - LGPL-2.0-or-later: LAME — LICENSES\\LAME_LICENSE.txt\n" +
-                "  - LGPLv3: Qt 6.5.3 — LICENSES\\QT_LICENSE.txt\n" +
-                "  - LGPL-2.1: xma2-rs — LICENSES\\XMA2_RS_LICENSE.txt\n" +
-                "  - BSD 3-Clause:\n" +
-                "    * libcelt 0.6.1 — LICENSES\\LIBCELT-0061_LICENSE.txt\n" +
-                "    * libvorbis — LICENSES\\LIBVORBIS_LICENSE.txt\n" +
-                "    * libogg — LICENSES\\LIBOGG_LICENSE.txt\n" +
-                "    * Opus — LICENSES\\OPUS_LICENSE.txt\n" +
-                "  - BSD 2-Clause: libcelt 0.11.0 — LICENSES\\LIBCELT-0110_LICENSE.txt\n" +
-                "  - GPL-2.0-or-later: fsbext — LICENSES\\FSBEXT_LICENSE.txt\n" +
-                "  - ISC: vgmstream — LICENSES\\VGMSTREAM_LICENSE.txt\n" +
-                "  - 참고용:\n" +
-                "    * FMOD Ex 4.44.64 legacy tools: FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
-                "    * QuickBMS: GPL-2.0-or-later — 소스·바이너리 미포함\n" +
-                "    * FMODSoundBankEditor: 라이선스 미표기 — 코드·자료 미사용\n" +
-                "    * Sound Modding: 라이선스 없음 — 방법론 참고\n" +
-                "  - 라이선스 전문: LICENSES\\ 폴더의 19개 파일\n\n" +
+                "  - 프로그램 아이콘: Gemini 2.5 Flash Image로 제작. 프로그램 소스 코드와 동일한 GPL-3.0으로 배포.\n" +
+                "  * 서드파티:\n" +
+                "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
+                "  - LGPL-2.1-or-later: FFmpeg XMA, TwoLAME\n" +
+                "  - LGPL-2.0-or-later: LAME\n" +
+                "  - LGPLv3: Qt 6.5.3\n" +
+                "  - LGPL-2.1: xma2-rs\n" +
+                "  - BSD 3-Clause: libcelt 0.6.1, libvorbis, libogg, Opus\n" +
+                "  - BSD 2-Clause: libcelt 0.11.0\n" +
+                "  - GPL-2.0-or-later: fsbext\n" +
+                "  - ISC License: vgmstream\n" +
+                "  - 라이선스 전문: LICENSES\\ 폴더의 19개 텍스트 파일.\n\n" +
 
-                "● 13. Special Thanks\n" +
-                "  * 원천 아이디어·참고 구현:\n" +
-                "    - id-daemon: fsb_aud_extr를 통한 FMOD API 기반 FSB 추출 아이디어\n" +
-                "    - Luigi Auriemma: fsbext와 암호화 FSB의 키 노출·순열 정보\n" +
-                "    - hcs64: guessfsb의 구조 기반 키 검증 방식\n" +
-                "    - Invo: Guitar Hero III FSB Decryptor의 8비트 순열 원출처\n" +
-                "  * 이슈·기능 제안 기여자:\n" +
-                "    - Redelax (GitHub): 중복 파일명 덮어쓰기 문제와 _1/_2 접미사 제안\n" +
-                "    - immortalx74 (GitHub): 원본 이하 크기·인덱스 유지 리빌드 원칙과 다중 선택 제안\n" +
-                "    - TigerShota (GitHub): 대용량 BANK 중복 파일명·목록 뷰·Index Tools·Open File Location 제안\n" +
-                "    - rayman3003 (GitHub): Same as source file 추출 경로 제안\n" +
-                "    - ValtteriB77 (GitHub): 배치 리빌드 필요성과 Auto-Match 부분 일치 검색 제안\n" +
-                "    - BekinTech (GitHub): 대용량 FSB 추출 성능 사례와 샘플 제공\n" +
-                "    - Hayal11 (GitHub): Shift2VO.bank 끝부분 절단 사례와 Fmod5Sharp 비교 정보\n" +
-                "    - ELKENXVI (GitHub): WRC Generations 끝부분 절단·중복 코디 음성 문제 제보\n" +
-                "    - FomkaWyverno (GitHub): 시작 부분이 잘리는 7,680ms 사례와 재현 파일 제보\n" +
-                "  * 코드·라이브러리 참고:\n" +
-                "    * FSB 구조·추출: fsbext, guessfsb, vgmstream\n" +
-                "    * 코덱: libcelt, TwoLAME, LAME, libvorbis/libogg, libopus, LibAtrac9, NLayer\n" +
-                "    * XMA·FMOD: FFmpeg XMA, xma2-rs, FMOD/FSBank, FMOD Ex, FMODSoundBankEditor\n" +
-                "    * 기타: QuickBMS, Sound Modding\n" +
-                "  * 전체 출처: README.md의 Special Thanks & References를 참조하세요.\n";
+                "● 13. Special Thanks & References\n" +
+                "  * 원천 아이디어 · 핵심 레퍼런스:\n" +
+                "  - id-daemon: fsb_aud_extr를 통한 FMOD API 기반 FSB 추출 아이디어\n" +
+                "  - Luigi Auriemma: fsbext와 암호화 FSB의 키 노출·순열 정보\n" +
+                "  - hcs64: guessfsb의 구조 기반 키 검증 방식\n" +
+                "  - Invo: Guitar Hero III FSB Decryptor의 8비트 순열 원출처\n" +
+                "  * 이슈 제보 · 기능 제안 기여자:\n" +
+                "  - Redelax: 중복 파일명 덮어쓰기 문제와 _1/_2 접미사 제안\n" +
+                "  - immortalx74: 원본 이하 크기·인덱스 유지 리빌드 원칙과 다중 선택 제안\n" +
+                "  - TigerShota: 대용량 BANK 중복 파일명·목록 뷰·Index Tools·Open File Location 제안\n" +
+                "  - rayman3003: Same as source file 추출 경로 제안\n" +
+                "  - ValtteriB77: 배치 리빌드 필요성과 Auto-Match 부분 일치 검색 제안\n" +
+                "  - BekinTech: 대용량 FSB 추출 성능 사례와 샘플 제공\n" +
+                "  - Hayal11: Shift2VO.bank 끝부분 절단 사례와 Fmod5Sharp 비교 정보\n" +
+                "  - ELKENXVI: WRC Generations 끝부분 절단·중복 코디 음성 문제 제보\n" +
+                "  - FomkaWyverno: 시작 부분이 잘리는 7,680ms 사례와 재현 파일 제보\n" +
+                "  * 코드 · 라이브러리:\n" +
+                "  - FSB 구조 및 디코딩: fsbext, guessfsb, vgmstream, QuickBMS\n" +
+                "  - 오디오 코덱: libcelt, TwoLAME, LAME, libvorbis/libogg, libopus, LibAtrac9, NLayer\n" +
+                "  - XMA 및 FMOD: FFmpeg XMA, xma2-rs, FMOD/FSBank, FMOD Ex, FMODSoundBankEditor\n";
 
             string helpTextEN =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) User Manual (EN) =====\n\n" +
-                "This application combines the FMOD audio engine with an in-house FSB parser to analyze, play and extract FSB1-5 and FSB data inside .bank files, and to rebuild replacements within the supported formats.\n\n\n" +
+                "Analyzes, plays, and extracts FSB1-5 and FSB data inside .bank files, and rebuilds replacements within the supported formats.\n\n" +
+                "FMOD Engine is a product of Firelight Technologies Pty Ltd.\n\n\n" +
 
                 "● 1. File Loading & Initialization\n" +
-                "  - Open File or Folder: use File > Open File... or Open Folder..., or drag files/folders from Explorer into the window.\n" +
-                "  - Folder picker: uses the Windows Explorer-style picker, skips junction/symbolic-link folders and supports Windows long paths.\n" +
-                "  - Recursive Scan: loading a folder scans every .bank and .fsb in its subfolders.\n" +
-                "  - Container listing: embedded FSBs inside .bank files and multiple concatenated FSB chunks in files up to 64 MiB are listed as container/child nodes.\n" +
-                "  - Supported Containers: FSB1, FSB2, FSB3, FSB4, FSB5 and FSB data embedded in .bank files.\n" +
-                "  - Multi-Stage Progress: [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING] is shown in the status bar while loading.\n" +
-                "  - Strings Bank:\n" +
-                "    * Files named *.strings.bank in the same folder are detected automatically to restore event and bus names; File > Load Strings Bank (Manual)... lets you choose one manually.\n" +
-                "  - Temporary cleanup:\n" +
-                "    * residual workspaces and decrypted copies from earlier sessions are cleaned at startup; when a Temporary Folder is configured, cleanup uses that folder.\n" +
-                "  - Encrypted files:\n" +
-                "    * when encrypted FSB/BANK files are found, the Encrypted files dialog opens; enter a key, use Search/Check, or run automatic key search (see section 9).\n" +
+                "  - Open File or Folder: File > Open File... / Open Folder..., or drag files/folders from Explorer into the window.\n" +
+                "  - Folder Picker: Windows Explorer-style picker, skips junction/symbolic-link folders, supports Windows long paths.\n" +
+                "  - Recursive Scan: Loading a folder scans every .bank and .fsb in its subfolders recursively.\n" +
+                "  - Container Listing: Embedded FSBs inside .bank files and multiple concatenated FSB chunks in files up to 64 MiB are listed as container/child nodes (up to 4,096 chunks).\n" +
+                "  - Supported Containers: Reads FSB1, FSB2, FSB3, FSB4, FSB5, and FSB data embedded in .bank files.\n" +
+                "  - Progress: [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING] in the status bar while loading.\n" +
+                "  - Strings Bank: Files named *.strings.bank in the same folder are detected automatically to restore event and bus names; File > Load Strings Bank (Manual)... lets you choose one manually.\n" +
+                "  - Temporary Cleanup: Residual workspaces and decrypted copies from earlier sessions are cleaned at startup; uses the configured Temporary Folder when set.\n" +
+                "  - Encrypted Files: When encrypted FSB/BANK files are found, the Encrypted files window opens. Use per-row key entry, Check, and Search; Search All Automatically also searches empty rows. Found keys are reused, and empty rows are skipped on OK (see section 9, Encrypted Files & Key Search).\n" +
                 "  - Logs:\n" +
-                "    * Error, crash, extraction and rebuild logs are written to the logs folder beside the executable.\n" +
-                "    * If that location is read-only, logs fall back to %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs; only crash logs also fall back to %TEMP%\\FSB_BANK_Extractor\\logs.\n" +
-                "    * Enable Verbose Log Save for detailed logs.\n\n" +
+                "    * Error, crash, extraction, and rebuild logs are written to the logs folder beside the executable.\n" +
+                "    * Falls back to %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs when read-only; crash logs also fall back to %TEMP%\\FSB_BANK_Extractor\\logs.\n" +
+                "    * Enable Verbose Log Save for detailed logging.\n\n" +
 
-                "● 2. Structure Explorer & Hybrid Parsing\n" +
-                "  - FSB1-4 are read by the in-house binary parser; FSB5 uses both the FMOD API and the in-house sample-table parser.\n" +
-                "  - Decoded codecs:\n" +
-                "    * Uncompressed/ADPCM: PCM 8/16/24/32-bit and Float, FSB IMA and Xbox IMA, VAG, GC-ADPCM.\n" +
-                "    * Compressed/other: MPEG Layer II/III with NLayer fallback, CELT 0.6.1/0.11.0, Ogg Vorbis and FSB5 Vorbis, FADPCM, ATRAC9, XMA1/XMA2 and Opus.\n" +
-                "  - FSB5 codecs that FMOD cannot open, including CELT, ATRAC9, XMA, IMA, GC-ADPCM and Opus, are still enumerated by the in-house parser, with sample table, codec, frequency, channels and loop data restored.\n" +
-                "  - Single-stream FSB5 containers inside .bank files are still enumerated, extracted and rebuilt.\n" +
-                "  - FSB5 data sections up to 32 bytes shorter than their declared dataSize (missing tail padding) are also supported.\n" +
-                "  - FSB5 entry variants: 8+4-byte entries and the NonInterleaved flag are handled.\n" +
-                "  - FSB5 special cases: single streams with numSubSounds 0, dataSize 0 chunks and free-format MPEG up to 64MiB are handled.\n" +
-                "  - Details Panel: shows format, channels, bit depth, sample rate, loop points, data offset/length, GUID and extended metadata for the selected item.\n" +
-                "  - Smart Search:\n" +
-                "    * Ctrl+F starts a 500 ms debounced search and shows up to 5,000 results in a list, reporting truncation in the status bar. You can play, extract, rebuild, Open File Location, and Copy Name/Path/GUID from the results.\n" +
-                "  - The tree/search context menu shows only actions that apply to the selected node type.\n\n" +
+                "● 2. Structure Explorer & Parsing\n" +
+                "  - Parsing: FSB1-4 use the built-in binary parser; FSB5 uses the FMOD API + built-in sample-table parser.\n" +
+                "  - Decoded Codecs (Uncompressed/ADPCM): PCM 8/16/24/32-bit and Float, FSB IMA and Xbox IMA, VAG, GC-ADPCM.\n" +
+                "  - Decoded Codecs (Compressed): MPEG Layer II/III with NLayer fallback, CELT 0.6.1/0.11.0, Ogg Vorbis and FSB5 Vorbis, FADPCM, ATRAC9, XMA1/XMA2, and Opus.\n" +
+                "  - Built-in Parser:\n" +
+                "    * Codecs FMOD cannot open (CELT, ATRAC9, XMA, IMA, GC-ADPCM, Opus) are enumerated by the built-in parser.\n" +
+                "    * Restores sample table, codec, frequency, channels, and loop data.\n" +
+                "  - Single-Stream FSB5: Single-stream FSB5 inside .bank files is enumerated, extracted, and rebuilt.\n" +
+                "  - Tail Padding: FSB5 data up to 32 bytes shorter than declared dataSize is handled.\n" +
+                "  - Entry Variants: 8+4-byte entries and the NonInterleaved flag are supported.\n" +
+                "  - Special Cases: Handles single streams with numSubSounds 0, dataSize 0 chunks, and free-format MPEG up to 64MiB.\n" +
+                "  - Details panel: Shows format, channels, bit depth, sample rate, loop points, data offset/length, GUID, and extended metadata.\n" +
+                "  - Search filter (Ctrl+F):\n" +
+                "    * 500ms debounce; up to 5,000 results in a list.\n" +
+                "    * Truncation alert in the status bar.\n" +
+                "    * Playback, extraction, rebuild, Open File Location, and Copy Name/Path/GUID.\n" +
+                "  - Right-click menu: Shows only actions for the selected node type.\n\n" +
 
-                "● 3. Audio Playback System\n" +
-                "  - Playback paths:\n" +
-                "    * FSB audio uses the FMOD Core API; Studio events and banks use the Studio API.\n" +
-                "    * FSB3/4 and in-house codecs use memory-buffer or direct-decode paths.\n" +
-                "  - Play/pause, stop, timeline seek and volume (0-100%) controls are provided.\n" +
-                "  - Defaults: Auto-Play on, volume 70%, Force Loop and Verbose Log Save off.\n" +
+                "● 3. Playback\n" +
+                "  - Playback Engine: FSB audio uses the FMOD Core API; Studio events and banks use the Studio API; legacy/custom codecs use memory-buffer decoding. 5ms mixer timer.\n" +
+                "  - Transport: Play/Pause, Stop, timeline seek bar, Volume (0-100%).\n" +
+                "  - Defaults: Auto-Play on Select, volume 70%, Force Loop and Verbose Log Save off.\n" +
                 "  - Auto-Play:\n" +
-                "    * the first selection starts immediately. A rapid run of selections is debounced for 120ms, then the previous session is released and playback starts after a 50ms delay.\n" +
+                "    * First selection plays immediately.\n" +
+                "    * Rapid selections: 120ms debounce, previous session release, 50ms delay, then playback.\n" +
                 "  - Force Loop:\n" +
-                "    * forces playback to loop regardless of the original loop setting; it uses the original loop range when present, otherwise loops the whole sound.\n" +
-                "  - Playback failure:\n" +
-                "    * the status bar and log record the reason; for encrypted or unsupported content, first check extraction and decryption status.\n\n" +
+                "    * Forces playback to loop regardless of original loop tags.\n" +
+                "    * Uses the loop range when present, otherwise loops the entire sound.\n" +
+                "  - Playback Failure: Detailed reasons are reported to the status bar and logs; for encrypted or unsupported content, check extraction and decryption status first.\n\n" +
 
-                "● 4. Extraction System\n" +
-                "  - Extract Checked / Extract All writes checked or all items as WAV. Extract This Item... in the context menu uses Save As for a single file.\n" +
-                "  - Save location: Same as source file (preserves the source folder tree), Custom path (fixed folder), or Ask every time (prompt per extraction).\n" +
-                "  - Duplicate file names: Rename automatically (_1, _2), Overwrite or Skip. Collisions within one session may still use a suffix for safety; skipped items are counted separately as Skipped.\n" +
-                "  - File naming:\n" +
+                "● 4. Extraction\n" +
+                "  - Extraction Modes: Extract Checked / Extract All writes checked or all items as WAV. Extract This Item... in the right-click menu uses Save As for a single file.\n" +
+                "  - Save Location: Same as source file (preserves folder tree), Custom path (fixed folder), or Ask every time (prompt per extraction).\n" +
+                "  - Collision Policies:\n" +
+                "    * Choose between Rename automatically (_1, _2), Overwrite, or Skip.\n" +
+                "    * Collisions within one session use numeric suffixes regardless of policy.\n" +
+                "    * Skipped items are counted separately in the summary.\n" +
+                "  - File Naming Rules:\n" +
                 "    * Unnamed sounds: saved as Sub_{Index}.wav.\n" +
                 "    * Windows reserved names: wrapped as _CON_.\n" +
                 "    * Long names: shortened to 120 UTF-16 units with an _hXXXXXXXX hash tag.\n" +
-                "  - WAV conversion:\n" +
-                "    * FSB1-5 and FSB data inside .bank files are converted to standard WAV (RIFF); codecs handled by in-house decoders are extracted without an external CLI.\n" +
-                "    * Legacy FSB3-4 Ogg/CELT payloads that the in-house decoder cannot handle require the vgmstream\\vgmstream-cli.exe fallback.\n" +
-                "  - Progress and error handling:\n" +
-                "    * progress, current file and size are shown in the status bar, and cancellation is supported; corrupt or truncated packets fail instead of saving an incomplete WAV. An MPEG payload above 64MiB with a valid declared sample count is streamed at that length with a warning. Cancel or ESC stops the operation.\n" +
-                "  - Verbose Log Save writes ExtractionLog_*.log / ExtractionLog_Single_*.log TSV logs to the logs folder beside the executable.\n\n" +
+                "  - WAV Conversion:\n" +
+                "    * FSB1-5 and FSB data inside .bank files are converted to standard RIFF WAV.\n" +
+                "    * Codecs handled by built-in decoders are extracted without external CLI dependencies.\n" +
+                "    * Legacy FSB3-4 Ogg/CELT payloads that the built-in decoder cannot handle require the vgmstream\\vgmstream-cli.exe fallback.\n" +
+                "  - Progress:\n" +
+                "    * Progress and current file/size are shown in the status bar; Cancel or ESC stops the operation.\n" +
+                "    * Corrupt or truncated packets fail without saving incomplete WAVs.\n" +
+                "    * MPEG payloads above 64MiB stream with a warning when valid sample counts exist.\n" +
+                "  - Verbose Log Save: Writes ExtractionLog_*.log / ExtractionLog_Single_*.log TSV logs to the logs folder beside the executable.\n\n" +
 
-                "● 5. Rebuilding & Repacking\n" +
-                "  * Common:\n" +
-                "  - Back up the original .bank/.fsb before rebuilding. Output is written to a temporary file, verified, and then published atomically.\n" +
-                "  - Rebuild Manager manages the replacement list, Target format, Auto-Match, start and cancel actions.\n" +
-                "  - START BUILD stages:\n" +
-                "    * [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
-                "  - Auto-Match uses Exact Match (internal name equals filename) and Smart Match (numeric suffix removed) before asking which matches to apply.\n" +
-                "  - Replacement audio adaptation:\n" +
-                "    * Matches the original channels and sample rate.\n" +
-                "    * Supports mono/stereo conversion and Catmull-Rom resampling.\n" +
-                "    * Original loops, names, indices and sample-table entries are preserved where possible.\n" +
+                "● 5. Rebuild\n" +
+                "  * Common Rules:\n" +
+                "  - Backup: Back up original .bank/.fsb. Some game engines reject rebuilt files based on size/hash. Write and verify a temporary file, then replace the original.\n" +
+                "  - Rebuild Manager: Manages replacement lists, Target format, Auto-Match, build execution, and cancellation.\n" +
+                "  - Build stages: [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
+                "  - Auto-Match: Exact Match (internal name equals filename) and Smart Match (numeric suffix normalization) search for candidates.\n" +
+                "  - Replacement handling:\n" +
+                "    * Matches original channels and sample rate.\n" +
+                "    * Mono/stereo conversion, Catmull-Rom resampling.\n" +
+                "    * Original loops, names, indices, and sample-table entries are preserved where possible.\n" +
                 "    * Supported inputs: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a.\n" +
-                "  - Length overflow handling:\n" +
-                "    * longer replacements produce a warning and require confirmation. If the result exceeds the original data window, FSB5 general/Opus can be saved larger into a standalone .fsb or the last .bank chunk after confirmation; intermediate chunks, legacy and direct-record paths keep the original or fail.\n" +
-                "  - Length tolerance: 5ms or 0.5% of the original, capped at 50ms. Larger differences are marked [LONG]/[SHORT].\n" +
-                "  - Loop cleanup: a smpl loop in a replacement for a non-looping original is removed.\n" +
-                "  - Name table: when the original FSB5 had no name table, the temporary Name Table added by the build tool is removed before saving.\n" +
-                "  * FSB5:\n" +
+                "  - Length Variance:\n" +
+                "    * Longer replacements warn and require user confirmation before proceeding.\n" +
+                "    * If output exceeds data window, FSB5 general/Opus can be saved larger (with user confirmation) into standalone .fsb or the last .bank chunk.\n" +
+                "    * Intermediate chunks, legacy FSB, and direct-record paths cannot expand windows and will keep original or fail.\n" +
+                "  - Length Tolerance: 5ms or 0.5% of original, capped at 50ms. Larger differences are marked [LONG]/[SHORT]; unsupported files [ERR].\n" +
+                "  - Loop Sanitization: Unwanted smpl chunks in replacements for non-looping originals are removed.\n" +
+                "  - Name table: temporary name tables added by the build tool are removed if the original FSB5 lacked one.\n" +
+                "  - Two-container .bank: Rebuilds only the selected FSB; other container indices are skipped with a warning.\n" +
+                "  * FSB5 Rebuilding:\n" +
                 "  - General FSB5:\n" +
-                "    * fsbankcl.exe builds Vorbis, FADPCM, PCM (16-bit) or Opus.\n" +
-                "    * PCM8/24/32/Float sources are converted to one of those four.\n" +
-                "    * Vorbis quality is searched automatically to stay within the original size.\n" +
-                "  - FSB5 CELT:\n" +
-                "    * libcelt re-encodes the same codec and writes it into the original position (1-2 channels, 32-96 kHz). If the 0.6.1/0.11.0 revision is inconclusive, Start asks for a version; cancelling stops the build.\n" +
+                "    * fsbankcl.exe builds Vorbis, FADPCM, PCM (16-bit), or Opus.\n" +
+                "    * PCM8/24/32/Float sources are converted to one of these four supported formats.\n" +
+                "    * Vorbis quality auto-searches iteratively to stay within original capacity.\n" +
+                "  - FSB5 CELT: libcelt re-encodes the same codec directly in-place (1-2 channels, 32-96 kHz). If 0.6.1/0.11.0 detection is inconclusive, a selection dialog prompts before building; cancel stops the build.\n" +
                 "  - FSB5 MPEG:\n" +
-                "    * Supports same-codec MPEG splicing.\n" +
-                "    * Supports MPEG/Vorbis/FADPCM/PCM/Opus targets.\n" +
-                "    * A new MPEG stream larger than the original window fails.\n" +
-                "    * Conversion from a non-MPEG source to MPEG is blocked.\n" +
-                "  - FSB5 IMA/GC-ADPCM:\n" +
-                "    * re-encodes the same codec and preserves the original sample table, names, rate, channels, sample count, offsets/lengths and loop, replacing only the payload. If the encoded result exceeds the original area, that item keeps the original and warns. IMA supports 1-2 channel Xbox IMA and 3+ channel/NonInterleaved FSB IMA layouts.\n" +
+                "    * Same-codec MPEG re-encode and direct write into the original data window (LAME). Rebuild Manager entry requires fsbankcl.exe. Target MPEG/Vorbis/FADPCM/PCM/Opus.\n" +
+                "    * New MPEG streams larger than the original window fail.\n" +
+                "    * Converting non-MPEG sources to MPEG is blocked.\n" +
+                "  - FSB5 IMA / GC-ADPCM:\n" +
+                "    * Re-encodes the same codec while preserving sample tables, names, rates, channels, sample counts, offsets/lengths, and loops.\n" +
+                "    * If the result exceeds the original area, the item keeps the original and warns. If all attempted replacements overflow, the rebuild fails.\n" +
+                "    * 1-2ch Xbox IMA and 3ch+/NonInterleaved FSB IMA layouts are supported.\n" +
                 "  - FSB5 Opus:\n" +
-                "    * supports Opus source/target and Vorbis/FADPCM/PCM conversion; a 44.1kHz declared source is converted to 48kHz for processing. Valid Opus rates are 8/12/16/24/48kHz. Rebuilding an Opus source creates a new FSB5, so container metadata such as GUIDs and header flags is regenerated.\n" +
-                "  - Unsupported for rebuild:\n" +
-                "    * FSB5 XMA/ATRAC9: decode/extract only.\n" +
-                "    * FSB5 VAG: no parser/path, so it is not supported.\n" +
-                "  - Execution paths:\n" +
-                "    * General FSB5 path: requires fsbankcl.exe plus the Qt and codec DLLs in runtime\\fmod\\fsbank.\n" +
-                "    * CELT/IMA/GC paths: work without fsbankcl.\n" +
-                "    * FSB5 MPEG: requires fsbankcl.exe to enter Rebuild Manager.\n" +
-                "  * Legacy FSB:\n" +
-                "  - FSB1-4: in-place splice preserves the original container and codec and works without fsbankcl.exe using the in-house encoders.\n" +
-                "    * Targets: PCM8/16, IMA/Xbox IMA, VAG, GC-ADPCM, CELT 0.6.1/0.11, Ogg Vorbis and MP2/MP3.\n" +
-                "  - Legacy rebuild limits:\n" +
-                "    * PCM24/32/Float: the legacy parser reads only PCM8/PCM16, so these cannot be rebuilt.\n" +
-                "    * XMA: may open in the manager but fails with No encoder: XMA is decode-only without changing the original.\n" +
-                "    * Non-interleaved IMA/VAG/GC-ADPCM: the replacement must have the same block count as the original.\n" +
-                "    * GC-ADPCM: only samples with a coefficient table can be encoded.\n" +
-                "    * Duplicate sub-sounds: a duplicate sample (FSOUND_DUPLICATE) that shares another sample's data is skipped without changing the original, and a notice identifies the shared source to modify.\n" +
-                "    * Vorbis/CELT are limited to 1-2 channels (CELT 32-96 kHz); multichannel MPEG needs 4 or more even channels.\n" +
-                "    * 16/22.05/24 kHz MPEG-2 steps down to 24/16 kbps to fit the original capacity.\n\n" +
+                "    * Supports Opus source/target and Vorbis/FADPCM/PCM conversion.\n" +
+                "    * 44.1kHz sources resample to 48kHz (valid Opus rates: 8/12/16/24/48kHz).\n" +
+                "    * Opus-source rebuilding creates a new FSB5 container, regenerating GUID and header flags. Loop points are adjusted by time when resampling 44.1→48kHz.\n" +
+                "  - Unsupported: FSB5 XMA/ATRAC9 (decode/extract only), FSB5 VAG (no parser/path).\n" +
+                "  - Required DLLs: General FSB5 requires runtime\\fmod\\fsbank\\fsbankcl.exe plus Qt/codec DLLs; CELT/IMA/GC paths work without fsbankcl. With default %TEMP%, fsbankcl cache uses Documents\\FMOD SoundBank Generator\\Cache.\n" +
+                "  * Legacy FSB (FSB1-4):\n" +
+                "  - In-Place Splice: Preserves original container structure and codecs without fsbankcl.exe using built-in encoders.\n" +
+                "    * Supported Targets: PCM8/16, IMA/Xbox IMA, VAG, GC-ADPCM, MP2/MP3. CELT 0.6.1/0.11 and Ogg Vorbis only for FSB3-4.\n" +
+                "  - Legacy Constraints:\n" +
+                "    * PCM24/32/Float: Legacy parser reads only PCM8/PCM16, so these cannot be rebuilt.\n" +
+                "    * XMA: Fails with 'No encoder: XMA is decode-only' without modifying the original.\n" +
+                "    * Non-interleaved IMA/VAG/GC-ADPCM: Replacements must have the same block count as the original.\n" +
+                "    * GC-ADPCM: Only samples with coefficient tables can be encoded.\n" +
+                "    * Duplicate Sub-Sounds: Shared samples (FSOUND_DUPLICATE) are skipped without modifying the original.\n" +
+                "    * Vorbis/CELT are limited to 1-2 channels (CELT 32-96 kHz); multichannel MPEG requires 4 or more even channels.\n" +
+                "    * 16/22.05/24 kHz MPEG-2 steps down to 24/16 kbps to fit original capacity.\n\n" +
 
-                "● 6. Data Management & Export\n" +
-                "  - Select All checks every visible item in the tree or search results.\n" +
-                "  - Index Tools... provides Jump to Index and Select Range (for example, 1-10, 15, 20-30; up to 100,000 items) for large containers.\n" +
-                "  - CSV Export (Ctrl+Shift+C) writes a UTF-8(BOM) CSV with name, index, path, format, channels, bit depth, frequency, loop, GUID and extended metadata, with spreadsheet formula protection.\n" +
-                "  - Copy Name/Path/GUID:\n" +
-                "    * copies the applicable value for the selected node type; for encrypted files, Path shows the original display path rather than the temporary decrypted path.\n" +
-                "  - Details panel: shows format, channels, sample rate, bit depth, loop, 3D Sound, Music Channel, Metadata Tags, Sync Points, offset/size, Bank/Event/Bus paths and GUID.\n" +
-                "  - Large jobs:\n" +
-                "    * Extraction is parallelized across up to 32 tasks.\n" +
-                "    * Container offsets beyond 4 GiB are calculated in 64 bits, and playback/extraction fall back to in-memory decoding.\n" +
-                "    * The tree is loaded in 100-item slices and cleared in 1,000-item batches.\n" +
-                "    * The 5-6x extraction speedup was measured on the working PC and test data.\n\n" +
+                "● 6. Exploration · Metadata · Export\n" +
+                "  - Bulk Selection: Select All checks every visible item in the tree or search results.\n" +
+                "  - Index Tools...: Jump to Index and Select Range (e.g. 1-10, 15, 20-30; up to 100,000 items) for large archives.\n" +
+                "  - CSV export (Ctrl+Shift+C): name, index, path, format, channels, bit depth, frequency, loop, GUID, and metadata as UTF-8(BOM) CSV. Prevents spreadsheet formula injection; preserves encrypted original paths.\n" +
+                "  - Clipboard Copy: node-appropriate Name, Display Path (encrypted files use the original display path), or GUID.\n" +
+                "  - Details panel: Shows format, channels, sample rate, bit depth, loop, 3D Sound, Music Channel, Metadata Tags, Sync Points, offset/size, Bank/Event/Bus paths, and GUID.\n" +
+                "  - High-Capacity Engine:\n" +
+                "    * Parallel extraction across up to 32 worker threads.\n" +
+                "    * 64-bit offsets for >4GiB archives; playback and extraction use in-memory fallback.\n" +
+                "    * Tree loads 100 items at a time and clears 1,000 at a time.\n\n" +
 
                 "● 7. Audio Analyzer\n" +
-                "  - Open with Tools > Audio Analyzer...; it follows the currently playing audio.\n" +
-                "  - Analyzer view:\n" +
-                "    * place Oscilloscope, Spectrum and Spectrogram in two panes and resize them with the split slider; static waveform and Lissajous vectorscope views are also available.\n" +
-                "  - Per-channel RMS/Peak, clipping count, DC offset, sample peak and max/min RMS are displayed.\n" +
-                "  - Loudness:\n" +
-                "    * supports EBU R 128, ATSC A/85, ARIB TR-B32, OP-59 and ITU-R BS.1770; Integrated/Short-term/Momentary LUFS and True Peak (dBTP) are displayed.\n" +
-                "  - Meter controls:\n" +
-                "    * Meter Response (0-99%, default 70%), Peak Hold (0-3000ms, default 2000ms), View Split and Loudness Standard are adjustable; Reset clears accumulated measurements and changing the main volume resets analysis data.\n" +
-                "  - Clip/display limits:\n" +
-                "    * clip LEDs stay lit for at least 500ms, and DC offset, LUFS and True Peak show n/a when unmeasurable. The analyzer uses a 16ms output buffer and a 16ms render timer.\n" +
-                "  - Vectorscope delay and the FFT/spectrum/spectrogram frequency axis are corrected against the output sample rate.\n\n" +
+                "  - Access: Open with Tools > Audio Analyzer...; runs in real-time sync with active playback.\n" +
+                "  - Visualizers:\n" +
+                "    * Oscilloscope, Frequency Spectrum, and Spectrogram across two resizable panes.\n" +
+                "    * Static waveform view and Lissajous phase vectorscope.\n" +
+                "  - Measurements: Per-channel RMS/Peak, Clip Events (per render tick), DC offset, sample peak, and max/min RMS.\n" +
+                "  - Broadcast standards: Supports EBU R 128, ATSC A/85, ARIB TR-B32, OP-59, and ITU-R BS.1770 (Integrated, Short-term, Momentary LUFS, and True Peak dBTP).\n" +
+                "  - Meter Controls:\n" +
+                "    * Adjustable Meter Response (0-99%, default 70%), Peak Hold (0-3000ms), View Split, and Loudness Standard.\n" +
+                "    * Reset clears accumulated statistics; main volume adjustments reset analysis data.\n" +
+                "  - Clip/display: clip LEDs stay lit at least 500ms; unmeasurable metrics show n/a; 16ms output buffers and 16ms render timers.\n\n" +
 
                 "● 8. Settings\n" +
-                "  - File > Settings... configures Temporary Folder and Duplicate File Names.\n" +
+                "  - Access: File > Settings... configures Temporary Folder and Duplicate File Names.\n" +
                 "  - Temporary Folder:\n" +
-                "    * Blank/Default: uses the Windows temp folder.\n" +
-                "    * Browse...: on failure, shows a MessageBox and reopens the folder picker.\n" +
-                "    * Direct input: on failure, shows a MessageBox, keeps Settings open and focuses the path field.\n" +
-                "    * Rejected: drive roots, Windows/Program Files, the user profile root, the application folder and unwritable folders.\n" +
-                "    * Used for: rebuild workspaces, decrypted copies, vgmstream temporary folders and the fsbankcl cache.\n" +
-                "  - If the Temporary Folder becomes unavailable during an operation, the app asks whether to continue in the default temp folder.\n" +
-                "  - Duplicate File Names: choose Rename automatically, Overwrite or Skip.\n" +
-                "  - Other settings:\n" +
-                "    * Analyzer display settings are changed in the Analyzer panel.\n" +
-                "    * Auto-Play/Force Loop/Verbose Log Save are changed in their checkboxes.\n" +
-                "    * These settings are saved to settings.json.\n" +
-                "    * settings.json is stored beside the executable, with a fallback to %LOCALAPPDATA%\\FSB_BANK_Extractor when that location is read-only.\n\n" +
+                "    * Blank/Default: Uses Windows temporary directory.\n" +
+                "    * Browse...: Shows an error message and re-opens on selection failure.\n" +
+                "    * Direct Input: shows a MessageBox, keeps Settings open, and re-focuses the field on validation failure.\n" +
+                "    * Rejected: Drive roots, Windows/Program Files, user profile root, app install folder, file paths, unwritable paths, and names over 260 chars including workspace.\n" +
+                "    * Used for: Rebuild workspaces, decrypted copies, vgmstream caches, and fsbankcl cache.\n" +
+                "  - Temporary Folder check: If unavailable, confirm whether to continue in the default temp folder.\n" +
+                "  - Duplicate File Names: Choose Rename automatically, Overwrite, or Skip.\n" +
+                "  - Persistence: Saved in settings.json beside the executable, falling back to %LOCALAPPDATA%\\FSB_BANK_Extractor.\n\n" +
 
                 "● 9. Encrypted Files & Key Search\n" +
-                "  - When encrypted FSB/BANK files are loaded, the Encrypted files dialog lists file number, name, folder, key field, Search and Check controls.\n" +
-                "    * OK or Ctrl+Enter proceeds; after a failure, the key can be re-entered up to 3 times.\n" +
-                "    * Search All Automatically validates and applies a found key to other rows.\n" +
-                "  - Key validation:\n" +
-                "    * checks the FSB magic, version, sample count, header/data sizes and codec ID; if the 64-byte pre-check fails, a full validation fallback is used when appropriate.\n" +
-                "  - Password input:\n" +
-                "    * the field shows the key as typed and the row layout is DPI-scaled. Keys use Windows-1252 encoding.\n" +
-                "  - Decrypted copies:\n" +
-                "    * stored under %TEMP%\\FSBExtractorDecrypted or the configured Temporary Folder, restricted to the current user.\n" +
+                "  - Encrypted files window: opening encrypted FSB/BANK shows file number, name, folder, key field, Search, Check, and Search All Automatically.\n" +
+                "    * OK/Ctrl+Enter; up to 3 attempts per row.\n" +
+                "    * Search All Automatically: found keys are applied to other rows.\n" +
+                "  - Key Validation:\n" +
+                "    * Verifies FSB magic, version, sample count, header/data sizes, and codec ID.\n" +
+                "    * Full verification is used when the 64-byte pre-check is inconclusive. No fallback when both 64-byte checks return -1.\n" +
+                "  - Password input: shown as typed, DPI-aware, Windows-1252. Characters outside Windows-1252 may become '?'.\n" +
+                "  - Decrypted Copies: Stored in %TEMP%\\FSBExtractorDecrypted or configured Temporary Folder, current-user only. 64KB chunk streaming.\n" +
                 "  - Search:\n" +
-                "    * checks the container itself, its folder and subfolders, and the game root step by step; in Unity *.assets files it checks candidate tokens around the FMODStudioSettings marker.\n" +
-                "  - Automatic search limits:\n" +
-                "    * 15 seconds per search root; Unity *.assets is read as a 1GiB/64KB stream, bounded to 60,000 candidates, 2MiB per file, 64MiB total, depth 12 and at most 8 threads.\n" +
-                "  - Key reuse:\n" +
-                "    * validated keys are stored in the session/shared pool and reused for other files in the same session; rows without a validated key stay empty and empty rows are skipped.\n" +
-                "  - Cache/shared keys:\n" +
-                "    * Per-folder search caches (up to 32) are reused.\n" +
-                "    * Up to 16 keys are tried per search from a shared pool of up to 256.\n" +
-                "  - Rebuild output:\n" +
-                "    * decryption uses temporary copies; rebuilt output is plaintext and is not re-encrypted, so do not overwrite the original; save to another name/location.\n\n" +
+                "    * First: same-folder Unity *.assets; container strings and 4+ repeated zero bytes.\n" +
+                "    * Second: folder, subfolder, and game root.\n" +
+                "  - Search limits:\n" +
+                "    * 15s per search root; Unity assets 1GiB/64KB streams.\n" +
+                "    * 60,000 candidates, 2MiB per file, 64MiB total, depth 12, 8 threads.\n" +
+                "    * Folders 4,096; per-asset markers 32 and candidates 64; per-folder candidates 4,096.\n" +
+                "  - Key reuse: Validated keys are cached in the session/shared pool and tried on remaining files. The shared key pool (max 256, 16 per search) is checked first; the folder cache (partial 1 min, complete 2 min, max 32) is reused.\n" +
+                "  - Rebuild output: Decrypted outputs are plaintext, not re-encrypted. Do not overwrite originals; save to a new name/location.\n\n" +
 
-                "● 10. Shortcuts\n" +
+                "● 10. Keyboard Shortcuts\n" +
                 "  - Ctrl+O: Open File\n" +
                 "  - Ctrl+Shift+O: Open Folder\n" +
                 "  - Ctrl+E: Extract Checked\n" +
                 "  - Ctrl+Shift+E: Extract All\n" +
                 "  - Ctrl+Shift+C: Export CSV\n" +
-                "  - Ctrl+F: Search\n" +
-                "  - Alt+F4: Exit\n" +
-                "  - F1: Help\n\n" +
+                "  - Ctrl+F: Search filter\n" +
+                "  - ESC: Cancel active extraction or operation\n" +
+                "  - F1: Help\n" +
+                "  - Alt+F4: Exit\n\n" +
 
-                "● 11. Troubleshooting\n" +
-                "  - Empty list:\n" +
-                "    * the file may be encrypted, or use a layout unsupported by FMOD or the in-house parser. Check Encrypted files and the logs.\n" +
-                "  - No sound:\n" +
-                "    * the codec may be unsupported, encrypted or the payload may be damaged. First check whether WAV extraction succeeds.\n" +
-                "  - FSB5 rebuild failure:\n" +
-                "    * verify fsbankcl.exe plus Qt6Core/Gui/Network/Widgets, libfsbvorbis64 and opus DLLs in runtime\\fmod\\fsbank, then check the target format and original size/window.\n" +
-                "  - FSB5 CELT rebuild:\n" +
-                "    * an inconclusive revision shows a forced 0.6.1/0.11.0 choice; cancelling skips the build.\n" +
-                "  - XMA/AT9:\n" +
-                "    * playback and extraction only; rebuild fails because no encoder is available.\n" +
-                "  - FMOD initialization failure:\n" +
-                "    * Check that runtime\\fmod\\native contains DLLs matching the executable architecture.\n" +
-                "    * The GitHub source distribution does not include the FMOD runtime or FSBank DLLs; prepare them separately.\n" +
-                "  - Details:\n" +
-                "    * inspect ErrorLog/Crash/Extraction/Rebuild logs and enable Verbose Log Save.\n\n" +
+                "● 11. Troubleshooting (FAQ)\n" +
+                "  - Empty List: The archive may be encrypted or use an unsupported layout. Check the Encrypted files window and logs.\n" +
+                "  - No Sound: Codec may be unsupported, encrypted, or corrupted. Verify whether WAV extraction succeeds first.\n" +
+                "  - FSB5 Rebuild Failure: Verify fsbankcl.exe, Qt6Core/Gui/Network/Widgets, libfsbvorbis64, and opus.dll in runtime\\fmod\\fsbank; verify target format and original window size.\n" +
+                "  - FSB5 CELT Revision Error: When 0.6.1/0.11.0 detection is ambiguous, pick the version in the prompt dialog.\n" +
+                "  - XMA/AT9 Rebuilding: Playback and extraction only; rebuild fails due to lack of encoders.\n" +
+                "  - FMOD Init Failure: Ensure runtime\\fmod\\native contains architecture-matched DLLs (x64 for _x64.exe, x86 for _x86.exe). GitHub release ZIPs and source trees exclude FMOD/FSBank DLLs; prepare them separately.\n" +
+                "  - Opus DLL: Check runtime\\opus\\x86\\opus.dll (x86) / runtime\\opus\\x64\\opus.dll (x64). The FSBank copy is runtime\\fmod\\fsbank\\opus.dll.\n" +
+                "  - Detailed traces: Check logs\\ErrorLog_*, crash_*, ExtractionLog_*, and RebuildLog_* files; enable Verbose Log Save.\n\n" +
 
-                "● 12. License Information\n" +
-                "  - Project code (excluding FMOD Engine): GNU General Public License v3.0 - LICENSE\n" +
-                "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. - FMOD EULA - LICENSES\\FMOD_LICENSE.TXT\n" +
-                "  - Icon: generated with Google AI Studio's Gemini 2.5 Flash Image model\n" +
-                "  - MIT:\n" +
-                "    * LibAtrac9 - LICENSES\\LIBATRAC9_LICENSE.txt\n" +
-                "    * NLayer - LICENSES\\NLAYER_LICENSE.txt\n" +
-                "    * Newtonsoft.Json - LICENSES\\NEWTONSOFT_JSON_LICENSE.txt\n" +
-                "    * guessfsb - LICENSES\\GUESSFSB_LICENSE.txt\n" +
-                "    * VGAudio - LICENSES\\VGAUDIO_LICENSE.txt\n" +
-                "    * Fmod5Sharp - LICENSES\\FMOD5SHARP_LICENSE.txt\n" +
-                "  - LGPL-2.1-or-later:\n" +
-                "    * FFmpeg XMA - LICENSES\\FFMPEG_XMA_LICENSE.txt\n" +
-                "    * TwoLAME - LICENSES\\TWOLAME_LICENSE.txt\n" +
-                "  - LGPL-2.0-or-later: LAME - LICENSES\\LAME_LICENSE.txt\n" +
-                "  - LGPLv3: Qt 6.5.3 - LICENSES\\QT_LICENSE.txt\n" +
-                "  - LGPL-2.1: xma2-rs - LICENSES\\XMA2_RS_LICENSE.txt\n" +
-                "  - BSD 3-Clause:\n" +
-                "    * libcelt 0.6.1 - LICENSES\\LIBCELT-0061_LICENSE.txt\n" +
-                "    * libvorbis - LICENSES\\LIBVORBIS_LICENSE.txt\n" +
-                "    * libogg - LICENSES\\LIBOGG_LICENSE.txt\n" +
-                "    * Opus - LICENSES\\OPUS_LICENSE.txt\n" +
-                "  - BSD 2-Clause: libcelt 0.11.0 - LICENSES\\LIBCELT-0110_LICENSE.txt\n" +
-                "  - GPL-2.0-or-later: fsbext - LICENSES\\FSBEXT_LICENSE.txt\n" +
-                "  - ISC: vgmstream - LICENSES\\VGMSTREAM_LICENSE.txt\n" +
-                "  - Reference-only:\n" +
-                "    * FMOD Ex 4.44.64 legacy tools: FMOD EULA - LICENSES\\FMOD_LICENSE.TXT\n" +
-                "    * QuickBMS: GPL-2.0-or-later - source/binaries not included\n" +
-                "    * FMODSoundBankEditor: unmarked license - no code or data used\n" +
-                "    * Sound Modding: no license - methodology reference only\n" +
-                "  - Full license texts: the 19 files under LICENSES\\\n\n" +
+                "● 12. License\n" +
+                "  * Program:\n" +
+                "  - Program source code: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
+                "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
+                "  - Program icon: Made with Gemini 2.5 Flash Image. Distributed under the same GPL-3.0 as the program source code.\n" +
+                "  * Third-party:\n" +
+                "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
+                "  - LGPL-2.1-or-later: FFmpeg XMA, TwoLAME\n" +
+                "  - LGPL-2.0-or-later: LAME\n" +
+                "  - LGPLv3: Qt 6.5.3\n" +
+                "  - LGPL-2.1: xma2-rs\n" +
+                "  - BSD 3-Clause: libcelt 0.6.1, libvorbis, libogg, Opus\n" +
+                "  - BSD 2-Clause: libcelt 0.11.0\n" +
+                "  - GPL-2.0-or-later: fsbext\n" +
+                "  - ISC License: vgmstream\n" +
+                "  - License Notices: Full legal texts are available in the 19 files located under LICENSES\\.\n\n" +
 
-                "● 13. Special Thanks\n" +
-                "  * Original ideas and references:\n" +
-                "    - id-daemon: FMOD API based FSB extraction idea through fsb_aud_extr\n" +
-                "    - Luigi Auriemma: fsbext and encrypted-FSB key exposure/permutation information\n" +
-                "    - hcs64: structural key validation approach in guessfsb\n" +
-                "    - Invo: original 8-bit permutation used by Guitar Hero III FSB Decryptor\n" +
-                "  * Issue and feature contributors:\n" +
-                "    - Redelax (GitHub): duplicate output filename overwrite problem and _1/_2 suffix proposal\n" +
-                "    - immortalx74 (GitHub): original-or-smaller rebuild rule, index preservation and multi-select\n" +
-                "    - TigerShota (GitHub): large BANK duplicate-name, list view, Index Tools and Open File Location\n" +
-                "    - rayman3003 (GitHub): Same as source file extraction path proposal\n" +
-                "    - ValtteriB77 (GitHub): batch rebuild need and Auto-Match partial-name search proposal\n" +
-                "    - BekinTech (GitHub): large-FSB extraction performance case and sample files\n" +
-                "    - Hayal11 (GitHub): Shift2VO.bank tail truncation case and Fmod5Sharp comparison\n" +
-                "    - ELKENXVI (GitHub): WRC Generations tail truncation and duplicate voice report\n" +
-                "    - FomkaWyverno (GitHub): 7,680ms start-truncation case and reproduction file\n" +
-                "  * Code and library references:\n" +
-                "    * FSB structure/extraction: fsbext, guessfsb, vgmstream\n" +
-                "    * Codecs: libcelt, TwoLAME, LAME, libvorbis/libogg, libopus, LibAtrac9, NLayer\n" +
-                "    * XMA/FMOD: FFmpeg XMA, xma2-rs, FMOD/FSBank, FMOD Ex, FMODSoundBankEditor\n" +
-                "    * Other: QuickBMS, Sound Modding\n" +
-                "  * Full sources: see README.md Special Thanks & References for all source links.\n";
+                "● 13. Special Thanks & References\n" +
+                "  * Foundational ideas & references:\n" +
+                "  - id-daemon: FMOD API based FSB extraction idea through fsb_aud_extr\n" +
+                "  - Luigi Auriemma: fsbext and encrypted-FSB key exposure/permutation information\n" +
+                "  - hcs64: structural key validation approach in guessfsb\n" +
+                "  - Invo: original 8-bit permutation used by Guitar Hero III FSB Decryptor\n" +
+                "  * Issue reports & feature suggestions:\n" +
+                "  - Redelax: duplicate output filename overwrite problem and _1/_2 suffix proposal\n" +
+                "  - immortalx74: original-or-smaller rebuild rule, index preservation, and multi-select\n" +
+                "  - TigerShota: large BANK duplicate-name handling, list view, Index Tools, and Open File Location\n" +
+                "  - rayman3003: Same as source file extraction path proposal\n" +
+                "  - ValtteriB77: batch rebuild need and Auto-Match partial-name search proposal\n" +
+                "  - BekinTech: large-FSB extraction performance case and sample files\n" +
+                "  - Hayal11: Shift2VO.bank tail truncation case and Fmod5Sharp comparison\n" +
+                "  - ELKENXVI: WRC Generations tail truncation and duplicate voice report\n" +
+                "  - FomkaWyverno: 7,680ms start-truncation case and reproduction file\n" +
+                "  * Code & libraries:\n" +
+                "  - FSB Structure & Extraction: fsbext, guessfsb, vgmstream, QuickBMS\n" +
+                "  - Codecs: libcelt, TwoLAME, LAME, libvorbis/libogg, libopus, LibAtrac9, NLayer\n" +
+                "  - XMA & FMOD: FFmpeg XMA, xma2-rs, FMOD/FSBank, FMOD Ex, FMODSoundBankEditor\n";
 
-            richTextBoxKorean.Text = helpTextKR;
-            richTextBoxEnglish.Text = helpTextEN;
-
-            richTextBoxKorean.Select(0, 0);
-            richTextBoxEnglish.Select(0, 0);
+            return language == HelpLanguage.Korean ? helpTextKR : helpTextEN;
         }
         #endregion
     }

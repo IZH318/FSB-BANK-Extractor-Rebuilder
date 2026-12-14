@@ -4,13 +4,14 @@
  * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
- * This file contains the automated setup for Windows Forms controls (TabControl, RichTextBox, etc.).
+ * This file contains the automated setup for Windows Forms controls (language selector,
+ * section tree, and read-only content view).
  * It is managed by the Visual Studio Form Designer.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-11-05
+ *  - Last Update: 2026-12-14
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -44,92 +45,154 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private void InitializeComponent()
         {
             System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(HelpForm));
-            this.tabControlHelp = new System.Windows.Forms.TabControl();
-            this.tabPageKorean = new System.Windows.Forms.TabPage();
-            this.richTextBoxKorean = new System.Windows.Forms.RichTextBox();
-            this.tabPageEnglish = new System.Windows.Forms.TabPage();
-            this.richTextBoxEnglish = new System.Windows.Forms.RichTextBox();
-            this.tabControlHelp.SuspendLayout();
-            this.tabPageKorean.SuspendLayout();
-            this.tabPageEnglish.SuspendLayout();
+            this.panelHeader = new System.Windows.Forms.Panel();
+            this.lblLanguage = new System.Windows.Forms.Label();
+            this.cmbLanguage = new System.Windows.Forms.ComboBox();
+            this.btnExpandAll = new System.Windows.Forms.Button();
+            this.btnCollapseAll = new System.Windows.Forms.Button();
+            this.btnGitHubIssues = new System.Windows.Forms.Button();
+            this.splitContainer = new System.Windows.Forms.SplitContainer();
+            this.treeViewSections = new System.Windows.Forms.TreeView();
+            this.richTextBoxContent = new System.Windows.Forms.RichTextBox();
+            ((System.ComponentModel.ISupportInitialize)(this.splitContainer)).BeginInit();
+            this.splitContainer.Panel1.SuspendLayout();
+            this.splitContainer.Panel2.SuspendLayout();
+            this.splitContainer.SuspendLayout();
+            this.panelHeader.SuspendLayout();
             this.SuspendLayout();
             // 
-            // tabControlHelp
+            // panelHeader
             // 
-            this.tabControlHelp.Controls.Add(this.tabPageKorean);
-            this.tabControlHelp.Controls.Add(this.tabPageEnglish);
-            this.tabControlHelp.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.tabControlHelp.Location = new System.Drawing.Point(0, 0);
-            this.tabControlHelp.Name = "tabControlHelp";
-            this.tabControlHelp.SelectedIndex = 0;
-            this.tabControlHelp.Size = new System.Drawing.Size(838, 441);
-            this.tabControlHelp.TabIndex = 0;
+            this.panelHeader.Controls.Add(this.lblLanguage);
+            this.panelHeader.Controls.Add(this.cmbLanguage);
+            this.panelHeader.Controls.Add(this.btnExpandAll);
+            this.panelHeader.Controls.Add(this.btnCollapseAll);
+            this.panelHeader.Controls.Add(this.btnGitHubIssues);
+            this.panelHeader.Dock = System.Windows.Forms.DockStyle.Top;
+            this.panelHeader.Location = new System.Drawing.Point(0, 0);
+            this.panelHeader.Name = "panelHeader";
+            this.panelHeader.Size = new System.Drawing.Size(640, 40);
+            this.panelHeader.TabIndex = 0;
             // 
-            // tabPageKorean
+            // lblLanguage
             // 
-            this.tabPageKorean.Controls.Add(this.richTextBoxKorean);
-            this.tabPageKorean.Location = new System.Drawing.Point(4, 22);
-            this.tabPageKorean.Name = "tabPageKorean";
-            this.tabPageKorean.Padding = new System.Windows.Forms.Padding(3);
-            this.tabPageKorean.Size = new System.Drawing.Size(830, 415);
-            this.tabPageKorean.TabIndex = 0;
-            this.tabPageKorean.Text = "한국어 (KR)";
-            this.tabPageKorean.UseVisualStyleBackColor = true;
+            this.lblLanguage.AutoSize = true;
+            this.lblLanguage.Location = new System.Drawing.Point(9, 12);
+            this.lblLanguage.Name = "lblLanguage";
+            this.lblLanguage.Size = new System.Drawing.Size(33, 12);
+            this.lblLanguage.TabIndex = 0;
+            this.lblLanguage.Text = "언어:";
             // 
-            // richTextBoxKorean
+            // cmbLanguage
             // 
-            this.richTextBoxKorean.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.richTextBoxKorean.Location = new System.Drawing.Point(3, 3);
-            this.richTextBoxKorean.Name = "richTextBoxKorean";
-            this.richTextBoxKorean.ReadOnly = true;
-            this.richTextBoxKorean.Size = new System.Drawing.Size(824, 409);
-            this.richTextBoxKorean.TabIndex = 0;
-            this.richTextBoxKorean.Text = "";
+            this.cmbLanguage.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbLanguage.FormattingEnabled = true;
+            this.cmbLanguage.Location = new System.Drawing.Point(115, 9);
+            this.cmbLanguage.Name = "cmbLanguage";
+            this.cmbLanguage.Size = new System.Drawing.Size(130, 20);
+            this.cmbLanguage.TabIndex = 1;
             // 
-            // tabPageEnglish
+            // btnExpandAll
             // 
-            this.tabPageEnglish.Controls.Add(this.richTextBoxEnglish);
-            this.tabPageEnglish.Location = new System.Drawing.Point(4, 22);
-            this.tabPageEnglish.Name = "tabPageEnglish";
-            this.tabPageEnglish.Padding = new System.Windows.Forms.Padding(3);
-            this.tabPageEnglish.Size = new System.Drawing.Size(830, 415);
-            this.tabPageEnglish.TabIndex = 1;
-            this.tabPageEnglish.Text = "English (EN)";
-            this.tabPageEnglish.UseVisualStyleBackColor = true;
+            this.btnExpandAll.Location = new System.Drawing.Point(255, 9);
+            this.btnExpandAll.Name = "btnExpandAll";
+            this.btnExpandAll.Size = new System.Drawing.Size(90, 23);
+            this.btnExpandAll.TabIndex = 2;
+            this.btnExpandAll.Text = "모두 펼치기";
+            this.btnExpandAll.UseVisualStyleBackColor = true;
             // 
-            // richTextBoxEnglish
+            // btnCollapseAll
             // 
-            this.richTextBoxEnglish.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.richTextBoxEnglish.Location = new System.Drawing.Point(3, 3);
-            this.richTextBoxEnglish.Name = "richTextBoxEnglish";
-            this.richTextBoxEnglish.ReadOnly = true;
-            this.richTextBoxEnglish.Size = new System.Drawing.Size(824, 409);
-            this.richTextBoxEnglish.TabIndex = 0;
-            this.richTextBoxEnglish.Text = "";
+            this.btnCollapseAll.Location = new System.Drawing.Point(355, 9);
+            this.btnCollapseAll.Name = "btnCollapseAll";
+            this.btnCollapseAll.Size = new System.Drawing.Size(90, 23);
+            this.btnCollapseAll.TabIndex = 3;
+            this.btnCollapseAll.Text = "모두 접기";
+            this.btnCollapseAll.UseVisualStyleBackColor = true;
+            // 
+            // btnGitHubIssues
+            // 
+            this.btnGitHubIssues.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnGitHubIssues.Location = new System.Drawing.Point(501, 9);
+            this.btnGitHubIssues.Name = "btnGitHubIssues";
+            this.btnGitHubIssues.Size = new System.Drawing.Size(130, 23);
+            this.btnGitHubIssues.TabIndex = 4;
+            this.btnGitHubIssues.Text = "GitHub 피드백";
+            this.btnGitHubIssues.UseVisualStyleBackColor = true;
+            // 
+            // splitContainer
+            // 
+            this.splitContainer.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.splitContainer.FixedPanel = System.Windows.Forms.FixedPanel.Panel1;
+            this.splitContainer.Location = new System.Drawing.Point(0, 40);
+            this.splitContainer.Name = "splitContainer";
+            this.splitContainer.Panel1.Controls.Add(this.treeViewSections);
+            this.splitContainer.Panel1MinSize = 180;
+            this.splitContainer.Panel2.Controls.Add(this.richTextBoxContent);
+            this.splitContainer.Panel2MinSize = 300;
+            this.splitContainer.Size = new System.Drawing.Size(640, 320);
+            this.splitContainer.SplitterDistance = 220;
+            this.splitContainer.TabIndex = 1;
+            // 
+            // treeViewSections
+            // 
+            this.treeViewSections.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.treeViewSections.FullRowSelect = true;
+            this.treeViewSections.HideSelection = false;
+            this.treeViewSections.Location = new System.Drawing.Point(0, 0);
+            this.treeViewSections.Name = "treeViewSections";
+            this.treeViewSections.ShowLines = true;
+            this.treeViewSections.ShowNodeToolTips = true;
+            this.treeViewSections.ShowPlusMinus = true;
+            this.treeViewSections.ShowRootLines = true;
+            this.treeViewSections.Size = new System.Drawing.Size(220, 320);
+            this.treeViewSections.TabIndex = 0;
+            // 
+            // richTextBoxContent
+            // 
+            this.richTextBoxContent.BackColor = System.Drawing.Color.White;
+            this.richTextBoxContent.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
+            this.richTextBoxContent.DetectUrls = false;
+            this.richTextBoxContent.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.richTextBoxContent.Location = new System.Drawing.Point(0, 0);
+            this.richTextBoxContent.Name = "richTextBoxContent";
+            this.richTextBoxContent.ReadOnly = true;
+            this.richTextBoxContent.ScrollBars = System.Windows.Forms.RichTextBoxScrollBars.Vertical;
+            this.richTextBoxContent.Size = new System.Drawing.Size(416, 320);
+            this.richTextBoxContent.TabIndex = 0;
+            this.richTextBoxContent.Text = "";
+            this.richTextBoxContent.WordWrap = true;
             // 
             // HelpForm
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 12F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(838, 441);
-            this.Controls.Add(this.tabControlHelp);
+            this.ClientSize = new System.Drawing.Size(640, 360);
+            this.Controls.Add(this.splitContainer);
+            this.Controls.Add(this.panelHeader);
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
             this.Name = "HelpForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "도움말(Help)";
-            this.tabControlHelp.ResumeLayout(false);
-            this.tabPageKorean.ResumeLayout(false);
-            this.tabPageEnglish.ResumeLayout(false);
+            this.panelHeader.ResumeLayout(false);
+            this.panelHeader.PerformLayout();
+            this.splitContainer.Panel1.ResumeLayout(false);
+            this.splitContainer.Panel2.ResumeLayout(false);
+            this.splitContainer.ResumeLayout(false);
             this.ResumeLayout(false);
-
+            this.PerformLayout();
         }
 
         #endregion
 
-        private System.Windows.Forms.TabControl tabControlHelp;
-        private System.Windows.Forms.TabPage tabPageKorean;
-        private System.Windows.Forms.RichTextBox richTextBoxKorean;
-        private System.Windows.Forms.TabPage tabPageEnglish;
-        private System.Windows.Forms.RichTextBox richTextBoxEnglish;
+        private System.Windows.Forms.Panel panelHeader;
+        private System.Windows.Forms.Label lblLanguage;
+        private System.Windows.Forms.ComboBox cmbLanguage;
+        private System.Windows.Forms.Button btnExpandAll;
+        private System.Windows.Forms.Button btnCollapseAll;
+        private System.Windows.Forms.Button btnGitHubIssues;
+        private System.Windows.Forms.SplitContainer splitContainer;
+        private System.Windows.Forms.TreeView treeViewSections;
+        private System.Windows.Forms.RichTextBox richTextBoxContent;
     }
 }
