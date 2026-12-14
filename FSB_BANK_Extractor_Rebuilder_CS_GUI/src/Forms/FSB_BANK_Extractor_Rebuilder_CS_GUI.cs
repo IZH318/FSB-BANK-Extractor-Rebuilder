@@ -30,7 +30,7 @@
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
  *  - Primary Test Platform: Windows 10 64-bit
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-15
  */
 
 using System;
@@ -281,8 +281,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Restore the saved options before their handlers are attached, so applying the saved state is not
             // mistaken for a user change and persisted again.
             chkAutoPlay.Checked = AppSettings.AutoPlayOnSelect;
-            chkLoop.Checked = AppSettings.ForceLoop;
-            chkVerboseLog.Checked = AppSettings.VerboseLog;
+            chkLoop.Checked = AppSettings.LoopPlayback;
+            chkVerboseLog.Checked = AppSettings.SaveDetailedLogs;
             chkAutoPlay.CheckedChanged += BehaviorOption_CheckedChanged;
             chkVerboseLog.CheckedChanged += BehaviorOption_CheckedChanged;
             chkLoop.CheckedChanged += chkLoop_CheckedChanged;

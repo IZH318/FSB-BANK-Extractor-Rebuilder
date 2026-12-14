@@ -21,7 +21,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: Newtonsoft.Json
- *  - Last Update: 2026-12-11
+ *  - Last Update: 2026-12-15
  */
 
 using System;
@@ -69,11 +69,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Default for the Auto-Play on Select option.</summary>
         private const bool DefaultAutoPlayOnSelect = true;
 
-        /// <summary>Default for the Force Loop option.</summary>
-        private const bool DefaultForceLoop = false;
+        /// <summary>Default for the Loop Playback option.</summary>
+        private const bool DefaultLoopPlayback = false;
 
-        /// <summary>Default for the Verbose Log Save option.</summary>
-        private const bool DefaultVerboseLog = false;
+        /// <summary>Default for the Save Detailed Logs option.</summary>
+        private const bool DefaultSaveDetailedLogs = false;
 
         /// <summary>Name of the rebuild workspace folder under the temporary folder.</summary>
         internal const string RebuildRootFolderName = "FsbRebuildTool";
@@ -136,11 +136,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>Saved Auto-Play on Select option.</summary>
         private static bool _autoPlayOnSelect = DefaultAutoPlayOnSelect;
 
-        /// <summary>Saved Force Loop option.</summary>
-        private static bool _forceLoop = DefaultForceLoop;
+        /// <summary>Saved Loop Playback option.</summary>
+        private static bool _loopPlayback = DefaultLoopPlayback;
 
-        /// <summary>Saved Verbose Log Save option.</summary>
-        private static bool _verboseLog = DefaultVerboseLog;
+        /// <summary>Saved detailed-log option.</summary>
+        private static bool _saveDetailedLogs = DefaultSaveDetailedLogs;
 
         #endregion
         #region Temporary Folder Properties
@@ -343,19 +343,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Gets the saved Force Loop option.
+        /// Gets the saved Loop Playback option.
         /// </summary>
-        internal static bool ForceLoop
+        internal static bool LoopPlayback
         {
-            get { return _forceLoop; }
+            get { return _loopPlayback; }
         }
 
         /// <summary>
-        /// Gets the saved Verbose Log Save option.
+        /// Gets the saved detailed-log option.
         /// </summary>
-        internal static bool VerboseLog
+        internal static bool SaveDetailedLogs
         {
-            get { return _verboseLog; }
+            get { return _saveDetailedLogs; }
         }
 
         #endregion
@@ -588,17 +588,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Saves the playback and logging options.
         /// </summary>
         /// <param name="autoPlayOnSelect">Whether selecting an item starts playback.</param>
-        /// <param name="forceLoop">Whether playback always loops.</param>
-        /// <param name="verboseLog">Whether extraction and rebuild write detailed logs.</param>
-        internal static void SaveBehaviorSettings(bool autoPlayOnSelect, bool forceLoop, bool verboseLog)
+        /// <param name="loopPlayback">Whether playback repeats the loop range or whole sound.</param>
+        /// <param name="saveDetailedLogs">Whether extraction and rebuild write detailed logs.</param>
+        internal static void SaveBehaviorSettings(bool autoPlayOnSelect, bool loopPlayback, bool saveDetailedLogs)
         {
             bool previousAutoPlay = _autoPlayOnSelect;
-            bool previousForceLoop = _forceLoop;
-            bool previousVerboseLog = _verboseLog;
+            bool previousLoopPlayback = _loopPlayback;
+            bool previousSaveDetailedLogs = _saveDetailedLogs;
 
             _autoPlayOnSelect = autoPlayOnSelect;
-            _forceLoop = forceLoop;
-            _verboseLog = verboseLog;
+            _loopPlayback = loopPlayback;
+            _saveDetailedLogs = saveDetailedLogs;
 
             try
             {
@@ -607,8 +607,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             catch (Exception)
             {
                 _autoPlayOnSelect = previousAutoPlay;
-                _forceLoop = previousForceLoop;
-                _verboseLog = previousVerboseLog;
+                _loopPlayback = previousLoopPlayback;
+                _saveDetailedLogs = previousSaveDetailedLogs;
             }
         }
 
@@ -781,8 +781,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _loudnessStandard = DefaultLoudnessStandard;
             _duplicatePolicy = DefaultDuplicatePolicy;
             _autoPlayOnSelect = DefaultAutoPlayOnSelect;
-            _forceLoop = DefaultForceLoop;
-            _verboseLog = DefaultVerboseLog;
+            _loopPlayback = DefaultLoopPlayback;
+            _saveDetailedLogs = DefaultSaveDetailedLogs;
         }
 
         /// <summary>
@@ -803,8 +803,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             if (data.Behavior != null)
             {
                 _autoPlayOnSelect = data.Behavior.AutoPlayOnSelect ?? DefaultAutoPlayOnSelect;
-                _forceLoop = data.Behavior.ForceLoop ?? DefaultForceLoop;
-                _verboseLog = data.Behavior.VerboseLog ?? DefaultVerboseLog;
+                _loopPlayback = data.Behavior.LoopPlayback ?? DefaultLoopPlayback;
+                _saveDetailedLogs = data.Behavior.SaveDetailedLogs ?? DefaultSaveDetailedLogs;
             }
 
             if (data.Analyzer != null)
@@ -934,8 +934,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 Behavior = new BehaviorSettings
                 {
                     AutoPlayOnSelect = _autoPlayOnSelect,
-                    ForceLoop = _forceLoop,
-                    VerboseLog = _verboseLog
+                    LoopPlayback = _loopPlayback,
+                    SaveDetailedLogs = _saveDetailedLogs
                 }
             };
 
@@ -1180,13 +1180,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             [JsonProperty("autoPlayOnSelect")]
             public bool? AutoPlayOnSelect { get; set; }
 
-            /// <summary>Gets or sets whether playback always loops.</summary>
-            [JsonProperty("forceLoop")]
-            public bool? ForceLoop { get; set; }
+            /// <summary>Gets or sets whether playback repeats the loop range or whole sound.</summary>
+            [JsonProperty("loopPlayback")]
+            public bool? LoopPlayback { get; set; }
 
             /// <summary>Gets or sets whether extraction and rebuild write detailed logs.</summary>
-            [JsonProperty("verboseLog")]
-            public bool? VerboseLog { get; set; }
+            [JsonProperty("saveDetailedLogs")]
+            public bool? SaveDetailedLogs { get; set; }
         }
         #endregion
     }

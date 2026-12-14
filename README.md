@@ -49,7 +49,7 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 
 - **파일 컨테이너 지원 (`.fsb` / `.bank`)**: `.fsb` 파일을 직접 열거나 `.bank`(RIFF) 내부의 FSB 컨테이너를 자동 탐지합니다.
 - **출력 경로 및 파일명 규칙**: 원본 경로 기준 하위 폴더 생성, Sub-Sound 이름 기반 WAV 저장, 특수 기호 치환, UTF-8 경로를 지원합니다. (CLI: `-res`·`-exe`·`-o` / GUI: 저장 위치 3종 선택)
-- **상세 로그 및 진행률 표시**: CLI는 콘솔 `[INFO]`·`[WARNING]`·`[ERROR]` 및 서브사운드 진행률을, GUI는 TSV 로그·오류 로그 분리 기록과 진행률 바·처리 용량을 표시합니다.
+- **상세 로그 및 진행률 표시**: CLI는 콘솔 오류·경고 메시지와 상세 로그의 `[INFO]`·`[WARNING]`·`[ERROR]` 태그 및 서브사운드 진행률을, GUI는 TSV 로그·오류 로그 분리 기록과 진행률 바·처리 용량을 표시합니다.
 - **구현 언어 및 FMOD 버전**: C++17과 C#으로 작성했습니다. FMOD Engine은 CLI v2.03.06, GUI v2.1.0까지 v2.03.06, v3.0.0부터 v2.03.11을 사용합니다.
 
 ### CLI 버전 기능 (v1.1.0 기준 · 신규 개발 중단)
@@ -60,7 +60,7 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 ### GUI 버전 기능 (v3.4.0 기준)
 
 - **자체 파싱 및 17개 코덱 디코딩 (외부 CLI 불필요)**
-  - FSB1~4 헤더와 FSB5 샘플 테이블을 자체 파서로 직접 읽고 열거합니다. (`.bank` 내 단일 스트림 FSB5 및 끝부분 패딩이 최대 32바이트 부족한 파일 포함, `.bank` 내부 청크 최대 4,096개)
+  - FSB1~4 헤더와 FSB5 샘플 테이블을 자체 파서로 직접 읽고 열거합니다. (`.bank` 내 단일 스트림 FSB5 및 끝부분 패딩이 최대 32바이트 부족한 파일 포함, 컨테이너 스캔당 최대 4,096개 청크)
   - 17개 코덱(PCM 8/16/24/32/Float, FSB/Xbox IMA, MP2/MP3+NLayer 폴백, CELT 0.6.1/0.11.0, Ogg Vorbis/Vorbis/FADPCM, VAG, GC-ADPCM, ATRAC9, XMA1/2, Opus)을 외부 도구 없이 메모리에서 직접 디코딩합니다.
   - 재생과 추출은 가급적 같은 인메모리 디코드 경로를 사용하며, 레거시 FSB3~4 Ogg/CELT처럼 자체 디코더가 처리하지 못하는 예외는 `vgmstream-cli.exe` 폴백을 사용합니다.
 
@@ -74,7 +74,7 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 - **암호화 파일 자동 키 탐색 및 일괄 복호화**
   - UI 가상화가 적용된 일괄 복호화 창(비밀번호 입력값 그대로 표시 및 고해상도 DPI 스케일링 지원)에서 개별 검색(**Search**), 수동 확인(**Check**), 일괄 검색(**Search All Automatically**)을 지원합니다.
   - 내장 키 DB 없이 공유 키 풀을 먼저 대조한 뒤 1차(동일 폴더 Unity `*.assets` 1 GiB 이하 64KB 스트리밍 스캔 + 컨테이너 내부 문자열·4자 이상 반복 0 바이트) → 2차(폴더·하위 디렉터리·게임 루트) 순으로 키를 찾고, 헤더/샘플 테이블 구조 검증으로 유효성을 판별합니다.
-  - FSB1~5 및 `.bank`를 스트리밍 복호화하여 현재 사용자만 접근 가능한 임시 하위 폴더(`FSBExtractorDecrypted`)에 격리 저장하며, 확인된 키는 같은 세션에 우선 재사용하고 저장소 입출력 오류·메모리 부족 오류를 잘못된 키와 구분해 보고합니다. FSB/BANK 페이로드는 64KB 청크로 스트리밍 복호화합니다.
+  - FSB1~5 및 `.bank`를 스트리밍 복호화하여 현재 사용자만 접근 가능한 임시 하위 폴더(`FSBExtractorDecrypted`)에 격리 저장하며, 확인된 키는 같은 세션에 우선 재사용하고 저장소 입출력 오류·메모리 부족 오류를 잘못된 키와 구분해 보고합니다. FSB 전체 컨테이너는 1MiB, `.bank` 내장 페이로드는 64KB 청크로 스트리밍 복호화합니다.
   - 비밀번호는 Windows-1252로 인코딩하며, 범위 밖 문자는 `?`로 변환되어 실패할 수 있습니다. 64바이트 사전 확인에서 판정이 보류되면 전체 구조 검증으로 폴백하지만, 양쪽 프로브가 모두 `-1`(확정 실패)이면 폴백하지 않습니다.
   - 탐색 상한: 폴더 4,096개, Unity asset당 마커 32개·후보 64개, 폴더당 후보 4,096개, 폴더 캐시 1분/2분(최대 32개), 공유 키 풀 256개 저장·16개 우선 대조.
 
@@ -82,10 +82,10 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
   - 실행 파일 옆 `settings.json`(쓰기 불가 시 `%LOCALAPPDATA%\FSB_BANK_Extractor\settings.json`)에 설정을 영구 저장합니다.
   - **임시 폴더 설정**: 리빌드 작업 공간, 복호화 사본, 외부 디코더 임시 파일, `fsbankcl -cache_dir` 경로를 원하는 드라이브/폴더로 통합 변경하고 유효성을 검사합니다. 드라이브 루트·Windows/Program Files·사용자 프로필 루트·앱 설치 폴더·파일 경로·쓰기 불가 경로·워크스페이스명 포함 260자 초과는 거부합니다. 기본 `%TEMP%` 사용 시 fsbankcl 캐시는 `Documents\FMOD SoundBank Generator\Cache`를 사용합니다.
   - **중복 파일명 처리 정책**: 추출 시 동일 파일명이 이미 있으면 자동 이름 변경(`_1`, `_2`), 덮어쓰기, 건너뛰기(`Skipped` 별도 집계) 중 선택할 수 있습니다.
-  - 추출 경로 설정, 동작 옵션(`Auto-Play on Select`, `Force Loop`, `Verbose Log Save`), `Audio Analyzer` 도구/패널 상태를 자동 저장·복원합니다.
+  - 추출 경로 설정, 동작 옵션(`Auto-Play on Select`, `Loop Playback`, `Save Detailed Logs`), `Audio Analyzer` 도구/패널 상태를 자동 저장·복원합니다.
 
 - **실시간 오디오 분석기 및 미리듣기**
-  - 파형, 스펙트럼, 스펙트로그램, 벡터스코프, 오실로스코프를 더블 버퍼링으로 표시하고 채널별 RMS/Peak, 클리핑 횟수(LED 최소 500ms 점등), DC 오프셋(미측정 시 `n/a`)을 측정합니다.
+  - 파형, 스펙트럼, 스펙트로그램, 오실로스코프를 더블 버퍼링으로, 벡터스코프는 삼중 버퍼링으로 표시하고 채널별 RMS/Peak, 클리핑 횟수(LED 최소 500ms 점등), DC 오프셋(미측정 시 `n/a`)을 측정합니다.
   - EBU R 128 등 방송 표준 프리셋 기준으로 LUFS와 True Peak(dBTP)를 계산하며, 벡터스코프 지연 시간 및 주파수 분석 축(FFT·스펙트럼·스펙트로그램)을 출력 샘플레이트 기준으로 보정합니다.
   - 5ms 믹서 타이머와 16ms 출력 버퍼·16ms 분석기 렌더 타이머로 반응성을 높였으며, 첫 선택 시 즉시 재생하고 빠른 연속 선택은 120ms 디바운스 후 50ms 세션 정리 지연을 거칩니다. FMOD Studio 서스테인(`Sustaining`) 재생 상태 및 재생 오류 정확한 보고를 지원합니다.
 
@@ -343,6 +343,9 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **로그 일원화 · 메뉴 정리 · 탐색기 폴더 선택기**
     - 상세 TSV 로그, 오류 로그, 크래시 로그를 모두 실행 파일 폴더의 `logs\` 하위로 통일했습니다.
     - `File` 메뉴 4구획 고정 배치 및 상단 `File → View → Tools` 순서 정리, 모든 폴더 선택창에 Windows 탐색기 스타일 선택기를 적용했습니다.
+  - **동작 옵션 라벨 정리**
+    - 재생 옵션 `Force Loop`를 `Loop Playback`으로 변경해 루프 구간/전체 반복 동작을 명확히 표시합니다.
+    - 로그 옵션 `Verbose Log Save`를 `Save Detailed Logs`로 변경해 상세 로그 저장 기능을 명확히 표시합니다.
   - **재생 · 분석기 보정**
     - 16ms 출력 버퍼 및 16ms 렌더 타이머, 첫 클릭 즉시 재생, Studio 서스테인(`Sustaining`) 재생 상태 및 스트림 오류 보고, 벡터스코프 지연 시간 및 주파수 분석 축(FFT·스펙트럼·스펙트로그램)의 출력 샘플레이트 보정, 클립 LED 최소 500ms 점등, 미측정 시 `n/a` 표시, 전체 통계 초기화를 적용했습니다.
 
@@ -913,7 +916,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **Select Range**: `100-200, 305` 형식으로 최대 100,000개까지 일괄 체크합니다. (쉼표나 하이픈 입력 시 Select Range, 단일 숫자 입력 시 Jump to Index로 자동 전환)
 - **상세 정보 (Details 패널)**: 항목 선택 시 우측 패널에 포맷, 채널, 샘플레이트, 재생 시간, 비트 심도, 루프 구간, 3D Sound 설정, 메타데이터 태그, Sync Points, 데이터 오프셋·크기, Bank/Event/Bus 경로 및 GUID를 표시합니다.
 - **오디오 재생**: 하단 패널의 **Play (▶)** / **Pause (||)**, **Stop (■)**, 탐색 바(Seek Bar), 시간 표시(`00:00.000 / 00:00.000`), 볼륨 슬라이더(0~100%, 기본 70%)를 사용합니다.
-  - **Force Loop**: 루프 구간(없으면 전체)을 반복 재생합니다. 체크 해제 시 루프 사운드도 1회만 재생 후 정지합니다.
+  - **Loop Playback**: 루프 구간(없으면 전체)을 반복 재생합니다. 체크 해제 시 루프 사운드도 1회만 재생 후 정지합니다.
   - **Auto-Play on Select**(기본 활성화): 첫 선택은 즉시 재생하고, 빠른 연속 선택은 120ms 디바운스 후 이전 세션을 정리하며, 정리 후 50ms 지연해 재생합니다. 항목 더블클릭으로도 바로 재생됩니다.
 - **데이터 복사**: **Copy Name**(모든 노드), **Copy Path**(트리·검색 오디오 노드는 원본 파일 경로, 그 외 노드는 트리 계층 경로), **Copy GUID**(Event / Bank 노드)를 지원합니다.
 
@@ -1000,7 +1003,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
     - 상단 타임라인 파형과 재생 위치선을 표시합니다. 2채널 이상 스테레오는 우측 Vectorscope로 좌우 위상 상관관계(Lissajous)를 표시합니다(2채널 미만 시 Stereo Required, 모노 1채널도 Oscilloscope 지원).
     - 중앙 2개 패널은 드롭다운으로 Spectrum, Spectrogram, Oscilloscope 중 원하는 화면을 선택하고 가운데 슬라이더로 분할 비율을 조절합니다.
     - 상단 슬라이더로 Meter Response(0~99%, 기본 70%)과 Peak Hold(0~3000ms, 기본 2000ms)를 설정합니다.
-    - 우측 하단에서 채널별 실시간 RMS, Sample Peak Max, Clip Events(0dBFS 이상 이벤트 횟수 · 클립 LED 최소 500ms 점등), DC Offset(미측정 시 `n/a`), **LUFS**, **True Peak(dBTP)** 를 측정합니다(측정 불가 시 `n/a`).
+    - 우측 하단에서 채널별 실시간 RMS, Sample Peak Max, Clip Events(0dBFS 근처, 임계값 32767/32768 이상 이벤트 횟수 · 클립 LED 최소 500ms 점등), DC Offset(미측정 시 `n/a`), **LUFS**, **True Peak(dBTP)** 를 측정합니다(측정 불가 시 `n/a`).
     - 벡터스코프 지연 시간과 주파수 분석 축(FFT·스펙트럼·스펙트로그램)을 출력 샘플레이트 기준으로 보정합니다.
     - 방송 표준(EBU R 128, ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770) 선택과 **Reset** 버튼 전체 통계 초기화를 지원합니다. 메인 창 볼륨 변경 시 측정값 왜곡 방지를 위해 자동 초기화됩니다.
 
@@ -1008,7 +1011,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
 - **환경 설정 (`File > Settings...`)**: 임시 폴더(작업 공간·복호화 사본·외부 디코더 임시·`fsbankcl -cache_dir` 통합 경로) 및 추출 시 중복 파일명 처리 정책(`Rename automatically` / `Overwrite` / `Skip`)을 설정하며, 실행 폴더(또는 `%LOCALAPPDATA%\FSB_BANK_Extractor\`)의 `settings.json`에 저장합니다.
 - **CSV 내보내기 (`Ctrl + Shift + C`)**: **File > Export List to CSV...** 로 전체 목록 및 상세 속성을 UTF-8(BOM) CSV 파일로 저장합니다(엑셀 수식 오작동 방어 및 암호화 원본 파일명 유지).
-- **상세 로그 기록**: **Verbose Log Save** 체크 시 일괄 추출(`ExtractionLog_*.log`), 단일 추출(`ExtractionLog_Single_*.log`), 리빌드(`RebuildLog_*.log`) 상세 로그를 **실행 파일 폴더의 `logs\` 하위 폴더**에 TSV(탭 구분 텍스트) 형식으로 기록합니다. (쓰기 불가 시 `%LOCALAPPDATA%\FSB_BANK_Extractor\logs\` 폴백)
+- **상세 로그 기록**: **Save Detailed Logs** 체크 시 일괄 추출(`ExtractionLog_*.log`), 단일 추출(`ExtractionLog_Single_*.log`), 리빌드(`RebuildLog_*.log`) 상세 로그를 **실행 파일 폴더의 `logs\` 하위 폴더**에 TSV(탭 구분 텍스트) 형식으로 기록합니다. (쓰기 불가 시 `%LOCALAPPDATA%\FSB_BANK_Extractor\logs\` 폴백)
 - **도움말 및 종료**: **File** 메뉴의 **Help**(`F1`, 단축키 및 기능 설명서) · **About**(버전 및 빌드 정보) · **Exit**(`Alt + F4`, 작업 중 종료 시 확인 창 표시). 도움말 창 제목은 **도움말 및 라이선스 정보**이며, 헤더의 **GitHub 피드백** 버튼은 `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`를 엽니다.
 
 <BR>

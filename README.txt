@@ -90,7 +90,7 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
     |   |   |   +-- fmodstudio.dll    <-- (FMOD api\studio\lib\x86\fmodstudio.dll 복사)
     |   |   +-- x64\
     |   |       +-- fmod.dll          <-- (FMOD api\core\lib\x64\fmod.dll 복사)
-    |   |       +-- fmodstudio.dll    <-- (FMOD api\studio\lib\x86\fmodstudio.dll 복사)
+    |   |       +-- fmodstudio.dll    <-- (FMOD api\studio\lib\x64\fmodstudio.dll 복사)
     |   +-- fsbank\
     |       +-- fsbankcl.exe          <-- (FMOD bin\fsbankcl.exe 복사)
     |       +-- libfsbvorbis64.dll    <-- (FMOD bin\libfsbvorbis64.dll 복사)
@@ -102,38 +102,40 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
     +-- mp2\
     |   +-- x86\ (twolame.dll)
     |   +-- x64\ (twolame.dll)
+    |   +-- SOURCE\ (TwoLAME 0.4.0 source/build project)
     +-- mp3\
     |   +-- x86\ (libmp3lame.dll)
     |   +-- x64\ (libmp3lame.dll)
+    |   +-- SOURCE\ (LAME 3.100 source/build project)
     +-- opus\
     |   +-- x86\
     |   |   +-- opus.dll              <-- (FMOD api\fsbank\lib\x86\opus.dll 복사)
     |   +-- x64\
     |       +-- opus.dll              <-- (FMOD api\fsbank\lib\x64\opus.dll 복사)
     +-- vorbis\
-        +-- x86\ (libogg.dll, libvorbis.dll)
-        +-- x64\ (libogg.dll, libogg64.dll, libvorbis.dll)
+    |   +-- x86\ (libogg.dll, libvorbis.dll)
+    |   +-- x64\ (libogg.dll, libogg64.dll, libvorbis.dll)
 
 
 4. 코덱별 지원 현황 요약
 --------------------------------------------------------------------------------
 17개 코덱을 외부 CLI 없이 자체 파싱 및 인메모리 디코딩합니다.
 
-- PCM 8-bit / PCM 16-bit: 재생 O / 추출 O / 리빌드 O (FSB3~4 유지, FSB5 선택 또는 변환)
-- PCM 24/32-bit, Float: 재생 O / 추출 O / 리빌드 O (FSB5 변환 리빌드)
-- IMA ADPCM (FSB IMA): 재생 O / 추출 O / 리빌드 O (FSB3~4 유지, FSB5 FMOD 인식 시 변환)
-- Xbox IMA: 재생 O / 추출 O / 리빌드 O (FSB3~4 전용, 바이트 단위 일치 재인코딩)
-- MPEG Layer 2 (MP2): 재생 O / 추출 O / 리빌드 O (FSB3~4 유지, 짝수 다채널 지원)
-- MPEG Layer 3 (MP3): 재생 O / 추출 O / 리빌드 O (FSB3~4 유지, FSB5 변환 리빌드)
+- PCM 8-bit / PCM 16-bit: 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, FSB5 선택 또는 변환)
+- PCM 24/32-bit, Float: 재생 O / 추출 O / 리빌드 O (FSB5 전용, 변환 리빌드, 실제 파일 미검증)
+- IMA ADPCM (FSB IMA): 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, FSB5 동일 코덱 직접 기록)
+- Xbox IMA: 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, 1~2채널, 바이트 단위 일치 재인코딩)
+- MPEG Layer 2 (MP2): 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, 4채널 이상 짝수 다채널 지원)
+- MPEG Layer 3 (MP3): 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, FSB5 MPEG 동일 코덱 직접 기록(LAME) 또는 변환, FSB5 MPEG는 Rebuild Manager 진입에 fsbankcl.exe 필요)
 - CELT (0.6.1 / 0.11.0): 재생 O / 추출 O / 리빌드 O (FSB3~5 원본 위치 직접 기록 유지)
 - Ogg Vorbis (FSB3~4): 재생 O / 추출 O / 리빌드 O (원본 페이로드 크기 유지)
 - Vorbis (FSB5): 재생 O / 추출 O / 리빌드 O (fsbankcl 연동 및 품질 자동 탐색)
 - FADPCM (FSB5): 재생 O / 추출 O / 리빌드 O (fsbankcl 선택 빌드)
-- VAG (PS-ADPCM): 재생 O / 추출 O / 리빌드 O (FSB3~4 유지, 인터리브/논인터리브 지원)
-- GC-ADPCM: 재생 O / 추출 O / 리빌드 O (FSB3~4 계수 보유 샘플 한정, FSB5는 리빌드 불가)
+- VAG (PS-ADPCM): 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, 인터리브/논인터리브 지원, FSB5 VAG는 리빌드 불가)
+- GC-ADPCM: 재생 O / 추출 O / 리빌드 O (FSB1~4 계수 보유 샘플 한정, FSB5 동일 코덱 직접 기록)
 - ATRAC9 (AT9): 재생 O / 추출 O / 리빌드 X (공식 인코더 부재로 리빌드 불가)
 - XMA (XMA1/XMA2): 재생 O / 추출 O / 리빌드 X (공식 인코더 부재로 리빌드 불가)
-- Opus: 재생 O / 추출 O / 리빌드 X (fsbankcl 미지원으로 리빌드 불가)
+- Opus: 재생 O / 추출 O / 리빌드 O (FSB5 선택: Opus/Vorbis/FADPCM/PCM, fsbankcl 연동)
 
 
 5. 사용 방법
@@ -147,13 +149,14 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
   * Check: 직접 입력한 키 검증
   * Search All Automatically: 전체 파일 일괄 다단계 키 탐색
   * 유효 키 확인 후 OK(Ctrl + Enter)를 누르면 세션 내 다른 파일에도 자동 적용됩니다.
+  * 실패 시 최대 3회까지 다시 시도합니다.
 
 [탐색 및 재생]
 - 좌측 트리 뷰(Structure Explorer)에서 계층 구조를 탐색합니다.
 - 상단 Search(Ctrl + F)로 최대 5,000건까지 실시간 필터링할 수 있습니다.
 - 오디오 항목 우클릭 메뉴의 Index Tools(Select/Jump)... 로 인덱스 번호 이동 및
   대량 범위 선택(예: 100-200, 305)이 가능합니다.
-- Space 또는 하단 재생 컨트롤로 미리듣기가 가능하며, Force Loop 체크 시 루프 테스트를
+- 하단 재생 컨트롤 또는 항목 더블클릭으로 미리듣기가 가능하며, Loop Playback 체크 시 루프 테스트를
   지원합니다.
 
 [추출]
@@ -161,13 +164,18 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
   File > Extract Checked... (Ctrl + E) 또는 Extract All... (Ctrl + Shift + E)을 누릅니다.
 - 단일 추출: 오디오 항목 우클릭 > Extract This Item... 선택 후 저장 경로와 이름을 지정합니다.
 
+[환경 설정]
+- File > Settings...에서 Temporary Folder와 중복 파일명 처리(Rename automatically / Overwrite / Skip)를 설정합니다.
+- 설정은 실행 파일 옆 settings.json에 저장되며, 쓰기 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\settings.json으로 폴백합니다.
+
 [오디오 리빌드 (Rebuild Manager)]
 - 교체할 오디오 노드 또는 FSB 컨테이너 우클릭 > Rebuild Manager... 실행.
   * 지원 포맷: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a
   * Auto-Match from Folder: 지정 폴더에서 정확 일치(Exact) 및 스마트(Smart) 자동 매칭.
   * 실시간 검증: 원본 대비 길이 차이를 [LONG], [SHORT], [ERR]로 표시합니다.
-  * 주의: 원본 크기 제한이 있는 레거시 FSB 및 FSB5 CELT는 재인코딩 결과가 원본보다
-    크면 빌드가 거부되거나 실패합니다. 반드시 원본 파일을 백업한 후 작업하십시오.
+  * 주의: 레거시 FSB와 FSB5 직접 기록 경로(CELT·IMA·GC-ADPCM·MPEG)는 재인코딩 결과가 원본보다
+    크면 빌드가 거부되거나 실패합니다. FSB5 일반/Opus는 원본 창을 넘으면 확인 후 독립 .fsb 또는
+    .bank 마지막 청크로 확장 저장할 수 있습니다. 반드시 원본 파일을 백업한 후 작업하십시오.
 - START BUILD 클릭 후 새 파일 경로를 지정하여 빌드를 수행합니다.
 
 [실시간 오디오 분석기]
@@ -198,10 +206,10 @@ Q4. 암호화 파일 자동 키 탐색이 실패하는 경우
    폴더 전체를 File > Open Folder... 로 열어 탐색 범위를 넓혀 보십시오.
 
 Q5. 오류 원인 및 크래시 로그 확인 위치
--> 작업 중 발생 오류: 실행 파일 폴더의 ErrorLog_*.log
+-> 작업 중 발생 오류: 실행 파일 폴더의 logs\ErrorLog_*.log
    (쓰기 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\logs)
--> 미처리 치명적 예외: %LOCALAPPDATA%\FSB_BANK_Extractor\logs\crash_*.log
-   (접근 불가 시 %TEMP%\FSB_BANK_Extractor\logs)
+-> 미처리 치명적 예외: 실행 파일 폴더의 logs\crash_*.log
+   (접근 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\logs → %TEMP%\FSB_BANK_Extractor\logs)
 
 Q6. 문제가 해결되지 않아 GitHub Issue로 제보할 때
 -> 문제 해결이 어려우면 아래 저장소 이슈 페이지로 제보해 주십시오:
@@ -219,6 +227,7 @@ Q6. 문제가 해결되지 않아 GitHub Issue로 제보할 때
   (FMOD, Qt LGPLv3, LibAtrac9, libcelt 0.6.1/0.11.0, TwoLAME, LAME, libvorbis, libogg,
    Opus, Newtonsoft.Json, FFmpeg XMA, fsbext, guessfsb, vgmstream, xma2-rs, VGAudio,
    Fmod5Sharp, NLayer)
+- LGPL 구성(TwoLAME·LAME): 원본 소스와 빌드 프로젝트를 runtime\mp2\SOURCE\twolame, runtime\mp3\SOURCE\lame 및 같은 폴더의 소스 압축 파일로 함께 배포합니다.
 - 프로그램 아이콘: Google AI Studio의 Gemini 2.5 Flash Image 모델로 제작되었습니다.
 
 
@@ -322,38 +331,40 @@ C. Opus Decoding Library (Copy from the 'api\fsbank\lib' directory of FMOD insta
     +-- mp2\
     |   +-- x86\ (twolame.dll)
     |   +-- x64\ (twolame.dll)
+    |   +-- SOURCE\ (TwoLAME 0.4.0 source/build project)
     +-- mp3\
     |   +-- x86\ (libmp3lame.dll)
     |   +-- x64\ (libmp3lame.dll)
+    |   +-- SOURCE\ (LAME 3.100 source/build project)
     +-- opus\
     |   +-- x86\
     |   |   +-- opus.dll              <-- (Copy from FMOD api\fsbank\lib\x86\opus.dll)
     |   +-- x64\
     |       +-- opus.dll              <-- (Copy from FMOD api\fsbank\lib\x64\opus.dll)
     +-- vorbis\
-        +-- x86\ (libogg.dll, libvorbis.dll)
-        +-- x64\ (libogg.dll, libogg64.dll, libvorbis.dll)
+    |   +-- x86\ (libogg.dll, libvorbis.dll)
+    |   +-- x64\ (libogg.dll, libogg64.dll, libvorbis.dll)
 
 
 4. Codec Support Summary
 --------------------------------------------------------------------------------
 17 codecs are parsed and decoded in-memory without external CLI tools:
 
-- PCM 8-bit / PCM 16-bit: Play O / Extract O / Rebuild O (FSB3-4 kept, FSB5 choice/convert)
-- PCM 24/32-bit, Float: Play O / Extract O / Rebuild O (FSB5 convert rebuild)
-- IMA ADPCM (FSB IMA): Play O / Extract O / Rebuild O (FSB3-4 kept, FSB5 convert if openable)
-- Xbox IMA: Play O / Extract O / Rebuild O (FSB3-4 only, byte-identical re-encoding)
-- MPEG Layer 2 (MP2): Play O / Extract O / Rebuild O (FSB3-4 kept, multichannel supported)
-- MPEG Layer 3 (MP3): Play O / Extract O / Rebuild O (FSB3-4 kept, FSB5 convert rebuild)
+- PCM 8-bit / PCM 16-bit: Play O / Extract O / Rebuild O (FSB1-4 kept, FSB5 choice/convert)
+- PCM 24/32-bit, Float: Play O / Extract O / Rebuild O (FSB5-only, convert rebuild, untested on real files)
+- IMA ADPCM (FSB IMA): Play O / Extract O / Rebuild O (FSB1-4 kept, FSB5 same-codec direct patch)
+- Xbox IMA: Play O / Extract O / Rebuild O (FSB1-4 kept, 1-2ch, byte-identical re-encoding)
+- MPEG Layer 2 (MP2): Play O / Extract O / Rebuild O (FSB1-4 kept, 4+ even multichannel supported)
+- MPEG Layer 3 (MP3): Play O / Extract O / Rebuild O (FSB1-4 kept, FSB5 same-codec MPEG LAME patch or convert; FSB5 MPEG needs fsbankcl.exe to enter Rebuild Manager)
 - CELT (0.6.1 / 0.11.0): Play O / Extract O / Rebuild O (FSB3-5 direct in-place injection)
 - Ogg Vorbis (FSB3-4): Play O / Extract O / Rebuild O (Preserves original OggS payload size)
 - Vorbis (FSB5): Play O / Extract O / Rebuild O (Integrated fsbankcl + auto quality tuning)
 - FADPCM (FSB5): Play O / Extract O / Rebuild O (Target selection build via fsbankcl)
-- VAG (PS-ADPCM): Play O / Extract O / Rebuild O (FSB3-4 kept, interleaved/planar support)
-- GC-ADPCM: Play O / Extract O / Rebuild O (FSB3-4 samples with coeff only; FSB5 unsupported)
+- VAG (PS-ADPCM): Play O / Extract O / Rebuild O (FSB1-4 kept, interleaved/planar support; FSB5 VAG cannot be rebuilt)
+- GC-ADPCM: Play O / Extract O / Rebuild O (FSB1-4 samples with coeff only; FSB5 same-codec direct patch)
 - ATRAC9 (AT9): Play O / Extract O / Rebuild X (No public encoder available)
 - XMA (XMA1/XMA2): Play O / Extract O / Rebuild X (No public encoder available)
-- Opus: Play O / Extract O / Rebuild X (Not supported by fsbankcl)
+- Opus: Play O / Extract O / Rebuild O (FSB5 choice: Opus/Vorbis/FADPCM/PCM via fsbankcl)
 
 
 5. Quick Usage Guide
@@ -366,24 +377,29 @@ C. Opus Decoding Library (Copy from the 'api\fsbank\lib' directory of FMOD insta
   * Check: Validate manually entered key.
   * Search All Automatically: Multi-stage heuristic search across containers and folders.
   * Press OK (Ctrl + Enter) to cache validated keys for subsequent files in the session.
+  * Up to 3 attempts per stubborn row.
 
 [Navigation & Playback]
 - Navigate hierarchy in the left Structure Explorer tree.
 - Use top Search bar (Ctrl + F) with debounced real-time filtering (up to 5,000 matches).
 - Right-click an audio item and select Index Tools (Select/Jump)... to jump or select ranges.
-- Use Space or bottom transport bar to preview audio. Enable Force Loop to test loop points.
+- Use the bottom transport bar or double-click an item to preview audio. Enable Loop Playback to test loop points.
 
 [Extraction]
 - Batch: Select extraction path mode (Extract To: Same as source file, etc.) and click
   File > Extract Checked... (Ctrl + E) or Extract All... (Ctrl + Shift + E).
 - Single: Right-click an audio item > Extract This Item... to pick exact path and filename.
 
+[Settings]
+- File > Settings... configures the Temporary Folder and duplicate filename handling (Rename automatically / Overwrite / Skip).
+- Settings are saved in settings.json next to the executable, falling back to %LOCALAPPDATA%\FSB_BANK_Extractor\settings.json.
+
 [Audio Rebuilding]
 - Right-click an audio item or FSB container > Rebuild Manager...
   * Supported replacements: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a
   * Auto-Match from Folder: Matches files via Exact or Smart (stripping numeric suffixes) search.
   * Real-time Validation: Length differences are flagged as [LONG], [SHORT], or [ERR].
-  * Note: Legacy FSB and FSB5 CELT do not permit expanding beyond the original byte size.
+  * Note: Legacy FSB and FSB5 direct-patch paths (CELT, IMA, GC-ADPCM, MPEG) cannot expand beyond the original byte size. General FSB5/Opus can be saved larger (standalone .fsb or the last .bank chunk) after confirmation.
     Always back up original game files before applying rebuilt banks.
 - Click START BUILD to produce the repacked archive.
 
@@ -414,10 +430,10 @@ Q4. Automatic key search fails on encrypted files
    containing executables, *.assets, and config files via File > Open Folder...
 
 Q5. Where to find diagnostic logs
--> Operational errors: ErrorLog_*.log in the executable directory
+-> Operational errors: <exe>\logs\ErrorLog_*.log
    (fallback: %LOCALAPPDATA%\FSB_BANK_Extractor\logs)
--> Unhandled crashes: crash_*.log in %LOCALAPPDATA%\FSB_BANK_Extractor\logs
-   (fallback: %TEMP%\FSB_BANK_Extractor\logs)
+-> Unhandled crashes: <exe>\logs\crash_*.log
+   (fallback: %LOCALAPPDATA%\FSB_BANK_Extractor\logs -> %TEMP%\FSB_BANK_Extractor\logs)
 
 Q6. Reporting issues on GitHub
 -> If you encounter unresolvable issues, please report them to our repository issue tracker:
@@ -434,5 +450,6 @@ Q6. Reporting issues on GitHub
   (FMOD, Qt LGPLv3, LibAtrac9, libcelt 0.6.1/0.11.0, TwoLAME, LAME, libvorbis, libogg,
    Opus, Newtonsoft.Json, FFmpeg XMA, fsbext, guessfsb, vgmstream, xma2-rs, VGAudio,
    Fmod5Sharp, NLayer).
-- Application Icon: Generated with Gemini 2.5 Flash Image on Google AI Studio.
+- LGPL components (TwoLAME, LAME): The original sources and build projects are redistributed under runtime\mp2\SOURCE\twolame and runtime\mp3\SOURCE\lame, together with the source archives in the same folders.
+- Application Icon: Generated with Google AI Studio's Gemini 2.5 Flash Image model.
 ================================================================================

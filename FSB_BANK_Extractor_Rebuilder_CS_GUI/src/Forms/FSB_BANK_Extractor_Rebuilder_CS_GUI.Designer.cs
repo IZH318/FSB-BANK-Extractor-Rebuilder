@@ -10,7 +10,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-15
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -645,20 +645,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.chkLoop.AutoSize = true;
             this.chkLoop.Location = new System.Drawing.Point(223, 53);
             this.chkLoop.Name = "chkLoop";
-            this.chkLoop.Size = new System.Drawing.Size(88, 16);
+            this.chkLoop.Size = new System.Drawing.Size(108, 16);
             this.chkLoop.TabIndex = 8;
-            this.chkLoop.Text = "Force Loop";
+            this.chkLoop.Text = "Loop Playback";
             this.chkLoop.UseVisualStyleBackColor = true;
             // 
             // chkVerboseLog
             // 
             this.chkVerboseLog.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.chkVerboseLog.AutoSize = true;
-            this.chkVerboseLog.Location = new System.Drawing.Point(317, 53);
+            this.chkVerboseLog.Location = new System.Drawing.Point(337, 53);
             this.chkVerboseLog.Name = "chkVerboseLog";
-            this.chkVerboseLog.Size = new System.Drawing.Size(128, 16);
+            this.chkVerboseLog.Size = new System.Drawing.Size(136, 16);
             this.chkVerboseLog.TabIndex = 9;
-            this.chkVerboseLog.Text = "Verbose Log Save";
+            this.chkVerboseLog.Text = "Save Detailed Logs";
             this.chkVerboseLog.UseVisualStyleBackColor = true;
             // 
             // labelOptions

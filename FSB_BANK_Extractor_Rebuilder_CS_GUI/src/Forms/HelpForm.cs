@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-14
+ *  - Last Update: 2026-12-15
  */
 
 using System;
@@ -533,9 +533,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 "● 1. 파일 불러오기 및 초기화\n" +
                 "  - 파일/폴더 열기: File > Open File... / Open Folder... 또는 탐색기에서 파일/폴더를 창으로 드래그 앤 드롭.\n" +
-                "  - 폴더 선택: Windows 탐색기 스타일 선택기, 정션·심볼릭 링크 폴더 건너뜀, Windows 긴 경로 지원.\n" +
-                "  - 재귀 탐색: 폴더 로드 시 하위 폴더의 .bank·.fsb 검색.\n" +
-                "  - 컨테이너 열거: .bank 내부 FSB와 같은 파일에 이어 붙은 FSB 청크를 64MiB 이하 파일에서 컨테이너/자식 노드로 표시(최대 4,096개 청크).\n" +
+                "  - 폴더 선택: Windows 탐색기 스타일 선택기, Windows 긴 경로 지원.\n" +
+                "  - 재귀 탐색: 폴더 로드 시 하위 폴더의 .bank·.fsb 검색(정션·심볼릭 링크 폴더는 건너뜀).\n" +
+                "  - 컨테이너 열거: .bank 내부 FSB는 파일 크기와 무관하게, 같은 파일에 이어 붙은 FSB 청크는 64MiB 이하 .fsb에서 컨테이너/자식 노드로 표시(컨테이너 스캔당 최대 4,096개 청크).\n" +
                 "  - 지원 컨테이너: FSB1~5, .bank 내부 FSB.\n" +
                 "  - 진행 단계: 로딩 중 [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]를 상태 표시줄에 표시.\n" +
                 "  - Strings Bank: 같은 폴더의 *.strings.bank 자동 감지로 이벤트·버스 이름 복원. File > Load Strings Bank (Manual)...로 직접 지정.\n" +
@@ -544,7 +544,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - 로그:\n" +
                 "    * 오류·크래시·추출·리빌드 로그: 실행 파일 옆 logs 폴더.\n" +
                 "    * 쓰기 불가 시 %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs로 폴백, 크래시 로그는 %TEMP%\\FSB_BANK_Extractor\\logs까지 폴백.\n" +
-                "    * 상세 로그: Verbose Log Save.\n\n" +
+                "    * 상세 로그: Save Detailed Logs.\n\n" +
 
                 "● 2. 구조 탐색 및 파싱\n" +
                 "  - 파싱: FSB1~4는 자체 바이너리 파서, FSB5는 FMOD API + 자체 샘플 테이블 파서.\n" +
@@ -567,13 +567,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "● 3. 오디오 재생\n" +
                 "  - 재생 경로: FSB 오디오는 FMOD Core API, Studio 이벤트·뱅크는 Studio API, FSB3/4·자체 디코딩 코덱은 메모리 버퍼/직접 디코드. 5ms 믹서 타이머.\n" +
                 "  - 재생 제어: 재생/일시정지, 정지, 타임라인 탐색, 볼륨(0~100%).\n" +
-                "  - 기본값: Auto-Play on Select 켜짐, 볼륨 70%, Force Loop·Verbose Log Save 꺼짐.\n" +
+                "  - 기본값: Auto-Play on Select 켜짐, 볼륨 70%, Loop Playback·Save Detailed Logs 꺼짐.\n" +
                 "  - Auto-Play (자동 재생):\n" +
                 "    * 첫 선택 즉시 재생.\n" +
                 "    * 빠른 연속 선택은 120ms 디바운스 후 이전 세션 정리, 50ms 지연 후 재생.\n" +
-                "  - Force Loop (강제 반복):\n" +
-                "    * 원본 루프와 무관하게 반복.\n" +
-                "    * 루프 구간이 있으면 해당 구간, 없으면 전체 반복.\n" +
+                "  - Loop Playback:\n" +
+                "    * 체크: 루프 구간이 있으면 해당 구간, 없으면 전체를 반복.\n" +
+                "    * 해제: 루프 사운드도 1회만 재생 후 정지.\n" +
                 "  - 재생 실패: 상태 표시줄·로그에 원인 기록. 암호화·미지원 코덱은 추출/복호화 상태 먼저 확인.\n\n" +
 
                 "● 4. 파일 추출\n" +
@@ -595,11 +595,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "    * 상태 표시줄에 진행률·현재 파일/용량, Cancel/ESC로 중단.\n" +
                 "    * 손상·절단 패킷은 불완전 WAV를 저장하지 않고 실패 기록.\n" +
                 "    * 64MiB 초과 MPEG는 유효한 선언 샘플 수가 있으면 경고 후 스트리밍.\n" +
-                "  - 상세 로그 (Verbose Log Save): ExtractionLog_*.log / ExtractionLog_Single_*.log TSV를 실행 파일 옆 logs 폴더에 기록.\n\n" +
+                "  - 상세 로그 (Save Detailed Logs): ExtractionLog_*.log / ExtractionLog_Single_*.log TSV를 실행 파일 옆 logs 폴더에 기록.\n\n" +
 
                 "● 5. 오디오 리빌드 (교체)\n" +
                 "  * 공통 규칙:\n" +
-                "  - 원본 백업: 리빌드 전 .bank/.fsb 백업. 일부 게임 엔진은 크기·해시 검사로 거부할 수 있음. 임시 파일 작성·검증 후 최종 파일 교체.\n" +
+                "  - 원본 백업: 리빌드 전 원본 .bank/.fsb를 백업하십시오. 일부 게임 엔진은 크기·해시 검사로 거부할 수 있음. 임시 파일 작성·검증 후 최종 파일 교체.\n" +
                 "  - Rebuild Manager: 교체 파일 목록, Target format, Auto-Match, 시작/취소.\n" +
                 "  - 빌드 단계: [1/4 PREPARING] -> [2/4 BUILDING] -> [3/4 PATCHING] -> [4/4 CLEANUP].\n" +
                 "  - Auto-Match: 1단계 Exact Match(내부 이름·파일명 일치), 2단계 Smart Match(숫자 접미사 제거). 검색 후 확인 창에서 적용 항목 선택.\n" +
@@ -650,7 +650,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 "● 6. 탐색 · 메타데이터 · 내보내기\n" +
                 "  - Select All: 현재 트리/검색 결과 전체 체크.\n" +
-                "  - Index Tools...: Jump to Index(번호 이동), Select Range(예: 1-10, 15, 20-30, 최대 100,000개).\n" +
+                "  - Index Tools (Select/Jump)...: Jump to Index(번호 이동), Select Range(예: 1-10, 15, 20-30, 최대 100,000개).\n" +
                 "  - CSV 내보내기 (Ctrl+Shift+C): 이름·인덱스·경로·포맷·채널·비트 심도·주파수·루프·GUID·확장 메타데이터를 UTF-8(BOM) CSV로 저장. 엑셀 수식 오작동 방어, 암호화 원본 경로 유지.\n" +
                 "  - 클립보드: 노드 종류에 맞는 Name / Path / GUID. 암호화 파일 Path는 표시용 원본 경로.\n" +
                 "  - Details 패널: 포맷·채널·샘플레이트·비트 심도·루프·3D Sound·Music Channel·Metadata Tags·Sync Points·오프셋/크기·Bank/Event/Bus 경로·GUID.\n" +
@@ -685,13 +685,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 "● 9. 암호화 파일 및 키 탐색\n" +
                 "  - Encrypted files 창: 암호화된 FSB/BANK를 열면 파일 번호·이름·폴더·키 입력·Search·Check·Search All Automatically 표시.\n" +
-                "    * OK/Ctrl+Enter, 실패 시 최대 3회 재입력.\n" +
+                "    * OK/Ctrl+Enter, 실패 시 최대 3회까지 다시 시도.\n" +
                 "    * Search All Automatically: 찾은 키를 다른 항목에도 교차 적용.\n" +
                 "  - 키 검증:\n" +
                 "    * FSB 매직·버전·서브사운드 수·헤더/데이터 크기·코덱 ID 유효성 확인.\n" +
                 "    * 64바이트 사전 확인이 판정 보류(inconclusive)면 전체 검증으로 폴백. 양쪽 64바이트 검사가 -1이면 폴백 안 함.\n" +
                 "  - 비밀번호 입력: 입력값 그대로 표시, High DPI 스케일링, Windows-1252 인코딩. Windows-1252 밖 문자는 ?로 변환될 수 있음.\n" +
-                "  - 복호화 사본: %TEMP%\\FSBExtractorDecrypted 또는 설정한 Temporary Folder에 저장, 현재 사용자만 접근 가능. 64KB 청크 스트리밍.\n" +
+                "  - 복호화 사본: %TEMP%\\FSBExtractorDecrypted 또는 설정한 Temporary Folder에 저장, 현재 사용자만 접근 가능. FSB 전체 컨테이너는 1MiB, .bank 내장 페이로드는 64KB 청크로 스트리밍.\n" +
                 "  - Search (자동 탐색):\n" +
                 "    * 1차: 동일 폴더 Unity *.assets, 컨테이너 내부 문자열·4자 이상 반복 0 바이트.\n" +
                 "    * 2차: 폴더·하위 디렉터리·게임 설치 루트.\n" +
@@ -721,13 +721,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - XMA/AT9 리빌드 불가: 디코드·추출만 지원, 인코더 없음.\n" +
                 "  - FMOD 초기화 실패: 실행 파일과 같은 아키텍처(x64 exe는 x64, x86 exe는 x86)의 runtime\\fmod\\native DLL 확인. GitHub 릴리스 ZIP·소스 트리 모두 FMOD 런타임·FSBank DLL 미포함, 별도 준비.\n" +
                 "  - Opus DLL: runtime\\opus\\x86\\opus.dll(x86) / runtime\\opus\\x64\\opus.dll(x64) 확인. FSBank용은 runtime\\fmod\\fsbank\\opus.dll.\n" +
-                "  - 상세 로그: logs 폴더의 ErrorLog_*, crash_*, ExtractionLog_*, RebuildLog_* 파일과 Verbose Log Save.\n\n" +
+                "  - 상세 로그: logs 폴더의 ErrorLog_*, crash_*, ExtractionLog_*, RebuildLog_* 파일과 Save Detailed Logs.\n\n" +
 
                 "● 12. 라이선스\n" +
                 "  * 프로그램:\n" +
                 "  - 프로그램 소스 코드: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
                 "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
-                "  - 프로그램 아이콘: Gemini 2.5 Flash Image로 제작. 프로그램 소스 코드와 동일한 GPL-3.0으로 배포.\n" +
+                "  - 프로그램 아이콘: Google AI Studio의 Gemini 2.5 Flash Image로 제작. 프로그램 소스 코드와 동일한 GPL-3.0으로 배포.\n" +
                 "  * 서드파티:\n" +
                 "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
                 "  - LGPL-2.1-or-later: FFmpeg XMA, TwoLAME\n" +
@@ -768,9 +768,9 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 "● 1. File Loading & Initialization\n" +
                 "  - Open File or Folder: File > Open File... / Open Folder..., or drag files/folders from Explorer into the window.\n" +
-                "  - Folder Picker: Windows Explorer-style picker, skips junction/symbolic-link folders, supports Windows long paths.\n" +
-                "  - Recursive Scan: Loading a folder scans every .bank and .fsb in its subfolders recursively.\n" +
-                "  - Container Listing: Embedded FSBs inside .bank files and multiple concatenated FSB chunks in files up to 64 MiB are listed as container/child nodes (up to 4,096 chunks).\n" +
+                "  - Folder Picker: Windows Explorer-style picker, supports Windows long paths.\n" +
+                "  - Recursive Scan: Loading a folder scans every .bank and .fsb in its subfolders recursively (junctions and symbolic-link folders are skipped).\n" +
+                "  - Container Listing: Embedded FSBs inside .bank files (any file size) and multiple concatenated FSB chunks in .fsb files up to 64 MiB are listed as container/child nodes (up to 4,096 chunks per container scan).\n" +
                 "  - Supported Containers: Reads FSB1, FSB2, FSB3, FSB4, FSB5, and FSB data embedded in .bank files.\n" +
                 "  - Progress: [SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING] in the status bar while loading.\n" +
                 "  - Strings Bank: Files named *.strings.bank in the same folder are detected automatically to restore event and bus names; File > Load Strings Bank (Manual)... lets you choose one manually.\n" +
@@ -779,7 +779,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Logs:\n" +
                 "    * Error, crash, extraction, and rebuild logs are written to the logs folder beside the executable.\n" +
                 "    * Falls back to %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs when read-only; crash logs also fall back to %TEMP%\\FSB_BANK_Extractor\\logs.\n" +
-                "    * Enable Verbose Log Save for detailed logging.\n\n" +
+                "    * Enable Save Detailed Logs to write detailed extraction and rebuild logs.\n\n" +
 
                 "● 2. Structure Explorer & Parsing\n" +
                 "  - Parsing: FSB1-4 use the built-in binary parser; FSB5 uses the FMOD API + built-in sample-table parser.\n" +
@@ -802,13 +802,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "● 3. Playback\n" +
                 "  - Playback Engine: FSB audio uses the FMOD Core API; Studio events and banks use the Studio API; legacy/custom codecs use memory-buffer decoding. 5ms mixer timer.\n" +
                 "  - Transport: Play/Pause, Stop, timeline seek bar, Volume (0-100%).\n" +
-                "  - Defaults: Auto-Play on Select, volume 70%, Force Loop and Verbose Log Save off.\n" +
+                "  - Defaults: Auto-Play on Select, volume 70%, Loop Playback and Save Detailed Logs off.\n" +
                 "  - Auto-Play:\n" +
                 "    * First selection plays immediately.\n" +
                 "    * Rapid selections: 120ms debounce, previous session release, 50ms delay, then playback.\n" +
-                "  - Force Loop:\n" +
-                "    * Forces playback to loop regardless of original loop tags.\n" +
-                "    * Uses the loop range when present, otherwise loops the entire sound.\n" +
+                "  - Loop Playback:\n" +
+                "    * On: repeats the loop range, or the entire sound when no loop exists.\n" +
+                "    * Off: plays once, even for looped sounds.\n" +
                 "  - Playback Failure: Detailed reasons are reported to the status bar and logs; for encrypted or unsupported content, check extraction and decryption status first.\n\n" +
 
                 "● 4. Extraction\n" +
@@ -830,7 +830,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "    * Progress and current file/size are shown in the status bar; Cancel or ESC stops the operation.\n" +
                 "    * Corrupt or truncated packets fail without saving incomplete WAVs.\n" +
                 "    * MPEG payloads above 64MiB stream with a warning when valid sample counts exist.\n" +
-                "  - Verbose Log Save: Writes ExtractionLog_*.log / ExtractionLog_Single_*.log TSV logs to the logs folder beside the executable.\n\n" +
+                "  - Save Detailed Logs: Writes ExtractionLog_*.log / ExtractionLog_Single_*.log TSV logs to the logs folder beside the executable.\n\n" +
 
                 "● 5. Rebuild\n" +
                 "  * Common Rules:\n" +
@@ -885,12 +885,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
                 "● 6. Exploration · Metadata · Export\n" +
                 "  - Bulk Selection: Select All checks every visible item in the tree or search results.\n" +
-                "  - Index Tools...: Jump to Index and Select Range (e.g. 1-10, 15, 20-30; up to 100,000 items) for large archives.\n" +
+                "  - Index Tools (Select/Jump)...: Jump to Index and Select Range (e.g. 1-10, 15, 20-30; up to 100,000 items) for large archives.\n" +
                 "  - CSV export (Ctrl+Shift+C): name, index, path, format, channels, bit depth, frequency, loop, GUID, and metadata as UTF-8(BOM) CSV. Prevents spreadsheet formula injection; preserves encrypted original paths.\n" +
                 "  - Clipboard Copy: node-appropriate Name, Display Path (encrypted files use the original display path), or GUID.\n" +
                 "  - Details panel: Shows format, channels, sample rate, bit depth, loop, 3D Sound, Music Channel, Metadata Tags, Sync Points, offset/size, Bank/Event/Bus paths, and GUID.\n" +
                 "  - High-Capacity Engine:\n" +
-                "    * Parallel extraction across up to 32 worker threads.\n" +
+                "    * Parallel extraction across up to 32 partitions.\n" +
                 "    * 64-bit offsets for >4GiB archives; playback and extraction use in-memory fallback.\n" +
                 "    * Tree loads 100 items at a time and clears 1,000 at a time.\n\n" +
 
@@ -926,7 +926,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "    * Verifies FSB magic, version, sample count, header/data sizes, and codec ID.\n" +
                 "    * Full verification is used when the 64-byte pre-check is inconclusive. No fallback when both 64-byte checks return -1.\n" +
                 "  - Password input: shown as typed, DPI-aware, Windows-1252. Characters outside Windows-1252 may become '?'.\n" +
-                "  - Decrypted Copies: Stored in %TEMP%\\FSBExtractorDecrypted or configured Temporary Folder, current-user only. 64KB chunk streaming.\n" +
+                "  - Decrypted Copies: Stored in %TEMP%\\FSBExtractorDecrypted or configured Temporary Folder, current-user only. Whole FSB containers use 1MiB chunks; .bank embedded payloads use 64KB chunks.\n" +
                 "  - Search:\n" +
                 "    * First: same-folder Unity *.assets; container strings and 4+ repeated zero bytes.\n" +
                 "    * Second: folder, subfolder, and game root.\n" +
@@ -956,13 +956,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - XMA/AT9 Rebuilding: Playback and extraction only; rebuild fails due to lack of encoders.\n" +
                 "  - FMOD Init Failure: Ensure runtime\\fmod\\native contains architecture-matched DLLs (x64 for _x64.exe, x86 for _x86.exe). GitHub release ZIPs and source trees exclude FMOD/FSBank DLLs; prepare them separately.\n" +
                 "  - Opus DLL: Check runtime\\opus\\x86\\opus.dll (x86) / runtime\\opus\\x64\\opus.dll (x64). The FSBank copy is runtime\\fmod\\fsbank\\opus.dll.\n" +
-                "  - Detailed traces: Check logs\\ErrorLog_*, crash_*, ExtractionLog_*, and RebuildLog_* files; enable Verbose Log Save.\n\n" +
+                "  - Detailed traces: Check logs\\ErrorLog_*, crash_*, ExtractionLog_*, and RebuildLog_* files; enable Save Detailed Logs.\n\n" +
 
                 "● 12. License\n" +
                 "  * Program:\n" +
                 "  - Program source code: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
                 "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
-                "  - Program icon: Made with Gemini 2.5 Flash Image. Distributed under the same GPL-3.0 as the program source code.\n" +
+                "  - Program icon: Made with Google AI Studio's Gemini 2.5 Flash Image. Distributed under the same GPL-3.0 as the program source code.\n" +
                 "  * Third-party:\n" +
                 "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
                 "  - LGPL-2.1-or-later: FFmpeg XMA, TwoLAME\n" +
