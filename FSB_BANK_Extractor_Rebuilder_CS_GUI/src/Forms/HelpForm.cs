@@ -11,7 +11,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-15
+ *  - Last Update: 2026-12-16
  */
 
 using System;
@@ -529,7 +529,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string helpTextKR =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) 사용 설명서 (KR) =====\n\n" +
                 "FSB1~5와 .bank 내부 FSB를 분석·재생·추출하고, 지원 범위에서 원본 오디오를 교체해 리빌드하는 GUI 프로그램입니다.\n\n" +
-                "FMOD Engine은 Firelight Technologies Pty Ltd.의 제품입니다.\n\n\n" +
+                "이 프로그램은 Firelight Technologies Pty Ltd.의 FMOD Engine을 사용합니다. FMOD Engine 사용에는 FMOD EULA(LICENSES\\FMOD_LICENSE.TXT)가 적용됩니다.\n\n" +
+                "사용 조건과 크레딧 요구 사항은 12. 라이선스와 LICENSES\\FMOD_LICENSE.TXT를 확인하세요. 이 프로젝트의 배포물에는 FMOD 바이너리가 포함되지 않으므로 사용자가 직접 준비해야 합니다.\n\n\n" +
 
                 "● 1. 파일 불러오기 및 초기화\n" +
                 "  - 파일/폴더 열기: File > Open File... / Open Folder... 또는 탐색기에서 파일/폴더를 창으로 드래그 앤 드롭.\n" +
@@ -714,19 +715,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Alt+F4: 프로그램 종료 (Exit)\n\n" +
 
                 "● 11. 문제 해결 (FAQ)\n" +
-                "  - 목록이 비어 있음: 암호화 파일 또는 미지원 레이아웃. Encrypted files 창·로그 확인.\n" +
-                "  - 소리가 나지 않음: 미지원 코덱·암호화·손상 페이로드. WAV 추출부터 확인.\n" +
-                "  - FSB5 리빌드 실패: fsbankcl.exe·Qt6Core/Gui/Network/Widgets·libfsbvorbis64·opus DLL이 runtime\\fmod\\fsbank에 있는지 확인하고, 대상 포맷·원본 크기/창 확인.\n" +
-                "  - FSB5 CELT 리빌드 오류: 0.6.1/0.11.0 판별 불확실 시 버전 선택 창, 취소 시 빌드 안 함.\n" +
-                "  - XMA/AT9 리빌드 불가: 디코드·추출만 지원, 인코더 없음.\n" +
-                "  - FMOD 초기화 실패: 실행 파일과 같은 아키텍처(x64 exe는 x64, x86 exe는 x86)의 runtime\\fmod\\native DLL 확인. GitHub 릴리스 ZIP·소스 트리 모두 FMOD 런타임·FSBank DLL 미포함, 별도 준비.\n" +
-                "  - Opus DLL: runtime\\opus\\x86\\opus.dll(x86) / runtime\\opus\\x64\\opus.dll(x64) 확인. FSBank용은 runtime\\fmod\\fsbank\\opus.dll.\n" +
-                "  - 상세 로그: logs 폴더의 ErrorLog_*, crash_*, ExtractionLog_*, RebuildLog_* 파일과 Save Detailed Logs.\n\n" +
+                "  * 실행 및 초기화:\n" +
+                "  - FMOD 초기화 실패: fmod.dll·fmodstudio.dll 로드 실패, BadImageFormatException, Win32 오류 193이 발생하면 실행 파일과 같은 아키텍처의 FMOD DLL이 runtime\\fmod\\native\\x64\\(_x64.exe) 또는 runtime\\fmod\\native\\x86\\(_x86.exe)에 있는지 확인합니다. x86/x64 DLL을 섞어 두면 로드되지 않으며, GitHub 릴리스 ZIP·소스 트리에는 FMOD 런타임·FSBank DLL이 없으므로 별도로 준비합니다.\n" +
+                "  - ZIP 실행 파일·DLL 차단: Windows가 실행 파일이나 DLL을 차단하면 파일 속성에서 차단 해제(Unblock)를 적용합니다. 그래도 차단되면 백신·보안 프로그램의 검사·격리 기록을 확인하고, 안전한 파일임을 확인한 경우에만 예외 처리한 뒤 다시 실행합니다.\n" +
+                "  - 프로그램 시작 실패·.NET Framework 오류: Windows 10/11 환경인지 확인합니다. 구버전 Windows 환경이거나 런타임이 손상된 경우 .NET Framework 4.8을 설치합니다. High DPI, Windows 긴 파일 경로, fsbankcl.exe의 Qt 6.5.3 구성 요소는 Windows 10 이상이 필요합니다.\n" +
+                "  * 파일 로딩·복호화·추출:\n" +
+                "  - 목록이 비어 있음: 암호화 파일이거나 지원하지 않는 레이아웃일 수 있으므로 Encrypted files 창과 logs\\ErrorLog_*.log를 확인합니다.\n" +
+                "  - 소리가 나지 않음: 지원하지 않는 코덱·암호화·손상된 페이로드일 수 있으므로 먼저 WAV 추출이 성공하는지 확인합니다.\n" +
+                "  - 암호화 파일 자동 키 탐색 실패: 파일 하나만 열지 말고 게임 루트 폴더나 실행 파일·*.assets·설정 파일이 포함된 상위 폴더를 File > Open Folder... 또는 드래그 앤 드롭으로 열어 탐색 범위를 넓힙니다. 오디오·실행 파일·*.assets가 모인 하위 데이터 폴더를 직접 열거나, 키를 알고 있으면 직접 입력해 Check하는 편이 더 빠릅니다. 대형 폴더는 응답성을 위해 일부만 탐색하고 결과를 캐시합니다.\n" +
+                "  - 대용량 리빌드·복호화 중 디스크 공간 부족: 기본 %TEMP%(주로 C: 드라이브)의 여유 공간이 부족할 때 발생할 수 있습니다. File > Settings...의 Temporary Folder에서 여유 공간이 충분한 다른 드라이브(예: D: 드라이브)의 작업 폴더를 지정합니다. 드라이브 루트, Windows/Program Files, 사용자 프로필 루트, 앱 설치 폴더는 보안상 지정할 수 없습니다.\n" +
+                "  - 특정 Opus/CELT/MPEG 항목만 추출 실패: 손상·절단된 패킷이 있거나 길이 정보가 없는 64MiB 초과 MPEG 스트림은 불완전한 WAV를 남기지 않도록 실패 처리됩니다. 상세 사유는 logs\\ErrorLog_*.log에서 확인합니다.\n" +
+                "  * 오디오 리빌드:\n" +
+                "  - FSB5 리빌드 실패(fsbankcl.exe·Qt6Core.dll 누락): FMOD Engine bin 폴더의 7개 파일(fsbankcl.exe, libfsbvorbis64.dll, opus.dll, Qt6Core.dll, Qt6Gui.dll, Qt6Network.dll, Qt6Widgets.dll)이 runtime\\fmod\\fsbank에 모두 있는지 확인합니다. fsbankcl.exe는 Windows 10 이상에서 동작합니다.\n" +
+                "  - FSB5 리빌드 실패(대상 포맷·크기): 원본 FSB 버전·코덱에 맞는 대상 포맷인지, 원본 크기 제한을 넘지 않는지 확인합니다. 포맷별 지원 범위와 크기 제한은 5. 오디오 리빌드 (교체) 섹션을 참고합니다.\n" +
+                "  - FSB5 CELT 리빌드 오류: CELT 0.6.1/0.11.0 판별이 불확실하면 버전 선택 창이 표시되며, 취소하면 빌드를 중단합니다.\n" +
+                "  - XMA/AT9 리빌드 불가: XMA와 ATRAC9(AT9)은 재생·추출만 가능하며 인코더가 없어 리빌드할 수 없습니다.\n" +
+                "  - Opus DLL 누락: x86은 runtime\\opus\\x86\\opus.dll, x64는 runtime\\opus\\x64\\opus.dll을 우선 확인합니다. 없으면 runtime\\fmod\\fsbank\\opus.dll → runtime\\fsbank\\opus.dll → 실행 파일 폴더의 opus.dll 순으로 찾습니다. FSBank용 Opus DLL은 runtime\\fmod\\fsbank\\opus.dll입니다.\n" +
+                "  * 로그 및 오류 제보:\n" +
+                "  - 오류·크래시·상세 로그: 작업 중 오류(ErrorLog_*.log), 미처리 예외(crash_*.log), 추출·리빌드 상세 로그(ExtractionLog_*.log, ExtractionLog_Single_*.log, RebuildLog_*.log)는 실행 파일 옆 logs 폴더에 저장됩니다. 실행 파일 폴더에 쓸 수 없으면 %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs로, 크래시 로그는 이 경로도 쓸 수 없을 때 %TEMP%\\FSB_BANK_Extractor\\logs로 저장됩니다. 상세 로그는 Save Detailed Logs를 체크한 경우에만 기록됩니다.\n" +
+                "  - GitHub Issue 제보 시 첨부 정보: 실행 파일 아키텍처(_x64.exe 또는 _x86.exe), 설치한 FMOD Engine 버전, 생성된 ErrorLog_*.log 또는 crash_*.log를 첨부합니다. 문제가 발생한 .fsb/.bank 파일명, 코덱 정보, 재현 절차를 함께 적으면 원인 파악에 도움이 됩니다.\n\n" +
 
                 "● 12. 라이선스\n" +
                 "  * 프로그램:\n" +
                 "  - 프로그램 소스 코드: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
                 "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
+                "    * 완성된 소프트웨어나 게임 애플리케이션의 일부로만 통합·배포할 수 있고, 게임 엔진·개발 도구 세트로는 배포할 수 없습니다.\n" +
+                "    * 개인·교육·비상업적 용도는 EULA 1.2에 따라 무료로 사용할 수 있습니다. 다만 비상업적 사용은 수익 창출·후원·프로모션을 포함하지 않아야 합니다.\n" +
+                "    * 상업 기업·상업 제작·하도급 용도는 상업 제품의 평가·개발 목적이 아니면 EULA 1.2의 무료 사용 범위 밖입니다.\n" +
+                "    * 제한적 상업적 사용은 프로젝트 개발 예산 $600k USD 미만, 개발자 기준 연간 총매출/지원금 $200k USD 미만(비용 차감 전), 게임 애플리케이션 전용, 다른 사업자·기관의 상업적 이용 목적이 아닌 제품, fmod.com 프로필 프로젝트 등록 등 EULA 1.2의 조건을 모두 충족해야 합니다.\n" +
+                "    * 무료 사용 범위를 벗어난 상업적 사용이나 EULA가 허용하지 않는 비상업적 사용에는 별도 라이선스가 필요합니다.\n" +
+                "    * FMOD를 사용하는 제품에는 \"FMOD\"와 \"Firelight Technologies Pty Ltd.\"가 들어간 게임 내 크레딧을 표시해야 합니다.\n" +
+                "    * FMOD SDK 파일은 재배포할 수 없고, 컴파일된 FMOD Engine 런타임 라이브러리만 배포할 수 있습니다.\n" +
+                "    * 이 프로젝트의 배포물에는 FMOD 바이너리가 들어 있지 않으므로 사용자가 직접 준비해야 합니다.\n" +
                 "  - 프로그램 아이콘: Google AI Studio의 Gemini 2.5 Flash Image로 제작. 프로그램 소스 코드와 동일한 GPL-3.0으로 배포.\n" +
                 "  * 서드파티:\n" +
                 "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
@@ -764,7 +784,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             string helpTextEN =
                 "===== FSB/BANK Extractor & Rebuilder (GUI) User Manual (EN) =====\n\n" +
                 "Analyzes, plays, and extracts FSB1-5 and FSB data inside .bank files, and rebuilds replacements within the supported formats.\n\n" +
-                "FMOD Engine is a product of Firelight Technologies Pty Ltd.\n\n\n" +
+                "This program uses the FMOD Engine by Firelight Technologies Pty Ltd. Use of the FMOD Engine is governed by the FMOD EULA (LICENSES\\FMOD_LICENSE.TXT).\n\n" +
+                "See section 12, License, and LICENSES\\FMOD_LICENSE.TXT for usage conditions and attribution requirements. FMOD binaries are not included in this project's distribution and must be prepared by the user.\n\n\n" +
 
                 "● 1. File Loading & Initialization\n" +
                 "  - Open File or Folder: File > Open File... / Open Folder..., or drag files/folders from Explorer into the window.\n" +
@@ -949,19 +970,38 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                 "  - Alt+F4: Exit\n\n" +
 
                 "● 11. Troubleshooting (FAQ)\n" +
-                "  - Empty List: The archive may be encrypted or use an unsupported layout. Check the Encrypted files window and logs.\n" +
-                "  - No Sound: Codec may be unsupported, encrypted, or corrupted. Verify whether WAV extraction succeeds first.\n" +
-                "  - FSB5 Rebuild Failure: Verify fsbankcl.exe, Qt6Core/Gui/Network/Widgets, libfsbvorbis64, and opus.dll in runtime\\fmod\\fsbank; verify target format and original window size.\n" +
-                "  - FSB5 CELT Revision Error: When 0.6.1/0.11.0 detection is ambiguous, pick the version in the prompt dialog.\n" +
-                "  - XMA/AT9 Rebuilding: Playback and extraction only; rebuild fails due to lack of encoders.\n" +
-                "  - FMOD Init Failure: Ensure runtime\\fmod\\native contains architecture-matched DLLs (x64 for _x64.exe, x86 for _x86.exe). GitHub release ZIPs and source trees exclude FMOD/FSBank DLLs; prepare them separately.\n" +
-                "  - Opus DLL: Check runtime\\opus\\x86\\opus.dll (x86) / runtime\\opus\\x64\\opus.dll (x64). The FSBank copy is runtime\\fmod\\fsbank\\opus.dll.\n" +
-                "  - Detailed traces: Check logs\\ErrorLog_*, crash_*, ExtractionLog_*, and RebuildLog_* files; enable Save Detailed Logs.\n\n" +
+                "  * Startup & Initialization:\n" +
+                "  - FMOD initialization failure: If fmod.dll or fmodstudio.dll fails to load, or BadImageFormatException / Win32 error 193 occurs, check that the FMOD DLLs matching the executable architecture are in runtime\\fmod\\native\\x64\\ (for _x64.exe) or runtime\\fmod\\native\\x86\\ (for _x86.exe). Mixing x86 and x64 DLLs prevents loading; GitHub release ZIPs and source trees do not include FMOD runtime or FSBank DLLs, so prepare them separately.\n" +
+                "  - Blocked ZIP executable/DLL: If Windows blocks an executable or DLL, clear Unblock in the file Properties. If it is still blocked, check your antivirus/security program's scan and quarantine logs, add an exclusion only after confirming the file is safe, and try again.\n" +
+                "  - Startup failure / .NET Framework error: Confirm that you are running Windows 10/11, and install .NET Framework 4.8 if you are on an older Windows version or the runtime is corrupted. High DPI, Windows long paths, and Qt 6.5.3 used by fsbankcl.exe require Windows 10 or later.\n" +
+                "  * File Loading, Decryption & Extraction:\n" +
+                "  - Empty list: The file may be encrypted or use an unsupported layout; check the Encrypted files window and logs\\ErrorLog_*.log.\n" +
+                "  - No sound: The codec may be unsupported, encrypted, or have a corrupted payload; check whether WAV extraction succeeds first.\n" +
+                "  - Automatic key search fails: Instead of opening a single file, open the game root folder or the parent folder containing executables, *.assets, and config files via File > Open Folder... or drag-and-drop to widen the search scope. Opening the data subfolder containing audio, executables, and *.assets, or checking a known key directly with Check, is faster; large folders are partially scanned and cached for responsiveness.\n" +
+                "  - Out of disk space during large rebuilds/decryption: The default %TEMP% drive (usually C:) may have insufficient free space. Open File > Settings... and set Temporary Folder to a working folder on a drive with sufficient free space (e.g., D:). Drive roots, Windows/Program Files, the user profile root, and the app install folder cannot be selected for safety.\n" +
+                "  - Only specific Opus/CELT/MPEG items fail to extract: Corrupt or truncated packets, or MPEG streams over 64MiB without length metadata, fail without saving incomplete WAV files; check logs\\ErrorLog_*.log for details.\n" +
+                "  * Audio Rebuild:\n" +
+                "  - FSB5 rebuild failure (missing fsbankcl.exe / Qt6Core.dll): Verify that all 7 files from the FMOD Engine bin folder (fsbankcl.exe, libfsbvorbis64.dll, opus.dll, Qt6Core.dll, Qt6Gui.dll, Qt6Network.dll, Qt6Widgets.dll) are in runtime\\fmod\\fsbank\\. fsbankcl.exe requires Windows 10 or later.\n" +
+                "  - FSB5 rebuild failure (target format/size): Verify that the target format matches the source FSB version and codec and that the original size limit is not exceeded; see section 5, Rebuild, for supported formats and size limits.\n" +
+                "  - FSB5 CELT revision error: If CELT 0.6.1/0.11.0 detection is inconclusive, a version-selection dialog appears; canceling aborts the build.\n" +
+                "  - XMA/AT9 rebuild unavailable: XMA and ATRAC9 (AT9) are decode/extract-only and cannot be rebuilt because no encoder is provided.\n" +
+                "  - Missing Opus DLL: Check runtime\\opus\\x86\\opus.dll (x86) and runtime\\opus\\x64\\opus.dll (x64) first. If missing, the loader tries runtime\\fmod\\fsbank\\opus.dll, runtime\\fsbank\\opus.dll, then opus.dll in the executable folder, in that order. The FSBank copy is runtime\\fmod\\fsbank\\opus.dll.\n" +
+                "  * Logs & Issue Reporting:\n" +
+                "  - Error, crash, and detailed logs: Runtime errors (ErrorLog_*.log), unhandled exceptions (crash_*.log), and detailed extraction/rebuild logs (ExtractionLog_*.log, ExtractionLog_Single_*.log, RebuildLog_*.log) are saved in the logs folder next to the executable. If the executable folder is not writable, logs go to %LOCALAPPDATA%\\FSB_BANK_Extractor\\logs; crash logs go to %TEMP%\\FSB_BANK_Extractor\\logs when that location is also unwritable. Detailed logs are written only when Save Detailed Logs is enabled.\n" +
+                "  - GitHub Issue information: Attach the executable architecture used (_x64.exe or _x86.exe), installed FMOD Engine version, and the generated ErrorLog_*.log or crash_*.log. Include the affected .fsb/.bank filename, codec information, and reproduction steps if possible; they help with diagnosis.\n\n" +
 
                 "● 12. License\n" +
                 "  * Program:\n" +
                 "  - Program source code: GNU General Public License v3.0 (GPLv3) — LICENSE\n" +
                 "  - FMOD Engine 2.03.11: Firelight Technologies Pty Ltd. — FMOD EULA — LICENSES\\FMOD_LICENSE.TXT\n" +
+                "    * FMOD Engine may only be integrated and distributed as part of a finished software application or game application, and may not be distributed as part of a game engine or development toolset.\n" +
+                "    * EULA 1.2 permits personal, educational, and non-commercial use free of charge. Non-commercial use must not involve monetisation, sponsorship, or promotion.\n" +
+                "    * Use in a commercial enterprise, commercial production, or subcontracting is outside the EULA 1.2 free-use scope, except for evaluation or development of a commercial product.\n" +
+                "    * Limited commercial use requires meeting all EULA 1.2 conditions, including a project development budget under $600k USD, developer's annual gross revenue/funding under $200k USD before expenses, game-application-only scope, no commercial exploitation by another business or institution, and project registration on your fmod.com profile.\n" +
+                "    * Commercial use outside the free-use scope, or non-commercial use not permitted by this EULA, requires a separate license.\n" +
+                "    * Products using FMOD must include an in-game credit line containing \"FMOD\" and \"Firelight Technologies Pty Ltd.\".\n" +
+                "    * FMOD SDK files may not be redistributed; only compiled FMOD Engine runtime libraries may be distributed.\n" +
+                "    * FMOD binaries are not included in this project's distribution and must be prepared by the user.\n" +
                 "  - Program icon: Made with Google AI Studio's Gemini 2.5 Flash Image. Distributed under the same GPL-3.0 as the program source code.\n" +
                 "  * Third-party:\n" +
                 "  - MIT License: LibAtrac9, NLayer, Newtonsoft.Json, guessfsb, VGAudio, Fmod5Sharp\n" +
