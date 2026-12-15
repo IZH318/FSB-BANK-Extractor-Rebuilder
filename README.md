@@ -17,7 +17,7 @@
 
 |                                       CLI 버전 (v1.x)                                       |                                       GUI 버전 (v3.x)                                       |
 | :-----------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------: |
-| <img width="400" alt="CLI Screenshot" src="readme-images/캡처_2025_02_19_13_50_51_945.png"> | <img width="400" alt="GUI Screenshot" src="readme-images/캡처_2025_12_08_23_06_26_859.png"> |
+| <img width="400" alt="CLI Screenshot" src="readme-images/캡처_2025_02_19_13_50_51_945.png"> | <img width="400" alt="GUI Screenshot" src="readme-images/캡처_2026_12_16_03_33_16_577.png"> |
 
 </div>
 
@@ -888,7 +888,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
 ### FSB_BANK_Extractor_Rebuilder_CS_GUI (C# GUI 버전)
 
-<img width="786" height="593" alt="image" src="readme-images/캡처_2025_12_08_23_06_26_859.png" />
+<img width="786" height="593" alt="GUI 메인 화면" src="readme-images/캡처_2026_12_16_03_33_16_577.png" />
 
 > **실행 전 준비**: [FMOD 파일 준비](#fmod-파일-준비)에 따라 실행 파일과 같은 아키텍처의 FMOD DLL을 배치합니다.
 
@@ -896,11 +896,15 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 - 아키텍처에 맞는 `FSB_BANK_Extractor_Rebuilder_CS_GUI_x64.exe` 또는 `..._x86.exe`를 실행합니다.
 - **File > Open File...**(`Ctrl + O`)로 여러 파일을 선택하거나 **File > Open Folder...**(`Ctrl + Shift + O`)로 폴더를 엽니다. 탐색기에서 `.fsb`, `.bank` 파일이나 폴더를 창으로 **드래그 앤 드롭**해도 열 수 있습니다.
   - Open Folder 및 모든 폴더 선택 대화상자는 Windows 탐색기 스타일의 폴더 선택기를 사용하며, 하위 폴더까지 재귀 탐색하되 정션·심볼릭 링크 폴더는 건너뜁니다.
-- 암호화된 파일이 포함되면 복호화 키 입력 창(**Encrypted files**)이 열립니다. (비밀번호 입력란은 입력값이 그대로 표시됩니다.)
-  - 행별 **Search**: 해당 파일의 키만 개별 검색합니다.
-  - 행별 **Check**: 직접 입력한 키가 맞는지 검증합니다.
-  - 하단 **Search All Automatically**: 직접 입력한 항목을 제외하고 전체 파일을 일괄 검색하며, 찾은 키를 다른 항목에도 교차 적용합니다.
-  - 키 확인 후 **OK**(`Ctrl + Enter`)로 진행합니다. 실패 시 최대 3회까지 재입력할 수 있으며, 확인된 키는 같은 세션 안에서 자동 재사용됩니다.
+- **암호화된 파일 키 입력 창 (`Encrypted files`)**
+
+  - <img width="782" height="532" alt="Encrypted files 화면" src="readme-images/캡처_2026_12_16_03_58_41_785_Edit.png" />
+
+  - 암호화된 파일이 포함되면 복호화 키 입력 창이 열립니다. (비밀번호 입력란은 입력값이 그대로 표시됩니다.)
+  - **행별 Search**: 해당 파일의 키만 개별 검색합니다.
+  - **행별 Check**: 직접 입력한 키가 맞는지 검증합니다.
+  - **하단 Search All Automatically**: 직접 입력한 항목을 제외하고 전체 파일을 일괄 검색하며, 찾은 키를 다른 항목에도 교차 적용합니다.
+  - **키 확인 후 OK** (`Ctrl + Enter`): 실패 시 최대 3회까지 재입력할 수 있으며, 확인된 키는 같은 세션 안에서 자동 재사용됩니다.
 - 로딩 중 상태 표시줄에 `[SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]` 단계가 표시됩니다. (진행률 바는 분석 0~50%, 트리 반영 50~100%로 나뉘어 표시됩니다.) **Cancel** 버튼이나 `ESC` 키로 중단할 수 있습니다.
 - > **참고**: 폴더나 여러 파일을 함께 열면 동일 폴더의 `*.strings.bank` 파일을 먼저 자동 로드해 이벤트·버스 이름을 복원합니다. 이름이 GUID로 표시되면 **File > Load Strings Bank (Manual)...** 로 직접 지정하세요.
 
@@ -929,7 +933,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
 #### 4. 오디오 리빌드 (교체)
 
-- <img width="706" height="513" alt="Rebuild Manager 화면" src="readme-images/캡처_2025_12_08_23_07_54_614.png" />
+- <img width="706" height="513" alt="Rebuild Manager 화면" src="readme-images/캡처_2026_12_16_03_56_05_823.png" />
 
 - <details>
   <summary><b>오디오 리빌드 (교체) 상세 설명 - 클릭하여 열기</b></summary>
@@ -994,7 +998,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
 - **실시간 오디오 분석기**
 
-  - <img width="706" height="513" alt="Audio Analyzer 화면" src="readme-images/캡처_2025_12_08_23_10_36_871.png" />
+  - <img width="706" height="513" alt="Audio Analyzer 화면" src="readme-images/캡처_2026_12_16_03_56_39_205.png" />
 
   - <details>
     <summary><b>실시간 오디오 분석기 (Tools > Audio Analyzer...) - 클릭하여 열기</b></summary>
@@ -1009,10 +1013,23 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
     </details>
 
-- **환경 설정 (`File > Settings...`)**: 임시 폴더(작업 공간·복호화 사본·외부 디코더 임시·`fsbankcl -cache_dir` 통합 경로) 및 추출 시 중복 파일명 처리 정책(`Rename automatically` / `Overwrite` / `Skip`)을 설정하며, 실행 폴더(또는 `%LOCALAPPDATA%\FSB_BANK_Extractor\`)의 `settings.json`에 저장합니다.
+- **환경 설정 (`File > Settings...`)**
+
+  - <img width="602" height="308" alt="Settings 화면" src="readme-images/캡처_2026_12_16_03_57_04_430.png" />
+
+  - **임시 폴더**: 작업 공간·복호화 사본·외부 디코더 임시·`fsbankcl -cache_dir` 통합 경로를 설정합니다.
+  - **중복 파일명 처리 정책**: 추출 시 중복 파일명 처리 방식을 `Rename automatically` / `Overwrite` / `Skip` 중에서 선택합니다.
+  - 설정은 실행 폴더(또는 `%LOCALAPPDATA%\FSB_BANK_Extractor\`)의 `settings.json`에 저장됩니다.
 - **CSV 내보내기 (`Ctrl + Shift + C`)**: **File > Export List to CSV...** 로 전체 목록 및 상세 속성을 UTF-8(BOM) CSV 파일로 저장합니다(엑셀 수식 오작동 방어 및 암호화 원본 파일명 유지).
 - **상세 로그 기록**: **Save Detailed Logs** 체크 시 일괄 추출(`ExtractionLog_*.log`), 단일 추출(`ExtractionLog_Single_*.log`), 리빌드(`RebuildLog_*.log`) 상세 로그를 **실행 파일 폴더의 `logs\` 하위 폴더**에 TSV(탭 구분 텍스트) 형식으로 기록합니다. (쓰기 불가 시 `%LOCALAPPDATA%\FSB_BANK_Extractor\logs\` 폴백)
-- **도움말 및 종료**: **File** 메뉴의 **Help**(`F1`, 단축키 및 기능 설명서) · **About**(버전 및 빌드 정보) · **Exit**(`Alt + F4`, 작업 중 종료 시 확인 창 표시). 도움말 창 제목은 **도움말 및 라이선스 정보**이며, 헤더의 **GitHub 피드백** 버튼은 `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`를 엽니다.
+- **도움말 및 종료**
+
+  - <img width="642" height="392" alt="Help 화면 (한국어)" src="readme-images/캡처_2026_12_16_03_59_43_596.png" />
+
+  - **File > Help** (`F1`): 단축키 및 기능 설명서를 엽니다.
+  - **About**: 버전 및 빌드 정보를 표시합니다.
+  - **Exit** (`Alt + F4`): 작업 중 종료 시 확인 창을 표시하며 프로그램을 종료합니다.
+  - 도움말 창 제목은 **도움말 및 라이선스 정보**이며, 헤더의 **GitHub 피드백** 버튼은 `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`를 엽니다.
 
 <BR>
 

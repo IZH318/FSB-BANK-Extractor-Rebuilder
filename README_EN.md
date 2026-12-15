@@ -17,7 +17,7 @@
 
 |                                       CLI Version (v1.x)                                       |                                       GUI Version (v3.x)                                       |
 | :------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------: |
-| <img width="400" alt="CLI Screenshot" src="https://github.com/user-attachments/assets/a6eca308-23af-4068-ac3a-75543cc6411f"> | <img width="400" alt="GUI Screenshot" src="https://github.com/user-attachments/assets/9c59c5de-16d5-4200-8225-c0706417b5e3"> |
+| <img width="400" alt="CLI Screenshot" src="readme-images/캡처_2025_02_19_13_50_51_945.png"> | <img width="400" alt="GUI Screenshot" src="readme-images/캡처_2026_12_16_03_33_16_577.png"> |
 
 </div>
 
@@ -866,7 +866,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 
 ### FSB_BANK_Extractor CLI (C++ & C# CLI · v1.1.0 · New Development Paused)
 
-![CLI Screenshot](https://github.com/user-attachments/assets/a6eca308-23af-4068-ac3a-75543cc6411f)
+![CLI Screenshot](readme-images/캡처_2025_02_19_13_50_51_945.png)
 
 > **Before Running**: Place FMOD DLLs matching the executable architecture as shown in [FMOD File Preparation](#fmod-file-preparation).
 
@@ -896,7 +896,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 
 ### FSB_BANK_Extractor_Rebuilder_CS_GUI (C# GUI Version)
 
-<img width="786" height="593" alt="GUI Screenshot" src="https://github.com/user-attachments/assets/9c59c5de-16d5-4200-8225-c0706417b5e3" />
+<img width="786" height="593" alt="GUI Main Window" src="readme-images/캡처_2026_12_16_03_33_16_577.png" />
 
 > **Before Running**: Place FMOD DLLs matching the executable architecture as shown in [FMOD File Preparation](#fmod-file-preparation).
 
@@ -904,11 +904,15 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 - Run `FSB_BANK_Extractor_Rebuilder_CS_GUI_x64.exe` or `..._x86.exe` matching your system.
 - Open multiple files with **File > Open File...** (`Ctrl + O`) or open a folder with **File > Open Folder...** (`Ctrl + Shift + O`). You can also **drag and drop** `.fsb`, `.bank` files, or folders onto the window.
   - Open Folder and all folder dialogs use the Windows Explorer-style folder picker, scanning subfolders recursively while skipping junctions and symlinks.
-- If encrypted files are found, the **Encrypted files** key dialog opens (with visible password fields).
-  - Per-row **Search**: Searches for the key of that single file only.
-  - Per-row **Check**: Tests a manually entered key.
-  - Bottom **Search All Automatically**: Searches all unresolved files (skipping manually entered rows) and applies found keys to other rows.
-  - After checking keys, click **OK** (`Ctrl + Enter`) to continue. You get up to 3 retries on wrong keys, and confirmed keys are reused within the same session.
+- **Encrypted files dialog**
+
+  - <img width="782" height="532" alt="Encrypted files Window" src="readme-images/캡처_2026_12_16_03_58_41_785_Edit.png" />
+
+  - If encrypted files are found, the **Encrypted files** key dialog opens (with visible password fields).
+  - **Per-row Search**: Searches for the key of that single file only.
+  - **Per-row Check**: Tests a manually entered key.
+  - **Bottom Search All Automatically**: Searches all unresolved files (skipping manually entered rows) and applies found keys to other rows.
+  - **After checking keys, OK** (`Ctrl + Enter`): You get up to 3 retries on wrong keys, and confirmed keys are reused within the same session.
 - During loading, the status bar shows `[SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]`. (The progress bar shows 0-50% for analysis and 50-100% for loading the tree.) Press **Cancel** or `ESC` to stop.
 - > **Note**: Opening a folder or multiple files automatically loads matching `*.strings.bank` files first to restore event and bus names. If names still show as GUIDs, load the strings bank manually via **File > Load Strings Bank (Manual)...**.
 
@@ -937,7 +941,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 
 #### 4. Audio Rebuild (Replacement)
 
-- <img width="706" height="513" alt="Rebuild Manager Screen" src="https://github.com/user-attachments/assets/8dc12705-edf4-422e-9481-8fde6862e22b" />
+- <img width="706" height="513" alt="Rebuild Manager Screen" src="readme-images/캡처_2026_12_16_03_56_05_823.png" />
 
 - <details>
   <summary><b>Audio Rebuild (Replacement) Details - Click to Expand</b></summary>
@@ -1002,7 +1006,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 
 - **Real-Time Audio Analyzer**
 
-  - <img width="706" height="513" alt="Audio Analyzer Screen" src="https://github.com/user-attachments/assets/4babe119-b563-41a8-a603-2657c9d3eeef" />
+  - <img width="706" height="513" alt="Audio Analyzer Screen" src="readme-images/캡처_2026_12_16_03_56_39_205.png" />
 
   - <details>
     <summary><b>Real-Time Audio Analyzer (Tools > Audio Analyzer...) - Click to Expand</b></summary>
@@ -1017,10 +1021,23 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 
     </details>
 
-- **Settings (`File > Settings...`)**: Sets the Temporary Folder (shared across workspace, decrypted copies, external decoder temp, and `fsbankcl -cache_dir`) and extraction duplicate-name policy (`Rename automatically` / `Overwrite` / `Skip`), saved to `settings.json` next to the executable (or `%LOCALAPPDATA%\FSB_BANK_Extractor\`).
+- **Settings (`File > Settings...`)**
+
+  - <img width="602" height="308" alt="Settings Window" src="readme-images/캡처_2026_12_16_03_57_04_430.png" />
+
+  - **Temporary Folder**: Sets the shared path for rebuild workspaces, decrypted copies, external decoder temp files, and `fsbankcl -cache_dir`.
+  - **Duplicate File Names**: Chooses how extraction handles duplicate names: `Rename automatically` / `Overwrite` / `Skip`.
+  - Settings are saved to `settings.json` next to the executable (or `%LOCALAPPDATA%\FSB_BANK_Extractor\`).
 - **CSV Export (`Ctrl + Shift + C`)**: **File > Export List to CSV...** exports the loaded list and detailed attributes as UTF-8 (BOM) CSV with Excel formula-injection protection and original display paths for encrypted files.
 - **Detailed Logging**: When **Save Detailed Logs** is checked, writes TSV logs for batch extraction (`ExtractionLog_*.log`), single extraction (`ExtractionLog_Single_*.log`), and rebuilds (`RebuildLog_*.log`) into `logs\` next to the executable (falling back to `%LOCALAPPDATA%\FSB_BANK_Extractor\logs\`).
-- **Help & Exit**: **File > Help** (`F1`, shortcuts and feature guide), **About** (version and build info), and **Exit** (`Alt + F4`, prompts if tasks are running). The Help window title is **도움말 및 라이선스 정보 / Help & License Information** (depending on UI language), and the header **GitHub Feedback** button opens `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`.
+- **Help & Exit**
+
+  - <img width="642" height="392" alt="Help Window (English)" src="readme-images/캡처_2026_12_16_03_59_45_649.png" />
+
+  - **File > Help** (`F1`): Opens the shortcuts and feature guide.
+  - **About**: Shows version and build information.
+  - **Exit** (`Alt + F4`): Exits the program and prompts if tasks are running.
+  - The Help window title is **도움말 및 라이선스 정보 / Help & License Information** (depending on UI language), and the header **GitHub Feedback** button opens `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`.
 
 <BR>
 
