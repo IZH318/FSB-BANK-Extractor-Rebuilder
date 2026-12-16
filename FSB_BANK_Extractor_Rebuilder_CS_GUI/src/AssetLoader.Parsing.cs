@@ -21,7 +21,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: FMOD Core API
- *  - Last Update: 2026-12-15
+ *  - Last Update: 2026-12-16
  */
 
 using System;
@@ -225,7 +225,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                     var exinfo = new CREATESOUNDEXINFO { cbsize = Marshal.SizeOf(typeof(CREATESOUNDEXINFO)), fileoffset = (uint)offset };
 
                     // Open the sound ignoring tags to speed up loading and avoid metadata parsing overhead.
-                    if (_coreSystem.createSound(path, MODE.OPENONLY | MODE.CREATESTREAM | MODE.IGNORETAGS, ref exinfo, out sound) == RESULT.OK)
+                    // MODE.OPENONLY is deliberately not used here: this handle stays in the container cache and is
+                    // what playback plays from, and FMOD starts sub-sound 0 of an OPENONLY stream at the wrong
+                    // position - the whole sub-sound came out as digital silence (measured peak 0.000000 instead
+                    // of 0.706466) until another sub-sound had moved the parent stream's cursor. Extraction and
+                    // the in-memory decoders open their own OPENONLY handle for readData, so they are unaffected.
+                    if (_coreSystem.createSound(path, MODE.CREATESTREAM | MODE.IGNORETAGS, ref exinfo, out sound) == RESULT.OK)
                     {
                         // Register the open container handle with the FmodManager immediately.
                         // This pre-caching strategy keeps the file handle open and its headers parsed,

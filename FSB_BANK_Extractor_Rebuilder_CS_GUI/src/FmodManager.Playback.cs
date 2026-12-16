@@ -12,7 +12,7 @@
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
  *  - Key Dependencies: FMOD Core/Studio API
- *  - Last Update: 2026-12-03
+ *  - Last Update: 2026-12-16
  */
 
 using System;
@@ -325,9 +325,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
                                         fileoffset = (uint)info.FileOffset
                                     };
 
+                                    // Same rule as the parser's cached container: sub-sound 0 of a stream opened with
+                                    // MODE.OPENONLY plays as digital silence (measured), so the handle this session
+                                    // plays from is an ordinary stream. The open state is still inspected below.
                                     res = _coreSystem.createSound(
                                         info.SourcePath,
-                                        MODE.CREATESTREAM | MODE.OPENONLY | MODE.IGNORETAGS,
+                                        MODE.CREATESTREAM | MODE.IGNORETAGS,
                                         ref ex,
                                         out Sound createdSound);
                                     newSession.LoadedSound = createdSound;
