@@ -60,21 +60,21 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 ### GUI 버전 기능 (v3.4.0 기준)
 
 - **자체 파싱 및 17개 코덱 디코딩 (외부 CLI 불필요)**
-  - FSB1~4 헤더와 FSB5 샘플 테이블을 자체 파서로 직접 읽고 열거합니다. (`.bank` 내 단일 스트림 FSB5 및 끝부분 패딩이 최대 32바이트 부족한 파일 포함, 컨테이너 스캔당 최대 4,096개 청크)
+  - FSB1\~4 헤더와 FSB5 샘플 테이블을 자체 파서로 직접 읽고 열거합니다. (`.bank` 내 단일 스트림 FSB5 및 끝부분 패딩이 최대 32바이트 부족한 파일 포함, 컨테이너 스캔당 최대 4,096개 청크)
   - 17개 코덱(PCM 8/16/24/32/Float, FSB/Xbox IMA, MP2/MP3+NLayer 폴백, CELT 0.6.1/0.11.0, Ogg Vorbis/Vorbis/FADPCM, VAG, GC-ADPCM, ATRAC9, XMA1/2, Opus)을 외부 도구 없이 메모리에서 직접 디코딩합니다.
-  - 재생과 추출은 가급적 같은 인메모리 디코드 경로를 사용하며, 레거시 FSB3~4 Ogg/CELT처럼 자체 디코더가 처리하지 못하는 예외는 `vgmstream-cli.exe` 폴백을 사용합니다.
+  - 재생과 추출은 가급적 같은 인메모리 디코드 경로를 사용하며, 레거시 FSB3\~4 Ogg/CELT처럼 자체 디코더가 처리하지 못하는 예외는 `vgmstream-cli.exe` 폴백을 사용합니다.
 
-- **오디오 리빌드 (Rebuild Manager · FSB1~4 & FSB5)**
+- **오디오 리빌드 (Rebuild Manager · FSB1\~4 & FSB5)**
   - **FSB5 일반 및 Opus**: `fsbankcl.exe`와 연동해 **Vorbis, FADPCM, PCM(16-bit), Opus**로 리빌드합니다. `Opus` 소스도 `libopus`로 디코딩한 뒤 위 4종으로 빌드하며, Vorbis 선택 시 원본 용량을 넘지 않도록 압축 품질을 자동 조정합니다.
   - **FSB5 동일 코덱 직접 기록**: `fsbankcl.exe` 없이 **CELT(libcelt), IMA ADPCM, GC-ADPCM(DSP), MPEG(LAME)** 4종을 자체 인코더로 재인코딩해 원본 샘플 데이터 위치에 직접 기록합니다. 단, FSB5 MPEG는 Rebuild Manager 진입에 `fsbankcl.exe`가 필요합니다.
-  - **레거시 FSB1~4**: 10종 인코더로 원본 컨테이너 구조와 크기를 유지한 채 샘플 페이로드만 교체합니다. 샘플레이트 변환, 모노↔스테레오 변환, 루프 메타데이터 유지, 16·22.05·24 kHz MPEG-2의 저비트레이트(24·16 kbps) 단계적 인코딩을 지원합니다.
+  - **레거시 FSB1\~4**: 10종 인코더로 원본 컨테이너 구조와 크기를 유지한 채 샘플 페이로드만 교체합니다. 샘플레이트 변환, 모노↔스테레오 변환, 루프 메타데이터 유지, 16·22.05·24 kHz MPEG-2의 저비트레이트(24·16 kbps) 단계적 인코딩을 지원합니다.
   - **다중 입력 및 자동 매칭**: 7종 포맷(`.wav`, `.ogg`, `.mp3`, `.flac`, `.aif`, `.aiff`, `.m4a`)과 파일명 일치(Exact Match) 및 접미사 제외 매칭(Smart Match)을 지원합니다.
   - **사전 검증 및 파일 보호**: 길이 차이(5ms 또는 0.5%, 최대 50ms 허용 오차)를 `[LONG]`, `[SHORT]`, `[ERR]`로 표시하고, FSB5의 디코딩 전용·미지원 코덱(XMA·ATRAC9·VAG)은 Rebuild Manager 진입을 차단하며 레거시 XMA는 빌드 시 `No encoder: XMA is decode-only.`로 실패합니다. 루프가 없는 원본에 잘못 들어간 `smpl` 루프 청크를 자동 제거하며, `.bank` 내부 청크 크기 갱신, 임시 파일 검증 교체, 암호화 원본 경로 보호, 취소 시 외부 프로세스 정리를 수행합니다.
 
 - **암호화 파일 자동 키 탐색 및 일괄 복호화**
   - UI 가상화가 적용된 일괄 복호화 창(비밀번호 입력값 그대로 표시 및 고해상도 DPI 스케일링 지원)에서 개별 검색(**Search**), 수동 확인(**Check**), 일괄 검색(**Search All Automatically**)을 지원합니다.
   - 내장 키 DB 없이 공유 키 풀을 먼저 대조한 뒤 1차(동일 폴더 Unity `*.assets` 1 GiB 이하 64KB 스트리밍 스캔 + 컨테이너 내부 문자열·4자 이상 반복 0 바이트) → 2차(폴더·하위 디렉터리·게임 루트) 순으로 키를 찾고, 헤더/샘플 테이블 구조 검증으로 유효성을 판별합니다.
-  - FSB1~5 및 `.bank`를 스트리밍 복호화하여 현재 사용자만 접근 가능한 임시 하위 폴더(`FSBExtractorDecrypted`)에 격리 저장하며, 확인된 키는 같은 세션에 우선 재사용하고 저장소 입출력 오류·메모리 부족 오류를 잘못된 키와 구분해 보고합니다. FSB 전체 컨테이너는 1MiB, `.bank` 내장 페이로드는 64KB 청크로 스트리밍 복호화합니다.
+  - FSB1\~5 및 `.bank`를 스트리밍 복호화하여 현재 사용자만 접근 가능한 임시 하위 폴더(`FSBExtractorDecrypted`)에 격리 저장하며, 확인된 키는 같은 세션에 우선 재사용하고 저장소 입출력 오류·메모리 부족 오류를 잘못된 키와 구분해 보고합니다. FSB 전체 컨테이너는 1MiB, `.bank` 내장 페이로드는 64KB 청크로 스트리밍 복호화합니다.
   - 비밀번호는 Windows-1252로 인코딩하며, 범위 밖 문자는 `?`로 변환되어 실패할 수 있습니다. 64바이트 사전 확인에서 판정이 보류되면 전체 구조 검증으로 폴백하지만, 양쪽 프로브가 모두 `-1`(확정 실패)이면 폴백하지 않습니다.
   - 탐색 상한: 폴더 4,096개, Unity asset당 마커 32개·후보 64개, 폴더당 후보 4,096개, 폴더 캐시 1분/2분(최대 32개), 공유 키 풀 256개 저장·16개 우선 대조.
 
@@ -98,7 +98,7 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
   - 64비트(`_x64.exe`)와 32비트(`_x86.exe`)로 분리 빌드하며, 아키텍처별 전용 폴더(`runtime\<lib>\<arch>\`, FMOD는 `runtime\fmod\native\<arch>\`·`runtime\fmod\fsbank\`)를 우선 참조합니다. 로드 전 비트 일치를 검사하고 ARM64 Windows에서는 x64 에뮬레이션을 허용합니다.
   - 파일 핸들 캐싱, 컨테이너 내부 다중 스레드 병렬 추출(최대 32분할) 및 불필요한 디스크 강제 동기화 생략(임시 파일 검증 후 교체는 유지)으로 대량 추출 속도를 대폭 높였습니다.
   - 4 GiB를 넘는 컨테이너 오프셋은 64비트로 계산하며, FMOD의 32비트 오프셋 한계를 넘는 재생·추출은 인메모리 디코드/로드 폴백으로 처리합니다.
-  - 대용량 목록을 100개 단위로 불러오고 1,000개 단위로 비우며(분석 0~50%, 화면 반영 50~100% 진행률 표시), 종료 시 진행 중인 작업 정리 후 즉시 종료하여 UI 멈춤과 종료 지연을 없앴습니다.
+  - 대용량 목록을 100개 단위로 불러오고 1,000개 단위로 비우며(분석 0\~50%, 화면 반영 50\~100% 진행률 표시), 종료 시 진행 중인 작업 정리 후 즉시 종료하여 UI 멈춤과 종료 지연을 없앴습니다.
 
 <BR>
 
@@ -106,22 +106,22 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 
 | 코덱 | 재생 | 추출 | 리빌드 | 주요 동작 |
 | :--- | :---: | :---: | :---: | :--- |
-| **PCM&nbsp;8-bit** | FSB1~5 | FSB1~5 | FSB1~4&nbsp;(유지)<br>FSB5&nbsp;(변환) | 인메모리 직접 WAV 래핑 (`^ 0x80` 부호 변환) · FSB5는 Vorbis/FADPCM/PCM/Opus로 변환 |
-| **PCM&nbsp;16-bit** | FSB1~5 | FSB1~5 | FSB1~4&nbsp;(유지)<br>FSB5&nbsp;(선택) | 무압축 직접 WAV 래핑 또는 FMOD API 디코딩 · FSB5는 Vorbis/FADPCM/PCM/Opus 선택 |
+| **PCM&nbsp;8-bit** | FSB1\~5 | FSB1\~5 | FSB1\~4&nbsp;(유지)<br>FSB5&nbsp;(변환) | 인메모리 직접 WAV 래핑 (`^ 0x80` 부호 변환) · FSB5는 Vorbis/FADPCM/PCM/Opus로 변환 |
+| **PCM&nbsp;16-bit** | FSB1\~5 | FSB1\~5 | FSB1\~4&nbsp;(유지)<br>FSB5&nbsp;(선택) | 무압축 직접 WAV 래핑 또는 FMOD API 디코딩 · FSB5는 Vorbis/FADPCM/PCM/Opus 선택 |
 | **PCM&nbsp;24/32-bit&nbsp;·&nbsp;Float** | FSB5 | FSB5 | FSB5&nbsp;(변환) | FSB5 전용 포맷 · Vorbis/FADPCM/PCM/Opus 중 하나로 변환 리빌드 (실제 파일 미검증) |
-| **IMA&nbsp;ADPCM&nbsp;(FSB&nbsp;IMA)** | FSB1~5 | FSB1~5 | FSB1~5&nbsp;(유지) | 자체 C# 디코더/인코더 · 레거시 및 FSB5 모두 원본 위치에 직접 기록 유지 |
-| **Xbox&nbsp;IMA** | FSB1~4 | FSB1~4 | FSB1~4&nbsp;(유지) | 자체 C# 디코더/인코더 (1~2ch 전용) · 재인코딩 시 바이트 단위 일치 |
-| **MPEG&nbsp;Layer&nbsp;2&nbsp;(MP2)** | FSB1~4 | FSB1~4 | FSB1~4&nbsp;(유지) | FMOD API + `NLayer` 폴백 · 다채널은 4ch 이상 짝수 채널 인코딩 지원 |
-| **MPEG&nbsp;Layer&nbsp;3&nbsp;(MP3)** | FSB1~5 | FSB1~5 | FSB1~5&nbsp;(유지)<br>FSB5&nbsp;(변환) | FMOD API + `NLayer` 폴백 · FSB5는 기본 MPEG 직접 기록(LAME) 또는 변환 선택 가능 |
-| **CELT&nbsp;(libcelt&nbsp;0.6.1)** | FSB1~5 | FSB1~5 | FSB3~5&nbsp;(유지) | 자체 파서 + `libcelt` DLL · FSB5는 `fsbankcl` 없이 원본 위치 직접 기록 |
-| **CELT&nbsp;(libcelt&nbsp;0.11.0)** | FSB1~5 | FSB1~5 | FSB3~5&nbsp;(유지) | 자체 파서 + `libcelt` DLL · 0.6.1/0.11.0 자동 판별 · 44.1/48kHz 모노·스테레오 유지 |
-| **Ogg&nbsp;Vorbis** | FSB3~4 | FSB3~4 | FSB3~4&nbsp;(유지) | FMOD API 디코딩 · `OggS` 페이로드 및 크기 유지 · 필요 시 `vgmstream-cli.exe` 폴백 |
+| **IMA&nbsp;ADPCM&nbsp;(FSB&nbsp;IMA)** | FSB1\~5 | FSB1\~5 | FSB1\~5&nbsp;(유지) | 자체 C# 디코더/인코더 · 레거시 및 FSB5 모두 원본 위치에 직접 기록 유지 |
+| **Xbox&nbsp;IMA** | FSB1\~4 | FSB1\~4 | FSB1\~4&nbsp;(유지) | 자체 C# 디코더/인코더 (1\~2ch 전용) · 재인코딩 시 바이트 단위 일치 |
+| **MPEG&nbsp;Layer&nbsp;2&nbsp;(MP2)** | FSB1\~4 | FSB1\~4 | FSB1\~4&nbsp;(유지) | FMOD API + `NLayer` 폴백 · 다채널은 4ch 이상 짝수 채널 인코딩 지원 |
+| **MPEG&nbsp;Layer&nbsp;3&nbsp;(MP3)** | FSB1\~5 | FSB1\~5 | FSB1\~5&nbsp;(유지)<br>FSB5&nbsp;(변환) | FMOD API + `NLayer` 폴백 · FSB5는 기본 MPEG 직접 기록(LAME) 또는 변환 선택 가능 |
+| **CELT&nbsp;(libcelt&nbsp;0.6.1)** | FSB1\~5 | FSB1\~5 | FSB3\~5&nbsp;(유지) | 자체 파서 + `libcelt` DLL · FSB5는 `fsbankcl` 없이 원본 위치 직접 기록 |
+| **CELT&nbsp;(libcelt&nbsp;0.11.0)** | FSB1\~5 | FSB1\~5 | FSB3\~5&nbsp;(유지) | 자체 파서 + `libcelt` DLL · 0.6.1/0.11.0 자동 판별 · 44.1/48kHz 모노·스테레오 유지 |
+| **Ogg&nbsp;Vorbis** | FSB3\~4 | FSB3\~4 | FSB3\~4&nbsp;(유지) | FMOD API 디코딩 · `OggS` 페이로드 및 크기 유지 · 필요 시 `vgmstream-cli.exe` 폴백 |
 | **Vorbis&nbsp;(FSB5)** | FSB5 | FSB5 | FSB5&nbsp;(선택) | FMOD API + 자체 샘플 테이블 · `fsbankcl.exe` 연동(Vorbis/FADPCM/PCM/Opus) 및 품질 조정 |
 | **FADPCM** | FSB5 | FSB5 | FSB5&nbsp;(선택) | FMOD API (Codec ID 16) + 자체 샘플 테이블 · `fsbankcl.exe`로 선택 빌드 |
-| **VAG&nbsp;(PS-ADPCM)** | FSB1~4 | FSB1~4 | FSB1~4&nbsp;(유지) | 자체 C# 디코더/인코더 · 스테레오 인터리브 및 논인터리브(Planar) 모두 지원 |
-| **GC-ADPCM** | FSB1~5 | FSB1~5 | FSB1~5&nbsp;(유지) | 자체 C# 디코더/인코더 · 계수 보유 샘플 대상 · 레거시 및 FSB5 모두 원본 위치 직접 기록 유지 |
+| **VAG&nbsp;(PS-ADPCM)** | FSB1\~4 | FSB1\~4 | FSB1\~4&nbsp;(유지) | 자체 C# 디코더/인코더 · 스테레오 인터리브 및 논인터리브(Planar) 모두 지원 |
+| **GC-ADPCM** | FSB1\~5 | FSB1\~5 | FSB1\~5&nbsp;(유지) | 자체 C# 디코더/인코더 · 계수 보유 샘플 대상 · 레거시 및 FSB5 모두 원본 위치 직접 기록 유지 |
 | **ATRAC9&nbsp;(AT9)** | FSB5 | FSB5 | 불가 | 자체 C# 디코더 (`LibAtrac9`) · 256샘플 지연 보정 · 리빌드 불가 (디코딩 전용) |
-| **XMA&nbsp;(XMA1/XMA2)** | FSB3~5 | FSB3~5 | 불가 | 자체 C# 디코더 (`BASICHEADERS` 제외) · 리빌드 불가 (디코딩 전용) |
+| **XMA&nbsp;(XMA1/XMA2)** | FSB3\~5 | FSB3\~5 | 불가 | 자체 C# 디코더 (`BASICHEADERS` 제외) · 리빌드 불가 (디코딩 전용) |
 | **Opus** | FSB5 | FSB5 | FSB5&nbsp;(선택) | 자체 파서 + `libopus` DLL (`opus.dll`) · `fsbankcl.exe`로 Opus/Vorbis/FADPCM/PCM 선택 빌드 (44.1kHz 소스는 48kHz로 변환) |
 
 - <details>
@@ -134,17 +134,17 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 
   - **PCM 8-bit**
     - **디코딩**: 테스트 파일 `pcm8.fsb` (서브사운드 1/1) 추출 확인
-    - **인코딩**: FSB3~4 테스트 파일 원본 크기 유지 확인 (FSB1~4 지원) / FSB5는 Vorbis·FADPCM·PCM·Opus 변환
+    - **인코딩**: FSB3\~4 테스트 파일 원본 크기 유지 확인 (FSB1\~4 지원) / FSB5는 Vorbis·FADPCM·PCM·Opus 변환
 
   - **PCM 16-bit**
     - **디코딩**
       - Inversion: 47개 FSB 파일, PCM16 서브사운드 6,488/6,488 재생·추출 확인
-      - Assetto Corsa Rally: 95개 bank 파일 중 오디오 2개 파일, PCM16 서브사운드 115/115 재생·추출 확인
+      - Assetto Corsa Rally: 105/105 bank 파일, PCM16 서브사운드 재생·추출 확인
       - Hot Wheels World Race: 17개 FSB 파일, PCM16 서브사운드 102/102 재생·추출 확인
       - `pl_FSB1-PCM16.fsb` (합성 테스트): 서브사운드 2/2 추출 확인
     - **인코딩**
       - Inversion: 47개 FSB 파일, PCM16 서브사운드 6,488/6,488 리빌드 확인
-      - Assetto Corsa Rally: 오디오 2개 파일, PCM16 서브사운드 115/115 리빌드 확인
+      - Assetto Corsa Rally: 105/105 bank 파일, PCM16 서브사운드 리빌드 확인
       - `pl_FSB1-PCM16.fsb` (5,144B, 서브사운드 2/2) FSB1 원본 크기 유지 확인 / FSB5 `Target`에서 Vorbis·FADPCM·PCM·Opus 선택 빌드
 
   - **PCM 24/32-bit · Float**
@@ -156,10 +156,10 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
       - The Witcher 2: 283개 FSB 파일 중 IMA 서브사운드 122/122 추출 확인
       - Manhunt 2: 74개 FSB 파일, IMA 서브사운드 32,675/32,675 재생·추출 확인
       - BioShock: 21개 FSB 파일, IMA 서브사운드 2,091/2,091 재생·추출 확인
-      - Hard Reset Redux: FSB5 `data_sound_character_human.fsb`(71/71), `data_sound_gui_sfx.fsb`(10/10) 추출 확인
+      - Hard Reset Redux: FSB5 `data_sound_character_human.fsb`(서브사운드 71/71), `data_sound_gui_sfx.fsb`(서브사운드 10/10) 추출 확인
     - **인코딩**
-      - FSB1~4 (Manhunt 2): 74개 FSB 파일, IMA 서브사운드 32,675/32,675 리빌드 확인
-      - FSB5: 자체 인코더 직접 기록(`imaadpcm_short.fsb`, `imaadpcm_long.fsb`, `xbox_imaad.fsb` Fmod5Sharp 실제 파일 및 `data_sound_gui_sfx.fsb` 10/10, `data_sound_character_human.fsb` 70/71 교체 · 1건 용량 초과로 원본 유지 확인; 1~2채널 실제 파일 검증, 3채널 이상·비인터리브 배치는 실제 파일 미확인)
+      - FSB1\~4 (Manhunt 2): 74개 FSB 파일, IMA 서브사운드 32,675/32,675 리빌드 확인
+      - FSB5: 자체 인코더 직접 기록(`imaadpcm_short.fsb`, `imaadpcm_long.fsb`, `xbox_imaad.fsb` Fmod5Sharp 실제 파일 및 `data_sound_gui_sfx.fsb` 서브사운드 10/10, `data_sound_character_human.fsb` 서브사운드 70/71 교체 · 1건 용량 초과로 원본 유지 확인; 1\~2채널 실제 파일 검증, 3채널 이상·비인터리브 배치는 실제 파일 미확인)
 
   - **Xbox IMA**
     - **디코딩**: The Witcher 2 `cs306_debate.fsb` (서브사운드 12/12) 추출 확인
@@ -170,23 +170,23 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
       - `airrider_113`: 5개 FSB 파일, 서브사운드 1,676/1,676 추출 확인
       - FMOD 실패·무출력 및 다채널은 `NLayer` 관리 디코더로 처리
     - **인코딩**
-      - Inversion MP2 파일 및 `airrider_113` `signal.fsb`(34/34)·`music.fsb`(31/31) 원본 크기 유지 확인
+      - Inversion MP2 파일 및 `airrider_113` `signal.fsb`(서브사운드 34/34)·`music.fsb`(서브사운드 31/31) 원본 크기 유지 확인
       - 다채널은 Strike Suit Zero 등 4ch 이상 짝수 채널 지원
 
   - **MPEG Layer 3 (MP3)**
     - **디코딩**
       - Shantae: Risky's Revenge - Director's Cut: 4개 FSB 파일, MPEG 서브사운드 263/263 추출 확인
-      - Strike Suit Zero: `StreamBank.fsb` (MPEG 2,029/2,029, 4ch 1개·6ch 6개 포함) 추출·재생 확인
+      - Strike Suit Zero: `StreamBank.fsb` (MPEG 서브사운드 2,029/2,029, 4ch 1개·6ch 6개 포함) 추출·재생 확인
       - Kingdoms of Amalur Reckoning: 737개 FSB 파일, MPEG 서브사운드 54,266/54,266 추출 확인
       - The Walking Dead: 34,103개 FSB 파일, MPEG 서브사운드 34,103/34,103 추출 확인
-      - Hard Reset Redux: `data_sound_gui_sfx_comp.fsb` (32/32, 끝부분 4바이트 모자란 파일 포함) 추출 확인
+      - Hard Reset Redux: `data_sound_gui_sfx_comp.fsb` (서브사운드 32/32, 끝부분 4바이트 모자란 파일 포함) 추출 확인
       - FMOD 실패·무출력 시 `NLayer` 관리 디코더로 처리
     - **인코딩**
-      - FSB1~4: Kingdoms of Amalur 737개(16kHz 32kbps 용량 초과 4개 파일을 24kbps로 낮춰 리빌드 확인) 및 Strike Suit Zero `StreamBank.fsb` 2,029/2,029(4/6채널 유지) 원본 크기 유지 확인
-      - FSB5: 기본 `MPEG` 직접 기록(`Shantae` `effects.fsb` 8/8, `Hard Reset` `data_sound_gui_sfx_comp.fsb` 32/32) 또는 `fsbankcl.exe`로 Vorbis·FADPCM·PCM·Opus 변환 리빌드
+      - FSB1\~4: Kingdoms of Amalur 737개(16kHz 32kbps 용량 초과 4개 파일을 24kbps로 낮춰 리빌드 확인) 및 Strike Suit Zero `StreamBank.fsb` 서브사운드 2,029/2,029(4/6채널 유지) 원본 크기 유지 확인
+      - FSB5: 기본 `MPEG` 직접 기록(`Shantae` `effects.fsb` 서브사운드 8/8, `Hard Reset` `data_sound_gui_sfx_comp.fsb` 서브사운드 32/32) 또는 `fsbankcl.exe`로 Vorbis·FADPCM·PCM·Opus 변환 리빌드
 
   - **CELT (libcelt 0.6.1)**
-    - **디코딩**: The Witcher 2: 283개 FSB 파일(전체 7,397노드: CELT 7,275·IMA 122) 중 60MB 초과 3개 파일을 제외한 7,207/7,207 서브사운드 추출 확인
+    - **디코딩**: The Witcher 2: 283개 FSB 파일(전체 서브사운드 7,397개: CELT 7,275·IMA 122) 중 60MB 초과 3개 파일을 제외한 서브사운드 7,207/7,207 추출 확인
     - **인코딩**
       - `fsbankcl` 없이 원본 데이터 영역 직접 기록
       - 테스트 파일 `pl_FSB4-CELT-real.fsb` (서브사운드 6/6) FSB4 리빌드 확인
@@ -203,12 +203,13 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
     - **디코딩**
       - FMOD SDK 공식 샘플 `wave_vorbis.fsb` (서브사운드 1/1) 추출 확인
       - WRC Generations: 디코딩 91/91 bank 파일, 서브사운드 57,632/57,632 재생·추출 확인
-      - Assetto Corsa Rally: 95개 bank 파일 중 오디오 25개 파일, Vorbis 서브사운드 44,214/44,214 재생·추출 확인
-      - BekinTech `VO.fsb` (19,597노드), Celeste (4,968노드), Creaks (4,486노드, 키 적용) 추출 확인
+      - Assetto Corsa Rally: 105/105 bank 파일, Vorbis 서브사운드 재생·추출 확인
+      - War Thunder: 133/279 bank 파일(FSB 133개), Vorbis 서브사운드 재생·추출 확인
+      - BekinTech `VO.fsb` (서브사운드 19,597), Celeste (서브사운드 4,968), Creaks (서브사운드 4,486, 키 적용) 추출 확인
     - **인코딩**
       - Shantae: Risky's Revenge - Director's Cut `effects.fsb` (서브사운드 8/8) 크기 유지 및 압축 품질 조정 확인
       - Celeste64 `sfx.bank` → Opus 변환 리빌드 확인
-      - WRC Generations: 리빌드 대표·전체 45/91 bank, Assetto Corsa Rally (94/94 루트), Creaks (키 적용 대표 10개 bank 876/876) 리빌드 확인
+      - WRC Generations: 리빌드 전체 45/91 bank 파일, Assetto Corsa Rally 105/105 bank 파일, War Thunder 133/279 bank 파일(FSB 133개), Creaks 876/876 서브사운드 리빌드 확인
 
   - **FADPCM**
     - **디코딩**: 테스트 파일 `effects_fadpcm.fsb` (서브사운드 8/8), `ui_fadpcm.bank` (서브사운드 150/150) 추출 확인
@@ -223,7 +224,7 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
   - **GC-ADPCM**
     - **디코딩**: 실제 파일 `gcadpcm.fsb` (FSB5, 1ch/11.025kHz, 8,064샘플) 추출 확인
     - **인코딩**
-      - 계수 정보가 있는 샘플만 리빌드 가능 (FSB4 테스트 파일 `pl_FSB4-DSP.fsb` 1/1 및 FSB5 실제 파일 `gcadpcm.fsb` 1/1 크기 유지·재추출 16,172B 확인)
+      - 계수 정보가 있는 샘플만 리빌드 가능 (FSB4 테스트 파일 `pl_FSB4-DSP.fsb` 서브사운드 1/1 및 FSB5 실제 파일 `gcadpcm.fsb` 서브사운드 1/1 크기 유지·재추출 16,172B 확인)
       - FSB5는 1채널 실제 파일만 검증 (다채널은 실제 파일 미확인, 동일 코덱만 지원)
 
   - **ATRAC9 (AT9)**
@@ -247,14 +248,14 @@ FMOD Sound Bank(`.fsb`) 및 Bank(`.bank`) 파일의 오디오 스트림을 분�
 
 ## 🔄 업데이트 내역
 
-### v3.4.0 (2026-11-10) - GUI Only
+### v3.4.0 (2026-12-19) - GUI Only
 
 v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코딩 코덱을 확장**했으며, **레거시 및 FSB5 리빌드 지원 확대**, **암호화 파일 일괄 복호화**, **환경 설정(`Settings`) 및 대용량 성능 최적화** 기능을 추가했습니다. (CLI 버전은 변경 사항 없음)
 
 - <details>
   <summary><b>자체 파싱 및 통합 디코드 경로 - 클릭하여 열기</b></summary>
 
-  - **FSB1~4 직접 파싱**
+  - **FSB1\~4 직접 파싱**
     - 바이너리 헤더를 직접 읽어 PCM8/16, IMA, VAG, GC-ADPCM, CELT, MP2/MP3를 자체 처리합니다. Ogg Vorbis는 `OggS` 페이로드를 인식해 FMOD 메모리 디코드로 분기합니다.
     - 단일 `.fsb` 파일에 이어붙은 여러 FSB 컨테이너(64MiB 이하)를 자식 노드로 열거합니다. `.bank` 내부에 FMOD가 열지 못하는 FSB1/2 청크가 있어도 자체 파서로 열거합니다.
     - FSB4 다채널 MPEG 디먹서에서 프레임 정렬 확인에 실패했을 때 다음 위치로 건너뛰지 않고 현재 위치부터 다시 탐색하도록 수정해 4/6채널 밀림 현상을 방지했습니다.
@@ -298,7 +299,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   <summary><b>레거시 FSB 및 FSB5 리빌드 엔진 - 클릭하여 열기</b></summary>
 
   - **리빌드 아키텍처 및 지원 인코더**
-    - 레거시 **FSB1~4**는 원본 구조와 크기를 유지한 채 대상 샘플의 페이로드만 교체합니다. 남는 공간은 `0x00`으로 채워 다른 샘플의 오프셋이 밀리지 않게 합니다.
+    - 레거시 **FSB1\~4**는 원본 구조와 크기를 유지한 채 대상 샘플의 페이로드만 교체합니다. 남는 공간은 `0x00`으로 채워 다른 샘플의 오프셋이 밀리지 않게 합니다.
     - **FSB5 직접 기록 경로**: `fsbankcl.exe`를 거치지 않고 **CELT · IMA ADPCM · GC-ADPCM · MPEG(LAME)** 4종을 원본 샘플 데이터 위치에 직접 기록합니다. 단, FSB5 MPEG는 Rebuild Manager 진입에 `fsbankcl.exe`가 필요합니다.
     - **FSB5 일반 및 Opus 빌드 경로**: `fsbankcl.exe`와 연동해 **Vorbis · FADPCM · PCM(16-bit) · Opus**로 빌드하며, `Opus` 소스도 `libopus`로 디코딩한 뒤 위 4종으로 빌드합니다.
     - 지원 인코더(레거시/직접 기록): PCM8, PCM16, IMA, Xbox IMA, VAG, GC-ADPCM, MP2, MP3, CELT 0.6.1/0.11.0, Ogg Vorbis
@@ -306,7 +307,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **컨테이너 및 코덱별 리빌드 정책**
     - **디코딩 전용/미지원 코덱 차단**: FSB5의 **AT9 · XMA · VAG**는 인코더/파서 부재로 Rebuild Manager 실행 전 사유를 안내하고 차단합니다. 레거시 **XMA**(FSB3 XMA1 · FSB4 XMA2)는 목록은 열리나 교체 빌드 시 `No encoder: XMA is decode-only.` 오류로 실패하며 원본을 변경하지 않습니다.
     - **FSB5 MPEG 정책**: 기본값은 자체 LAME 인코더로 원본 데이터 영역에 직접 기록(동일 코덱 유지)하며, Rebuild Manager 진입에는 `fsbankcl.exe`가 필요합니다. `fsbankcl.exe` 경로로 Vorbis·FADPCM·PCM·Opus 변환 빌드도 선택할 수 있습니다. 반면 비MPEG 소스에서 MPEG로의 변환은 새 컨테이너 패커가 없어 차단됩니다.
-    - **FSB5 CELT 직접 기록 정책**: 기록된 샘플레이트(32~96kHz)를 그대로 사용해 44.1kHz와 48kHz 모두 리샘플링 없이 처리합니다. 버전 판별이 불확실하면 **0.6.1 강제 / 0.11.0 강제 / 취소** 팝업을 띄우며, 원본 샘플 수에 맞춰 PCM을 패딩/트림하고 샘플 테이블·루프 플래그를 보존합니다.
+    - **FSB5 CELT 직접 기록 정책**: 기록된 샘플레이트(32\~96kHz)를 그대로 사용해 44.1kHz와 48kHz 모두 리샘플링 없이 처리합니다. 버전 판별이 불확실하면 **0.6.1 강제 / 0.11.0 강제 / 취소** 팝업을 띄우며, 원본 샘플 수에 맞춰 PCM을 패딩/트림하고 샘플 테이블·루프 플래그를 보존합니다.
     - **FSB5 IMA / GC-ADPCM 직접 기록 정책**: 샘플 테이블과 루프를 유지한 채 원본 데이터 위치에 재인코딩하며, 인코딩 결과가 원본 영역 크기를 넘기면 해당 항목만 원본을 유지하고 경고합니다.
   - **리빌드 엔진 안정성 보정**
     - 전역 모드 0x40 MPEG 정렬 컨테이너의 0x20 패딩 정렬 오프셋 보정, 임시 파일 검증 후 최종 교체, WAV `fmt` 청크 직접 파싱을 통한 8채널 초과 지원, 8바이트 컴팩트 헤더 컨테이너의 샘플 인덱스 기준 탐색을 적용했습니다.
@@ -338,8 +339,8 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **환경 설정(`File > Settings...`) 및 `settings.json`**
     - 임시 폴더(리빌드 작업 공간·복호화 사본·외부 디코더·`fsbankcl -cache_dir` 통합), 추출 시 중복 파일명 처리 정책(자동 이름 변경 / 덮어쓰기 / 건너뛰기), 추출 경로, 동작 체크박스, `Audio Analyzer` 도구/패널 설정을 저장·복원합니다.
   - **추출 병렬화 및 대용량 UI 응답성 개선**
-    - 컨테이너 내 서브사운드 추출을 최대 32개 작업으로 병렬 처리하고 불필요한 개별 디스크 강제 동기화를 생략(임시 파일 검증 후 교체는 유지)해 대량 추출 속도를 약 5~6배 향상했습니다. (수치는 작업에 사용한 PC와 테스트 데이터 기준이며, 사용자 환경에 따라 달라질 수 있습니다.)
-    - 대용량 트리 로드를 100개 단위로 불러오고 1,000개 단위로 비우는 방식으로 비동기 반영해(분석 0~50% / 화면 반영 50~100% 진행률 표시) UI 멈춤("응답 없음")을 없앴습니다. 또한 종료 시 진행 중인 작업이 모두 정리된 것을 확인한 뒤 즉시 종료해 WinForms TreeView 정리 지연(38,748노드 기준 17.5초 → 0.18초)을 해소했습니다.
+    - 컨테이너 내 서브사운드 추출을 최대 32개 작업으로 병렬 처리하고 불필요한 개별 디스크 강제 동기화를 생략(임시 파일 검증 후 교체는 유지)해 대량 추출 속도를 약 5\~6배 향상했습니다. (수치는 작업에 사용한 PC와 테스트 데이터 기준이며, 사용자 환경에 따라 달라질 수 있습니다.)
+    - 대용량 트리 로드를 100개 단위로 불러오고 1,000개 단위로 비우는 방식으로 비동기 반영해(분석 0\~50% / 화면 반영 50\~100% 진행률 표시) UI 멈춤("응답 없음")을 없앴습니다. 또한 종료 시 진행 중인 작업이 모두 정리된 것을 확인한 뒤 즉시 종료해 WinForms TreeView 정리 지연(38,748노드 기준 17.5초 → 0.18초)을 해소했습니다.
   - **로그 일원화 · 메뉴 정리 · 탐색기 폴더 선택기**
     - 상세 TSV 로그, 오류 로그, 크래시 로그를 모두 실행 파일 폴더의 `logs\` 하위로 통일했습니다.
     - `File` 메뉴 4구획 고정 배치 및 상단 `File → View → Tools` 순서 정리, 모든 폴더 선택창에 Windows 탐색기 스타일 선택기를 적용했습니다.
@@ -348,6 +349,9 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
     - 로그 옵션 `Verbose Log Save`를 `Save Detailed Logs`로 변경해 상세 로그 저장 기능을 명확히 표시합니다.
   - **재생 · 분석기 보정**
     - 16ms 출력 버퍼 및 16ms 렌더 타이머, 첫 클릭 즉시 재생, Studio 서스테인(`Sustaining`) 재생 상태 및 스트림 오류 보고, 벡터스코프 지연 시간 및 주파수 분석 축(FFT·스펙트럼·스펙트로그램)의 출력 샘플레이트 보정, 클립 LED 최소 500ms 점등, 미측정 시 `n/a` 표시, 전체 통계 초기화를 적용했습니다.
+  - **도움말(`Help`, `F1`) 창 개편**
+    - 기존 2개 탭 구성을 단일 창(`도움말 및 라이선스 정보`)으로 개편하고, **한국어 / 영어(`English`) 언어 전환**, 섹션 트리 탐색, **모두 펼치기 / 모두 접기**, **GitHub 피드백** 버튼을 추가했습니다.
+    - FMOD EULA 안내·크레딧 문구와 FAQ를 최신 기능 및 런타임 경로 기준으로 전면 갱신했습니다.
 
   </details>
 
@@ -363,6 +367,9 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
     - 태그 무시 플래그와 GC-ADPCM 플래그 간 충돌, FSB5 `Name Table` 제거 시 원본이 손상되지 않도록 임시 파일 검증 교체, FSB5 서브사운드 개수 조회 시 API 오류 확인 및 0길이·비정상 크기 항목 보호, 레거시 헤더 크기 상한 확장(128→4,096B) 및 한글·특수문자 파일명 처리를 개선했습니다.
   - **동시성 및 리소스 누수 방지**
     - 외부 도구 파이프 데드락 해소, 전 경로 작업 취소 토큰(`CancellationToken`) 연결, 오디오 재생 락 순서 및 정적 파형·컨테이너 핸들 캐시 수명 관리 개선, 1MiB 청크 스트리밍 복호화, 검색 결과 체크 시 목록 전체가 다시 그려지며 화면이 멈추던 문제를 해소했습니다.
+  - **0번 서브사운드 무음 · 시작 위치 어긋남 수정**
+    - 재생용 컨테이너 캐시와 재생 핸들에서 `MODE.OPENONLY`를 제거해, FMOD 2.03의 `OPENONLY | CREATESTREAM` 조합에서 일부 컨테이너의 0번 서브사운드가 첫 재생 시 무음으로 나오거나 다른 항목 재생 후 돌아왔을 때 시작 위치가 밀리던 문제를 해결했습니다.
+    - 캐시 컨테이너를 일반 스트림으로 열면서 로드 시 소량의 프리버퍼링이 발생하며, 추출·메타데이터 조회·벡터스코프 등 `readData`/일회성 조회 경로는 기존처럼 `OPENONLY`를 유지합니다.
 
   </details>
 
@@ -605,7 +612,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 - **FMOD Engine 설치 안내**
   - FMOD 공식 다운로드 페이지([fmod.com/download](https://www.fmod.com/download#fmodengine))에서 로그인 후 **FMOD Engine** 카테고리에서 사용 버전에 맞는 설치 파일을 받습니다.
     - **GUI v3.0.0 이상 (최신)**: v2.03.11
-    - **GUI ~v2.1.0 / CLI (v1.1.0)**: v2.03.06
+    - **GUI \~v2.1.0 / CLI (v1.1.0)**: v2.03.06
   - 기본 설치 경로
     - 32비트 Windows: `C:\Program Files\FMOD SoundSystem\FMOD Studio API Windows`
     - 64비트 Windows: `C:\Program Files (x86)\FMOD SoundSystem\FMOD Studio API Windows`
@@ -905,7 +912,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **행별 Check**: 직접 입력한 키가 맞는지 검증합니다.
   - **하단 Search All Automatically**: 직접 입력한 항목을 제외하고 전체 파일을 일괄 검색하며, 찾은 키를 다른 항목에도 교차 적용합니다.
   - **키 확인 후 OK** (`Ctrl + Enter`): 실패 시 최대 3회까지 재입력할 수 있으며, 확인된 키는 같은 세션 안에서 자동 재사용됩니다.
-- 로딩 중 상태 표시줄에 `[SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]` 단계가 표시됩니다. (진행률 바는 분석 0~50%, 트리 반영 50~100%로 나뉘어 표시됩니다.) **Cancel** 버튼이나 `ESC` 키로 중단할 수 있습니다.
+- 로딩 중 상태 표시줄에 `[SCANNING] -> [PRE-PROCESSING] -> [ANALYZING] -> [FINALIZING]` 단계가 표시됩니다. (진행률 바는 분석 0\~50%, 트리 반영 50\~100%로 나뉘어 표시됩니다.) **Cancel** 버튼이나 `ESC` 키로 중단할 수 있습니다.
 - > **참고**: 폴더나 여러 파일을 함께 열면 동일 폴더의 `*.strings.bank` 파일을 먼저 자동 로드해 이벤트·버스 이름을 복원합니다. 이름이 GUID로 표시되면 **File > Load Strings Bank (Manual)...** 로 직접 지정하세요.
 
 #### 2. 탐색 및 미리듣기
@@ -919,7 +926,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **Jump to Index**: 지정한 서브 사운드 번호로 이동합니다.
   - **Select Range**: `100-200, 305` 형식으로 최대 100,000개까지 일괄 체크합니다. (쉼표나 하이픈 입력 시 Select Range, 단일 숫자 입력 시 Jump to Index로 자동 전환)
 - **상세 정보 (Details 패널)**: 항목 선택 시 우측 패널에 포맷, 채널, 샘플레이트, 재생 시간, 비트 심도, 루프 구간, 3D Sound 설정, 메타데이터 태그, Sync Points, 데이터 오프셋·크기, Bank/Event/Bus 경로 및 GUID를 표시합니다.
-- **오디오 재생**: 하단 패널의 **Play (▶)** / **Pause (||)**, **Stop (■)**, 탐색 바(Seek Bar), 시간 표시(`00:00.000 / 00:00.000`), 볼륨 슬라이더(0~100%, 기본 70%)를 사용합니다.
+- **오디오 재생**: 하단 패널의 **Play (▶)** / **Pause (||)**, **Stop (■)**, 탐색 바(Seek Bar), 시간 표시(`00:00.000 / 00:00.000`), 볼륨 슬라이더(0\~100%, 기본 70%)를 사용합니다.
   - **Loop Playback**: 루프 구간(없으면 전체)을 반복 재생합니다. 체크 해제 시 루프 사운드도 1회만 재생 후 정지합니다.
   - **Auto-Play on Select**(기본 활성화): 첫 선택은 즉시 재생하고, 빠른 연속 선택은 120ms 디바운스 후 이전 세션을 정리하며, 정리 후 50ms 지연해 재생합니다. 항목 더블클릭으로도 바로 재생됩니다.
 - **데이터 복사**: **Copy Name**(모든 노드), **Copy Path**(트리·검색 오디오 노드는 원본 파일 경로, 그 외 노드는 트리 계층 경로), **Copy GUID**(Event / Bank 노드)를 지원합니다.
@@ -951,7 +958,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - **압축 포맷 및 인코딩 옵션 (Encoding Options)**
     - Encoding Options의 제목과 Target 목록은 원본 FSB 버전·코덱에 따라 바뀝니다. Legacy와 FSB5 보존 코덱(`CELT`, `IMA ADPCM`, `GC-ADPCM`)은 고정 형식으로 표시되며, FSB5 일반·Opus·MPEG는 원본 코덱을 기본값으로 자동 선택합니다.
 
-      | 소스 코덱 | FSB1~4 (Legacy) | FSB5 |
+      | 소스 코덱 | FSB1\~4 (Legacy) | FSB5 |
       | :--- | :---: | :---: |
       | PCM8 | O (유지) | △ (변환) |
       | PCM16 | O (유지) | O (선택) |
@@ -961,17 +968,17 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
       | GC-ADPCM | O (유지) | O (유지) |
       | MPEG (MP2/MP3) | O (유지) | O (유지) · △ (변환) |
       | Vorbis | O (유지) | O (선택) |
-      | CELT (0.6.1/0.11.0) | O (유지, FSB3~4) | O (유지) |
+      | CELT (0.6.1/0.11.0) | O (유지, FSB3\~4) | O (유지) |
       | FADPCM | — | O (선택) |
       | Opus | — | O (선택) |
       | XMA | X | X |
       | AT9 | — | X |
 
     - **표기 안내**: `O (유지)` 원본 코덱 유지(`fsbankcl.exe` 불필요) · `O (선택)` Target에서 Vorbis/FADPCM/PCM/Opus 선택(`fsbankcl.exe` 필요) · `△ (변환)` Vorbis/FADPCM/PCM(16-bit)/Opus 중 하나로 변환 · `X` 리빌드 불가 · `—` 해당 버전 미존재 코덱
-    - **FSB1~4 (Legacy)**: 포맷 선택이 고정되며 원본 코덱과 컨테이너 구조를 유지합니다(`Xbox IMA` 포함). 채널은 원본 유지 또는 모노↔스테레오 변환만 지원합니다. Vorbis/CELT는 1~2채널(CELT는 32~96 kHz), 다채널 MPEG는 4채널 이상 짝수 채널, GC-ADPCM은 계수 보유 샘플만 인코딩하며, 16·22.05·24 kHz MPEG-2는 원본 용량에 맞춰 24·16 kbps까지 내려 슬롯에 맞춥니다.
-    - **FSB5 일반 및 Opus**: Target에서 `Vorbis`, `FADPCM`, `PCM`, `Opus` 중 선택해 `fsbankcl.exe`로 빌드합니다. `Vorbis` 선택 시 원본 용량 이하가 되도록 압축 품질(0~100)을 조정하며, `Opus` 소스는 `libopus` 디코딩 후 빌드합니다(44.1kHz 표기 소스는 48kHz로 변환 처리, 루프 포인트는 시간 기준 스케일링). `PCM8/24/32/Float`는 변환 리빌드만 가능하며 비MPEG 소스 → MPEG 변환은 차단됩니다.
+    - **FSB1\~4 (Legacy)**: 포맷 선택이 고정되며 원본 코덱과 컨테이너 구조를 유지합니다(`Xbox IMA` 포함). 채널은 원본 유지 또는 모노↔스테레오 변환만 지원합니다. Vorbis/CELT는 1\~2채널(CELT는 32\~96 kHz), 다채널 MPEG는 4채널 이상 짝수 채널, GC-ADPCM은 계수 보유 샘플만 인코딩하며, 16·22.05·24 kHz MPEG-2는 원본 용량에 맞춰 24·16 kbps까지 내려 슬롯에 맞춥니다.
+    - **FSB5 일반 및 Opus**: Target에서 `Vorbis`, `FADPCM`, `PCM`, `Opus` 중 선택해 `fsbankcl.exe`로 빌드합니다. `Vorbis` 선택 시 원본 용량 이하가 되도록 압축 품질(0\~100)을 조정하며, `Opus` 소스는 `libopus` 디코딩 후 빌드합니다(44.1kHz 표기 소스는 48kHz로 변환 처리, 루프 포인트는 시간 기준 스케일링). `PCM8/24/32/Float`는 변환 리빌드만 가능하며 비MPEG 소스 → MPEG 변환은 차단됩니다.
     - **FSB5 동일 코덱 직접 기록 (`CELT` · `IMA ADPCM` · `GC-ADPCM` · `MPEG`)**: `fsbankcl.exe` 없이 내장/번들 인코더로 재인코딩해 원본 데이터 위치에 직접 기록합니다. 단, FSB5 MPEG는 Rebuild Manager 진입에 `fsbankcl.exe`가 필요합니다.
-      - **CELT**: 1~2채널·32~96 kHz만 지원하며, 0.6.1/0.11.0 자동 판별 실패 시 빌드 시작 때 버전 선택 창이 뜹니다(취소 시 중단).
+      - **CELT**: 1\~2채널·32\~96 kHz만 지원하며, 0.6.1/0.11.0 자동 판별 실패 시 빌드 시작 때 버전 선택 창이 뜹니다(취소 시 중단).
       - **MPEG**: 기본값인 `MPEG (same codec)`을 선택하면 LAME으로 재인코딩해 직접 기록하며, 변환을 원할 경우 Target에서 Vorbis/FADPCM/PCM/Opus로 변경할 수 있습니다.
       - **IMA / GC-ADPCM**: 원본 샘플 테이블과 루프를 유지하며 재인코딩합니다. 인코딩 결과가 원본 영역을 넘기면 해당 항목만 원본을 유지하고 경고합니다.
     - **리빌드 미지원 안내**
@@ -984,7 +991,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
     - **용량 제한 및 패치 주의 사항**
       - **Legacy / FSB5 직접 기록(CELT·IMA·GC-ADPCM·MPEG)**: 크기 확장이 불가합니다. 초과 시 Legacy·IMA·GC-ADPCM은 해당 항목을 건너뛰어 원본을 유지하고(단, 교체 요청이 있었는데 실제로 교체된 항목이 1건도 없으면 `Failed`로 처리), FSB5 CELT·FSB5 MPEG는 실패로 중단합니다. 원본보다 작은 경우 남는 공간은 `0x00`으로 채웁니다.
       - **FSB5 일반 및 Opus**: 목표 크기를 넘기면 독립 `.fsb` 또는 `.bank`의 마지막 청크에 한해 `.bank` 손상 경고 및 사용자 확인 후 크게 저장할 수 있습니다. 뒤에 다른 청크가 이어지는 중간 청크는 확인 없이 즉시 실패합니다.
-      - **2-컨테이너 `.bank`**: 선택한 FSB만 재구성하며, 다른 컨테이너 인덱스는 경고와 함께 건너뜁니다.
+      - **다중 FSB 컨테이너 `.bank` (2개 이상)**: 한 번에 선택한 FSB 컨테이너 1개만 재구성하며, 같은 `.bank` 안의 다른 FSB 컨테이너는 원본 그대로 유지됩니다. 배치에 다른 컨테이너의 서브사운드 인덱스가 함께 들어 있으면 해당 인덱스는 경고와 함께 건너뜁니다.
       - **비인터리브(Planar) 길이 제한 (Legacy IMA · VAG · GC-ADPCM)**: 전체 크기로 채널을 나누므로 교체 파일의 블록 수가 원본과 다르면 빌드가 거부됩니다.
       - **루프 `smpl` 정리**: 루프가 없는 서브사운드에 `smpl` 루프 청크가 포함된 WAV를 교체 파일로 넣으면 의도치 않은 루프를 막기 위해 해당 루프 정보를 제거합니다.
       - **중복 항목 제외 (Legacy)**: 다른 사운드 데이터를 공유하는 중복 항목(`FSOUND_DUPLICATE`)은 원본을 변경하지 않고 건너뛰며, 공유 원본을 수정하라는 안내를 표시합니다.
@@ -1006,7 +1013,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
     - 오디오 재생 시 데이터가 실시간 연동됩니다. (상단 메뉴는 `File → View → Tools` 순으로 배치되어 있으며, 창을 닫을 때 선택한 패널·도구·기준선 설정이 `settings.json`에 자동 저장됩니다.)
     - 상단 타임라인 파형과 재생 위치선을 표시합니다. 2채널 이상 스테레오는 우측 Vectorscope로 좌우 위상 상관관계(Lissajous)를 표시합니다(2채널 미만 시 Stereo Required, 모노 1채널도 Oscilloscope 지원).
     - 중앙 2개 패널은 드롭다운으로 Spectrum, Spectrogram, Oscilloscope 중 원하는 화면을 선택하고 가운데 슬라이더로 분할 비율을 조절합니다.
-    - 상단 슬라이더로 Meter Response(0~99%, 기본 70%)과 Peak Hold(0~3000ms, 기본 2000ms)를 설정합니다.
+    - 상단 슬라이더로 Meter Response(0\~99%, 기본 70%)과 Peak Hold(0\~3000ms, 기본 2000ms)를 설정합니다.
     - 우측 하단에서 채널별 실시간 RMS, Sample Peak Max, Clip Events(0dBFS 근처, 임계값 32767/32768 이상 이벤트 횟수 · 클립 LED 최소 500ms 점등), DC Offset(미측정 시 `n/a`), **LUFS**, **True Peak(dBTP)** 를 측정합니다(측정 불가 시 `n/a`).
     - 벡터스코프 지연 시간과 주파수 분석 축(FFT·스펙트럼·스펙트로그램)을 출력 샘플레이트 기준으로 보정합니다.
     - 방송 표준(EBU R 128, ATSC A/85, ARIB TR-B32, OP-59, ITU-R BS.1770) 선택과 **Reset** 버튼 전체 통계 초기화를 지원합니다. 메인 창 볼륨 변경 시 측정값 왜곡 방지를 위해 자동 초기화됩니다.
@@ -1043,6 +1050,9 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   - Windows 10/11 환경인지 확인하세요. 구버전 환경이거나 런타임이 손상된 경우 [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)을 설치하세요. (High DPI, Windows 긴 파일 경로, `fsbankcl.exe`의 Qt 6.5.3 구성 요소는 Windows 10 이상이 필요합니다.)
 - **FSB5 리빌드 시작 시 `fsbankcl.exe` 누락 또는 `Qt6Core.dll` 오류가 발생합니다.**
   - FMOD Engine `bin\` 폴더의 7개 파일(`fsbankcl.exe`, `libfsbvorbis64.dll`, `opus.dll`, `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Widgets.dll`)을 모두 `runtime\fmod\fsbank\`에 복사했는지 확인하세요. (`fsbankcl.exe`는 Windows 10 이상에서 동작합니다.)
+- **Opus 오디오 재생·추출 또는 Opus 소스 리빌드에 실패합니다.**
+  - `opus.dll`이 실행 파일 아키텍처에 맞게 배치되어 있는지 확인하세요. 프로그램은 `runtime\opus\<arch>\opus.dll` → `runtime\fmod\fsbank\opus.dll` → `runtime\fsbank\opus.dll` → 실행 파일 폴더 순으로 찾습니다.
+  - 특히 32비트 빌드(`_x86.exe`)는 x64용인 `runtime\fmod\fsbank\opus.dll`을 불러올 수 없으므로 FMOD `api\fsbank\lib\x86\opus.dll`을 `runtime\opus\x86\opus.dll`에 복사해야 합니다.
 - **대용량 리빌드/복호화 중 임시 폴더 공간 부족(`디스크 공간이 부족합니다`) 오류가 발생합니다.**
   - 기본 `%TEMP%`(주로 C: 드라이브)의 여유 공간이 부족할 때 발생할 수 있습니다. **File > Settings...** 의 **Temporary Folder**에서 여유 공간이 충분한 다른 드라이브(예: D: 드라이브의 작업 폴더)를 지정해 보세요. (드라이브 루트, Windows/Program Files, 사용자 프로필 루트, 앱 설치 폴더는 보안상 지정할 수 없습니다.)
 - **암호화된 파일의 자동 키 탐색이 실패합니다.**
@@ -1171,7 +1181,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
   | 라이브러리 / 도구 | 주요 역할 | 라이선스 |
   | :--- | :--- | :--- |
-  | **fsbext** ([Source ZIP](https://aluigi.altervista.org/papers/fsbext.zip) · [Mirror 1](https://github.com/gdawg/fsbext) · [Mirror 2](https://github.com/HanabishiRecca/fsbext)) | FSB1~4 헤더 배치 기준 및 복호화 순열 이식, 키 복원 아이디어 참고 | GPL-2.0-or-later |
+  | **fsbext** ([Source ZIP](https://aluigi.altervista.org/papers/fsbext.zip) · [Mirror 1](https://github.com/gdawg/fsbext) · [Mirror 2](https://github.com/HanabishiRecca/fsbext)) | FSB1\~4 헤더 배치 기준 및 복호화 순열 이식, 키 복원 아이디어 참고 | GPL-2.0-or-later |
   | **guessfsb** ([Source](https://github.com/hcs64/vgm_ripping/tree/master/decryption/guessfsb)) | 64바이트 사전 확인 및 전체 구조 기반 후보 키 검증 방식 참고 | MIT |
   | **vgmstream r2168** ([Repository](https://github.com/vgmstream/vgmstream) · [DSP Decoder](https://github.com/vgmstream/vgmstream/blob/master/src/coding/ngc_dsp_decoder.c)) | FSB/FSB5 컨테이너 파싱 및 DSP·VAG·CELT·IMA 규격 재구현 기준 | ISC |
   | **libcelt 0.6.1 / 0.11.0** ([Repository](https://gitlab.xiph.org/xiph/celt) · [0.11.0](https://github.com/mumble-voip/celt-0.11.0) · [0.6.1](https://downloads.xiph.org/releases/celt/celt-0.6.1.tar.gz)) | CELT 디코딩·재인코딩 런타임 DLL 기준 소스 및 호출 규약 확인 | BSD 3-Clause / 2-Clause |
@@ -1194,17 +1204,17 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
 
     | 구성 요소 | 파생 파일 · 구현 세부 |
     | :--- | :--- |
-    | **fsbext** | FSB1~4 헤더·샘플 헤더 배치는 v0.3.5 소스를 기준으로 삼고 0.3.8 미러를 대조했습니다. 파생 파일은 `src\Utilities.FsbCrypt.cs`(PermuteFsbByte는 fsbdec의 C# 이식)와 `src\AssetLoader.Parsing.cs`이며, 반복 패턴 기반 키 복원 자동 탐색 구현에도 아이디어를 참고했습니다. |
+    | **fsbext** | FSB1\~4 헤더·샘플 헤더 배치는 v0.3.5 소스를 기준으로 삼고 0.3.8 미러를 대조했습니다. 파생 파일은 `src\Utilities.FsbCrypt.cs`(PermuteFsbByte는 fsbdec의 C# 이식)와 `src\AssetLoader.Parsing.cs`이며, 반복 패턴 기반 키 복원 자동 탐색 구현에도 아이디어를 참고했습니다. |
     | **guessfsb** | 64바이트 헤더 확인 후 전체 복호화 및 샘플 테이블 검증으로 후보 키를 채택하는 검증 방식을 참고했습니다(소스 코드 복사·이식 없음). |
     | **vgmstream (r2168)** | [Source Directory](https://github.com/vgmstream/vgmstream/tree/master/src/coding) 기준 GC-ADPCM 수식, VAG 플래그·니블 순서, CELT 프레임(0x17C30DF3, 512샘플), `src\meta\fsb.c`의 XBOX_IMA/FSB_IMA 분기, `src\coding\ima_decoder.c`, `src\meta\fsb5.c`의 코덱·샘플 테이블 및 메타데이터 청크(0x01/0x02/0x07)를 확인했습니다. |
-    | **libcelt 0.6.1 / 0.11.0** | [celt.h](https://github.com/mumble-voip/celt-0.11.0/blob/master/libcelt/celt.h) 기준 LoadLibraryW + GetProcAddress로 DLL을 호출하며, celt_encoder_create / celt_encode / CELT_SET_BITRATE(6) / MAX_PACKET / 0.6.1의 optional_synthesis 인자 등 호출 규약을 확인했습니다. 실제 DLL은 vgmstream 동봉 빌드(celt_decode_0061, celt_mode_create_0110 export)를 사용합니다. 레거시 FSB3~4는 extra data(0x40/0x50)의 비트스트림 버전(0x80000009 = 0.6.1, 0x80000010 = 0.11.0)으로, FSB5는 페이로드 시험 판별로 버전을 선택합니다. |
+    | **libcelt 0.6.1 / 0.11.0** | [celt.h](https://github.com/mumble-voip/celt-0.11.0/blob/master/libcelt/celt.h) 기준 LoadLibraryW + GetProcAddress로 DLL을 호출하며, celt_encoder_create / celt_encode / CELT_SET_BITRATE(6) / MAX_PACKET / 0.6.1의 optional_synthesis 인자 등 호출 규약을 확인했습니다. 실제 DLL은 vgmstream 동봉 빌드(celt_decode_0061, celt_mode_create_0110 export)를 사용합니다. 레거시 FSB3\~4는 extra data(0x40/0x50)의 비트스트림 버전(0x80000009 = 0.6.1, 0x80000010 = 0.11.0)으로, FSB5는 페이로드 시험 판별로 버전을 선택합니다. |
     | **TwoLAME** | 업스트림 0.4.0 소스(`runtime\mp2\SOURCE\twolame-0.4.0-source.zip`)와 `win32\` 빌드 구성을 확인해 x86/x64 DLL을 빌드했으며([COPYING](https://github.com/njh/twolame/blob/main/COPYING)), twolame_init / twolame_set_* / twolame_encode_buffer_interleaved / twolame_encode_flush 호출 규약을 따릅니다. |
     | **LAME 3.100** | SMP Visual Studio 프로젝트를 참고해 x86/x64 DLL을 직접 빌드했습니다. |
     | **libvorbis / libogg** | `runtime\vorbis\x86`·`x64` DLL을 LoadLibraryExW + GetProcAddress로 동적 호출합니다. |
     | **libopus** | `src\Utilities.Opus.cs`가 `runtime\opus\x86`·`x64`의 `opus.dll`을 LoadLibraryW + GetProcAddress로 동적 호출합니다. x64 `opus.dll`은 FMOD FSBank 번들과 동일하며 사용자가 직접 준비해야 합니다. |
     | **LibAtrac9** | CSharp\LibAtrac9 소스를 `src\Atrac9\`에 복사해 포함하고 XML 문서 주석 보강과 잘린 슈퍼프레임 예외 처리를 추가했으며, `src\Utilities.At9.cs`에서 사용합니다. |
     | **NLayer** | 업스트림 3.0.1(82f7a92) 기준 `src\NLayer\` 소스를 포함하고 `Decoder\MpegFrame.cs`의 Layer II bitrate·channel 제한만 완화했습니다(`src\NLayer\LICENSE.txt`). |
-    | **FFmpeg libavcodec / XMA** | `libavcodec\wmaprodec.c`, `wmaprodata.h` 및 `xma_parser.c`(2048바이트 패킷 분석)를 기준으로 `src\Utilities.Xma.cs`와 `src\Utilities.XmaTables.cs`를 구현했습니다. XMA 사용 기능(프레임당 512샘플, 디코드 플래그 0x10d6, 스트림당 1~2채널, XMA 패킷 헤더)만 이식했고 테이블 상수는 수정하지 않았습니다. |
+    | **FFmpeg libavcodec / XMA** | `libavcodec\wmaprodec.c`, `wmaprodata.h` 및 `xma_parser.c`(2048바이트 패킷 분석)를 기준으로 `src\Utilities.Xma.cs`와 `src\Utilities.XmaTables.cs`를 구현했습니다. XMA 사용 기능(프레임당 512샘플, 디코드 플래그 0x10d6, 스트림당 1\~2채널, XMA 패킷 헤더)만 이식했고 테이블 상수는 수정하지 않았습니다. |
     | **FMOD SDK · FSBank** | `runtime\fmod\native\x86`·`x64`의 `fmod.dll`, `fmodstudio.dll`이 재생·디코딩 런타임이며 `src\fmod_cs\`는 FMOD SDK 제공 래퍼입니다. `fsbankcl` 포맷 목록으로 FSB4/FSB5 지원 범위를 확인하고 FSB5 리빌드에 사용합니다(Qt6Core.dll, opus.dll, libfsbvorbis64.dll 사용, Qt6Gui/Network/Widgets.dll은 번들 동봉). 비공식 API 문서([FSBank_Init](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBank_Init.html), [BUILDFLAGS](https://bobthenameless.github.io/fmod-studio-docs/generated/FSBANK_BUILDFLAGS.html))도 참고했습니다. |
     | **FMOD Ex 4.44.64** | `fsbankexcl` 포맷 목록과 `fsbank.h`의 FSB4 API 정의 확인용 참고 자료로만 사용했습니다. |
 
@@ -1216,7 +1226,7 @@ v3.4.0에서는 외부 CLI 도구 의존성을 없애고 **자체 파싱·디코
   | :--- | :--- | :--- |
   | **VGAudio** ([Repository](https://github.com/Thealexbarney/VGAudio)) | 과거 검증에서 VGAudio 디코딩 출력과 이 프로젝트의 ATRAC9 디코더 출력을 비교했으며 불일치 프레임이 없었습니다. | MIT (`LICENSES\VGAUDIO_LICENSE.txt`) |
   | **Fmod5Sharp** ([Repository](https://github.com/SamboyCoding/Fmod5Sharp)) | FSB5 IMA(코덱 ID 7)의 Xbox IMA·FSB IMA 레이아웃을 확인하고, 테스트 bank(`xbox_imaad.fsb`, `imaadpcm_short.fsb`, `imaadpcm_long.fsb`)로 디코드·재인코딩 결과를 대조했습니다. | MIT (`LICENSES\FMOD5SHARP_LICENSE.txt`) |
-  | **vgmstream-cli r2168** ([Releases](https://github.com/vgmstream/vgmstream/releases)) | CELT 0.6.1과 FSB3~4 Ogg 디코딩 결과 교차 검증에 사용했습니다. `vgmstream\vgmstream-cli.exe`를 실행 파일 옆에 두면 레거시 FSB3~4 Ogg/CELT 런타임 폴백으로도 동작합니다. | ISC (`LICENSES\VGMSTREAM_LICENSE.txt`) |
+  | **vgmstream-cli r2168** ([Releases](https://github.com/vgmstream/vgmstream/releases)) | CELT 0.6.1과 FSB3\~4 Ogg 디코딩 결과 교차 검증에 사용했습니다. `vgmstream\vgmstream-cli.exe`를 실행 파일 옆에 두면 레거시 FSB3\~4 Ogg/CELT 런타임 폴백으로도 동작합니다. | ISC (`LICENSES\VGMSTREAM_LICENSE.txt`) |
 
 - **📖 문서 · 참고 자료**
 

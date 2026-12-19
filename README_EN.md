@@ -139,12 +139,12 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
   - **PCM 16-bit**
     - **Decoding**
       - Inversion: Verified playback and extraction of 6,488/6,488 PCM16 sub-sounds across 47 FSB files
-      - Assetto Corsa Rally: Verified playback and extraction of 115/115 PCM16 sub-sounds in 2 audio bank files out of 95 banks
+      - Assetto Corsa Rally: Verified playback and extraction of PCM16 sub-sounds across 105/105 bank files
       - Hot Wheels World Race: Verified playback and extraction of 102/102 PCM16 sub-sounds across 17 FSB files
-      - `pl_FSB1-PCM16.fsb` (synthetic fixture): Verified 2/2 extraction
+      - `pl_FSB1-PCM16.fsb` (synthetic fixture): Verified 2/2 sub-sounds extraction
     - **Encoding**
       - Inversion: Verified rebuild of 6,488/6,488 PCM16 sub-sounds across 47 FSB files
-      - Assetto Corsa Rally: Verified rebuild of 115/115 PCM16 sub-sounds in 2 audio files
+      - Assetto Corsa Rally: Verified rebuild of PCM16 sub-sounds across 105/105 bank files
       - `pl_FSB1-PCM16.fsb` (5,144 B, 2/2 sub-sounds): Verified FSB1 size preservation / FSB5 chooses Vorbis, FADPCM, PCM, or Opus under `Target`
 
   - **PCM 24/32-bit · Float**
@@ -156,10 +156,10 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
       - The Witcher 2: Verified extraction of 122/122 IMA sub-sounds across 283 FSB files
       - Manhunt 2: Verified playback and extraction of 32,675/32,675 IMA sub-sounds across 74 FSB files
       - BioShock: Verified playback and extraction of 2,091/2,091 IMA sub-sounds across 21 FSB files
-      - Hard Reset Redux: Verified extraction of FSB5 `data_sound_character_human.fsb` (71/71) and `data_sound_gui_sfx.fsb` (10/10)
+      - Hard Reset Redux: Verified extraction of FSB5 `data_sound_character_human.fsb` (71/71 sub-sounds) and `data_sound_gui_sfx.fsb` (10/10 sub-sounds)
     - **Encoding**
       - FSB1-4 (Manhunt 2): Verified rebuild of 32,675/32,675 IMA sub-sounds across 74 FSB files
-      - FSB5: Direct patching via built-in encoder verified on Fmod5Sharp real samples (`imaadpcm_short.fsb`, `imaadpcm_long.fsb`, `xbox_imaad.fsb`) plus `data_sound_gui_sfx.fsb` (10/10) and `data_sound_character_human.fsb` (70/71 replaced, 1 kept original due to overflow); 1-2ch verified on real files, 3ch+ and non-interleaved layouts unverified on real files
+      - FSB5: Direct patching via built-in encoder verified on Fmod5Sharp real samples (`imaadpcm_short.fsb`, `imaadpcm_long.fsb`, `xbox_imaad.fsb`) plus `data_sound_gui_sfx.fsb` (10/10 sub-sounds) and `data_sound_character_human.fsb` (70/71 sub-sounds replaced, 1 kept original due to overflow); 1-2ch verified on real files, 3ch+ and non-interleaved layouts unverified on real files
 
   - **Xbox IMA**
     - **Decoding**: Verified extraction on The Witcher 2 `cs306_debate.fsb` (12/12 sub-sounds)
@@ -170,23 +170,23 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
       - `airrider_113`: Verified extraction of 1,676/1,676 sub-sounds across 5 FSB files
       - Uses the `NLayer` managed decoder when FMOD fails, outputs silence, or handles multichannel streams
     - **Encoding**
-      - Verified size preservation on Inversion MP2 files and `airrider_113` `signal.fsb` (34/34) and `music.fsb` (31/31)
+      - Verified size preservation on Inversion MP2 files and `airrider_113` `signal.fsb` (34/34 sub-sounds) and `music.fsb` (31/31 sub-sounds)
       - Multichannel supports 4+ even channels such as Strike Suit Zero
 
   - **MPEG Layer 3 (MP3)**
     - **Decoding**
       - Shantae: Risky's Revenge - Director's Cut: Verified extraction of 263/263 MPEG sub-sounds across 4 FSB files
-      - Strike Suit Zero: Verified extraction and playback of `StreamBank.fsb` (2,029/2,029 MPEG, including one 4ch and six 6ch tracks)
+      - Strike Suit Zero: Verified extraction and playback of `StreamBank.fsb` (2,029/2,029 MPEG sub-sounds, including one 4ch and six 6ch tracks)
       - Kingdoms of Amalur Reckoning: Verified extraction of 54,266/54,266 MPEG sub-sounds across 737 FSB files
       - The Walking Dead: Verified extraction of 34,103/34,103 MPEG sub-sounds across 34,103 FSB files
-      - Hard Reset Redux: Verified extraction of `data_sound_gui_sfx_comp.fsb` (32/32, including a file 4 bytes short at the tail)
+      - Hard Reset Redux: Verified extraction of `data_sound_gui_sfx_comp.fsb` (32/32 sub-sounds, including a file 4 bytes short at the tail)
       - Uses the `NLayer` managed decoder when FMOD fails or outputs silence
     - **Encoding**
-      - FSB1-4: Verified on 737 Kingdoms of Amalur files (including 4 16kHz 32kbps files stepped down to 24kbps to fit) and Strike Suit Zero `StreamBank.fsb` 2,029/2,029 (keeping 4/6ch)
-      - FSB5: Direct `MPEG` patching (`Shantae` `effects.fsb` 8/8, `Hard Reset` `data_sound_gui_sfx_comp.fsb` 32/32) or conversion to Vorbis, FADPCM, PCM, or Opus via `fsbankcl.exe`
+      - FSB1-4: Verified on 737 Kingdoms of Amalur files (including 4 16kHz 32kbps files stepped down to 24kbps to fit) and Strike Suit Zero `StreamBank.fsb` 2,029/2,029 sub-sounds (keeping 4/6ch)
+      - FSB5: Direct `MPEG` patching (`Shantae` `effects.fsb` 8/8 sub-sounds, `Hard Reset` `data_sound_gui_sfx_comp.fsb` 32/32 sub-sounds) or conversion to Vorbis, FADPCM, PCM, or Opus via `fsbankcl.exe`
 
   - **CELT (libcelt 0.6.1)**
-    - **Decoding**: The Witcher 2: Verified extraction of 7,207/7,207 sub-sounds across 283 FSB files (7,397 total nodes: 7,275 CELT, 122 IMA), excluding 3 files over 60 MB
+    - **Decoding**: The Witcher 2: Verified extraction of 7,207/7,207 sub-sounds across 283 FSB files (7,397 total sub-sounds: 7,275 CELT, 122 IMA), excluding 3 files over 60 MB
     - **Encoding**
       - Direct in-place patching without `fsbankcl`
       - Verified FSB4 rebuild on test fixture `pl_FSB4-CELT-real.fsb` (6/6 sub-sounds)
@@ -201,14 +201,15 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
 
   - **Vorbis (FSB5)**
     - **Decoding**
-      - FMOD SDK official sample `wave_vorbis.fsb`: Verified 1/1 extraction
+      - FMOD SDK official sample `wave_vorbis.fsb`: Verified 1/1 sub-sound extraction
       - WRC Generations: Verified playback and extraction of 91/91 bank files (57,632/57,632 sub-sounds)
-      - Assetto Corsa Rally: Verified playback and extraction of 44,214/44,214 Vorbis sub-sounds across 25 audio banks out of 95 banks
-      - Verified extraction on BekinTech `VO.fsb` (19,597 nodes), Celeste (4,968 nodes), and Creaks (4,486 nodes, key applied)
+      - Assetto Corsa Rally: Verified playback and extraction of Vorbis sub-sounds across 105/105 bank files
+      - War Thunder: Verified playback and extraction of Vorbis sub-sounds across 133/279 bank files (133 FSBs)
+      - Verified extraction on BekinTech `VO.fsb` (19,597 sub-sounds), Celeste (4,968 sub-sounds), and Creaks (4,486 sub-sounds, key applied)
     - **Encoding**
       - Shantae: Risky's Revenge - Director's Cut `effects.fsb` (8/8 sub-sounds): Verified size preservation and quality tuning
       - Celeste64 `sfx.bank` → Opus conversion rebuild verified
-      - WRC Generations (45/91 representative & full banks), Assetto Corsa Rally (94/94 roots), and Creaks (10 representative banks with key, 876/876) rebuilds verified
+      - WRC Generations (45/91 total bank files), Assetto Corsa Rally (105/105 bank files), War Thunder (133/279 bank files, 133 FSBs), and Creaks (876/876 sub-sounds) rebuilds verified
 
   - **FADPCM**
     - **Decoding**: Verified extraction on `effects_fadpcm.fsb` (8/8 sub-sounds) and `ui_fadpcm.bank` (150/150 sub-sounds)
@@ -223,7 +224,7 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
   - **GC-ADPCM**
     - **Decoding**: Verified extraction on real file `gcadpcm.fsb` (FSB5, 1ch / 11.025kHz, 8,064 samples)
     - **Encoding**
-      - Only samples with coefficient tables can be rebuilt (verified size preservation and 16,172 B re-extraction on FSB4 `pl_FSB4-DSP.fsb` 1/1 and FSB5 `gcadpcm.fsb` 1/1)
+      - Only samples with coefficient tables can be rebuilt (verified size preservation and 16,172 B re-extraction on FSB4 `pl_FSB4-DSP.fsb` 1/1 sub-sound and FSB5 `gcadpcm.fsb` 1/1 sub-sound)
       - FSB5 verified on a 1ch real file only (multichannel unverified on real files; same-codec only)
 
   - **ATRAC9 (AT9)**
@@ -247,7 +248,7 @@ This tool inspects and browses audio streams inside FMOD Sound Bank (`.fsb`) and
 
 ## 🔄 Update History
 
-### v3.4.0 (2026-11-10) - GUI Only
+### v3.4.0 (2026-12-19) - GUI Only
 
 v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and codec decoding**, and adds **broader legacy/FSB5 rebuild support, batch decryption for encrypted files, persistent `Settings`, and large-file optimizations**. (No changes to CLI versions)
 
@@ -337,7 +338,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
   - **Settings (`File > Settings...`) & `settings.json`**
     - Saves Temporary Folder (shared across rebuild workspace, decrypted copies, external decoders, and `fsbankcl -cache_dir`), duplicate filename policy (`Rename automatically` / `Overwrite` / `Skip`), extraction paths, behavior checkboxes, and `Audio Analyzer` tool/panel states.
   - **Parallel Extraction & Large-UI Responsiveness**
-    - Runs in-container sub-sound extraction in parallel up to 32 tasks and skips unnecessary per-file disk flushes (while keeping `.partial` verification), yielding ~5-6x faster bulk extraction on test workloads (actual results vary by PC and files).
+    - Runs in-container sub-sound extraction in parallel up to 32 tasks and skips unnecessary per-file disk flushes (while keeping `.partial` verification), yielding \~5-6x faster bulk extraction on test workloads (actual results vary by PC and files).
     - Loads large trees asynchronously in chunks of 100 nodes and clears them in chunks of 1,000 (0-50% analysis / 50-100% UI population) to stop "Not Responding" freezes, and cleans up active tasks before exiting right away to remove WinForms TreeView teardown delays (17.5s → 0.18s at 38,748 nodes).
   - **Unified Logs · Menu Cleanup · Explorer Folder Picker**
     - Saves all TSV, error, and crash logs under `logs\` next to the executable.
@@ -347,6 +348,9 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
     - Renamed `Verbose Log Save` to `Save Detailed Logs` to clarify detailed logging behavior.
   - **Playback & Analyzer Calibration**
     - Added 16ms output buffer and 16ms render timer, instant playback on first selection, FMOD Studio `Sustaining` state and stream error reporting, output sample-rate calibration for Vectorscope delay and frequency axes (FFT, Spectrum, Spectrogram), 500ms minimum clip LED hold, `n/a` when unmeasurable, and full statistic reset.
+  - **Help (`F1`) Window Overhaul**
+    - Reorganized the previous two-tab layout into a single window (`Help & License Information`) with **Korean / English (`English`) language switching**, section tree navigation, **Expand All / Collapse All**, and a **GitHub Feedback** button.
+    - Overhauled the FMOD EULA notices, credits, and FAQ based on the latest features and runtime paths.
 
   </details>
 
@@ -361,6 +365,9 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
     - Fixed `IGNORETAGS` vs. `GcAdpcm` flag collisions, protected original FSB5 containers when stripping temporary Name Tables via temp-file replacement, checked FMOD API errors on sub-sound counts while protecting zero-length/corrupt entries, expanded legacy header caps (128 → 4,096 B), and improved Korean/special-character filename handling.
   - **Concurrency & Resource Leaks**
     - Fixed external tool pipe deadlocks, wired `CancellationToken` across all paths, fixed playback lock ordering and static waveform/handle cache lifecycles, added 1MiB chunked streaming decryption, and eliminated full-list rebuild freezes when checking search result rows.
+  - **Fixed 0th Sub-Sound Silence & Start-Offset Shift**
+    - Removed `MODE.OPENONLY` from the playback container cache and playback handles to fix an issue where the `OPENONLY | CREATESTREAM` combination in FMOD 2.03 caused the 0th sub-sound of some containers to play as silence on first playback or start at a shifted offset after playing another item.
+    - Opening cached containers as regular streams introduces a small pre-buffer on load, while extraction, metadata lookup, Vectorscope, and other `readData` / one-shot lookup paths keep `OPENONLY` as before.
 
   </details>
 
@@ -579,7 +586,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 > -   #### **✨ New Features**
 >     -   **FMOD Tag-based Auto Folder Generation**: Reads "language" tags included in FMOD sound files to automatically create sub-folders matching language codes (e.g., 'EN', 'JP') and saves files there. This allows for more systematic management of multi-language audio.
 > -   #### **🛠️ Improvements and Fixes**
->     -   **File Overwrite Prevention**: Previously, if multiple sub-sounds had the same name within a single FSB/BANK file, files would be overwritten, causing data loss. Now, numeric suffixes like `_1`, `2` are automatically appended to ensure all sounds are safely extracted with unique filenames.
+>     -   **File Overwrite Prevention**: Previously, if multiple sub-sounds had the same name within a single FSB/BANK file, files would be overwritten, causing data loss. Now, numeric suffixes like `_1`, `_2` are automatically appended to ensure all sounds are safely extracted with unique filenames.
 >     -   **Extraction Logic Refactoring**: Refactored filename generation and path handling logic to increase stability and robustly support new features (tag-based folder creation, overwrite prevention).
 > </details>
 >
@@ -613,7 +620,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 - **FMOD Engine Installation Guide**
   - Log in at the official FMOD download page ([fmod.com/download](https://www.fmod.com/download#fmodengine)) and download the **FMOD Engine** installer matching your version:
     - **GUI v3.0.0+ (Latest)**: v2.03.11
-    - **GUI ~v2.1.0 / CLI (v1.1.0)**: v2.03.06
+    - **GUI \~v2.1.0 / CLI (v1.1.0)**: v2.03.06
   - Default installation paths:
     - 32-bit Windows: `C:\Program Files\FMOD SoundSystem\FMOD Studio API Windows`
     - 64-bit Windows: `C:\Program Files (x86)\FMOD SoundSystem\FMOD Studio API Windows`
@@ -904,7 +911,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
 - Run `FSB_BANK_Extractor_Rebuilder_CS_GUI_x64.exe` or `..._x86.exe` matching your system.
 - Open multiple files with **File > Open File...** (`Ctrl + O`) or open a folder with **File > Open Folder...** (`Ctrl + Shift + O`). You can also **drag and drop** `.fsb`, `.bank` files, or folders onto the window.
   - Open Folder and all folder dialogs use the Windows Explorer-style folder picker, scanning subfolders recursively while skipping junctions and symlinks.
-- **Encrypted files dialog**
+- **Encrypted files dialog (`Encrypted files`)**
 
   - <img width="782" height="532" alt="Encrypted files Window" src="readme-images/캡처_2026_12_16_03_58_41_785_Edit.png" />
 
@@ -992,7 +999,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
     - **Size Limits & Patching Rules**
       - **Legacy / FSB5 Direct Patching (CELT · IMA · GC-ADPCM · MPEG)**: Expansion is not possible. On overflow, Legacy, IMA, and GC-ADPCM skip the overflowing item to keep the original (or report `Failed` if replacements were requested and 0 items succeeded), while FSB5 CELT and FSB5 MPEG fail right away. Smaller payloads are padded with `0x00`.
       - **General FSB5 & Opus**: If output exceeds the original window, standalone `.fsb` or the last `.bank` chunk can be saved larger after a `.bank` corruption warning and user confirmation. Middle `.bank` chunks followed by other chunks fail right away without prompting.
-      - **Two-Container `.bank`**: Rebuilds only the selected FSB; other container indices are skipped with a warning.
+      - **Multi-FSB `.bank` Containers (2 or more)**: Rebuilds only the single selected FSB container at a time, leaving other FSB containers in the same `.bank` untouched. If a batch includes sub-sound indices belonging to another container, those indices are skipped with a warning.
       - **Non-Interleaved (Planar) Length Constraint (Legacy IMA · VAG · GC-ADPCM)**: Channels split the total size evenly, so replacements with a different block count than the original are rejected.
       - **Loop `smpl` Cleanup**: Strips `smpl` loop chunks from replacement WAVs when the original sub-sound is not looped to prevent unintended looping.
       - **Duplicate Entries Excluded (Legacy)**: Shared sub-sounds (`FSOUND_DUPLICATE`) are skipped untouched with guidance to replace the shared source entry instead.
@@ -1037,7 +1044,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
   - **File > Help** (`F1`): Opens the shortcuts and feature guide.
   - **About**: Shows version and build information.
   - **Exit** (`Alt + F4`): Exits the program and prompts if tasks are running.
-  - The Help window title is **도움말 및 라이선스 정보 / Help & License Information** (depending on UI language), and the header **GitHub Feedback** button opens `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`.
+  - The Help window title is **Help & License Information**, and the header **GitHub Feedback** button opens `https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues`.
 
 <BR>
 
@@ -1051,6 +1058,9 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
   - Make sure you are running Windows 10/11, or install [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48). (High DPI, Windows long paths, and Qt 6.5.3 used by `fsbankcl.exe` require Windows 10 or later.)
 - **FSB5 rebuild fails at startup with missing `fsbankcl.exe` or `Qt6Core.dll` errors.**
   - Make sure all 7 files from the FMOD Engine `bin\` folder (`fsbankcl.exe`, `libfsbvorbis64.dll`, `opus.dll`, `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Widgets.dll`) are copied into `runtime\fmod\fsbank\`. (`fsbankcl.exe` requires Windows 10 or later.)
+- **Opus playback, extraction, or Opus-source rebuilding fails.**
+  - Check that `opus.dll` matches the executable's architecture. The program searches `runtime\opus\<arch>\opus.dll` → `runtime\fmod\fsbank\opus.dll` → `runtime\fsbank\opus.dll` → the executable folder in that order.
+  - In particular, the 32-bit build (`_x86.exe`) cannot load the x64 `runtime\fmod\fsbank\opus.dll`, so copy `api\fsbank\lib\x86\opus.dll` from the FMOD SDK to `runtime\opus\x86\opus.dll`.
 - **Out-of-disk-space (`Not enough disk space`) error occurs during large rebuilds or decryption.**
   - The default `%TEMP%` drive (usually `C:`) may be low on free space. Set **Temporary Folder** in **File > Settings...** to a working folder on a drive with plenty of space (e.g., on `D:`). (Drive roots, Windows/Program Files, user profile root, and the app install folder are rejected for safety.)
 - **Automatic key search fails for encrypted files.**
@@ -1170,7 +1180,7 @@ v3.4.0 removes external CLI tool dependencies, **expands built-in parsing and co
     | **TigerShota** ([GitHub](https://github.com/TigerShota)) | Requested duplicate-name handling in large banks, list views, index range selection/jump, and opening source locations from search results, leading to Index Tools and Open File Location. | [Issue #5](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/5) · [Issue #6 Comment](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/6#issuecomment-3580688603) |
     | **rayman3003** ([GitHub](https://github.com/rayman3003)) | Requested extracting directly into the same folder as the source `.bank`/`.fsb`, resulting in the `Same as source file` path option. | [Issue #7](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/7) |
     | **ValtteriB77** ([GitHub](https://github.com/ValtteriB77)) | Shared bulk modding cases motivating batch rebuilds and suggested partial/base-name matching from Assetto Corsa Rally modding, implemented in Auto-Match. | [Issue #4 Comment 1](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/4#issuecomment-3638101076) · [Comment 2](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/4#issuecomment-3647086107) |
-    | **BekinTech** ([GitHub](https://github.com/BekinTech)) | Reported extraction slowdowns on an FSB containing ~19,000 tracks and shared a sample file for optimization analysis. | [Issue #8](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/8) |
+    | **BekinTech** ([GitHub](https://github.com/BekinTech)) | Reported extraction slowdowns on an FSB containing \~19,000 tracks and shared a sample file for optimization analysis. | [Issue #8](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/8) |
     | **Hayal11** ([GitHub](https://github.com/Hayal11)) | Reported tail truncation on `Shift2VO.bank` and provided Fmod5Sharp comparison results matching full `.ogg` lengths. | [Issue #9](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/9) · [Issue #9 Comment](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/9#issuecomment-3772148728) |
     | **ELKENXVI** ([GitHub](https://github.com/ELKENXVI)) | Reported WRC Generations tail truncation and duplicate male/female co-driver voices in `Pacenotes_EN.bank` colliding during extraction. | [Issue #9 Comment](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/9#issuecomment-3783054776) |
     | **FomkaWyverno** ([GitHub](https://github.com/FomkaWyverno)) | Reported head-clipping extraction (7,262ms vs. 7,680ms original) and shared a link to a sample FSB to reproduce the issue. | [Issue #9 Comment](https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues/9#issuecomment-5568704484) |

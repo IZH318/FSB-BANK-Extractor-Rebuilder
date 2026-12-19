@@ -132,7 +132,7 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
 - Vorbis (FSB5): 재생 O / 추출 O / 리빌드 O (fsbankcl 연동 및 품질 자동 탐색)
 - FADPCM (FSB5): 재생 O / 추출 O / 리빌드 O (fsbankcl 선택 빌드)
 - VAG (PS-ADPCM): 재생 O / 추출 O / 리빌드 O (FSB1~4 유지, 인터리브/논인터리브 지원, FSB5 VAG는 리빌드 불가)
-- GC-ADPCM: 재생 O / 추출 O / 리빌드 O (FSB1~4 계수 보유 샘플 한정, FSB5 동일 코덱 직접 기록)
+- GC-ADPCM: 재생 O / 추출 O / 리빌드 O (계수 보유 샘플 대상, FSB1~4 유지, FSB5 동일 코덱 직접 기록)
 - ATRAC9 (AT9): 재생 O / 추출 O / 리빌드 X (공식 인코더 부재로 리빌드 불가)
 - XMA (XMA1/XMA2): 재생 O / 추출 O / 리빌드 X (공식 인코더 부재로 리빌드 불가)
 - Opus: 재생 O / 추출 O / 리빌드 O (FSB5 선택: Opus/Vorbis/FADPCM/PCM, fsbankcl 연동)
@@ -173,9 +173,11 @@ C. Opus 디코딩 라이브러리 (FMOD 설치 폴더의 'api\fsbank\lib' 디렉
   * 지원 포맷: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a
   * Auto-Match from Folder: 지정 폴더에서 정확 일치(Exact) 및 스마트(Smart) 자동 매칭.
   * 실시간 검증: 원본 대비 길이 차이를 [LONG], [SHORT], [ERR]로 표시합니다.
-  * 주의: 레거시 FSB와 FSB5 직접 기록 경로(CELT·IMA·GC-ADPCM·MPEG)는 재인코딩 결과가 원본보다
-    크면 빌드가 거부되거나 실패합니다. FSB5 일반/Opus는 원본 창을 넘으면 확인 후 독립 .fsb 또는
-    .bank 마지막 청크로 확장 저장할 수 있습니다. 반드시 원본 파일을 백업한 후 작업하십시오.
+  * 주의: 레거시 FSB와 FSB5 직접 기록 경로(CELT·IMA·GC-ADPCM·MPEG)는 원본 크기보다 확장할 수
+    없습니다. 초과 시 레거시·IMA·GC-ADPCM은 해당 항목을 건너뛰어 원본을 유지하며(교체 시도
+    전건 초과 시 실패), FSB5 CELT·MPEG는 실패로 중단됩니다. FSB5 일반/Opus는 원본 창을
+    넘으면 확인 후 독립 .fsb 또는 .bank 마지막 청크로 확장 저장할 수 있습니다. 반드시 원본
+    파일을 백업한 후 작업하십시오.
 - START BUILD 클릭 후 새 파일 경로를 지정하여 빌드를 수행합니다.
 
 [실시간 오디오 분석기]
@@ -201,17 +203,22 @@ Q3. FSB5 리빌드 시 fsbankcl.exe 누락 또는 Qt6Core.dll 오류 발생
    Qt6Core.dll, Qt6Gui.dll, Qt6Network.dll, Qt6Widgets.dll 7개 파일이 모두 복사되었는지
    확인하십시오. (fsbankcl.exe는 Windows 10 이상에서 동작합니다.)
 
-Q4. 암호화 파일 자동 키 탐색이 실패하는 경우
+Q4. Opus 오디오 재생·추출 또는 Opus 소스 리빌드에 실패하는 경우
+-> opus.dll이 실행 파일 아키텍처에 맞게 배치되어 있는지 확인하십시오.
+   runtime\opus\<arch>\opus.dll -> runtime\fmod\fsbank\opus.dll -> runtime\fsbank\opus.dll ->
+   실행 파일 폴더 순으로 찾으며, _x86.exe는 runtime\opus\x86\opus.dll이 필요합니다.
+
+Q5. 암호화 파일 자동 키 탐색이 실패하는 경우
 -> 단일 .bank 파일만 열지 말고, 실행 파일·*.assets·설정 파일이 포함된 게임 데이터
    폴더 전체를 File > Open Folder... 로 열어 탐색 범위를 넓혀 보십시오.
 
-Q5. 오류 원인 및 크래시 로그 확인 위치
+Q6. 오류 원인 및 크래시 로그 확인 위치
 -> 작업 중 발생 오류: 실행 파일 폴더의 logs\ErrorLog_*.log
    (쓰기 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\logs)
 -> 미처리 치명적 예외: 실행 파일 폴더의 logs\crash_*.log
-   (접근 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\logs → %TEMP%\FSB_BANK_Extractor\logs)
+   (접근 불가 시 %LOCALAPPDATA%\FSB_BANK_Extractor\logs -> %TEMP%\FSB_BANK_Extractor\logs)
 
-Q6. 문제가 해결되지 않아 GitHub Issue로 제보할 때
+Q7. 문제가 해결되지 않아 GitHub Issue로 제보할 때
 -> 문제 해결이 어려우면 아래 저장소 이슈 페이지로 제보해 주십시오:
    https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues
    제보 시 사용 중인 실행 파일 아키텍처(_x64.exe 또는 _x86.exe), 설치한 FMOD Engine 버전,
@@ -228,7 +235,7 @@ Q6. 문제가 해결되지 않아 GitHub Issue로 제보할 때
    Opus, Newtonsoft.Json, FFmpeg XMA, fsbext, guessfsb, vgmstream, xma2-rs, VGAudio,
    Fmod5Sharp, NLayer)
 - LGPL 구성(TwoLAME·LAME): 원본 소스와 빌드 프로젝트를 runtime\mp2\SOURCE\twolame, runtime\mp3\SOURCE\lame 및 같은 폴더의 소스 압축 파일로 함께 배포합니다.
-- 프로그램 아이콘: Google AI Studio의 Gemini 2.5 Flash Image 모델로 제작되었습니다.
+- 프로그램 아이콘: Google AI Studio의 Gemini 2.5 Flash Image 모델로 제작되었으며, 프로그램 소스 코드와 동일한 GPL-3.0으로 배포됩니다.
 
 
 
@@ -361,7 +368,7 @@ C. Opus Decoding Library (Copy from the 'api\fsbank\lib' directory of FMOD insta
 - Vorbis (FSB5): Play O / Extract O / Rebuild O (Integrated fsbankcl + auto quality tuning)
 - FADPCM (FSB5): Play O / Extract O / Rebuild O (Target selection build via fsbankcl)
 - VAG (PS-ADPCM): Play O / Extract O / Rebuild O (FSB1-4 kept, interleaved/planar support; FSB5 VAG cannot be rebuilt)
-- GC-ADPCM: Play O / Extract O / Rebuild O (FSB1-4 samples with coeff only; FSB5 same-codec direct patch)
+- GC-ADPCM: Play O / Extract O / Rebuild O (Samples with coeff only; FSB1-4 kept, FSB5 same-codec direct patch)
 - ATRAC9 (AT9): Play O / Extract O / Rebuild X (No public encoder available)
 - XMA (XMA1/XMA2): Play O / Extract O / Rebuild X (No public encoder available)
 - Opus: Play O / Extract O / Rebuild O (FSB5 choice: Opus/Vorbis/FADPCM/PCM via fsbankcl)
@@ -377,7 +384,7 @@ C. Opus Decoding Library (Copy from the 'api\fsbank\lib' directory of FMOD insta
   * Check: Validate manually entered key.
   * Search All Automatically: Multi-stage heuristic search across containers and folders.
   * Press OK (Ctrl + Enter) to cache validated keys for subsequent files in the session.
-  * Up to 3 attempts per stubborn row.
+  * Up to 3 attempts per row.
 
 [Navigation & Playback]
 - Navigate hierarchy in the left Structure Explorer tree.
@@ -399,8 +406,12 @@ C. Opus Decoding Library (Copy from the 'api\fsbank\lib' directory of FMOD insta
   * Supported replacements: .wav, .ogg, .mp3, .flac, .aif, .aiff, .m4a
   * Auto-Match from Folder: Matches files via Exact or Smart (stripping numeric suffixes) search.
   * Real-time Validation: Length differences are flagged as [LONG], [SHORT], or [ERR].
-  * Note: Legacy FSB and FSB5 direct-patch paths (CELT, IMA, GC-ADPCM, MPEG) cannot expand beyond the original byte size. General FSB5/Opus can be saved larger (standalone .fsb or the last .bank chunk) after confirmation.
-    Always back up original game files before applying rebuilt banks.
+  * Note: Legacy FSB and FSB5 direct-patch paths (CELT, IMA, GC-ADPCM, MPEG) cannot expand
+    beyond the original byte size. On overflow, Legacy, IMA, and GC-ADPCM skip the item to
+    keep the original (or fail if every attempted replacement overflows), while FSB5 CELT and
+    MPEG fail immediately. General FSB5/Opus can be saved larger (standalone .fsb or the last
+    .bank chunk) after confirmation. Always back up original game files before applying
+    rebuilt banks.
 - Click START BUILD to produce the repacked archive.
 
 [Real-time Audio Analyzer]
@@ -425,17 +436,22 @@ Q3. FSB5 rebuild fails with missing fsbankcl.exe or Qt6Core.dll error
    Qt6Network.dll, Qt6Widgets.dll) exist in runtime\fmod\fsbank\.
    (Note that fsbankcl.exe requires Windows 10 or later.)
 
-Q4. Automatic key search fails on encrypted files
+Q4. Opus playback, extraction, or Opus-source rebuilding fails
+-> Check that opus.dll matches the executable's architecture. The program searches
+   runtime\opus\<arch>\opus.dll -> runtime\fmod\fsbank\opus.dll -> runtime\fsbank\opus.dll ->
+   the executable folder in order; _x86.exe requires runtime\opus\x86\opus.dll.
+
+Q5. Automatic key search fails on encrypted files
 -> Instead of opening a single .bank file, open the entire game data root directory
    containing executables, *.assets, and config files via File > Open Folder...
 
-Q5. Where to find diagnostic logs
+Q6. Where to find diagnostic logs
 -> Operational errors: <exe>\logs\ErrorLog_*.log
    (fallback: %LOCALAPPDATA%\FSB_BANK_Extractor\logs)
 -> Unhandled crashes: <exe>\logs\crash_*.log
    (fallback: %LOCALAPPDATA%\FSB_BANK_Extractor\logs -> %TEMP%\FSB_BANK_Extractor\logs)
 
-Q6. Reporting issues on GitHub
+Q7. Reporting issues on GitHub
 -> If you encounter unresolvable issues, please report them to our repository issue tracker:
    https://github.com/IZH318/FSB-BANK-Extractor-Rebuilder/issues
    Please include your executable architecture (_x64 or _x86), installed FMOD Engine version,
@@ -451,5 +467,5 @@ Q6. Reporting issues on GitHub
    Opus, Newtonsoft.Json, FFmpeg XMA, fsbext, guessfsb, vgmstream, xma2-rs, VGAudio,
    Fmod5Sharp, NLayer).
 - LGPL components (TwoLAME, LAME): The original sources and build projects are redistributed under runtime\mp2\SOURCE\twolame and runtime\mp3\SOURCE\lame, together with the source archives in the same folders.
-- Application Icon: Generated with Google AI Studio's Gemini 2.5 Flash Image model.
+- Application Icon: Generated with Google AI Studio's Gemini 2.5 Flash Image model, and distributed under the same GPL-3.0 license as the project source code.
 ================================================================================

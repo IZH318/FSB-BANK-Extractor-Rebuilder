@@ -86,8 +86,6 @@
 # ======================================================================
 # GitHub Release Archive Exclusions
 # ======================================================================
-.gitattributes     export-ignore
-.gitignore         export-ignore
 fmod.cs            export-ignore
 fmod_dsp.cs        export-ignore
 fmod_errors.cs     export-ignore
@@ -95,9 +93,18 @@ fmod_studio.cs     export-ignore
 fmod.dll           export-ignore
 fmodL.dll          export-ignore
 fmodstudio.dll     export-ignore
+fsbank.dll         export-ignore
 fsbankcl.exe       export-ignore
+libEGL.dll         export-ignore
+libGLESv2.dll      export-ignore
+libfsbvorbis.dll   export-ignore
 libfsbvorbis64.dll export-ignore
 opus.dll           export-ignore
+Qt5Core.dll        export-ignore
+Qt5Gui.dll         export-ignore
+Qt5Network.dll     export-ignore
+Qt5Widgets.dll     export-ignore
+Qt5XML.dll         export-ignore
 Qt6Core.dll        export-ignore
 Qt6Gui.dll         export-ignore
 Qt6Network.dll     export-ignore

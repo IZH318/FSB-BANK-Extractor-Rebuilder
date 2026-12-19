@@ -14,7 +14,7 @@
  *  - Target Framework: .NET Framework 4.8
  *  - Architecture: x64, x86 Multi-Target
  *  - Key Dependencies: none
- *  - Last Update: 2026-12-12
+ *  - Last Update: 2026-12-19
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -313,11 +313,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// The public version number of the application.
         /// </summary>
-        public const string AppVersion = "3.3.1";
+        public const string AppVersion = "3.4.0";
         /// <summary>
         /// The date of the last significant update to the application.
         /// </summary>
-        public const string AppLastUpdate = "2025-12-30";
+        public const string AppLastUpdate = "2026-12-19";
         /// <summary>
         /// The name or alias of the application's developer.
         /// </summary>
