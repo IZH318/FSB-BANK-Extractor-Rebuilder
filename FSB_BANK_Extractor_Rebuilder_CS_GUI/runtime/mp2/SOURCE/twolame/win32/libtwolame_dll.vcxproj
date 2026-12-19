@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6D6C2D7D-6BE6-4E90-9A8A-8A0D5B1B6C11}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>twolame</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)' == '16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(PlatformToolset)' == ''">v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <TargetName>twolame</TargetName>
+    <OutDir>$(ProjectDir)lib\$(Configuration)\$(Platform)\</OutDir>
+    <IntDir>$(ProjectDir)temp\$(Configuration)\$(Platform)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;LIBTWOLAME_BUILD;DLL_EXPORT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <AdditionalIncludeDirectories>..;.;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;LIBTWOLAME_BUILD;DLL_EXPORT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalIncludeDirectories>..;.;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\libtwolame\ath.c" />
+    <ClCompile Include="..\libtwolame\availbits.c" />
+    <ClCompile Include="..\libtwolame\bitbuffer.c" />
+    <ClCompile Include="..\libtwolame\crc.c" />
+    <ClCompile Include="..\libtwolame\dab.c" />
+    <ClCompile Include="..\libtwolame\encode.c" />
+    <ClCompile Include="..\libtwolame\energy.c" />
+    <ClCompile Include="..\libtwolame\fft.c" />
+    <ClCompile Include="..\libtwolame\get_set.c" />
+    <ClCompile Include="..\libtwolame\mem.c" />
+    <ClCompile Include="..\libtwolame\psycho_0.c" />
+    <ClCompile Include="..\libtwolame\psycho_1.c" />
+    <ClCompile Include="..\libtwolame\psycho_2.c" />
+    <ClCompile Include="..\libtwolame\psycho_3.c" />
+    <ClCompile Include="..\libtwolame\psycho_4.c" />
+    <ClCompile Include="..\libtwolame\psycho_n1.c" />
+    <ClCompile Include="..\libtwolame\subband.c" />
+    <ClCompile Include="..\libtwolame\twolame.c" />
+    <ClCompile Include="..\libtwolame\util.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\libtwolame\ath.h" />
+    <ClInclude Include="..\libtwolame\availbits.h" />
+    <ClInclude Include="..\libtwolame\bitbuffer.h" />
+    <ClInclude Include="..\libtwolame\bitbuffer_inline.h" />
+    <ClInclude Include="..\libtwolame\common.h" />
+    <ClInclude Include="..\libtwolame\crc.h" />
+    <ClInclude Include="..\libtwolame\dab.h" />
+    <ClInclude Include="..\libtwolame\encode.h" />
+    <ClInclude Include="..\libtwolame\energy.h" />
+    <ClInclude Include="..\libtwolame\enwindow.h" />
+    <ClInclude Include="..\libtwolame\fft.h" />
+    <ClInclude Include="..\libtwolame\mem.h" />
+    <ClInclude Include="..\libtwolame\psycho_0.h" />
+    <ClInclude Include="..\libtwolame\psycho_1.h" />
+    <ClInclude Include="..\libtwolame\psycho_1_critband.h" />
+    <ClInclude Include="..\libtwolame\psycho_1_freqtable.h" />
+    <ClInclude Include="..\libtwolame\psycho_2.h" />
+    <ClInclude Include="..\libtwolame\psycho_2_absthr.h" />
+    <ClInclude Include="..\libtwolame\psycho_3.h" />
+    <ClInclude Include="..\libtwolame\psycho_4.h" />
+    <ClInclude Include="..\libtwolame\psycho_n1.h" />
+    <ClInclude Include="..\libtwolame\subband.h" />
+    <ClInclude Include="..\libtwolame\twolame.h" />
+    <ClInclude Include="..\libtwolame\util.h" />
+    <ClInclude Include="configwin.h" />
+    <ClInclude Include="winutil.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

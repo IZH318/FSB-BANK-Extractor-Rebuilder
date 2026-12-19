@@ -19,9 +19,10 @@
  *  - Per-Channel Statistics: Provides detailed stats including RMS, Peak, and Clip detection for each channel.
  *
  * Technical Environment:
- *  - FMOD Engine Version: v2.03.11 (Studio API minor release, build 158528)
+ *  - FMOD Engine Version: v2.03.11 (build 158528)
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-12-11
  */
 
 using System;
@@ -29,6 +30,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using FMOD; // Core API
 
@@ -41,6 +44,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     {
         #region 1. Constants & Configuration
 
+        #region Analysis Settings
         /// <summary>
         /// Contains constants related to audio analysis parameters and visual thresholds.
         /// </summary>
@@ -49,9 +53,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// <summary>
             /// The size of the FFT window used for spectrum analysis.
             /// Higher values provide better frequency resolution but lower time resolution.
-            /// This is also the size of the buffer for the oscilloscope wave data.
+            /// The oscilloscope does not read this buffer: it draws published PCM frames instead, of which
+            /// <see cref="VECTORSCOPE_WINDOW_FRAMES"/> are published per snapshot.
             /// </summary>
             public const int FFT_WINDOW_SIZE = 4096;
+
+            /// <summary>
+            /// Peak level that counts as a clip. PCM16's positive full scale is 32767/32768 (0.99997), so a
+            /// threshold of exactly 1.0 missed every positive-side clip.
+            /// </summary>
+            public const float CLIP_THRESHOLD = 32767f / 32768f;
 
             /// <summary>
             /// The threshold in decibels below which the signal is considered silent.
@@ -64,9 +75,24 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const float METER_MIN_DB = -60.0f;
 
             /// <summary>
-            /// The number of historical spectrum snapshots to keep for rendering the spectrogram.
+            /// The wall clock length in milliseconds of one spectrogram column. It matches the render timer
+            /// interval, but a column does not stand for one FFT snapshot: when a new snapshot is consumed the
+            /// display advances by every interval that elapsed, so one snapshot fills several columns after a
+            /// dropped frame and the time axis follows the wall clock rather than the snapshot count.
             /// </summary>
-            public const int SPECTRUM_HISTORY_COUNT = 512;
+            public const int SPECTRUM_COLUMN_INTERVAL_MS = 16;
+
+            /// <summary>
+            /// The coherent gain of the analysis window (Hanning: the window averages 0.5). The FFT DSP reports
+            /// windowed magnitudes, so they are divided by this gain before the decibel conversion.
+            /// </summary>
+            public const float FFT_WINDOW_COHERENT_GAIN = 0.5f;
+
+            /// <summary>
+            /// The number of consecutive DSP read failures after which the render timer is stopped. A single
+            /// transient failure is recovered from; only a persistent one ends the display.
+            /// </summary>
+            public const int MAX_CONSECUTIVE_READ_FAILURES = 25;
 
             /// <summary>
             /// The minimum decibel value for the spectrum analyzer's Y-axis.
@@ -77,8 +103,52 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             /// The maximum decibel value for the spectrum analyzer's Y-axis.
             /// </summary>
             public const float SPECTRUM_MAX_DB = 6.0f;
+
+            /// <summary>
+            /// The number of PCM frames the vectorscope publishes in a single snapshot and draws from the newest
+            /// end of the rolling display buffer.
+            /// </summary>
+            public const int VECTORSCOPE_WINDOW_FRAMES = 4096;
+
+            /// <summary>
+            /// The interval in milliseconds between two reads by the vectorscope reader. Every interval the reader
+            /// samples the playback position and reads exactly the frames playback advanced in between.
+            /// </summary>
+            public const int VECTORSCOPE_REFRESH_INTERVAL_MS = 10;
+
+            /// <summary>
+            /// The maximum number of frames the reader reads in a single cycle. Playback normally advances far
+            /// fewer frames per cycle, so the bound only caps the catch up after the reader fell behind.
+            /// </summary>
+            public const int VECTORSCOPE_MAX_READ_FRAMES = 2048;
+
+            /// <summary>
+            /// The minimum interval in milliseconds between two published snapshots. The reader samples faster, but
+            /// the snapshot and the repaint are throttled to this rate so the UI never runs faster than the display.
+            /// </summary>
+            public const int VECTORSCOPE_PUBLISH_INTERVAL_MS = 16;
+
+            /// <summary>
+            /// The length in milliseconds of the rolling display buffer the vectorscope draws from.
+            /// </summary>
+            public const int VECTORSCOPE_BUFFER_MS = 1000;
+
+            /// <summary>
+            /// The maximum number of bytes one native read of the dedicated handle requests. The read fills at most
+            /// this many bytes under the reader's own lock, not the shared FMOD lock, so the bound keeps a single
+            /// lock hold short and the token is checked between chunks.
+            /// </summary>
+            public const int VECTORSCOPE_MAX_READ_BYTES = 65536;
+
+            /// <summary>
+            /// The distance in milliseconds the reader cursor may fall behind the playback position before the reader
+            /// treats the gap as a jump and re-primes with a seek. It only has to exceed normal cycle jitter.
+            /// </summary>
+            public const int VECTORSCOPE_MAX_SKIP_MS = 250;
         }
 
+        #endregion
+        #region Layout & Analyzer Constants
         /// <summary>
         /// Contains constants related to the visual layout of the form.
         /// </summary>
@@ -95,11 +165,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const float RATIO_ANALYSIS = 0.35f;
 
             /// <summary>
-            /// The proportional height of the statistics panel.
-            /// </summary>
-            public const float RATIO_STATS = 0.45f;
-
-            /// <summary>
             /// The padding used between UI elements.
             /// </summary>
             public const int PADDING = 8;
@@ -110,6 +175,34 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             public const int LOUDNESS_PANEL_WIDTH = 200;
         }
 
+        /// <summary>
+        /// Contains the bounds the form uses when it has to wait for another party during teardown.
+        /// </summary>
+        private static class AnalyzerConstants
+        {
+            /// <summary>
+            /// Upper bound, in milliseconds, for the close path to wait until the vectorscope reader left its native
+            /// calls. The reader checks its token between short waits and between bounded reads, so it normally returns
+            /// far inside this bound.
+            /// </summary>
+            /// <remarks>
+            /// The wait does not guarantee that a reader stuck in a native call is gone: after this bound the close
+            /// path proceeds and the FMOD systems are released anyway. A read still in flight at that point relies on
+            /// FMOD returning an error for a released handle rather than crashing, which is why the bound is kept
+            /// short and the reader's reads are size-limited.
+            /// </remarks>
+            public const int READER_DRAIN_TIMEOUT_MS = 1000;
+
+            /// <summary>
+            /// Upper bound, in milliseconds, for the close path to wait until the static waveform worker left its
+            /// bounded native lock/copy calls. A superseded worker is only cancelled on an item change; the close
+            /// path drains it before the FMOD systems are released.
+            /// </summary>
+            public const int WAVEFORM_DRAIN_TIMEOUT_MS = 500;
+        }
+
+        #endregion
+        #region Theme Color Palette
         /// <summary>
         /// Defines the color palette and fonts used throughout the application theme.
         /// </summary>
@@ -150,9 +243,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #endregion
 
         #region 2. Enums & Structs
 
+        #region Analysis Tool & Loudness Standard
         /// <summary>
         /// Defines the available analysis tools for the dynamic view panels.
         /// </summary>
@@ -186,14 +281,179 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         #endregion
+        #region Render Palette
+        /// <summary>
+        /// Holds the GDI+ objects every repaint draws with. The previous code allocated the same brushes, pens and
+        /// string formats dozens of times per frame; they now live for the whole form and are released by
+        /// <see cref="Dispose(bool)"/>.
+        /// </summary>
+        private sealed class RenderPalette : IDisposable
+        {
+            /// <summary>The background brush of every panel.</summary>
+            public readonly SolidBrush PanelBackground = new SolidBrush(AppTheme.PANEL_BG);
+
+            /// <summary>The background brush of the graph areas.</summary>
+            public readonly SolidBrush GraphBackground = new SolidBrush(AppTheme.GRAPH_BG);
+
+            /// <summary>The text brush of the axis labels, the panel titles and the timeline header.</summary>
+            public readonly SolidBrush AxisText = new SolidBrush(AppTheme.AXIS_TEXT);
+
+            /// <summary>The text brush of the secondary labels.</summary>
+            public readonly SolidBrush Label = new SolidBrush(AppTheme.LABEL);
+
+            /// <summary>The text brush of a value that is not flagged.</summary>
+            public readonly SolidBrush ValueNormal = new SolidBrush(AppTheme.VAL_NORMAL);
+
+            /// <summary>The text brush of a value that exceeds a limit.</summary>
+            public readonly SolidBrush ValueDanger = new SolidBrush(AppTheme.VAL_DANGER);
+
+            /// <summary>The text brush of a value that deserves attention without being over a limit.</summary>
+            public readonly SolidBrush ValueWarning = new SolidBrush(AppTheme.VAL_WARNING);
+
+            /// <summary>The text brush of a value that satisfies its target.</summary>
+            public readonly SolidBrush ValueOk = new SolidBrush(AppTheme.VAL_OK);
+
+            /// <summary>The fill brush of a blinking clip indicator.</summary>
+            public readonly SolidBrush ClipOn = new SolidBrush(AppTheme.CLIP_ON);
+
+            /// <summary>The fill brush of an inactive clip indicator.</summary>
+            public readonly SolidBrush ClipOff = new SolidBrush(AppTheme.CLIP_OFF);
+
+            /// <summary>The fill brush of a meter bar below the warning range.</summary>
+            public readonly SolidBrush MeterLow = new SolidBrush(AppTheme.METER_LOW);
+
+            /// <summary>The background brush of a meter slot.</summary>
+            public readonly SolidBrush MeterBackground = new SolidBrush(AppTheme.METER_BG);
+
+            /// <summary>The fill brush of a meter bar in the warning range.</summary>
+            public readonly SolidBrush MeterMid = new SolidBrush(AppTheme.METER_MID);
+
+            /// <summary>The fill brush of a meter bar at or above 0 dBFS.</summary>
+            public readonly SolidBrush MeterHigh = new SolidBrush(AppTheme.METER_HIGH);
+
+            /// <summary>The solid pen of the panel frames, the separators and the vectorscope grid.</summary>
+            public readonly Pen Border = new Pen(AppTheme.GRID);
+
+            /// <summary>The dotted pen of the graph grids.</summary>
+            public readonly Pen GridDotted = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot };
+
+            /// <summary>The pen of the playback position line.</summary>
+            public readonly Pen Playhead = new Pen(AppTheme.PLAYHEAD, 1);
+
+            /// <summary>The pen of the oscilloscope trace.</summary>
+            public readonly Pen Oscilloscope = new Pen(AppTheme.OSCILLOSCOPE, 1.5f);
+
+            /// <summary>The pen of the Lissajous figure.</summary>
+            public readonly Pen Vectorscope = new Pen(AppTheme.VECTORSCOPE, 1.0f);
+
+            /// <summary>The pen of the per-channel peak marker.</summary>
+            public readonly Pen PeakMarker = new Pen(AppTheme.VAL_NORMAL);
+
+            /// <summary>The centred single-line label format.</summary>
+            public readonly StringFormat Center = new StringFormat { Alignment = StringAlignment.Center };
+
+            /// <summary>The centred label format that also centres vertically.</summary>
+            public readonly StringFormat CenterMiddle = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+            /// <summary>The right-aligned, vertically centred label format of the metric axes.</summary>
+            public readonly StringFormat RightMiddle = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
+
+            /// <summary>The right-aligned label format of the timeline header and the spectrogram axis.</summary>
+            public readonly StringFormat Far = new StringFormat { Alignment = StringAlignment.Far };
+
+            /// <summary>
+            /// Releases every cached GDI+ object. A second call disposes already released objects again, which
+            /// GDI+ tolerates.
+            /// </summary>
+            public void Dispose()
+            {
+                PanelBackground.Dispose();
+                GraphBackground.Dispose();
+                AxisText.Dispose();
+                Label.Dispose();
+                ValueNormal.Dispose();
+                ValueDanger.Dispose();
+                ValueWarning.Dispose();
+                ValueOk.Dispose();
+                ClipOn.Dispose();
+                ClipOff.Dispose();
+                MeterLow.Dispose();
+                MeterBackground.Dispose();
+                MeterMid.Dispose();
+                MeterHigh.Dispose();
+                Border.Dispose();
+                GridDotted.Dispose();
+                Playhead.Dispose();
+                Oscilloscope.Dispose();
+                Vectorscope.Dispose();
+                PeakMarker.Dispose();
+                Center.Dispose();
+                CenterMiddle.Dispose();
+                RightMiddle.Dispose();
+                Far.Dispose();
+            }
+        }
+
+        #endregion
+        #region Clip Scope Helper
+        /// <summary>
+        /// Restricts the drawing of a Graphics object to one rectangle for the lifetime of the scope and restores
+        /// the previous clip region when it ends, so no early return can leave the clip narrowed or leak the saved
+        /// region.
+        /// </summary>
+        private struct ClipScope : IDisposable
+        {
+            /// <summary>The Graphics object whose clip is narrowed.</summary>
+            private readonly Graphics _graphics;
+
+            /// <summary>The clip that was active before the scope started; null once it has been restored.</summary>
+            private Region _previous;
+
+            /// <summary>
+            /// Saves the current clip of <paramref name="graphics"/> and restricts it to <paramref name="bounds"/>.
+            /// </summary>
+            /// <param name="graphics">The Graphics object to narrow.</param>
+            /// <param name="bounds">The rectangle the drawing is limited to until the scope ends.</param>
+            public ClipScope(Graphics graphics, Rectangle bounds)
+            {
+                _graphics = graphics;
+                _previous = graphics.Clip;
+                graphics.SetClip(bounds);
+            }
+
+            /// <summary>
+            /// Restores the saved clip and releases the region it was copied from. Calling it twice is harmless.
+            /// </summary>
+            public void Dispose()
+            {
+                if (_previous == null)
+                {
+                    return;
+                }
+
+                _graphics.Clip = _previous;
+                _previous.Dispose();
+                _previous = null;
+            }
+        }
+
+        #endregion
+        #endregion
 
         #region 3. Fields & State
 
+        #region Fonts, Render Resources & Panel Selection
         // GDI+ font objects for rendering text.
         private Font _fontLabel;
         private Font _fontValue;
         private Font _fontTitle;
         private Font _fontAxis;
+
+        /// <summary>
+        /// The brushes, pens and string formats every frame paints with. They live for the whole form, so a
+        /// repaint never allocates one; <see cref="Dispose(bool)"/> releases them.
+        /// </summary>
+        private readonly RenderPalette _palette = new RenderPalette();
 
         // State variables for the dynamic analysis view.
         private AnalysisTool _panel1Tool = AnalysisTool.Spectrum;
@@ -202,6 +462,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Range: 0.0 to 1.0.
         private float _splitRatio = 0.5f;
 
+        #endregion
+        #region FMOD Handles & DSP State
         // FMOD system objects.
         private FMOD.System _coreSystem;
         private FMOD.Channel _activeChannel;
@@ -209,7 +471,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         // FMOD Digital Signal Processing (DSP) units.
         private FMOD.DSP _fftDsp;
-        private FMOD.DSP _meteringDsp;
         private FMOD.DSP _loudnessDsp;
 
         // Data structures for storing analysis results from DSPs.
@@ -217,25 +478,174 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private FMOD.DSP_METERING_INFO _meteringOutput;
         private FMOD.DSP_LOUDNESS_METER_INFO_TYPE _loudnessInfo;
 
-        // Buffer for time-domain wave data from the FFT DSP.
-        private float[] _waveData;
-
+        #endregion
+        #region Static Waveform & Spectrogram State
         // State variables for visualization.
         private Bitmap _staticWaveformBitmap;
+
+        /// <summary>
+        /// Generation counter of the static waveform. Every attach and every reset takes the next token, so a
+        /// bitmap that a superseded generation rendered while it was still running is discarded instead of
+        /// overwriting the waveform of the item that is analysed now. The counter is only taken and read on
+        /// the UI thread.
+        /// </summary>
+        private int _staticWaveformGeneration;
+
+        /// <summary>
+        /// Cancels the static waveform worker of the current attach. A new attach cancels the previous source and
+        /// starts its own worker; the close path also waits for every tracked worker to leave its native call.
+        /// </summary>
+        private CancellationTokenSource _staticWaveformCts;
+
+        /// <summary>
+        /// Completion tasks of every static waveform worker, including superseded ones that were only cancelled.
+        /// The close path drains this list; an item change does not wait.
+        /// </summary>
+        private readonly List<Task> _staticWaveformTasks = new List<Task>();
+
+        /// <summary>
+        /// Guards <see cref="_staticWaveformTasks"/>. The worker is registered before it starts and removes itself
+        /// through a continuation, so a worker that finishes immediately cannot be added after its own removal.
+        /// </summary>
+        private readonly object _staticWaveformTaskLock = new object();
+
+        /// <summary>
+        /// Tells the caller whether the captured sound handle still belongs to the current playback session.
+        /// The delegate is thread-safe and takes the shared FMOD lock itself, so it may be called while that lock
+        /// is held (the static waveform worker and the attach path do so) and without it (DetachFromAudio and the
+        /// visibility handler OnVisibleChanged do so). A teardown disposes the session under that same lock, so
+        /// the answer is the session state at the moment of the call.
+        /// </summary>
+        private Func<bool> _activeSoundLiveness;
+
+        /// <summary>
+        /// The off-screen spectrogram image. It only gets the size of the graph rectangle when the resize throttle
+        /// allows it; until then the previous bitmap is kept and drawn scaled, so the display stays alive instead of
+        /// blanking out while the window is dragged.
+        /// </summary>
         private Bitmap _spectrogramBitmap;
-        private List<float[]> _spectrumHistory;
+
+        /// <summary>
+        /// Minimum interval in milliseconds between two reallocations of <see cref="_spectrogramBitmap"/>. A resize
+        /// drag changes the graph rectangle on every paint, and creating a native GDI+ surface for each of those
+        /// paints was the dominant cost of the drag, so at most one reallocation is made per interval.
+        /// </summary>
+        private const int SPECTROGRAM_RESIZE_INTERVAL_MS = 100;
+
+        /// <summary>
+        /// Capacity step of <see cref="_spectrogramPixels"/>. The buffer is allocated in multiples of this size, so a
+        /// resize that needs a few more bytes than the last one reuses the array instead of allocating a new one.
+        /// The used span is always exactly stride * height, never the whole capacity.
+        /// </summary>
+        private const int SPECTROGRAM_PIXEL_BUFFER_GRANULARITY = 64 * 1024;
+
+        /// <summary>
+        /// The time in <see cref="_spectrogramClock"/> ticks at which <see cref="_spectrogramBitmap"/> was last
+        /// (re)allocated. The throttle is measured on that monotonic clock - the same one the column scroll uses - so
+        /// a system clock change can neither stall the reallocation nor defeat the throttle.
+        /// </summary>
+        private long _spectrogramBitmapAllocatedTicks;
+
+        /// <summary>
+        /// True while <see cref="_spectrogramPixels"/> carries the pixel content of the current spectrogram bitmap.
+        /// It is cleared when the bitmap is replaced and on an item reset, which makes the next frame fill the used
+        /// span with opaque black before anything is scrolled in - the same first frame a freshly allocated buffer
+        /// produced - so neither the previous geometry nor the previous item can leave pixels behind.
+        /// </summary>
+        private bool _spectrogramPixelsInitialized;
+
+        /// <summary>
+        /// Scratch pixel buffer used to scroll and extend the spectrogram without per-pixel GDI+ calls. Its capacity
+        /// is at least the span the current bitmap needs, rounded up to
+        /// <see cref="SPECTROGRAM_PIXEL_BUFFER_GRANULARITY"/>, and it is reused for every frame of that size.
+        /// </summary>
+        private byte[] _spectrogramPixels;
+
+        /// <summary>
+        /// The magnitude spectrum of the newest FFT snapshot, in the units the FFT DSP reports. One buffer is
+        /// reused for every snapshot, so no tick allocates; the paint path only ever needs this newest one.
+        /// </summary>
+        private float[] _spectrumSnapshot;
+
+        /// <summary>
+        /// How many entries of <see cref="_spectrumSnapshot"/> hold valid data. Zero while no snapshot is available.
+        /// </summary>
+        private volatile int _spectrumSnapshotLength;
+
+        /// <summary>
+        /// Incremented for every published snapshot, so the paint path can tell whether the columns it draws
+        /// stand for data that has already been scrolled in.
+        /// </summary>
+        private int _spectrumSnapshotVersion;
+
+        /// <summary>
+        /// The version of the snapshot the spectrogram has already scrolled in. Measured against
+        /// <see cref="_spectrumSnapshotVersion"/> while holding <see cref="_spectrogramClockLock"/>.
+        /// </summary>
+        private int _spectrogramConsumedVersion;
+
+        /// <summary>
+        /// Stopwatch that drives the spectrogram time axis; the display scrolls by elapsed wall time, never by
+        /// how often the paint handler happened to run.
+        /// </summary>
+        private readonly System.Diagnostics.Stopwatch _spectrogramClock = System.Diagnostics.Stopwatch.StartNew();
+
+        /// <summary>
+        /// The wall clock time in <see cref="_spectrogramClock"/> ticks of the last scrolled spectrogram column.
+        /// </summary>
+        private long _spectrogramLastColumnTicks;
+
+        /// <summary>
+        /// Guards the spectrogram column bookkeeping, which the paint path reads and the reset path rewinds.
+        /// </summary>
+        private readonly object _spectrogramClockLock = new object();
+
+        #endregion
+        #region Audio Info & Session State
         private bool _isInitialized = false;
         private uint _totalLengthMs = 0;
         private float _currentSampleRate = 48000;
+
+        /// <summary>
+        /// Rate the channel DSPs process at, resolved once when a sound is attached. Zero means "not resolved",
+        /// in which case the frequency axis falls back to <see cref="_currentSampleRate"/>.
+        /// </summary>
+        private float _analysisSampleRate;
+
         private int _lastChannelCount = 0;
         private string _audioInfoString = "";
 
+        #endregion
+        #region Metering, Peak Hold & Statistics
         // State variables for metering ballistics (smoothing and peak hold).
         private float[] _smoothedRMS;
         private float[] _smoothedPeak;
         private long[] _clipResetTime;
         private float _smoothingFactor = 0.7f;
         private int _peakHoldTimeMs = 2000;
+
+        /// <summary>
+        /// Shortest time a clip indicator stays lit. The clip hold used to borrow the Peak Hold slider, so
+        /// setting that slider to zero (for a fast peak marker) also disabled the clip indicator entirely.
+        /// </summary>
+        private const int MinimumClipHoldMs = 500;
+
+        /// <summary>
+        /// The peak marker level held per channel. A new maximum takes over immediately; once
+        /// <see cref="_peakHoldExpiry"/> has passed, the value follows the current peak again.
+        /// </summary>
+        private float[] _heldPeak;
+
+        /// <summary>
+        /// The time in milliseconds of the monotonic <see cref="_spectrogramClock"/> at which the peak marker of each
+        /// channel stops holding the captured maximum.
+        /// </summary>
+        private long[] _peakHoldExpiry;
+
+        /// <summary>
+        /// The number of consecutive DSP read failures, so one transient FMOD hiccup does not stop the display.
+        /// </summary>
+        private int _consecutiveReadFailures;
 
         // Accumulators for tracking session statistics.
         private float[] _statMaxPeak;
@@ -246,7 +656,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private float _statMaxShortTermLUFS = -100.0f;
         private float _statMaxTruePeak = -100.0f;
         private float _statDcOffset = 0.0f;
+        /// <summary>
+        /// Whether <see cref="_statDcOffset"/> holds a real measurement. It stays false while no PCM window has been
+        /// published, so the panel can show "n/a" instead of a correct-looking zero.
+        /// </summary>
+        private bool _statDcOffsetMeasured = false;
 
+        #endregion
+        #region Loudness Standards State
         // Variables for managing loudness standards.
         private List<LoudnessStandard> _loudnessStandards;
         private LoudnessStandard _selectedStandard;
@@ -254,10 +671,224 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Tracks the last known volume to detect changes for auto-resetting loudness analysis.
         private float _lastKnownVolume = -1.0f;
 
+        // State for the dedicated vectorscope reader, which feeds the vectorscope with real L/R PCM frames
+        // instead of the frequency-domain FFT block.
+
+        #endregion
+        #region Source Identity & FMOD Lock State
+        /// <summary>
+        /// The source file path of the analysed item. A null value keeps the vectorscope reader disabled.
+        /// </summary>
+        private string _sourcePath;
+
+        /// <summary>
+        /// The file offset of the parent FSB container that holds the analysed item.
+        /// </summary>
+        private long _containerOffset;
+
+        /// <summary>
+        /// The sub-sound index of the analysed item inside its container, or a negative value for a non sub-sound item.
+        /// </summary>
+        private int _subSoundIndex = -1;
+
+        /// <summary>
+        /// The application-wide lock that serialises FMOD calls, shared with the playback manager.
+        /// A null value keeps the vectorscope reader disabled.
+        /// </summary>
+        private object _fmodLock;
+
+        /// <summary>
+        /// The lock the form guards its own FMOD calls with when no application-wide lock was supplied.
+        /// Every guarded call uses <c>_fmodLock ?? _fmodFallbackLock</c>, so a missing shared lock can never be
+        /// dereferenced and the form's own calls stay serialised. Both current caller branches pass the manager's
+        /// shared lock, for an FMOD event and for an item without identity alike; the fallback only covers a
+        /// caller that leaves <c>fmodLock</c> at its default.
+        /// </summary>
+        private readonly object _fmodFallbackLock = new object();
+
+        #endregion
+        #region Vectorscope Reader State
+        /// <summary>
+        /// Cancels the vectorscope reader when the item changes or the form closes.
+        /// </summary>
+        private CancellationTokenSource _vectorscopeCts;
+
+        /// <summary>
+        /// True while the vectorscope reader may read for the current item; false keeps the 3.3.1 drawing behaviour.
+        /// </summary>
+        private volatile bool _vectorscopeReaderEnabled;
+
+        /// <summary>
+        /// Generation of the vectorscope reader. Every start takes the next value, so a loop of a reader that has
+        /// been replaced recognises that the rolling buffer and the enabled flag belong to its successor and leaves
+        /// them alone. Taken on the UI thread through <see cref="Interlocked"/>, read by the reader loop through
+        /// <see cref="Volatile"/>.
+        /// </summary>
+        private int _vectorscopeReaderGeneration;
+
+        /// <summary>
+        /// True while the form is visible, so the reader can idle while the window is hidden.
+        /// </summary>
+        private volatile bool _isFormVisible;
+
+        #endregion
+        #region Vectorscope Snapshot Type
+        /// <summary>
+        /// One published window of interleaved L/R frames. The object is immutable once it is published, so the
+        /// paint side always reads a stable array together with the number of frames that belong to it.
+        /// </summary>
+        private sealed class VectorscopeSnapshot
+        {
+            /// <summary>
+            /// Creates a snapshot over a buffer the publisher no longer writes to until its next cycle.
+            /// </summary>
+            /// <param name="pcm">The interleaved frames.</param>
+            /// <param name="frames">The number of valid frames in <paramref name="pcm"/>.</param>
+            /// <param name="channels">The number of interleaved channels per frame.</param>
+            /// <param name="bufferIndex">The index of the triple-buffer slot that holds <paramref name="pcm"/>, or <c>-1</c> when the buffer does not come from that pool.</param>
+            public VectorscopeSnapshot(float[] pcm, int frames, int channels, int bufferIndex = -1)
+            {
+                Pcm = pcm;
+                Frames = frames;
+                Channels = channels;
+                BufferIndex = bufferIndex;
+            }
+
+            /// <summary>Gets the interleaved frames.</summary>
+            public float[] Pcm { get; }
+
+            /// <summary>Gets the number of valid frames.</summary>
+            public int Frames { get; }
+
+            /// <summary>Gets the number of interleaved channels per frame.</summary>
+            public int Channels { get; }
+
+            /// <summary>Gets the buffer index in the triple buffer pool.</summary>
+            public int BufferIndex { get; }
+        }
+
+        #endregion
+        #region Vectorscope Snapshot & Buffer Pool
+        /// <summary>
+        /// The interleaved L/R window published to the paint code. The reader fills an unconsumed buffer from a
+        /// triple-buffered pool and publishes it under a lock, so the paint path always reads an array that is not
+        /// being written and never sees a half updated window or torn frames.
+        /// </summary>
+        private VectorscopeSnapshot _vectorscopeSnapshot;
+
+        private readonly object _vectorscopeLock = new object();
+        private float[][] _vectorscopeBuffers;
+        private int _vectorscopeConsumerIndex = -1;
+        private int _vectorscopePublishedIndex = -1;
+
+        private VectorscopeSnapshot AcquireVectorscopeSnapshot()
+        {
+            if (!_vectorscopeReaderEnabled)
+            {
+                return null;
+            }
+
+            lock (_vectorscopeLock)
+            {
+                VectorscopeSnapshot snapshot = _vectorscopeSnapshot;
+                if (snapshot != null)
+                {
+                    _vectorscopeConsumerIndex = snapshot.BufferIndex;
+                }
+                return snapshot;
+            }
+        }
+
+        private void ReleaseVectorscopeSnapshot()
+        {
+            lock (_vectorscopeLock)
+            {
+                _vectorscopeConsumerIndex = -1;
+            }
+        }
+
+        #endregion
+        #region Vectorscope Roll Buffers & Reader Runtime State
+        /// <summary>
+        /// Fixed rolling buffer of interleaved L/R frames that covers about one second of audio. It is allocated
+        /// once when the reader starts and reused for every read, so no cycle allocates.
+        /// </summary>
+        private float[] _vectorscopeRollBuffer;
+
+        /// <summary>
+        /// The frame capacity of <see cref="_vectorscopeRollBuffer"/>; the write index wraps once it reaches it.
+        /// </summary>
+        private int _vectorscopeRollCapacity;
+
+        /// <summary>
+        /// The ring index of the next frame to write in <see cref="_vectorscopeRollBuffer"/>.
+        /// </summary>
+        private int _vectorscopeRollWrite;
+
+        /// <summary>
+        /// The number of valid frames currently held in <see cref="_vectorscopeRollBuffer"/>, bounded by its capacity.
+        /// </summary>
+        private int _vectorscopeRollCount;
+
+        /// <summary>
+        /// Reusable byte buffer for reading one PCM window from the dedicated handle.
+        /// </summary>
+        private byte[] _vectorscopeReadBuffer;
+
+        /// <summary>
+        /// Reusable scratch buffer for one bounded read; each native read fills at most
+        /// <see cref="AnalysisSettings.VECTORSCOPE_MAX_READ_BYTES"/> bytes so a single lock hold stays short.
+        /// </summary>
+        private byte[] _vectorscopeChunkBuffer;
+
+        /// <summary>
+        /// True while a vectorscope read is running, so a read is never started on top of one that is still in
+        /// flight; a slow read is skipped instead of queued.
+        /// </summary>
+        private volatile bool _vectorscopeReadInFlight;
+
+        /// <summary>
+        /// Serialises the FMOD calls the vectorscope reader makes on the handle it opened for itself.
+        /// </summary>
+        /// <remarks>
+        /// The reader decodes from its own stream, never from the playing channel, so these calls need no ordering
+        /// against playback or the paint path. Making them take the application-wide lock put a 100 Hz disk read in
+        /// the same critical section the UI thread uses for the tick, the playhead position and every playback
+        /// start, which made selection feel unresponsive. Only the calls that touch a shared object - opening the
+        /// stream on the core system, the playback position query and the mixer latency - still take that lock.
+        /// </remarks>
+        private readonly object _vectorscopeReaderLock = new object();
+
+        /// <summary>
+        /// The running reader loops, so the close path can drain every one of them before the FMOD systems are
+        /// released. A superseded reader is cancelled by the next attach but may still be inside a native call when
+        /// that happens, so tracking only the newest one would leave the older ones running into the release.
+        /// Guarded by <see cref="_vectorscopeReaderTaskLock"/>: the UI thread registers an entry, the reader's
+        /// completion continuation removes it on the thread pool, and the close path snapshots the list to drain.
+        /// </summary>
+        private readonly System.Collections.Generic.List<System.Threading.Tasks.Task> _vectorscopeReaderTasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
+
+        /// <summary>
+        /// Guards <see cref="_vectorscopeReaderTasks"/>.
+        /// </summary>
+        private readonly object _vectorscopeReaderTaskLock = new object();
+
+        /// <summary>
+        /// Output latency in frames derived once from the DSP buffer size. A negative value means "not computed yet".
+        /// </summary>
+        private long _vectorscopeLatencyFrames = -1;
+
+        /// <summary>
+        /// Reusable point buffer for the vectorscope, sized to the last drawn frame count.
+        /// </summary>
+        private PointF[] _vectorscopePoints;
+
+        #endregion
         #endregion
 
         #region 4. Initialization & Cleanup
 
+        #region Construction & Saved Settings
         /// <summary>
         /// Initializes a new instance of the AudioAnalyzerForm class.
         /// </summary>
@@ -265,8 +896,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         {
             InitializeComponent();
             InitializeCustomResources();
+            ApplySavedSettings();
             InitializeDynamicViewControls();
             InitializeLoudnessStandardsAndComboBox();
+            ApplySavedLoudnessStandard();
             UpdateSettingsLabels();
             UpdateSplitLabels();
 
@@ -297,6 +930,73 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
+        /// Applies the saved display settings to the fields and controls.
+        /// </summary>
+        private void ApplySavedSettings()
+        {
+            _panel1Tool = ParseToolName(AppSettings.AnalyzerPanel1, AnalysisTool.Spectrum);
+            _panel2Tool = ParseToolName(AppSettings.AnalyzerPanel2, AnalysisTool.Spectrogram);
+
+            _smoothingFactor = AppSettings.MeterResponse;
+            _peakHoldTimeMs = AppSettings.PeakHoldMs;
+            _splitRatio = AppSettings.SplitRatio;
+
+            trackSmoothing.Value = ToTrackValue(_smoothingFactor * 100f, trackSmoothing.Minimum, trackSmoothing.Maximum);
+            trackPeakHold.Value = ToTrackValue(_peakHoldTimeMs, trackPeakHold.Minimum, trackPeakHold.Maximum);
+            trackViewSplit.Value = ToTrackValue(_splitRatio * 100f, trackViewSplit.Minimum, trackViewSplit.Maximum);
+        }
+
+        /// <summary>
+        /// Applies the saved loudness standard to the selection.
+        /// </summary>
+        private void ApplySavedLoudnessStandard()
+        {
+            int index = _loudnessStandards.FindIndex(
+                standard => string.Equals(standard.Name, AppSettings.LoudnessStandard, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                comboBoxStandards.SelectedIndex = index;
+            }
+        }
+
+        /// <summary>
+        /// Parses an analysis tool name, falling back when the stored value is unknown.
+        /// </summary>
+        /// <param name="name">The stored tool name.</param>
+        /// <param name="fallback">The tool to use when the name is unknown.</param>
+        /// <returns>The parsed tool.</returns>
+        private static AnalysisTool ParseToolName(string name, AnalysisTool fallback)
+        {
+            AnalysisTool parsed;
+            return Enum.TryParse(name, true, out parsed) ? parsed : fallback;
+        }
+
+        /// <summary>
+        /// Converts a setting value to a track bar position inside its range.
+        /// </summary>
+        /// <param name="value">The value to convert.</param>
+        /// <param name="minimum">The track bar minimum.</param>
+        /// <param name="maximum">The track bar maximum.</param>
+        /// <returns>The clamped integer position.</returns>
+        private static int ToTrackValue(float value, int minimum, int maximum)
+        {
+            int rounded = (int)Math.Round(value);
+            if (rounded < minimum)
+            {
+                return minimum;
+            }
+
+            if (rounded > maximum)
+            {
+                return maximum;
+            }
+
+            return rounded;
+        }
+
+        #endregion
+        #region Initialization Helpers
+        /// <summary>
         /// Sets up GDI+ resources and drawing styles.
         /// </summary>
         private void InitializeCustomResources()
@@ -306,8 +1006,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _fontLabel = new Font("Segoe UI", 8f, FontStyle.Regular);
             _fontValue = new Font("Consolas", 9f, FontStyle.Bold);
             _fontAxis = new Font("Segoe UI", 7f, FontStyle.Regular);
-
-            _spectrumHistory = new List<float[]>();
 
             // Enable double buffering to reduce flicker during high-speed rendering.
             this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.DoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -358,13 +1056,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             comboBoxStandards.SelectedIndexChanged += ComboBoxStandards_SelectedIndexChanged;
         }
 
+        #endregion
+        #region Audio Attachment
         /// <summary>
         /// Attaches the analyzer to the currently playing audio stream and initializes DSP units.
         /// </summary>
         /// <param name="coreSystem">The FMOD Core system instance responsible for low-level audio processing.</param>
         /// <param name="channel">The active playback channel to analyze.</param>
         /// <param name="sound">The sound object currently being played on the channel.</param>
-        public void AttachToAudio(FMOD.System coreSystem, FMOD.Channel channel, FMOD.Sound sound)
+        /// <param name="sourcePath">The source file path of the item, used by the vectorscope reader to open its own handle. Null keeps the reader disabled.</param>
+        /// <param name="containerOffset">The file offset of the parent FSB container that holds the item.</param>
+        /// <param name="subSoundIndex">The sub-sound index of the item inside its container, or a negative value for a non sub-sound item.</param>
+        /// <param name="fmodLock">The application-wide lock that serialises FMOD calls. Null keeps the reader disabled.</param>
+        /// <param name="soundLiveness">
+        /// Tells the static waveform worker whether the captured sound still belongs to the current playback session.
+        /// The worker calls it while holding <paramref name="fmodLock"/>; null keeps the static waveform disabled.
+        /// </param>
+        public void AttachToAudio(FMOD.System coreSystem, FMOD.Channel channel, FMOD.Sound sound, string sourcePath = null, long containerOffset = 0, int subSoundIndex = -1, object fmodLock = null, Func<bool> soundLiveness = null)
         {
             // Clean up any previous analysis sessions and reset state variables.
             ResetAnalysis();
@@ -373,6 +1081,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _activeChannel = channel;
             _activeSound = sound;
 
+            // Remember the item identity so the dedicated vectorscope reader can open its own handle.
+            _sourcePath = sourcePath;
+            _containerOffset = containerOffset;
+            _subSoundIndex = subSoundIndex;
+            _fmodLock = fmodLock;
+            _activeSoundLiveness = fmodLock != null ? soundLiveness : null;
+
+            // A teardown can land between the manager handing out the handles and this attach. The first check
+            // rejects an already-dead session early; every native block below re-checks under the same lock so a
+            // teardown cannot interleave between the blocks either.
+            if (_activeSoundLiveness != null)
+            {
+                lock (_fmodLock ?? _fmodFallbackLock)
+                {
+                    if (!IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                    {
+                        return;
+                    }
+                }
+            }
+
             // Exit if the channel is not valid.
             if (!_activeChannel.hasHandle())
             {
@@ -380,40 +1109,95 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             }
 
             // Capture initial volume to prevent an immediate reset loop when volume monitoring starts.
-            _activeChannel.getVolume(out _lastKnownVolume);
-
-            // Retrieve sample rate to configure analysis parameters.
-            sound.getDefaults(out _currentSampleRate, out _);
-
-            // Create and attach the Metering DSP to the channel head for RMS and Peak analysis.
-            _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _meteringDsp);
-            if (_meteringDsp.hasHandle())
+            bool attachAborted = false;
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _meteringDsp);
-                _meteringDsp.setActive(true);
-                _meteringDsp.setMeteringEnabled(true, true);
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    _activeChannel.getVolume(out _lastKnownVolume);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
             }
 
-            // Create and attach the FFT DSP for frequency spectrum analysis.
-            _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
-            if (_fftDsp.hasHandle())
+            // Retrieve sample rate to configure analysis parameters. A sound that reports no rate would make every
+            // bin calculation below a division by zero, so the value is clamped to a rate that is still valid for
+            // the frequency mapping.
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
-                _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.RECT);
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
-                _fftDsp.setActive(true);
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    sound.getDefaults(out _currentSampleRate, out _);
+                }
             }
-
-            // Create and attach the Loudness Meter DSP for EBU R 128/BS.1770 compliance checks.
-            _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
-            if (_loudnessDsp.hasHandle())
+            if (attachAborted)
             {
-                _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
-                _loudnessDsp.setActive(true);
+                DetachFromAudio();
+                return;
             }
+            _currentSampleRate = Math.Max(_currentSampleRate, 8000.0f);
 
-            // Retrieve sound format details to display channel and bit depth information.
-            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int numChannels, out int bits);
+            // The channel DSPs run at the mixer's output rate, so the frequency axis is mapped with that rate.
+            // The rate itself is a property of the engine, so it is cached; it is resolved here, outside any paint,
+            // and falls back to the sound's own rate when the query fails.
+            _mixerSampleRate = 0;
+            _analysisSampleRate = ResolveMixerRate();
+
+            // The DSP units are created and attached, and the sound format is queried, under the shared
+            // lock. Each hold only covers these short native calls: no drawing or allocation happens here.
+            SOUND_FORMAT format = SOUND_FORMAT.NONE;
+            int numChannels = 0;
+            int bits = 0;
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    // Create and attach the FFT DSP for frequency spectrum analysis.
+                    _coreSystem.createDSPByType(DSP_TYPE.FFT, out _fftDsp);
+                    if (_fftDsp.hasHandle())
+                    {
+                        // A Hanning window keeps the leakage of a tone into neighbouring bins about two orders of
+                        // magnitude below a rectangular one; the paint path divides the reported magnitudes by the
+                        // window's coherent gain before converting them to decibels.
+                        _fftDsp.setParameterInt((int)DSP_FFT.WINDOWSIZE, AnalysisSettings.FFT_WINDOW_SIZE);
+                        _fftDsp.setParameterInt((int)DSP_FFT.WINDOW, (int)DSP_FFT_WINDOW_TYPE.HANNING);
+                        _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _fftDsp);
+                        _fftDsp.setActive(true);
+                    }
+
+                    // Create and attach the Loudness Meter DSP for both RMS/Peak and EBU R 128/BS.1770 analysis.
+                    _coreSystem.createDSPByType(DSP_TYPE.LOUDNESS_METER, out _loudnessDsp);
+                    if (_loudnessDsp.hasHandle())
+                    {
+                        _activeChannel.addDSP(CHANNELCONTROL_DSP_INDEX.HEAD, _loudnessDsp);
+                        _loudnessDsp.setActive(true);
+                        _loudnessDsp.setMeteringEnabled(true, true);
+                    }
+
+                    // Retrieve sound format details to display channel and bit depth information.
+                    _activeSound.getFormat(out _, out format, out numChannels, out bits);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
+            }
             _lastChannelCount = numChannels;
 
             // Format the audio information string for display.
@@ -430,7 +1214,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _audioInfoString = $"{_currentSampleRate / 1000:F1} kHz, {bits}-bit{formatType}, {channelStr}";
 
             // Initialize statistics arrays based on the channel count.
-            // Use a safe maximum of 8 channels to prevent out-of-bounds errors with high channel counts.
+            // Use a safe minimum of 8 channels: the arrays then cover the reported channel count and keep room for
+            // the statistics code that indexes up to 8 channels.
             int safeChannels = Math.Max(numChannels, 8);
             _statMaxPeak = new float[safeChannels];
             _statMaxRMS = new float[safeChannels];
@@ -439,7 +1224,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             _smoothedRMS = new float[safeChannels];
             _smoothedPeak = new float[safeChannels];
             _clipResetTime = new long[safeChannels];
-            _waveData = new float[AnalysisSettings.FFT_WINDOW_SIZE * Math.Max(1, numChannels)];
+            _heldPeak = new float[safeChannels];
+            _peakHoldExpiry = new long[safeChannels];
 
             // Clear arrays to ensure a clean state.
             Array.Clear(_statMinRMS, 0, safeChannels);
@@ -448,7 +1234,22 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // Pre-render the static waveform for the timeline view.
             GenerateStaticWaveform();
 
-            _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (_activeSoundLiveness != null && !IsSoundUsable(_activeSound, _activeSoundLiveness, CancellationToken.None))
+                {
+                    attachAborted = true;
+                }
+                else
+                {
+                    _activeSound.getLength(out _totalLengthMs, TIMEUNIT.MS);
+                }
+            }
+            if (attachAborted)
+            {
+                DetachFromAudio();
+                return;
+            }
             _isInitialized = true;
 
             // Enable UI controls associated with active analysis.
@@ -461,19 +1262,144 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             btnResetLoudness.Visible = true;
             UpdateControlLayout();
 
+            // Start the dedicated reader that feeds the vectorscope with real L/R PCM frames.
+            StartVectorscopeReader();
+
             // Start the rendering timer to begin real-time visualization.
             renderTimer.Start();
         }
 
+        #endregion
+        #region Detach & Session Teardown
+        /// <summary>
+        /// Detaches the analyzer from a playback session that has ended, without leaving native calls behind.
+        /// </summary>
+        /// <remarks>
+        /// Called when the manager reports that the current session was torn down. It stops the two background
+        /// readers and the render timer, releases the DSP units, and clears the channel/sound/core wrappers so a
+        /// later paint or timer tick cannot call into the released handles. The last static waveform and the
+        /// statistics stay on screen; the next attach resets them normally. If a newer session was attached before
+        /// this notification reached the UI thread, the liveness delegate reports it as live and this call does
+        /// nothing.
+        /// </remarks>
+        public void DetachFromAudio()
+        {
+            if (IsDisposed || Disposing)
+            {
+                return;
+            }
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    if (!IsHandleCreated)
+                    {
+                        return;
+                    }
+                    BeginInvoke(new Action(DetachFromAudio));
+                }
+                catch (InvalidOperationException)
+                {
+                    // The window handle disappeared between the guard and the post.
+                }
+                return;
+            }
+
+            Func<bool> isLive = _activeSoundLiveness;
+            if (isLive != null)
+            {
+                bool live;
+                try
+                {
+                    live = isLive();
+                }
+                catch (Exception)
+                {
+                    live = false;
+                }
+
+                if (live)
+                {
+                    // A newer attach already replaced the session this notification was about.
+                    return;
+                }
+            }
+
+            // StopVectorscopeReader clears the reader flag first, so the last vectorscope snapshot stays in its field
+            // but AcquireVectorscopeSnapshot returns null while the reader is disabled: the last figure is not kept on
+            // screen. The static waveform does stay. The next attach clears the snapshot in ResetAnalysis.
+            StopVectorscopeReader(false, false);
+            StopStaticWaveformWorker(false);
+            renderTimer.Stop();
+
+            // Release the DSP units without touching the dead channel: removeDSP on a cleared channel would be a
+            // native call with no valid target. They are recreated by the next attach.
+            lock (_fmodLock ?? _fmodFallbackLock)
+            {
+                if (_fftDsp.hasHandle())
+                {
+                    _fftDsp.release();
+                    _fftDsp.clearHandle();
+                }
+
+                if (_loudnessDsp.hasHandle())
+                {
+                    _loudnessDsp.release();
+                    _loudnessDsp.clearHandle();
+                }
+            }
+
+            _activeChannel = new FMOD.Channel();
+            _activeSound = new FMOD.Sound();
+            _coreSystem = new FMOD.System();
+            _activeSoundLiveness = null;
+            _analysisSampleRate = 0;
+
+            // Keep the vectorscope/static waveform reader from opening the old item again.
+            _sourcePath = null;
+            _containerOffset = 0;
+            _subSoundIndex = -1;
+
+            panelDrawingSurface.Invalidate();
+        }
+
+        #endregion
+        #region Analysis & Loudness Reset
         /// <summary>
         /// Resets the analyzer state and releases FMOD DSP resources.
         /// </summary>
-        private void ResetAnalysis()
+        /// <param name="drainReader">
+        /// When <c>true</c>, waits a bounded time for the vectorscope reader to leave its native calls before they are
+        /// returned. Only the close path passes <c>true</c>: an item change keeps the FMOD systems alive and waiting
+        /// there would stall the selection for no reason, while the close path is followed by the release of those
+        /// systems and a reader still inside a call would touch freed objects.
+        /// </param>
+        /// <param name="drainWaveform">
+        /// When <c>true</c>, also waits a bounded time for every tracked static waveform worker to leave its native
+        /// call. Only the close path passes <c>true</c>, for the same reason as <paramref name="drainReader"/>.
+        /// </param>
+        private void ResetAnalysis(bool drainReader = false, bool drainWaveform = false)
         {
+            // Capture the old predicate before the field is dropped: it decides whether the channel below is still
+            // safe to remove the DSPs from, or whether the session was already torn down.
+            Func<bool> livenessBeforeReset = _activeSoundLiveness;
+
+            // Cancel the dedicated vectorscope reader so it never reads for a stale item.
+            StopVectorscopeReader(drainReader);
+
+            // Cancel the static waveform worker. The close path also drains it before the FMOD systems are released;
+            // an item change only cancels, because the old worker's liveness check keeps it away from a dead handle.
+            StopStaticWaveformWorker(drainWaveform);
+            _activeSoundLiveness = null;
+
             // Stop updates and reset state flags.
             renderTimer.Stop();
             _isInitialized = false;
             _audioInfoString = "";
+
+            // The next attach resolves the mixer rate again; a stale value from the previous item must not be reused.
+            _analysisSampleRate = 0;
 
             // Hide UI controls related to analysis.
             cmbView1.Visible = false;
@@ -484,46 +1410,119 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             comboBoxStandards.Visible = false;
             btnResetLoudness.Visible = false;
 
-            // Safely remove and release each DSP unit.
-            if (_fftDsp.hasHandle())
+            // Safely remove and release each DSP unit under the shared lock. The hold covers only the
+            // native removeDSP/release calls, never any drawing or allocation. removeDSP is skipped when the
+            // session was torn down: the channel wrapper is then a stale copy whose native object is gone.
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                if (_activeChannel.hasHandle())
+                bool staleChannel = livenessBeforeReset != null
+                    && !IsSoundUsable(_activeSound, livenessBeforeReset, CancellationToken.None);
+
+                if (_fftDsp.hasHandle())
                 {
-                    _activeChannel.removeDSP(_fftDsp);
+                    if (!staleChannel && _activeChannel.hasHandle())
+                    {
+                        _activeChannel.removeDSP(_fftDsp);
+                    }
+                    _fftDsp.release();
+                    _fftDsp.clearHandle();
                 }
-                _fftDsp.release();
-                _fftDsp.clearHandle();
+
+                if (_loudnessDsp.hasHandle())
+                {
+                    if (!staleChannel && _activeChannel.hasHandle())
+                    {
+                        _activeChannel.removeDSP(_loudnessDsp);
+                    }
+                    _loudnessDsp.release();
+                    _loudnessDsp.clearHandle();
+                }
             }
 
-            if (_meteringDsp.hasHandle())
-            {
-                if (_activeChannel.hasHandle())
-                {
-                    _activeChannel.removeDSP(_meteringDsp);
-                }
-                _meteringDsp.release();
-                _meteringDsp.clearHandle();
-            }
+            // Dispose of GDI+ resources and clear data buffers. Taking the next generation token first drops
+            // a static waveform that an older attach is still rendering.
+            Interlocked.Increment(ref _staticWaveformGeneration);
 
-            if (_loudnessDsp.hasHandle())
-            {
-                if (_activeChannel.hasHandle())
-                {
-                    _activeChannel.removeDSP(_loudnessDsp);
-                }
-                _loudnessDsp.release();
-                _loudnessDsp.clearHandle();
-            }
-
-            // Dispose of GDI+ resources and clear data buffers.
             _staticWaveformBitmap?.Dispose();
             _staticWaveformBitmap = null;
 
             _spectrogramBitmap?.Dispose();
             _spectrogramBitmap = null;
 
-            _spectrumHistory?.Clear();
-            _waveData = null;
+            // The scratch buffer still holds the columns of the previous item. Its capacity is kept - the first frame
+            // of the next item reuses the array instead of allocating a new one - but it is marked uninitialised, so
+            // that frame fills the whole used span with opaque black before the first column is written. Reacting to
+            // the reset exactly like a dropped buffer is what keeps the previous item's history off the display.
+            _spectrogramPixelsInitialized = false;
+
+            // Drop the published spectrum so the next item never paints the magnitudes of the previous one, and
+            // rewind the spectrogram time base with it.
+            lock (_spectrogramClockLock)
+            {
+                _spectrumSnapshotLength = 0;
+                _spectrumSnapshotVersion = 0;
+                _spectrogramConsumedVersion = 0;
+                _spectrogramLastColumnTicks = _spectrogramClock.Elapsed.Ticks;
+            }
+
+            // Reset the session maxima with the buffers. Without this, the panels of the next item would report
+            // the largest momentary, short term, true peak and DC values of the item analysed before it.
+            ClearLoudnessAccumulators();
+
+            // The volume baseline belongs to the item as well: a stale value would trigger one spurious
+            // "volume changed" reset on the first tick of the next item.
+            _lastKnownVolume = -1.0f;
+
+            // The DSP read failure budget is per item; a new attach gets a fresh one.
+            _consecutiveReadFailures = 0;
+        }
+
+        /// <summary>
+        /// Resets the tracked loudness accumulators to the values a fresh measurement session starts from.
+        /// </summary>
+        private void ClearLoudnessAccumulators()
+        {
+            _statMaxMomentaryLUFS = -100.0f;
+            _statMaxShortTermLUFS = -100.0f;
+            _statMaxTruePeak = -100.0f;
+            _statDcOffset = 0.0f;
+            _statDcOffsetMeasured = false;
+
+            // The channel statistics are part of the same measurement session, so a Reset has to clear them as well.
+            // They used to survive it, and the panel then reported the previous interval's peak, RMS and clip counts
+            // next to freshly zeroed loudness values.
+            if (_statMaxPeak != null)
+            {
+                Array.Clear(_statMaxPeak, 0, _statMaxPeak.Length);
+            }
+            if (_statMaxRMS != null)
+            {
+                Array.Clear(_statMaxRMS, 0, _statMaxRMS.Length);
+            }
+            if (_statMinRMS != null)
+            {
+                Array.Clear(_statMinRMS, 0, _statMinRMS.Length);
+            }
+            if (_statClipCount != null)
+            {
+                Array.Clear(_statClipCount, 0, _statClipCount.Length);
+            }
+            if (_clipResetTime != null)
+            {
+                Array.Clear(_clipResetTime, 0, _clipResetTime.Length);
+            }
+            if (_heldPeak != null)
+            {
+                Array.Clear(_heldPeak, 0, _heldPeak.Length);
+            }
+            if (_smoothedRMS != null)
+            {
+                Array.Clear(_smoothedRMS, 0, _smoothedRMS.Length);
+            }
+            if (_smoothedPeak != null)
+            {
+                Array.Clear(_smoothedPeak, 0, _smoothedPeak.Length);
+            }
         }
 
         /// <summary>
@@ -531,1717 +1530,25 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         private void ResetLoudnessAnalysis()
         {
-            // Reset the FMOD loudness meter DSP if it exists.
-            if (_loudnessDsp.hasHandle())
+            // Reset the FMOD loudness meter DSP if it exists. The handle and session checks run under the same lock
+            // as the call: this reset is also reachable from the render tick (volume change).
+            lock (_fmodLock ?? _fmodFallbackLock)
             {
-                _loudnessDsp.reset();
+                if (IsAttachedSessionLive() && _loudnessDsp.hasHandle())
+                {
+                    _loudnessDsp.setParameterInt((int)DSP_LOUDNESS_METER.STATE, (int)DSP_LOUDNESS_METER_STATE_TYPE.RESET_ALL);
+                }
             }
 
-            // Reset tracked maximum loudness statistics.
-            _statMaxMomentaryLUFS = -100.0f;
-            _statMaxShortTermLUFS = -100.0f;
-            _statMaxTruePeak = -100.0f;
+            // Reset tracked maximum loudness statistics and clear current readout.
+            _loudnessInfo = default(DSP_LOUDNESS_METER_INFO_TYPE);
+            ClearLoudnessAccumulators();
 
             // Force a repaint to reflect the reset values.
             panelDrawingSurface.Invalidate();
         }
 
         #endregion
-
-        #region 5. UI Events & Layout
-
-        /// <summary>
-        /// Handles the FormClosing event of the AudioAnalyzerForm control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="FormClosingEventArgs"/> instance containing the event data.</param>
-        private void AudioAnalyzerForm_FormClosing(object sender, FormClosingEventArgs e)
-        {
-            // Ensure all resources are cleaned up when the form closes.
-            ResetAnalysis();
-
-            // Dispose of GDI+ resources.
-            _fontLabel?.Dispose();
-            _fontValue?.Dispose();
-            _fontTitle?.Dispose();
-            _fontAxis?.Dispose();
-        }
-
-        /// <summary>
-        /// Handles the Resize event of the AudioAnalyzerForm control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void AudioAnalyzerForm_Resize(object sender, EventArgs e)
-        {
-            // Update the layout and repaint the surface when the form is resized.
-            UpdateControlLayout();
-            panelDrawingSurface.Invalidate();
-        }
-
-        /// <summary>
-        /// Handles the Scroll event of the trackSmoothing control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void trackSmoothing_Scroll(object sender, EventArgs e)
-        {
-            // Update the smoothing factor based on the slider's value.
-            _smoothingFactor = trackSmoothing.Value / 100.0f;
-            UpdateSettingsLabels();
-        }
-
-        /// <summary>
-        /// Handles the Scroll event of the trackPeakHold control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void trackPeakHold_Scroll(object sender, EventArgs e)
-        {
-            // Update the peak hold time from the slider.
-            _peakHoldTimeMs = trackPeakHold.Value;
-            UpdateSettingsLabels();
-        }
-
-        /// <summary>
-        /// Handles the Scroll event of the trackViewSplit control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void trackViewSplit_Scroll(object sender, EventArgs e)
-        {
-            // Update the split ratio for the dynamic analysis panel.
-            _splitRatio = trackViewSplit.Value / 100.0f;
-            UpdateSplitLabels();
-            panelDrawingSurface.Invalidate();
-        }
-
-        /// <summary>
-        /// Handles the SelectedIndexChanged event for the view selection ComboBoxes.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void CmbView_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            // Update the tool selection based on which combo box was changed.
-            if (sender == cmbView1)
-            {
-                _panel1Tool = (AnalysisTool)cmbView1.SelectedItem;
-            }
-            if (sender == cmbView2)
-            {
-                _panel2Tool = (AnalysisTool)cmbView2.SelectedItem;
-            }
-
-            // Ensure the selections are valid and consistent.
-            UpdateComboBoxes();
-            panelDrawingSurface.Invalidate();
-        }
-
-        /// <summary>
-        /// Handles the SelectedIndexChanged event of the comboBoxStandards control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void ComboBoxStandards_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            _selectedStandard = (LoudnessStandard)comboBoxStandards.SelectedItem;
-
-            // Reset loudness analysis when the standard changes to start a fresh measurement.
-            ResetLoudnessAnalysis();
-        }
-
-        /// <summary>
-        /// Handles the Click event of the btnResetLoudness control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void btnResetLoudness_Click(object sender, EventArgs e)
-        {
-            ResetLoudnessAnalysis();
-        }
-
-        /// <summary>
-        /// Recalculates the positions of all controls dynamically based on the form size.
-        /// </summary>
-        private void UpdateControlLayout()
-        {
-            this.SuspendLayout();
-
-            // Calculate available drawing area dimensions.
-            int topOffset = panelSettings.Height;
-            int w = this.ClientSize.Width;
-            int h = this.ClientSize.Height - topOffset;
-
-            int availH = h - (LayoutConstants.PADDING * 4);
-            int hWave = (int)(availH * LayoutConstants.RATIO_WAVEFORM);
-            int hAnalysis = (int)(availH * LayoutConstants.RATIO_ANALYSIS);
-            int hStats = availH - hWave - hAnalysis;
-
-            // Define the rectangles for the main drawing areas.
-            Rectangle rectAnalysis = new Rectangle(LayoutConstants.PADDING, LayoutConstants.PADDING + hWave + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hAnalysis);
-            Rectangle rectStats = new Rectangle(LayoutConstants.PADDING, rectAnalysis.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hStats);
-
-            // Position dynamic controls inside the analysis panel's control bar area.
-            int controlBarHeight = 30;
-            Rectangle rectAnalysisControls = new Rectangle(rectAnalysis.X, panelDrawingSurface.Top + rectAnalysis.Y, rectAnalysis.Width, controlBarHeight);
-
-            cmbView1.Location = new Point(rectAnalysisControls.X + 150, rectAnalysisControls.Y + 5);
-            cmbView2.Location = new Point(rectAnalysisControls.Right - cmbView2.Width - 5, rectAnalysisControls.Y + 5);
-
-            int labelPadding = 8;
-            lblSplitLeft.Location = new Point(cmbView1.Right + labelPadding, rectAnalysisControls.Y + 7);
-
-            int sliderX = lblSplitLeft.Right + labelPadding;
-            lblSplitRight.Location = new Point(cmbView2.Left - lblSplitRight.Width - labelPadding, rectAnalysisControls.Y + 7);
-
-            int sliderWidth = lblSplitRight.Left - sliderX - labelPadding;
-            trackViewSplit.Location = new Point(sliderX, rectAnalysisControls.Y + 3);
-            trackViewSplit.Width = sliderWidth > 0 ? sliderWidth : 1;
-
-            // Position loudness controls inside the stats panel.
-            Rectangle rRight = new Rectangle(rectStats.Right - LayoutConstants.LOUDNESS_PANEL_WIDTH, panelDrawingSurface.Top + rectStats.Y, LayoutConstants.LOUDNESS_PANEL_WIDTH, rectStats.Height);
-
-            // Ensure the panel is large enough to contain the controls before positioning them.
-            if (rRight.Width > 20 && rRight.Height > 60)
-            {
-                comboBoxStandards.Location = new Point(rRight.X + 10, rRight.Y + 25);
-                comboBoxStandards.Width = rRight.Width - 20;
-                btnResetLoudness.Location = new Point(rRight.X + 10, rRight.Bottom - 30);
-                btnResetLoudness.Width = rRight.Width - 20;
-            }
-
-            this.ResumeLayout(true);
-        }
-
-        /// <summary>
-        /// Updates the text labels for the meter ballistics setting sliders.
-        /// </summary>
-        private void UpdateSettingsLabels()
-        {
-            lblSmoothing.Text = $"Meter Response: {Math.Round(_smoothingFactor * 100)}%";
-            lblPeakHold.Text = $"Peak Hold: {_peakHoldTimeMs}ms";
-        }
-
-        /// <summary>
-        /// Updates the percentage labels for the view split slider.
-        /// </summary>
-        private void UpdateSplitLabels()
-        {
-            lblSplitLeft.Text = $"{trackViewSplit.Value}%";
-            lblSplitRight.Text = $"{100 - trackViewSplit.Value}%";
-        }
-
-        /// <summary>
-        /// Ensures that the same tool cannot be selected in both ComboBoxes, preventing logical conflicts.
-        /// </summary>
-        private void UpdateComboBoxes()
-        {
-            // Temporarily detach event handlers to prevent circular updates.
-            cmbView1.SelectedIndexChanged -= CmbView_SelectedIndexChanged;
-            cmbView2.SelectedIndexChanged -= CmbView_SelectedIndexChanged;
-
-            var allTools = (AnalysisTool[])Enum.GetValues(typeof(AnalysisTool));
-
-            // Update the available items for the second view based on the first view's selection.
-            var availableForView2 = new List<AnalysisTool>();
-            foreach (var tool in allTools)
-            {
-                if (tool != _panel1Tool)
-                {
-                    availableForView2.Add(tool);
-                }
-            }
-            cmbView2.DataSource = availableForView2;
-
-            // If the current selection for view 2 is no longer valid, select the first available item.
-            if (cmbView2.Items.Contains(_panel2Tool))
-            {
-                cmbView2.SelectedItem = _panel2Tool;
-            }
-            else
-            {
-                _panel2Tool = availableForView2.Count > 0 ? availableForView2[0] : _panel1Tool;
-                cmbView2.SelectedItem = _panel2Tool;
-            }
-
-            // Update the available items for the first view based on the second view's selection.
-            var availableForView1 = new List<AnalysisTool>();
-            foreach (var tool in allTools)
-            {
-                if (tool != _panel2Tool)
-                {
-                    availableForView1.Add(tool);
-                }
-            }
-            cmbView1.DataSource = availableForView1;
-
-            // If the current selection for view 1 is no longer valid, select the first available item.
-            if (cmbView1.Items.Contains(_panel1Tool))
-            {
-                cmbView1.SelectedItem = _panel1Tool;
-            }
-            else
-            {
-                _panel1Tool = availableForView1.Count > 0 ? availableForView1[0] : _panel2Tool;
-                cmbView1.SelectedItem = _panel1Tool;
-            }
-
-            // Re-attach event handlers.
-            cmbView1.SelectedIndexChanged += CmbView_SelectedIndexChanged;
-            cmbView2.SelectedIndexChanged += CmbView_SelectedIndexChanged;
-        }
-
-        #endregion
-
-        #region 6. Core Data Processing
-
-        /// <summary>
-        /// Handles the Tick event of the renderTimer control.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
-        private void renderTimer_Tick(object sender, EventArgs e)
-        {
-            // Only perform updates if the analyzer is initialized and the form is not disposed.
-            if (_isInitialized && !this.IsDisposed)
-            {
-                UpdateAnalysisData();
-                panelDrawingSurface.Invalidate(); // Trigger a repaint.
-            }
-        }
-
-        /// <summary>
-        /// Fetches the latest metering, FFT, and loudness data from FMOD DSPs.
-        /// </summary>
-        private void UpdateAnalysisData()
-        {
-            try
-            {
-                // Ensure the active channel is still valid before attempting to read data.
-                if (!_activeChannel.hasHandle())
-                {
-                    return;
-                }
-
-                // Monitor volume changes to ensure loudness measurements remain valid for the current gain level.
-                if (_activeChannel.getVolume(out float currentVolume) == RESULT.OK)
-                {
-                    // If the volume has changed significantly, reset the loudness analysis.
-                    if (Math.Abs(currentVolume - _lastKnownVolume) > 0.001f)
-                    {
-                        _lastKnownVolume = currentVolume;
-                        ResetLoudnessAnalysis();
-                    }
-                }
-
-                // Retrieve RMS and Peak levels from the Metering DSP and apply smoothing.
-                if (_meteringDsp.hasHandle())
-                {
-                    _meteringDsp.getMeteringInfo(IntPtr.Zero, out _meteringOutput);
-                    if (_meteringOutput.numchannels > 0)
-                    {
-                        _lastChannelCount = _meteringOutput.numchannels;
-                    }
-
-                    int channels = Math.Min(_lastChannelCount, 32);
-                    for (int i = 0; i < channels; i++)
-                    {
-                        if (i >= _meteringOutput.peaklevel.Length)
-                        {
-                            break;
-                        }
-                        float rawPeak = _meteringOutput.peaklevel[i];
-                        float rawRms = _meteringOutput.rmslevel[i];
-
-                        // Apply attack/decay smoothing logic for visual stability.
-                        if (rawPeak >= _smoothedPeak[i])
-                        {
-                            _smoothedPeak[i] = rawPeak;
-                        }
-                        else
-                        {
-                            _smoothedPeak[i] = _smoothedPeak[i] * _smoothingFactor + rawPeak * (1.0f - _smoothingFactor);
-                        }
-                        if (rawRms >= _smoothedRMS[i])
-                        {
-                            _smoothedRMS[i] = rawRms;
-                        }
-                        else
-                        {
-                            _smoothedRMS[i] = _smoothedRMS[i] * _smoothingFactor + rawRms * (1.0f - _smoothingFactor);
-                        }
-
-                        // Track maximum peak and RMS values for session statistics.
-                        if (rawPeak > _statMaxPeak[i])
-                        {
-                            _statMaxPeak[i] = rawPeak;
-                        }
-                        if (rawRms > _statMaxRMS[i])
-                        {
-                            _statMaxRMS[i] = rawRms;
-                        }
-
-                        // Update minimum RMS only if the signal is above the silence threshold.
-                        if (20.0f * (float)Math.Log10(rawRms + 1e-5) > AnalysisSettings.SILENCE_THRESHOLD_DB)
-                        {
-                            if (_statMinRMS[i] == 0.0f || rawRms < _statMinRMS[i])
-                            {
-                                _statMinRMS[i] = rawRms;
-                            }
-                        }
-
-                        // Detect digital clipping (0dBFS) and set the clip hold timer.
-                        if (rawPeak >= 1.0f)
-                        {
-                            _statClipCount[i]++;
-                            _clipResetTime[i] = DateTime.Now.Ticks + (_peakHoldTimeMs * 10000);
-                        }
-                    }
-                }
-
-                // Retrieve FFT spectrum data and update the history buffer for the spectrogram.
-                if (_fftDsp.hasHandle())
-                {
-                    _fftDsp.getParameterData((int)DSP_FFT.SPECTRUMDATA, out IntPtr dataPtr, out uint length);
-                    if (dataPtr != IntPtr.Zero && length > 0)
-                    {
-                        _fftData = (DSP_PARAMETER_FFT)Marshal.PtrToStructure(dataPtr, typeof(DSP_PARAMETER_FFT));
-                        if (_fftData.numchannels > 0 && _fftData.length > 0)
-                        {
-                            // --- Frequency Data for Spectrum & Spectrogram ---
-                            float[] currentSpectrum = new float[_fftData.length];
-                            _fftData.getSpectrum(0, ref currentSpectrum);
-
-                            // Add the latest spectrum data to the history for the spectrogram.
-                            _spectrumHistory.Add(currentSpectrum);
-                            if (_spectrumHistory.Count > AnalysisSettings.SPECTRUM_HISTORY_COUNT)
-                            {
-                                _spectrumHistory.RemoveAt(0);
-                            }
-
-                            // The first bin (index 0) of the spectrum represents the DC offset.
-                            _statDcOffset = currentSpectrum[0];
-
-                            // --- Time-Domain Data for Oscilloscope & Vectorscope ---
-                            // The raw 'spectrum' field in the FFT structure contains the time-domain data
-                            // before it is processed by the getSpectrum() function.
-                            if (_waveData != null)
-                            {
-                                // Get a pointer to the start of the native spectrum data array.
-                                IntPtr spectrumArrayPtr = Marshal.OffsetOf(typeof(DSP_PARAMETER_FFT), "spectrum_internal");
-                                IntPtr firstChannelPtr = Marshal.ReadIntPtr(new IntPtr(dataPtr.ToInt64() + spectrumArrayPtr.ToInt64()));
-
-                                // Copy the time-domain data for all channels directly into our wave buffer.
-                                int samplesToCopy = Math.Min(_waveData.Length, _fftData.length * _fftData.numchannels);
-                                Marshal.Copy(firstChannelPtr, _waveData, 0, samplesToCopy);
-                            }
-                        }
-                    }
-                }
-
-                // Retrieve and track integrated loudness and true peak data.
-                if (_loudnessDsp.hasHandle())
-                {
-                    _loudnessDsp.getParameterData((int)DSP_LOUDNESS_METER.INFO, out IntPtr dataPtr, out uint length);
-                    if (dataPtr != IntPtr.Zero)
-                    {
-                        _loudnessInfo = (DSP_LOUDNESS_METER_INFO_TYPE)Marshal.PtrToStructure(dataPtr, typeof(DSP_LOUDNESS_METER_INFO_TYPE));
-
-                        // Update session maximums for loudness metrics.
-                        if (_loudnessInfo.momentaryloudness > _statMaxMomentaryLUFS)
-                        {
-                            _statMaxMomentaryLUFS = _loudnessInfo.momentaryloudness;
-                        }
-                        if (_loudnessInfo.shorttermloudness > _statMaxShortTermLUFS)
-                        {
-                            _statMaxShortTermLUFS = _loudnessInfo.shorttermloudness;
-                        }
-                        if (_loudnessInfo.maxtruepeak > _statMaxTruePeak)
-                        {
-                            _statMaxTruePeak = _loudnessInfo.maxtruepeak;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Stop the render timer if an error occurs (e.g., channel released by main thread).
-                // This prevents further exceptions and ensures application stability.
-                renderTimer.Stop();
-            }
-        }
-
-        /// <summary>
-        /// Reads the entire audio buffer to generate a static waveform image for the timeline view.
-        /// </summary>
-        private void GenerateStaticWaveform()
-        {
-            if (!_activeSound.hasHandle())
-            {
-                return;
-            }
-
-            // Lock the sound's sample data to get direct memory access.
-            _activeSound.getLength(out uint lengthBytes, TIMEUNIT.PCMBYTES);
-            _activeSound.getFormat(out _, out SOUND_FORMAT format, out int channels, out int bits);
-            RESULT res = _activeSound.@lock(0, lengthBytes, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
-            if (res != RESULT.OK)
-            {
-                return;
-            }
-
-            int width = 2048;
-            int height = 200;
-            Bitmap bmp = new Bitmap(width, height);
-
-            using (Graphics g = Graphics.FromImage(bmp))
-            using (Pen pen = new Pen(AppTheme.WAVEFORM_STATIC, 1))
-            {
-                g.Clear(Color.Transparent);
-                int bytesPerSample = bits / 8;
-
-                // Default to 16-bit resolution if the bit depth is reported as zero.
-                if (bytesPerSample == 0)
-                {
-                    bytesPerSample = 2;
-                }
-
-                long totalSamples = len1 / (uint)(bytesPerSample * channels);
-                int samplesPerPixel = (int)Math.Max(1, totalSamples / width);
-
-                float yCenter = height / 2f;
-                float yScale = height / 2f;
-
-                // Buffer for floating point samples.
-                float[] fBuf = new float[1];
-
-                // Iterate through each horizontal pixel of the bitmap.
-                for (int x = 0; x < width; x++)
-                {
-                    long offsetBytes = (long)x * samplesPerPixel * bytesPerSample * channels;
-                    if (offsetBytes >= len1)
-                    {
-                        break;
-                    }
-
-                    // Read a single sample value from the locked memory buffer.
-                    float sampleVal = 0.0f;
-                    IntPtr readPtr = new IntPtr(ptr1.ToInt64() + offsetBytes);
-
-                    // Decode the sample based on its format.
-                    try
-                    {
-                        switch (format)
-                        {
-                            case SOUND_FORMAT.PCM8:
-                                sampleVal = (Marshal.ReadByte(readPtr) - 128) / 128f;
-                                break;
-                            case SOUND_FORMAT.PCM16:
-                                sampleVal = Marshal.ReadInt16(readPtr) / 32768f;
-                                break;
-                            case SOUND_FORMAT.PCM24:
-                                byte b0 = Marshal.ReadByte(readPtr);
-                                byte b1 = Marshal.ReadByte(readPtr, 1);
-                                byte b2 = Marshal.ReadByte(readPtr, 2);
-                                int val24 = (b0 | (b1 << 8) | (b2 << 16));
-
-                                // Sign extend the 24-bit value to a 32-bit integer.
-                                if ((val24 & 0x800000) != 0)
-                                {
-                                    val24 |= unchecked((int)0xFF000000);
-                                }
-                                sampleVal = val24 / 8388608f;
-                                break;
-                            case SOUND_FORMAT.PCM32:
-                                sampleVal = Marshal.ReadInt32(readPtr) / 2147483648f;
-                                break;
-                            case SOUND_FORMAT.PCMFLOAT:
-                                Marshal.Copy(readPtr, fBuf, 0, 1);
-                                sampleVal = fBuf[0];
-                                break;
-                        }
-                    }
-                    catch
-                    {
-                        // Break on any marshalling error (e.g., end of buffer).
-                        break;
-                    }
-
-                    // Draw a vertical line representing the sample's amplitude.
-                    g.DrawLine(pen, x, yCenter, x, yCenter + (sampleVal * yScale));
-                }
-            }
-
-            // Unlock the sound data and store the generated bitmap.
-            _activeSound.unlock(ptr1, ptr2, len1, len2);
-            _staticWaveformBitmap = bmp;
-        }
-
-        #endregion
-
-        #region 7. Main Rendering Logic
-
-        /// <summary>
-        /// Handles the Paint event of the form.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="PaintEventArgs"/> instance containing the event data.</param>
-        private void AudioAnalyzerForm_Paint(object sender, PaintEventArgs e)
-        {
-            // All drawing logic is handled by panelDrawingSurface_Paint to leverage
-            // double buffering and prevent rendering on the main form surface.
-        }
-
-        /// <summary>
-        /// Handles the Paint event of the main drawing panel, orchestrating all rendering.
-        /// </summary>
-        /// <param name="sender">The source of the event.</param>
-        /// <param name="e">The <see cref="PaintEventArgs"/> instance containing the event data.</param>
-        private void panelDrawingSurface_Paint(object sender, PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            g.Clear(AppTheme.BG);
-
-            Panel panel = sender as Panel;
-            int w = panel.ClientSize.Width;
-            int h = panel.ClientSize.Height;
-
-            // If not initialized, display a message and exit.
-            if (!_isInitialized || this.IsDisposed)
-            {
-                DrawCenterText(g, "Audio Data Not Available", 0, h);
-                return;
-            }
-
-            // Calculate the rectangles for each major UI section.
-            int availH = h - (LayoutConstants.PADDING * 4);
-            int hWave = (int)(availH * LayoutConstants.RATIO_WAVEFORM);
-            int hAnalysis = (int)(availH * LayoutConstants.RATIO_ANALYSIS);
-            int hStats = availH - hWave - hAnalysis;
-
-            Rectangle rectWave = new Rectangle(LayoutConstants.PADDING, LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hWave);
-            Rectangle rectAnalysis = new Rectangle(LayoutConstants.PADDING, rectWave.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hAnalysis);
-            Rectangle rectStats = new Rectangle(LayoutConstants.PADDING, rectAnalysis.Bottom + LayoutConstants.PADDING, w - (LayoutConstants.PADDING * 2), hStats);
-
-            // Call the dedicated rendering methods for each section.
-            DrawTimelineAndVectorscope(g, rectWave);
-            DrawAnalysisPanel(g, rectAnalysis);
-            DrawDetailedStats(g, rectStats);
-        }
-
-        /// <summary>
-        /// Draws the top section, which contains the Timeline and Vectorscope panels.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the section will be drawn.</param>
-        private void DrawTimelineAndVectorscope(Graphics g, Rectangle bounds)
-        {
-            // Calculate panel rectangles for timeline and vectorscope.
-            int vectorscopePanelSize = bounds.Height;
-            Rectangle rectVectorscopePanel = new Rectangle(bounds.Right - vectorscopePanelSize, bounds.Y, vectorscopePanelSize, bounds.Height);
-            Rectangle rectTimelinePanel = new Rectangle(bounds.X, bounds.Y, bounds.Width - vectorscopePanelSize - LayoutConstants.PADDING, bounds.Height);
-
-            // Draw the Timeline Panel.
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.FillRectangle(panelBrush, rectTimelinePanel);
-                g.DrawRectangle(borderPen, rectTimelinePanel);
-                Region prev = g.Clip;
-                g.SetClip(rectTimelinePanel);
-
-                // Draw the pre-rendered static waveform.
-                Rectangle waveArea = new Rectangle(rectTimelinePanel.X + LayoutConstants.PADDING, rectTimelinePanel.Y + 20, rectTimelinePanel.Width - LayoutConstants.PADDING * 2, rectTimelinePanel.Height - 20 - LayoutConstants.PADDING);
-                if (_staticWaveformBitmap != null)
-                {
-                    g.DrawImage(_staticWaveformBitmap, waveArea);
-                }
-
-                // Draw the playhead and time information if audio is playing.
-                if (_activeChannel.hasHandle() && _totalLengthMs > 0)
-                {
-                    _activeChannel.getPosition(out uint positionMs, TIMEUNIT.MS);
-                    float progress = (float)positionMs / _totalLengthMs;
-                    int xPos = waveArea.X + (int)(waveArea.Width * progress);
-
-                    // Draw the vertical red playhead line.
-                    using (Pen playheadPen = new Pen(AppTheme.PLAYHEAD, 1))
-                    {
-                        g.DrawLine(playheadPen, xPos, rectTimelinePanel.Top, xPos, rectTimelinePanel.Bottom);
-                    }
-
-                    // Draw time and format information.
-                    g.DrawString($"TIMELINE: {TimeSpan.FromMilliseconds(positionMs):mm\\:ss\\.fff} / {TimeSpan.FromMilliseconds(_totalLengthMs):mm\\:ss\\.fff}",
-                        _fontTitle, titleBrush, rectTimelinePanel.X + 5, rectTimelinePanel.Y + 2);
-
-                    if (!string.IsNullOrEmpty(_audioInfoString))
-                    {
-                        using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far })
-                        {
-                            g.DrawString(_audioInfoString, _fontTitle, titleBrush, rectTimelinePanel.Right - 5, rectTimelinePanel.Y + 2, sfRight);
-                        }
-                    }
-                }
-                g.Clip = prev;
-            }
-
-            // Draw the Vectorscope panel.
-            DrawVectorscope(g, rectVectorscopePanel);
-        }
-
-        /// <summary>
-        /// Draws the middle panel containing dynamic analysis tools.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the panel will be drawn.</param>
-        private void DrawAnalysisPanel(Graphics g, Rectangle bounds)
-        {
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip;
-                g.SetClip(bounds);
-
-                // Define the area below the control bar for rendering the tools.
-                int controlBarHeight = 30;
-                Rectangle rectRender = new Rectangle(bounds.X, bounds.Y + controlBarHeight, bounds.Width, bounds.Height - controlBarHeight);
-
-                g.DrawString("ANALYSIS TOOLS", _fontTitle, titleBrush, bounds.X + 5, bounds.Y + 7);
-
-                int splitPoint = rectRender.X + (int)(rectRender.Width * _splitRatio);
-
-                // Define padded rectangles for each tool to create a visual border.
-                int internalPadding = 5;
-                Rectangle rect1 = new Rectangle(
-                    rectRender.X + internalPadding,
-                    rectRender.Y + internalPadding,
-                    (splitPoint - rectRender.X) - internalPadding - (_splitRatio < 0.99f ? 2 : internalPadding),
-                    rectRender.Height - (internalPadding * 2)
-                    );
-
-                Rectangle rect2 = new Rectangle(
-                    splitPoint + (_splitRatio > 0.01f ? 2 : internalPadding),
-                    rectRender.Y + internalPadding,
-                    (rectRender.Right - splitPoint) - internalPadding - (_splitRatio > 0.01f ? 2 : internalPadding),
-                    rectRender.Height - (internalPadding * 2)
-                    );
-
-                // Draw the selected tools in their respective rectangles.
-                if (rect1.Width > 1)
-                {
-                    DrawTool(g, _panel1Tool, rect1);
-                }
-                if (rect2.Width > 1)
-                {
-                    DrawTool(g, _panel2Tool, rect2);
-                }
-
-                // Draw a separator line between the two tool views if split is active.
-                if (_splitRatio > 0.01f && _splitRatio < 0.99f)
-                {
-                    using (Pen separatorPen = new Pen(AppTheme.GRID))
-                    {
-                        g.DrawLine(separatorPen, splitPoint, rectRender.Top, splitPoint, rectRender.Bottom);
-                    }
-                }
-
-                g.Clip = prev;
-            }
-        }
-
-        /// <summary>
-        /// Dispatches the drawing call to the appropriate rendering method based on the selected tool.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="tool">The analysis tool to draw.</param>
-        /// <param name="bounds">The rectangular area where the tool will be drawn.</param>
-        private void DrawTool(Graphics g, AnalysisTool tool, Rectangle bounds)
-        {
-            switch (tool)
-            {
-                case AnalysisTool.Oscilloscope:
-                    DrawRealtimeOscilloscope(g, bounds);
-                    break;
-                case AnalysisTool.Spectrum:
-                    DrawSpectrum(g, bounds);
-                    break;
-                case AnalysisTool.Spectrogram:
-                    DrawSpectrogram(g, bounds, _currentSampleRate / 2.0f);
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// Draws the detailed statistics panel including meters, numeric stats, and loudness info.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the statistics will be drawn.</param>
-        private void DrawDetailedStats(Graphics g, Rectangle bounds)
-        {
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            using (Pen separatorPen = new Pen(AppTheme.GRID))
-            {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-                Region prev = g.Clip;
-                g.SetClip(bounds);
-
-                // Calculate the rectangles for the three sub-panels: meters, stats, and loudness.
-                int metersPanelWidth = CalculateMetersPanelWidth(_lastChannelCount);
-                Rectangle rMeters = new Rectangle(bounds.X, bounds.Y, metersPanelWidth, bounds.Height);
-                Rectangle rRight = new Rectangle(bounds.Right - LayoutConstants.LOUDNESS_PANEL_WIDTH, bounds.Y, LayoutConstants.LOUDNESS_PANEL_WIDTH, bounds.Height);
-                Rectangle rStats = new Rectangle(rMeters.Right, bounds.Y, rRight.Left - rMeters.Right, bounds.Height);
-
-                // Draw vertical separators between the sub-panels.
-                g.DrawLine(separatorPen, rMeters.Right, bounds.Top + 10, rMeters.Right, bounds.Bottom - 10);
-                g.DrawLine(separatorPen, rStats.Right, bounds.Top + 10, rStats.Right, bounds.Bottom - 10);
-
-                // Call the dedicated rendering methods for each sub-panel.
-                DrawVerticalMeters(g, rMeters, _lastChannelCount);
-                DrawStatsTable(g, rStats);
-                DrawLoudnessPanel(g, rRight);
-
-                g.Clip = prev;
-            }
-        }
-
-        #endregion
-
-        #region 8. Sub-Renderers (Visualizers)
-
-        /// <summary>
-        /// Draws the real-time frequency spectrum analyzer.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the spectrum will be drawn.</param>
-        private void DrawSpectrum(Graphics g, Rectangle bounds)
-        {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions, accounting for axes and padding.
-            int yAxisWidth = 35;
-            int xAxisHeight = 20;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
-            {
-                g.Clip = prev;
-                return;
-            }
-
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
-
-            // Draw the axis grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
-            {
-                // Draw Y-Axis (dB) with standard audio level markers.
-                float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
-                float[] dbMarkers = { 0, -6, -12, -24, -36, -48, -60 };
-                foreach (float db in dbMarkers)
-                {
-                    if (db > AnalysisSettings.SPECTRUM_MAX_DB || db < AnalysisSettings.SPECTRUM_MIN_DB)
-                    {
-                        continue;
-                    }
-
-                    int y = graphRect.Top + (int)((AnalysisSettings.SPECTRUM_MAX_DB - db) / dbRange * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, y, graphRect.Right, y);
-                    g.DrawString($"{db:F0}dB", _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
-                }
-
-                // Draw X-Axis (Frequency) on a logarithmic scale.
-                float nyquist = _currentSampleRate / 2.0f;
-                float[] freqMarkers = { 100, 1000, 5000, 10000, 20000 };
-                foreach (float freq in freqMarkers)
-                {
-                    if (freq > nyquist || freq < 20.0f)
-                    {
-                        continue;
-                    }
-
-                    float xRatio = (float)(Math.Log10(freq / 20.0) / Math.Log10(nyquist / 20.0));
-                    int xPos = graphRect.Left + (int)(graphRect.Width * xRatio);
-                    g.DrawLine(gridPen, xPos, graphRect.Top, xPos, graphRect.Bottom);
-                    string label = (freq >= 1000) ? $"{freq / 1000}k" : $"{freq}";
-                    g.DrawString(label, _fontAxis, axisBrush, xPos, graphRect.Bottom + 2, sfCenter);
-                }
-            }
-
-            // Draw the spectrum bars using the latest FFT data.
-            if (_spectrumHistory.Count > 0)
-            {
-                float[] spectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                int numBins = spectrum.Length / 2;
-
-                // Iterate through each horizontal pixel of the graph area.
-                for (int x = 0; x < graphRect.Width; x++)
-                {
-                    // Map the pixel's x-coordinate to a logarithmic frequency.
-                    float xRatio = (float)x / graphRect.Width;
-                    float freq = 20.0f * (float)Math.Pow(_currentSampleRate / 2.0 / 20.0, xRatio);
-                    int bin = (int)(freq * spectrum.Length / _currentSampleRate);
-
-                    if (bin >= numBins)
-                    {
-                        continue;
-                    }
-
-                    // Convert the magnitude from the FFT bin to decibels.
-                    float db = 20 * (float)Math.Log10(spectrum[bin] + 1e-9);
-                    float dbRange = AnalysisSettings.SPECTRUM_MAX_DB - AnalysisSettings.SPECTRUM_MIN_DB;
-                    float yRatio = (db - AnalysisSettings.SPECTRUM_MIN_DB) / dbRange;
-                    if (yRatio < 0)
-                    {
-                        yRatio = 0;
-                    }
-
-                    float h = yRatio * graphRect.Height;
-
-                    // Draw the vertical bar with a gradient.
-                    if (h > 1)
-                    {
-                        float barX = graphRect.Left + x;
-                        using (Brush b = new LinearGradientBrush(new PointF(barX, graphRect.Bottom), new PointF(barX, graphRect.Bottom - h), AppTheme.FFT_BOTTOM, AppTheme.FFT_TOP))
-                        {
-                            g.FillRectangle(b, barX, graphRect.Bottom - h, 1, h);
-                        }
-                    }
-                }
-            }
-            g.Clip = prev;
-        }
-
-        /// <summary>
-        /// Draws the real-time spectrogram.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the spectrogram will be drawn.</param>
-        /// <param name="nyquist">The Nyquist frequency of the audio.</param>
-        private void DrawSpectrogram(Graphics g, Rectangle bounds, float nyquist)
-        {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions.
-            int yAxisWidth = 35;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - topPadding * 2);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
-            {
-                g.Clip = prev;
-                return;
-            }
-
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
-
-            // Recreate the bitmap if the size has changed.
-            if (_spectrogramBitmap == null || _spectrogramBitmap.Width != graphRect.Width || _spectrogramBitmap.Height != graphRect.Height)
-            {
-                _spectrogramBitmap?.Dispose();
-                _spectrogramBitmap = new Bitmap(graphRect.Width, graphRect.Height);
-            }
-
-            // Shift the existing spectrogram image one pixel to the left to make room for the new data.
-            using (Graphics bmpG = Graphics.FromImage(_spectrogramBitmap))
-            {
-                bmpG.DrawImage(_spectrogramBitmap, new Rectangle(-1, 0, _spectrogramBitmap.Width, _spectrogramBitmap.Height));
-            }
-
-            // Draw the newest spectrum data on the far right column.
-            if (_spectrumHistory.Count > 0)
-            {
-                float[] latestSpectrum = _spectrumHistory[_spectrumHistory.Count - 1];
-                int numBins = latestSpectrum.Length / 2;
-
-                // Iterate through each vertical pixel of the new column.
-                for (int y = 0; y < graphRect.Height; y++)
-                {
-                    // Map the y-coordinate to a logarithmic frequency.
-                    double logY = 1.0 - (double)y / graphRect.Height;
-                    double freq = 20 * Math.Pow(nyquist / 20, logY);
-                    int binIndex = (int)(freq * _fftData.length / _currentSampleRate);
-
-                    // Set the pixel color based on the magnitude at that frequency.
-                    if (binIndex >= 0 && binIndex < numBins)
-                    {
-                        float magnitude = latestSpectrum[binIndex];
-                        _spectrogramBitmap.SetPixel(graphRect.Width - 1, y, GetColorForMagnitude(magnitude));
-                    }
-                }
-            }
-            g.DrawImage(_spectrogramBitmap, graphRect);
-
-            // Draw the Y-Axis (Frequency) grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-            {
-                float[] freqMarkers = { 100, 500, 1000, 5000, 10000, 20000 };
-                foreach (float freq in freqMarkers)
-                {
-                    if (freq > nyquist || freq < 20.0f)
-                    {
-                        continue;
-                    }
-
-                    double logRatio = Math.Log(freq / 20.0) / Math.Log(nyquist / 20.0);
-                    int yPos = graphRect.Top + (int)((1.0 - logRatio) * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, yPos, graphRect.Right, yPos);
-                    string label = (freq >= 1000) ? $"{freq / 1000}kHz" : $"{freq}Hz";
-                    g.DrawString(label, _fontAxis, axisBrush, graphRect.Left - 4, yPos, sfRight);
-                }
-            }
-            g.Clip = prev;
-        }
-
-        /// <summary>
-        /// Draws the real-time oscilloscope.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the oscilloscope will be drawn.</param>
-        private void DrawRealtimeOscilloscope(Graphics g, Rectangle bounds)
-        {
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define graph dimensions.
-            int yAxisWidth = 35;
-            int xAxisHeight = 20;
-            int topPadding = 10;
-            int hPadding = 5;
-            Rectangle graphRect = new Rectangle(bounds.X + yAxisWidth, bounds.Y + topPadding, bounds.Width - yAxisWidth - hPadding, bounds.Height - xAxisHeight - topPadding);
-
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
-            {
-                g.Clip = prev;
-                return;
-            }
-
-            // Draw the graph background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
-
-            // Draw the axis grid and labels.
-            using (Pen gridPen = new Pen(AppTheme.GRID) { DashStyle = DashStyle.Dot })
-            using (Brush axisBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            using (StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-            {
-                // Draw Y-Axis (Amplitude) from -1.0 to 1.0.
-                float[] ampLevels = { 1.0f, 0.5f, 0, -0.5f, -1.0f };
-                foreach (float amp in ampLevels)
-                {
-                    int y = graphRect.Top + (int)((-amp + 1.0f) / 2.0f * graphRect.Height);
-                    g.DrawLine(gridPen, graphRect.Left, y, graphRect.Right, y);
-                    g.DrawString(amp.ToString("F1"), _fontAxis, axisBrush, graphRect.Left - 4, y, sfRight);
-                }
-                // Draw X-Axis Label.
-                g.DrawString("Samples", _fontAxis, axisBrush, graphRect.Left + graphRect.Width / 2, graphRect.Bottom + 2, new StringFormat { Alignment = StringAlignment.Center });
-            }
-
-            // Draw the waveform using the time-domain data from the _waveData buffer.
-            if (_waveData != null && _fftData.length > 0)
-            {
-                int samplesPerChannel = _fftData.length;
-                int pointsToDraw = Math.Min(graphRect.Width, samplesPerChannel);
-                if (pointsToDraw < 2)
-                {
-                    g.Clip = prev;
-                    return;
-                }
-
-                PointF[] points = new PointF[pointsToDraw];
-                float yCenter = graphRect.Top + graphRect.Height / 2.0f;
-                float yScale = graphRect.Height / 2.0f;
-
-                // Create an array of points to draw the waveform lines.
-                for (int i = 0; i < pointsToDraw; i++)
-                {
-                    // Map the sample index to the horizontal pixel coordinate.
-                    float x = graphRect.Left + ((float)i / (pointsToDraw - 1)) * (graphRect.Width - 1);
-
-                    // Read the sample value from the interleaved wave data buffer (L, R, L, R...).
-                    // We only visualize the first channel for simplicity.
-                    int sampleIndex = i * _fftData.numchannels;
-                    float sampleValue = (sampleIndex < _waveData.Length) ? _waveData[sampleIndex] : 0.0f;
-
-                    // Invert Y-axis for screen coordinates (0,0 is top-left).
-                    float y = yCenter - (sampleValue * yScale);
-                    points[i] = new PointF(x, y);
-                }
-
-                // Draw the lines connecting the points.
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen wavePen = new Pen(AppTheme.OSCILLOSCOPE, 1.5f))
-                {
-                    g.DrawLines(wavePen, points);
-                }
-                g.SmoothingMode = SmoothingMode.Default;
-            }
-            g.Clip = prev;
-        }
-
-        /// <summary>
-        /// Draws the real-time vectorscope (Goniometer) to visualize stereo width and phase correlation.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The Rectangle defining the area where the vectorscope should be rendered.</param>
-        private void DrawVectorscope(Graphics g, Rectangle bounds)
-        {
-            // Draw the panel's main background and border.
-            using (Brush panelBrush = new SolidBrush(AppTheme.PANEL_BG))
-            using (Pen borderPen = new Pen(AppTheme.GRID))
-            {
-                g.FillRectangle(panelBrush, bounds);
-                g.DrawRectangle(borderPen, bounds);
-            }
-
-            Region prev = g.Clip;
-            g.SetClip(bounds);
-
-            // Define the inner black rectangle for the graph content.
-            Rectangle graphRect = new Rectangle(bounds.X + 1, bounds.Y + 1, bounds.Width - 2, bounds.Height - 2);
-            if (graphRect.Width <= 0 || graphRect.Height <= 0)
-            {
-                g.Clip = prev;
-                return;
-            }
-
-            // Fill the graph area with a black background.
-            using (Brush bgBrush = new SolidBrush(AppTheme.GRAPH_BG))
-            {
-                g.FillRectangle(bgBrush, graphRect);
-            }
-
-            // Calculate geometry based on the inner graph rectangle.
-            PointF center = new PointF(graphRect.X + graphRect.Width / 2.0f, graphRect.Top + graphRect.Height / 2.0f);
-            float radius = Math.Min(graphRect.Width, graphRect.Height) / 2.0f;
-
-            // Draw the grid lines (circle and diagonal lines) first for proper layering.
-            using (Pen gridPen = new Pen(AppTheme.GRID))
-            {
-                g.DrawEllipse(gridPen, center.X - radius, center.Y - radius, radius * 2, radius * 2);
-
-                // Vertical (Mid)
-                g.DrawLine(gridPen, center.X, graphRect.Top, center.X, graphRect.Bottom);
-
-                // Horizontal (Side)
-                g.DrawLine(gridPen, graphRect.Left, center.Y, graphRect.Right, center.Y);
-
-                // Left Channel Diagonal
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Top, graphRect.Right, graphRect.Bottom);
-
-                // Right Channel Diagonal
-                g.DrawLine(gridPen, graphRect.Left, graphRect.Bottom, graphRect.Right, graphRect.Top);
-            }
-
-            // Draw the title string on top of the grid.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("VECTORSCOPE", _fontTitle, titleBrush, bounds.X + 5, bounds.Y);
-            }
-
-            // Draw the Lissajous figure if stereo data is available.
-            if (_fftData.numchannels >= 2 && _waveData != null)
-            {
-                int samplesPerChannel = _fftData.length;
-                int pointsToDraw = Math.Min(512, samplesPerChannel); // Limit points for performance.
-                if (pointsToDraw < 1)
-                {
-                    g.Clip = prev;
-                    return;
-                }
-
-                PointF[] points = new PointF[pointsToDraw];
-
-                // Use a large, fixed multiplier to act as a "gain" knob.
-                // This amplifies the signal to ensure it's visible even at low volumes.
-                float scale = radius * 2.0f;
-
-                // Create points for the vectorscope plot.
-                for (int i = 0; i < pointsToDraw; i++)
-                {
-                    // Get left and right samples from the interleaved buffer.
-                    int leftIndex = i * _fftData.numchannels;
-                    int rightIndex = leftIndex + 1;
-
-                    if (rightIndex >= _waveData.Length)
-                    {
-                        break;
-                    }
-
-                    float l = _waveData[leftIndex];
-                    float r = _waveData[rightIndex];
-
-                    // Standard goniometer calculation to map L/R to X/Y.
-                    // Side channel (L-R)
-                    float x_raw = (l - r) * 0.7071f;
-
-                    // Mid channel (L+R)
-                    float y_raw = (l + r) * 0.7071f;
-
-                    // Apply scale.
-                    float x_scaled = x_raw * scale;
-                    float y_scaled = y_raw * scale;
-
-                    // Clamp the values to the radius to prevent drawing outside the circle.
-                    float magnitude = (float)Math.Sqrt(x_scaled * x_scaled + y_scaled * y_scaled);
-                    if (magnitude > radius)
-                    {
-                        x_scaled = (x_scaled / magnitude) * radius;
-                        y_scaled = (y_scaled / magnitude) * radius;
-                    }
-
-                    // Y is inverted for screen coordinates.
-                    points[i] = new PointF(center.X + x_scaled, center.Y - y_scaled);
-                }
-
-                // Draw the resulting shape.
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen scopePen = new Pen(AppTheme.VECTORSCOPE, 1.0f))
-                {
-                    g.DrawLines(scopePen, points);
-                }
-                g.SmoothingMode = SmoothingMode.Default;
-            }
-            else if (_lastChannelCount < 2)
-            {
-                // Display a message if the audio is not stereo.
-                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                using (Brush infoBrush = new SolidBrush(AppTheme.LABEL))
-                {
-                    g.DrawString("Stereo Required", _fontAxis, infoBrush, graphRect, sf);
-                }
-            }
-            g.Clip = prev;
-        }
-
-        #endregion
-
-        #region 9. Rendering Helpers & Utilities
-
-        /// <summary>
-        /// Draws centered text on the canvas.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="msg">The message string to display.</param>
-        /// <param name="offset">The vertical offset to start drawing from.</param>
-        /// <param name="height">The height of the drawing area.</param>
-        private void DrawCenterText(Graphics g, string msg, int offset, int height)
-        {
-            using (Font font = new Font("Segoe UI", 10f))
-            using (Brush textBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                SizeF size = g.MeasureString(msg, font);
-                g.DrawString(msg, font, textBrush, (this.panelDrawingSurface.Width - size.Width) / 2, offset + (height - size.Height) / 2);
-            }
-        }
-
-        /// <summary>
-        /// Calculates the required width for the Meters panel based on channel count.
-        /// </summary>
-        /// <param name="channels">The number of audio channels.</param>
-        /// <returns>The calculated width in pixels.</returns>
-        private int CalculateMetersPanelWidth(int channels)
-        {
-            int channelsToCalc = Math.Max(2, channels);
-            const int RULER_AREA_WIDTH = 35;
-            const int METER_WIDTH = 20;
-            const int METER_SPACING = 15;
-            const int PANEL_HORIZONTAL_PADDING = 25;
-            int totalMetersWidth = (channelsToCalc * METER_WIDTH) + Math.Max(0, channelsToCalc - 1) * METER_SPACING;
-            return RULER_AREA_WIDTH + totalMetersWidth + PANEL_HORIZONTAL_PADDING;
-        }
-
-        /// <summary>
-        /// Draws vertical volume meters for each audio channel.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the meters will be drawn.</param>
-        /// <param name="channels">The number of channels to draw.</param>
-        private void DrawVerticalMeters(Graphics g, Rectangle bounds, int channels)
-        {
-            // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("METERS", _fontTitle, titleBrush, bounds.X + 5, bounds.Y + 5);
-            }
-
-            if (channels == 0)
-            {
-                return;
-            }
-
-            // Define meter geometry.
-            int meterAreaH = bounds.Height - 50;
-            int meterAreaY = bounds.Y + 35;
-            int meterW = 20;
-            int meterSpacing = 15;
-            int totalMeterW = (channels * meterW) + ((channels - 1) * meterSpacing);
-            int startX = bounds.X + (bounds.Width - totalMeterW - 35) / 2 + 25;
-
-            // Draw the decibel ruler and grid lines.
-            float[] dbTicks = { 0, -6, -12, -24, -36, -48, -60 };
-            int rulerX = startX - 25;
-            using (Pen gridPen = new Pen(AppTheme.GRID))
-            using (Brush textBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                StringFormat sfRight = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-                foreach (float db in dbTicks)
-                {
-                    float ratio = Math.Max(0, Math.Min(1, (db - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
-                    int yPos = meterAreaY + meterAreaH - (int)(ratio * meterAreaH);
-                    g.DrawString($"{db}", _fontAxis, textBrush, rulerX + 20, yPos, sfRight);
-                    g.DrawLine(gridPen, rulerX + 22, yPos, startX + totalMeterW, yPos);
-                }
-            }
-
-            // Draw each channel's meter.
-            for (int i = 0; i < channels; i++)
-            {
-                int xPos = startX + (i * (meterW + meterSpacing));
-                Rectangle meterRect = new Rectangle(xPos, meterAreaY, meterW, meterAreaH);
-
-                // Draw meter background.
-                using (Brush meterBgBrush = new SolidBrush(AppTheme.METER_BG))
-                {
-                    g.FillRectangle(meterBgBrush, meterRect);
-                }
-
-                // Get smoothed RMS and Peak values.
-                float rms = (_smoothedRMS != null && i < _smoothedRMS.Length) ? _smoothedRMS[i] : 0;
-                float peak = (_smoothedPeak != null && i < _smoothedPeak.Length) ? _smoothedPeak[i] : 0;
-
-                // Convert linear values to decibels and then to a height ratio.
-                float rmsDb = 20.0f * (float)Math.Log10(rms + 1e-5);
-                float peakDb = 20.0f * (float)Math.Log10(peak + 1e-5);
-                float rmsRatio = Math.Max(0, Math.Min(1, (rmsDb - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
-                float peakRatio = Math.Max(0, Math.Min(1, (peakDb - AnalysisSettings.METER_MIN_DB) / (0 - AnalysisSettings.METER_MIN_DB)));
-                int rmsH = (int)(rmsRatio * meterAreaH);
-                int rmsY = meterAreaY + meterAreaH - rmsH;
-
-                // Determine the color of the RMS bar based on its level.
-                Color barColor = AppTheme.METER_LOW;
-                if (rmsDb > -6)
-                {
-                    barColor = AppTheme.METER_MID;
-                }
-                if (rmsDb > 0)
-                {
-                    barColor = AppTheme.METER_HIGH;
-                }
-
-                // Draw the RMS bar.
-                using (Brush barBrush = new SolidBrush(barColor))
-                {
-                    if (rmsH > 0)
-                    {
-                        g.FillRectangle(barBrush, xPos, rmsY, meterW, rmsH);
-                    }
-                }
-
-                // Draw the peak level indicator line.
-                int peakY = meterAreaY + meterAreaH - (int)(peakRatio * meterAreaH);
-                using (Pen peakPen = new Pen(AppTheme.VAL_NORMAL))
-                {
-                    g.DrawLine(peakPen, xPos, peakY, xPos + meterW, peakY);
-                }
-
-                // Draw the clip indicator box.
-                int clipH = 4;
-                Rectangle clipBox = new Rectangle(xPos, meterAreaY - clipH - 2, meterW, clipH);
-                bool showClip = (_clipResetTime != null && i < _clipResetTime.Length && DateTime.Now.Ticks < _clipResetTime[i]);
-                using (Brush clipBrush = new SolidBrush(showClip ? AppTheme.CLIP_ON : AppTheme.CLIP_OFF))
-                {
-                    g.FillRectangle(clipBrush, clipBox);
-                }
-
-                // Draw the channel label below the meter.
-                using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-                {
-                    g.DrawString($"Ch{i + 1}", _fontAxis, labelBrush, xPos, meterAreaY + meterAreaH + 2);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Draws the table of channel statistics.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the table will be drawn.</param>
-        private void DrawStatsTable(Graphics g, Rectangle bounds)
-        {
-            if (bounds.Width < 150)
-            {
-                return;
-            }
-
-            // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("CHANNEL STATISTICS", _fontTitle, titleBrush, bounds.X + 10, bounds.Y + 5);
-            }
-
-            int startY = bounds.Y + 45;
-            int rowH = 18;
-            int startX = bounds.X + 10;
-            int totalW = bounds.Width - 20;
-
-            int channelsToDisplay = Math.Min(_lastChannelCount, 8);
-            if (channelsToDisplay == 0)
-            {
-                return;
-            }
-
-            // Draw the header row.
-            DrawStatHeader(g, startX, startY - rowH, totalW, channelsToDisplay);
-
-            // Prepare data arrays for each row.
-            string[] peakVals = new string[channelsToDisplay];
-            string[] maxRmsVals = new string[channelsToDisplay];
-            string[] minRmsVals = new string[channelsToDisplay];
-            string[] currentRmsVals = new string[channelsToDisplay];
-            string[] clipVals = new string[channelsToDisplay];
-
-            for (int i = 0; i < channelsToDisplay; i++)
-            {
-                peakVals[i] = FormatDb((_statMaxPeak != null && i < _statMaxPeak.Length) ? _statMaxPeak[i] : 0);
-                maxRmsVals[i] = FormatDb((_statMaxRMS != null && i < _statMaxRMS.Length) ? _statMaxRMS[i] : 0);
-                minRmsVals[i] = FormatDb((_statMinRMS != null && i < _statMinRMS.Length) ? _statMinRMS[i] : 0);
-                currentRmsVals[i] = FormatDb((_smoothedRMS != null && i < _smoothedRMS.Length) ? _smoothedRMS[i] : 0);
-                clipVals[i] = (_statClipCount != null && i < _statClipCount.Length) ? _statClipCount[i].ToString() : "0";
-            }
-
-            // Draw each data row.
-            DrawStatDataRow(g, startX, startY + (rowH * 0), totalW, "Sample Peak Max", peakVals, checkPeak: true);
-            DrawStatDataRow(g, startX, startY + (rowH * 1), totalW, "Max RMS", maxRmsVals);
-            DrawStatDataRow(g, startX, startY + (rowH * 2), totalW, "Min RMS", minRmsVals);
-            DrawStatDataRow(g, startX, startY + (rowH * 3), totalW, "Current RMS", currentRmsVals);
-            DrawStatDataRow(g, startX, startY + (rowH * 4), totalW, "Clipped Samples", clipVals, checkClip: true);
-            DrawStatRowDynamic(g, y: startY + (rowH * 5),
-                cols: new[] { startX, startX + (int)(totalW * 0.45f) },
-                vals: new[] { "DC Offset", $"{_statDcOffset * 100:F4}%" });
-        }
-
-        /// <summary>
-        /// Draws the header row for the statistics table.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="x">The starting X coordinate.</param>
-        /// <param name="y">The starting Y coordinate.</param>
-        /// <param name="width">The total width of the table.</param>
-        /// <param name="numChannels">The number of channels to display.</param>
-        private void DrawStatHeader(Graphics g, int x, int y, int width, int numChannels)
-        {
-            int metricWidth = (int)(width * 0.45f);
-            if (numChannels > 4)
-            {
-                metricWidth = (int)(width * 0.35f);
-            }
-            int valueWidth = (width - metricWidth) / numChannels;
-
-            using (Brush headerBrush = new SolidBrush(AppTheme.VAL_NORMAL))
-            {
-                g.DrawString("METRIC", _fontTitle, headerBrush, x, y);
-
-                for (int i = 0; i < numChannels; i++)
-                {
-                    int colX = x + metricWidth + (i * valueWidth);
-                    string chLabel = GetChannelLabel(i, numChannels);
-                    g.DrawString(chLabel, _fontTitle, headerBrush, colX, y);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Draws a single data row for the statistics table.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="x">The starting X coordinate.</param>
-        /// <param name="y">The starting Y coordinate.</param>
-        /// <param name="width">The total width of the table.</param>
-        /// <param name="metric">The name of the metric being displayed.</param>
-        /// <param name="values">The array of string values for each channel.</param>
-        /// <param name="checkPeak">A flag to indicate if peak values should be color-coded for clipping.</param>
-        /// <param name="checkClip">A flag to indicate if clip counts should be color-coded.</param>
-        private void DrawStatDataRow(Graphics g, int x, int y, int width, string metric, string[] values, bool checkPeak = false, bool checkClip = false)
-        {
-            int numChannels = values.Length;
-            int metricWidth = (int)(width * 0.45f);
-            if (numChannels > 4)
-            {
-                metricWidth = (int)(width * 0.35f);
-            }
-            int valueWidth = (width - metricWidth) / numChannels;
-
-            // Draw the metric label.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(metric, _fontLabel, labelBrush, x, y);
-            }
-
-            // Draw the value for each channel.
-            for (int i = 0; i < numChannels; i++)
-            {
-                // Determine the color based on value thresholds.
-                Color valColor = AppTheme.VAL_NORMAL;
-                if (checkPeak && ParseDb(values[i]) >= 0)
-                {
-                    valColor = AppTheme.VAL_DANGER;
-                }
-                if (checkClip && int.Parse(values[i]) > 0)
-                {
-                    valColor = AppTheme.VAL_WARNING;
-                }
-
-                using (Brush bVal = new SolidBrush(valColor))
-                {
-                    int colX = x + metricWidth + (i * valueWidth);
-                    g.DrawString(values[i], _fontValue, bVal, colX, y);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Draws the loudness information panel.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="bounds">The rectangular area where the panel will be drawn.</param>
-        private void DrawLoudnessPanel(Graphics g, Rectangle bounds)
-        {
-            // Draw panel title.
-            using (Brush titleBrush = new SolidBrush(AppTheme.AXIS_TEXT))
-            {
-                g.DrawString("LOUDNESS", _fontTitle, titleBrush, bounds.X + 10, bounds.Y + 5);
-            }
-
-            int startY = bounds.Y + 55;
-            int rowH = 18;
-            int startX = bounds.X + 10;
-            int valX = startX + (int)(bounds.Width * 0.5f);
-
-            // Determine colors and feedback text based on compliance with the selected standard.
-            var colorIntegrated = AppTheme.VAL_NORMAL;
-            var colorTruePeak = AppTheme.VAL_NORMAL;
-            string feedbackText = " ";
-            Color feedbackColor = AppTheme.LABEL;
-
-            // Check integrated loudness compliance.
-            if (_selectedStandard.TargetIntegratedLoudness.HasValue)
-            {
-                float targetLoudness = _selectedStandard.TargetIntegratedLoudness.Value;
-                float measuredLoudness = _loudnessInfo.integratedloudness;
-                float diff = measuredLoudness - targetLoudness;
-
-                if (Math.Abs(diff) <= 0.5f)
-                {
-                    colorIntegrated = AppTheme.VAL_OK;
-                    feedbackText = "Loudness: OK";
-                    feedbackColor = AppTheme.VAL_OK;
-                }
-                else
-                {
-                    colorIntegrated = AppTheme.VAL_WARNING;
-                    feedbackText = $"Loudness: {(diff > 0 ? "+" : "")}{diff:F1} LU";
-                    feedbackColor = AppTheme.VAL_WARNING;
-                }
-            }
-            else
-            {
-                feedbackText = "Absolute Scale";
-            }
-
-            // Check true peak compliance.
-            if (_selectedStandard.MaxTruePeak.HasValue && _statMaxTruePeak > _selectedStandard.MaxTruePeak.Value)
-            {
-                colorTruePeak = AppTheme.VAL_DANGER;
-            }
-
-            // Draw each loudness metric row.
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 0), "Integrated", $"{_loudnessInfo.integratedloudness:F1} LUFS", colorIntegrated);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 1), "Short-Term Max", $"{_statMaxShortTermLUFS:F1} LUFS", AppTheme.VAL_NORMAL);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 2), "Momentary Max", $"{_statMaxMomentaryLUFS:F1} LUFS", AppTheme.VAL_NORMAL);
-            DrawLoudnessRowDynamic(g, startX, valX, startY + (rowH * 3), "True Peak Max", $"{_statMaxTruePeak:F2} dBTP", colorTruePeak);
-
-            // Draw the feedback text at the bottom.
-            using (StringFormat sfCenter = new StringFormat { Alignment = StringAlignment.Center })
-            using (Brush feedbackBrush = new SolidBrush(feedbackColor))
-            {
-                g.DrawString(feedbackText, _fontTitle, feedbackBrush, bounds.X + (bounds.Width / 2), bounds.Bottom - 55, sfCenter);
-            }
-        }
-
-        /// <summary>
-        /// Draws a single row of dynamic statistics with label and value columns.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="y">The Y coordinate of the row.</param>
-        /// <param name="cols">An array of X coordinates for each column.</param>
-        /// <param name="vals">An array of string values for each column.</param>
-        private void DrawStatRowDynamic(Graphics g, int y, int[] cols, string[] vals)
-        {
-            // Draw the label for the row.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(vals[0], _fontLabel, labelBrush, cols[0], y);
-            }
-
-            // Draw the value for the row.
-            if (vals.Length > 1)
-            {
-                using (Brush valueBrush = new SolidBrush(AppTheme.VAL_NORMAL))
-                {
-                    g.DrawString(vals[1], _fontValue, valueBrush, cols[1], y);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Draws a row of loudness data with specific coloring for the value.
-        /// </summary>
-        /// <param name="g">The Graphics object used for drawing.</param>
-        /// <param name="labelX">The X coordinate for the label.</param>
-        /// <param name="valX">The X coordinate for the value.</param>
-        /// <param name="y">The Y coordinate for the row.</param>
-        /// <param name="label">The label text.</param>
-        /// <param name="val">The value text.</param>
-        /// <param name="valColor">The color for the value text.</param>
-        private void DrawLoudnessRowDynamic(Graphics g, int labelX, int valX, int y, string label, string val, Color valColor)
-        {
-            // Draw the label for the row.
-            using (Brush labelBrush = new SolidBrush(AppTheme.LABEL))
-            {
-                g.DrawString(label, _fontLabel, labelBrush, labelX, y);
-            }
-
-            // Draw the value with the specified color.
-            using (Brush valBrush = new SolidBrush(valColor))
-            {
-                g.DrawString(val, _fontValue, valBrush, valX, y);
-            }
-        }
-
-        /// <summary>
-        /// Gets a standard label for a given channel index (e.g., "L", "R", "C").
-        /// </summary>
-        /// <param name="channelIndex">The index of the channel.</param>
-        /// <param name="totalChannels">The total number of channels.</param>
-        /// <returns>A string label for the channel.</returns>
-        private string GetChannelLabel(int channelIndex, int totalChannels)
-        {
-            if (totalChannels == 1)
-            {
-                return "Mono";
-            }
-            if (totalChannels == 2)
-            {
-                return (channelIndex == 0) ? "L" : "R";
-            }
-
-            // 5.1 Surround.
-            if (totalChannels == 6)
-            {
-                string[] labels = { "L", "R", "C", "LFE", "SL", "SR" };
-                return (channelIndex < labels.Length) ? labels[channelIndex] : $"Ch{channelIndex + 1}";
-            }
-
-            // 7.1 Surround.
-            if (totalChannels == 8)
-            {
-                string[] labels = { "L", "R", "C", "LFE", "BL", "BR", "SL", "SR" };
-                return (channelIndex < labels.Length) ? labels[channelIndex] : $"Ch{channelIndex + 1}";
-            }
-            return $"Ch{channelIndex + 1}";
-        }
-
-        /// <summary>
-        /// Formats a linear amplitude value (0.0 to 1.0) to a decibel string.
-        /// </summary>
-        /// <param name="lin">The linear amplitude value.</param>
-        /// <returns>The value formatted as a decibel string (e.g., "-6.02 dB").</returns>
-        private string FormatDb(float lin)
-        {
-            if (lin <= 0)
-            {
-                return "-inf dB";
-            }
-            float db = 20.0f * (float)Math.Log10(lin);
-            return $"{db:F2} dB";
-        }
-
-        /// <summary>
-        /// Parses a decibel string back to a float value.
-        /// </summary>
-        /// <param name="dbStr">The decibel string to parse.</param>
-        /// <returns>The parsed float value in decibels.</returns>
-        private float ParseDb(string dbStr)
-        {
-            if (dbStr.StartsWith("-inf"))
-            {
-                return -999;
-            }
-            string num = dbStr.Replace(" dB", "");
-            float.TryParse(num, out float result);
-            return result;
-        }
-
-        /// <summary>
-        /// Gets a color for the spectrogram based on signal magnitude.
-        /// </summary>
-        /// <param name="magnitude">The signal magnitude from the FFT.</param>
-        /// <returns>A color representing the magnitude, creating a heat map effect.</returns>
-        private Color GetColorForMagnitude(float magnitude)
-        {
-            // Convert linear magnitude to decibels and normalize it to a 0-1 range.
-            // Map -80dB to 0dB range.
-            float db = 20 * (float)Math.Log10(magnitude + 1e-9);
-            float normalized = Math.Max(0, Math.Min(1, (db + 80) / 80));
-
-            // Use a gradient (Blue -> Cyan -> Green -> Yellow -> Red) for the heatmap.
-            if (normalized < 0.25f)
-            {
-                // Blue.
-                return Color.FromArgb(0, 0, (int)(normalized * 4 * 255));
-            }
-            if (normalized < 0.5f)
-            {
-                // Blue to Cyan.
-                return Color.FromArgb(0, (int)((normalized - 0.25f) * 4 * 255), 255);
-            }
-            if (normalized < 0.75f)
-            {
-                // Cyan to Green to Yellow.
-                return Color.FromArgb((int)((normalized - 0.5f) * 4 * 255), 255, (int)(255 - (normalized - 0.5f) * 4 * 255));
-            }
-
-            // Yellow to Red.
-            return Color.FromArgb(255, (int)(255 - (normalized - 0.75f) * 4 * 255), 0);
-        }
-
         #endregion
     }
 }

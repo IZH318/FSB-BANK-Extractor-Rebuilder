@@ -9,7 +9,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-12-15
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -20,7 +21,14 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null)) components.Dispose();
+            if (disposing)
+            {
+                CleanupResources(true);
+                if (components != null)
+                {
+                    components.Dispose();
+                }
+            }
             base.Dispose(disposing);
         }
 
@@ -34,11 +42,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.fileToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.openFileToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.openFolderToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.loadStringsBankToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparator2 = new System.Windows.Forms.ToolStripSeparator();
             this.extractCheckedToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.extractAllToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.exportCsvToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparator1 = new System.Windows.Forms.ToolStripSeparator();
+            this.settingsToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.helpToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.aboutToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.toolStripSeparator5 = new System.Windows.Forms.ToolStripSeparator();
             this.exitToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.viewToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.expandAllToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -65,12 +78,10 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.copyGuidContextMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.treeViewInfo = new System.Windows.Forms.TreeView();
             this.imageList1 = new System.Windows.Forms.ImageList(this.components);
-            this.panelSearch = new System.Windows.Forms.Panel();
+            this.panelSearch = new System.Windows.Forms.GroupBox();
             this.txtSearch = new System.Windows.Forms.TextBox();
-            this.labelSearch = new System.Windows.Forms.Label();
             this.groupBoxDetails = new System.Windows.Forms.GroupBox();
             this.listViewDetails = new System.Windows.Forms.ListView();
-            this.colCategory = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colProperty = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.colValue = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.panelPlayback = new System.Windows.Forms.Panel();
@@ -117,11 +128,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.fileToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.openFileToolStripMenuItem,
             this.openFolderToolStripMenuItem,
+            this.loadStringsBankToolStripMenuItem,
             this.toolStripSeparator2,
             this.extractCheckedToolStripMenuItem,
             this.extractAllToolStripMenuItem,
             this.exportCsvToolStripMenuItem,
             this.toolStripSeparator1,
+            this.settingsToolStripMenuItem,
+            this.helpToolStripMenuItem,
+            this.aboutToolStripMenuItem,
+            this.toolStripSeparator5,
             this.exitToolStripMenuItem});
             this.fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             this.fileToolStripMenuItem.Size = new System.Drawing.Size(37, 20);
@@ -143,6 +159,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.openFolderToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
             this.openFolderToolStripMenuItem.Text = "Open F&older...";
             this.openFolderToolStripMenuItem.Click += new System.EventHandler(this.openFolderToolStripMenuItem_Click);
+            // 
+            // loadStringsBankToolStripMenuItem
+            // 
+            this.loadStringsBankToolStripMenuItem.Name = "loadStringsBankToolStripMenuItem";
+            this.loadStringsBankToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.loadStringsBankToolStripMenuItem.Text = "Load Strings Bank (Manual)...";
+            this.loadStringsBankToolStripMenuItem.Click += new System.EventHandler(this.loadStringsBankToolStripMenuItem_Click);
             // 
             // toolStripSeparator2
             // 
@@ -179,6 +202,33 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // 
             this.toolStripSeparator1.Name = "toolStripSeparator1";
             this.toolStripSeparator1.Size = new System.Drawing.Size(253, 6);
+            // 
+            // settingsToolStripMenuItem
+            // 
+            this.settingsToolStripMenuItem.Name = "settingsToolStripMenuItem";
+            this.settingsToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.settingsToolStripMenuItem.Text = "Settings...";
+            this.settingsToolStripMenuItem.Click += new System.EventHandler(this.settingsToolStripMenuItem_Click);
+            // 
+            // helpToolStripMenuItem
+            // 
+            this.helpToolStripMenuItem.Name = "helpToolStripMenuItem";
+            this.helpToolStripMenuItem.ShortcutKeys = System.Windows.Forms.Keys.F1;
+            this.helpToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.helpToolStripMenuItem.Text = "Help";
+            this.helpToolStripMenuItem.Click += new System.EventHandler(this.helpToolStripMenuItem_Click);
+            // 
+            // aboutToolStripMenuItem
+            // 
+            this.aboutToolStripMenuItem.Name = "aboutToolStripMenuItem";
+            this.aboutToolStripMenuItem.Size = new System.Drawing.Size(256, 22);
+            this.aboutToolStripMenuItem.Text = "About";
+            this.aboutToolStripMenuItem.Click += new System.EventHandler(this.aboutToolStripMenuItem_Click);
+            // 
+            // toolStripSeparator5
+            // 
+            this.toolStripSeparator5.Name = "toolStripSeparator5";
+            this.toolStripSeparator5.Size = new System.Drawing.Size(253, 6);
             // 
             // exitToolStripMenuItem
             // 
@@ -411,30 +461,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // panelSearch
             // 
             this.panelSearch.Controls.Add(this.txtSearch);
-            this.panelSearch.Controls.Add(this.labelSearch);
             this.panelSearch.Dock = System.Windows.Forms.DockStyle.Top;
             this.panelSearch.Location = new System.Drawing.Point(5, 5);
             this.panelSearch.Name = "panelSearch";
-            this.panelSearch.Size = new System.Drawing.Size(229, 35);
+            this.panelSearch.Size = new System.Drawing.Size(229, 42);
             this.panelSearch.TabIndex = 0;
+            this.panelSearch.TabStop = false;
+            this.panelSearch.Text = "Search";
             // 
             // txtSearch
             // 
-            this.txtSearch.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
-            | System.Windows.Forms.AnchorStyles.Right)));
-            this.txtSearch.Location = new System.Drawing.Point(60, 7);
+            this.txtSearch.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.txtSearch.Location = new System.Drawing.Point(3, 17);
             this.txtSearch.Name = "txtSearch";
-            this.txtSearch.Size = new System.Drawing.Size(164, 21);
-            this.txtSearch.TabIndex = 1;
-            // 
-            // labelSearch
-            // 
-            this.labelSearch.AutoSize = true;
-            this.labelSearch.Location = new System.Drawing.Point(8, 11);
-            this.labelSearch.Name = "labelSearch";
-            this.labelSearch.Size = new System.Drawing.Size(49, 12);
-            this.labelSearch.TabIndex = 0;
-            this.labelSearch.Text = "Search:";
+            this.txtSearch.Size = new System.Drawing.Size(223, 21);
+            this.txtSearch.TabIndex = 0;
             // 
             // groupBoxDetails
             // 
@@ -450,13 +491,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             // listViewDetails
             // 
             this.listViewDetails.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
-            this.colCategory,
             this.colProperty,
             this.colValue});
             this.listViewDetails.Dock = System.Windows.Forms.DockStyle.Fill;
             this.listViewDetails.Font = new System.Drawing.Font("Segoe UI", 9.75F);
             this.listViewDetails.FullRowSelect = true;
-            this.listViewDetails.GridLines = true;
+            this.listViewDetails.GridLines = false;
             this.listViewDetails.HideSelection = false;
             this.listViewDetails.Location = new System.Drawing.Point(3, 17);
             this.listViewDetails.Name = "listViewDetails";
@@ -464,11 +504,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.listViewDetails.TabIndex = 0;
             this.listViewDetails.UseCompatibleStateImageBehavior = false;
             this.listViewDetails.View = System.Windows.Forms.View.Details;
-            // 
-            // colCategory
-            // 
-            this.colCategory.Text = "Category";
-            this.colCategory.Width = 120;
             // 
             // colProperty
             // 
@@ -555,6 +590,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.trackSeek.TickStyle = System.Windows.Forms.TickStyle.None;
             this.trackSeek.MouseDown += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseDown);
             this.trackSeek.MouseUp += new System.Windows.Forms.MouseEventHandler(this.trackSeek_MouseUp);
+            this.trackSeek.MouseCaptureChanged += new System.EventHandler(this.trackSeek_MouseCaptureChanged);
             // 
             // lblTime
             // 
@@ -609,20 +645,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.chkLoop.AutoSize = true;
             this.chkLoop.Location = new System.Drawing.Point(223, 53);
             this.chkLoop.Name = "chkLoop";
-            this.chkLoop.Size = new System.Drawing.Size(88, 16);
+            this.chkLoop.Size = new System.Drawing.Size(108, 16);
             this.chkLoop.TabIndex = 8;
-            this.chkLoop.Text = "Force Loop";
+            this.chkLoop.Text = "Loop Playback";
             this.chkLoop.UseVisualStyleBackColor = true;
             // 
             // chkVerboseLog
             // 
             this.chkVerboseLog.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.chkVerboseLog.AutoSize = true;
-            this.chkVerboseLog.Location = new System.Drawing.Point(317, 53);
+            this.chkVerboseLog.Location = new System.Drawing.Point(337, 53);
             this.chkVerboseLog.Name = "chkVerboseLog";
-            this.chkVerboseLog.Size = new System.Drawing.Size(128, 16);
+            this.chkVerboseLog.Size = new System.Drawing.Size(136, 16);
             this.chkVerboseLog.TabIndex = 9;
-            this.chkVerboseLog.Text = "Verbose Log Save";
+            this.chkVerboseLog.Text = "Save Detailed Logs";
             this.chkVerboseLog.UseVisualStyleBackColor = true;
             // 
             // labelOptions
@@ -684,6 +720,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.ToolStripMenuItem extractAllToolStripMenuItem;
         private System.Windows.Forms.ToolStripSeparator toolStripSeparator1;
         private System.Windows.Forms.ToolStripMenuItem exitToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem loadStringsBankToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem settingsToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem helpToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem aboutToolStripMenuItem;
+        private System.Windows.Forms.ToolStripSeparator toolStripSeparator5;
         private System.Windows.Forms.StatusStrip statusStrip1;
         private System.Windows.Forms.ToolStripStatusLabel lblStatus;
         private System.Windows.Forms.ToolStripProgressBar progressBar;
@@ -698,7 +739,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.ColumnHeader colPath;
         private System.Windows.Forms.GroupBox groupBoxDetails;
         private System.Windows.Forms.ListView listViewDetails;
-        private System.Windows.Forms.ColumnHeader colCategory;
         private System.Windows.Forms.ColumnHeader colProperty;
         private System.Windows.Forms.ColumnHeader colValue;
         private System.Windows.Forms.ImageList imageList1;
@@ -709,9 +749,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private System.Windows.Forms.TrackBar trackVol;
         private System.Windows.Forms.Label lblVol;
         private System.Windows.Forms.Label lblTime;
-        private System.Windows.Forms.Panel panelSearch;
+        private System.Windows.Forms.GroupBox panelSearch;
         private System.Windows.Forms.TextBox txtSearch;
-        private System.Windows.Forms.Label labelSearch;
         private System.Windows.Forms.TrackBar trackSeek;
         private System.Windows.Forms.CheckBox chkLoop;
         private System.Windows.Forms.CheckBox chkVerboseLog;

@@ -1,34 +1,99 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
-    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <!-- Two architecture-pinned builds share one output folder, so each one ships the FMOD native library it can load. -->
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <Platforms>x64;x86</Platforms>
     <ProjectGuid>{C28131C0-E9F3-4E80-86A5-DAB621C28F73}</ProjectGuid>
     <OutputType>WinExe</OutputType>
     <RootNamespace>FSB_BANK_Extractor_Rebuilder_CS_GUI</RootNamespace>
     <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
-    <LangVersion>latest</LangVersion>
+    <!-- Do NOT lower this below 8.0 (e.g. to 7.3): the vendor FMOD wrapper fmod_dsp.cs uses C# 8 readonly members and the project would stop compiling. "latest" is compiler-dependent, so a syntax one contributor commits can silently break the documented VS2019 build. -->
+    <LangVersion>8.0</LangVersion>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
+    <PlatformTarget>x64</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI_x64</AssemblyName>
+    <OutputPath>bin\Debug\</OutputPath>
+    <IntermediateOutputPath>obj\x64\Debug\</IntermediateOutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x64' ">
+    <PlatformTarget>x64</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI_x64</AssemblyName>
+    <OutputPath>bin\Release\</OutputPath>
+    <IntermediateOutputPath>obj\x64\Release\</IntermediateOutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x86' ">
+    <PlatformTarget>x86</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI_x86</AssemblyName>
+    <OutputPath>bin\Debug\</OutputPath>
+    <IntermediateOutputPath>obj\x86\Debug\</IntermediateOutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x86' ">
+    <PlatformTarget>x86</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI_x86</AssemblyName>
+    <OutputPath>bin\Release\</OutputPath>
+    <IntermediateOutputPath>obj\x86\Release\</IntermediateOutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
+  </PropertyGroup>
+  <!-- R12-04: AnyCPU is not one of <Platforms> and is not a shipping configuration - the application is
+       architecture-pinned because it loads a native FMOD build - but Microsoft.Common.targets rejects every target,
+       Clean included, for a Configuration|Platform pair the project does not define ("The BaseOutputPath/OutputPath
+       property is not set"), so CleanCurrentPlatformOutput could never run for AnyCPU. These two groups define that
+       pair without adding it to the platform list: the solution and the IDE keep selecting only x64 and x86, while an
+       explicit AnyCPU build or clean evaluates and works. AnyCPU keeps its own obj folder and writes the un-suffixed
+       executable into the shared output folder, which is exactly what lets the clean target delete only that file. -->
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
     <PlatformTarget>AnyCPU</PlatformTarget>
     <DebugSymbols>true</DebugSymbols>
     <DebugType>full</DebugType>
     <Optimize>false</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
     <OutputPath>bin\Debug\</OutputPath>
+    <IntermediateOutputPath>obj\AnyCPU\Debug\</IntermediateOutputPath>
     <DefineConstants>DEBUG;TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
+    <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
     <PlatformTarget>AnyCPU</PlatformTarget>
     <DebugType>pdbonly</DebugType>
     <Optimize>true</Optimize>
+    <AssemblyName>FSB_BANK_Extractor_Rebuilder_CS_GUI</AssemblyName>
     <OutputPath>bin\Release\</OutputPath>
+    <IntermediateOutputPath>obj\AnyCPU\Release\</IntermediateOutputPath>
     <DefineConstants>TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
@@ -46,33 +111,70 @@
     </Reference>
     <Reference Include="System" />
     <Reference Include="System.Core" />
-    <Reference Include="System.Xml.Linq" />
-    <Reference Include="System.Data.DataSetExtensions" />
-    <Reference Include="Microsoft.CSharp" />
-    <Reference Include="System.Data" />
-    <Reference Include="System.Deployment" />
     <Reference Include="System.Drawing" />
-    <Reference Include="System.Net.Http" />
     <Reference Include="System.Windows.Forms" />
-    <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="src\AppSettings.cs" />
     <Compile Include="src\DetailsViewController.cs" />
+    <Compile Include="src\FolderPicker.cs" />
+    <Compile Include="src\Forms\SettingsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="src\Forms\AudioAnalyzerForm.cs">
       <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.UiEvents.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Processing.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Rendering.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.RenderHelpers.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\AudioAnalyzerForm.Vectorscope.cs">
+      <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>
     <Compile Include="src\Forms\AudioAnalyzerForm.Designer.cs">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
     </Compile>
-    <Compile Include="fmod.cs" />
-    <Compile Include="fmod_dsp.cs" />
-    <Compile Include="fmod_errors.cs" />
-    <Compile Include="fmod_studio.cs" />
+    <Compile Include="src\fmod_cs\fmod.cs" />
+    <Compile Include="src\fmod_cs\fmod_dsp.cs" />
+    <Compile Include="src\fmod_cs\fmod_errors.cs" />
+    <Compile Include="src\fmod_cs\fmod_studio.cs" />
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Constants.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Input.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Designer.cs">
       <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Analysis.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Playback.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Extraction.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.ContextMenus.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FSB_BANK_Extractor_Rebuilder_CS_GUI.Helpers.cs">
+      <DependentUpon>FSB_BANK_Extractor_Rebuilder_CS_GUI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\FsbEncryptionBatchForm.cs">
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="src\Forms\HelpForm.cs">
       <SubType>Form</SubType>
@@ -91,16 +193,114 @@
     <Compile Include="src\Forms\RebuildManagerForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="src\Forms\RebuildManagerForm.Core.cs">
+      <DependentUpon>RebuildManagerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\RebuildManagerForm.Events.cs">
+      <DependentUpon>RebuildManagerForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="src\Forms\RebuildManagerForm.Helpers.cs">
+      <DependentUpon>RebuildManagerForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="src\Forms\RebuildManagerForm.Designer.cs">
       <DependentUpon>RebuildManagerForm.cs</DependentUpon>
     </Compile>
     <Compile Include="src\AssetLoader.cs" />
+    <Compile Include="src\AssetLoader.PublicApi.cs" />
+    <Compile Include="src\AssetLoader.Discovery.cs" />
+    <Compile Include="src\AssetLoader.Parsing.cs" />
+    <Compile Include="src\AssetLoader.Studio.cs" />
+    <Compile Include="src\AssetLoader.Helpers.cs" />
     <Compile Include="src\DataModels.cs" />
+    <Compile Include="src\DataModels.Helpers.cs" />
+    <Compile Include="src\DataModels.Manifest.cs" />
+    <Compile Include="src\DataModels.Nodes.cs" />
     <Compile Include="src\ExtractionService.cs" />
+    <Compile Include="src\ExtractionService.PublicApi.cs" />
+    <Compile Include="src\ExtractionService.Helpers.cs" />
     <Compile Include="src\FmodManager.cs" />
+    <Compile Include="src\FmodManager.Cache.cs" />
+    <Compile Include="src\FmodManager.Playback.cs" />
+    <Compile Include="src\FmodManager.State.cs" />
     <Compile Include="src\RebuildService.cs" />
+    <Compile Include="src\RebuildService.PublicApi.cs" />
+    <Compile Include="src\RebuildService.Workflow.cs" />
+    <Compile Include="src\RebuildService.Legacy.cs" />
+    <Compile Include="src\RebuildService.Fsb5Celt.cs" />
+    <Compile Include="src\RebuildService.Fsb5GcAdpcm.cs" />
+    <Compile Include="src\RebuildService.Fsb5Ima.cs" />
+    <Compile Include="src\RebuildService.Fsb5Mpeg.cs" />
+    <Compile Include="src\RebuildService.Helpers.cs" />
     <Compile Include="src\SearchController.cs" />
     <Compile Include="src\Utilities.cs" />
+    <Compile Include="src\Utilities.Audio.cs" />
+    <Compile Include="src\Utilities.Celt.cs" />
+    <Compile Include="src\Utilities.AudioInfo.cs" />
+    <Compile Include="src\Utilities.Fsb5.cs" />
+    <Compile Include="src\Utilities.FsbLoops.cs" />
+    <Compile Include="src\Utilities.Dsp.cs" />
+    <Compile Include="src\Utilities.Opus.cs" />
+    <Compile Include="src\Utilities.Mp3Encoder.cs" />
+    <Compile Include="src\Utilities.VorbisEncoder.cs" />
+    <Compile Include="src\Utilities.LegacyEncoders.cs" />
+    <Compile Include="src\Utilities.LegacySplice.cs" />
+    <Compile Include="src\Utilities.Fsb5Table.cs" />
+    <Compile Include="src\Utilities.FsbCrypt.cs" />
+    <Compile Include="src\Utilities.FsbKeys.cs" />
+    <Compile Include="src\Utilities.Ima.cs" />
+    <Compile Include="src\Utilities.XboxIma.cs" />
+    <Compile Include="src\Utilities.At9.cs" />
+    <Compile Include="src\Utilities.Xma.cs" />
+    <Compile Include="src\Utilities.XmaTables.cs" />
+    <!-- Managed MPEG decoder (NLayer, MIT). Layer II/III, no native dependency; used when FMOD cannot open an
+         MPEG sub-sound. License text ships in LICENSES\NLAYER_LICENSE.txt; notes live next to the sources. -->
+    <Compile Include="src\NLayer\Enums.cs" />
+    <Compile Include="src\NLayer\IMpegFrame.cs" />
+    <Compile Include="src\NLayer\MpegFile.cs" />
+    <Compile Include="src\NLayer\MpegFrameDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\BitReservoir.cs" />
+    <Compile Include="src\NLayer\Decoder\FrameBase.cs" />
+    <Compile Include="src\NLayer\Decoder\Huffman.cs" />
+    <Compile Include="src\NLayer\Decoder\ID3Frame.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerDecoderBase.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIDecoderBase.cs" />
+    <Compile Include="src\NLayer\Decoder\LayerIIIDecoder.cs" />
+    <Compile Include="src\NLayer\Decoder\MpegFrame.cs" />
+    <Compile Include="src\NLayer\Decoder\MpegStreamReader.cs" />
+    <Compile Include="src\NLayer\Decoder\RiffHeaderFrame.cs" />
+    <Compile Include="src\NLayer\Decoder\VBRInfo.cs" />
+    <!-- Upstream keeps its LICENSE at the repository root; the copy below keeps that layout under src\NLayer.
+         The copy shipped to users is LICENSES\NLAYER_LICENSE.txt. -->
+    <None Include="src\NLayer\LICENSE.txt" />
+    <None Include="src\NLayer\NOTES.txt" />
+    <Compile Include="src\Atrac9\Atrac9Config.cs" />
+    <Compile Include="src\Atrac9\Atrac9Decoder.cs" />
+    <Compile Include="src\Atrac9\Atrac9Rng.cs" />
+    <Compile Include="src\Atrac9\BandExtension.cs" />
+    <Compile Include="src\Atrac9\BitAllocation.cs" />
+    <Compile Include="src\Atrac9\Block.cs" />
+    <Compile Include="src\Atrac9\Channel.cs" />
+    <Compile Include="src\Atrac9\ChannelConfig.cs" />
+    <Compile Include="src\Atrac9\Frame.cs" />
+    <Compile Include="src\Atrac9\HuffmanCodebook.cs" />
+    <Compile Include="src\Atrac9\HuffmanCodebooks.cs" />
+    <Compile Include="src\Atrac9\Quantization.cs" />
+    <Compile Include="src\Atrac9\ScaleFactors.cs" />
+    <Compile Include="src\Atrac9\Stereo.cs" />
+    <Compile Include="src\Atrac9\Tables.cs" />
+    <Compile Include="src\Atrac9\Unpack.cs" />
+    <Compile Include="src\Atrac9\Utilities\Bit.cs" />
+    <Compile Include="src\Atrac9\Utilities\BitReader.cs" />
+    <Compile Include="src\Atrac9\Utilities\Helpers.cs" />
+    <Compile Include="src\Atrac9\Utilities\Mdct.cs" />
+    <Compile Include="src\Utilities.Vag.cs" />
+    <Compile Include="src\Utilities.IO.cs" />
+    <Compile Include="src\Utilities.Tools.cs" />
+    <Compile Include="src\Utilities.ToolsBatch.cs" />
+    <Compile Include="src\NativeFmod.cs" />
+    <Compile Include="src\NativeLibraryBitness.cs" />
     <EmbeddedResource Include="src\Forms\AudioAnalyzerForm.resx">
       <DependentUpon>AudioAnalyzerForm.cs</DependentUpon>
       <SubType>Designer</SubType>
@@ -144,40 +344,266 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="02fb9213-26ba-4ab3-83ed-a31c0ca34a49 %28Edit%29.ico" />
-    <Content Include="fmod.dll">
+    <!-- Both FMOD builds travel with the application; the running process preloads the one matching its bitness. -->
+    <Content Include="runtime\fmod\native\x86\fmod.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fmodstudio.dll">
+    <Content Include="runtime\fmod\native\x86\fmodstudio.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="FMOD_LICENSE.TXT">
+    <Content Include="runtime\fmod\native\x64\fmod.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="fsbankcl.exe">
+    <Content Include="runtime\fmod\native\x64\fmodstudio.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="libfsbvorbis64.dll">
+    <!-- libcelt builds for the in-house CELT decoder; the process loads the folder that matches its bitness. -->
+    <Content Include="runtime\celt\x86\libcelt-0061.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="opus.dll">
+    <Content Include="runtime\celt\x86\libcelt-0110.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Qt6Core.dll">
+    <Content Include="runtime\celt\x64\libcelt-0061.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Qt6Gui.dll">
+    <Content Include="runtime\celt\x64\libcelt-0110.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Qt6Network.dll">
+    <!-- libopus builds for the in-house FSB5 Opus decoder. The FSBank copy is x64 only, so each architecture
+         carries its own library here; the process loads the folder that matches its bitness. Optional: a source
+         tree without the library must still build, and the user can add it later (see README.txt). -->
+    <Content Include="runtime\opus\x86\opus.dll" Condition="Exists('runtime\opus\x86\opus.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Qt6Widgets.dll">
+    <Content Include="runtime\opus\x64\opus.dll" Condition="Exists('runtime\opus\x64\opus.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="README.txt">
+    <Content Include="runtime\mp3\x86\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\mp3\x64\libmp3lame.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x86\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x86\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x64\libogg.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <!-- The x64 libvorbis build imports libogg64.dll by name, while the x86 build imports libogg.dll. Both have to
+         travel with the application: shipping only libogg.dll left the x64 encoder unable to load, and every Ogg
+         Vorbis rebuild then reported a missing encoder. -->
+    <Content Include="runtime\vorbis\x64\libogg64.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\vorbis\x64\libvorbis.dll"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="runtime\mp2\x86\twolame.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="unboxing_Edit.ico" />
+    <Content Include="runtime\mp2\x64\twolame.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\mp2\SOURCE\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\mp3\SOURCE\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- Third-party license texts, kept in one place and copied to the output root. -->
+    <Content Include="LICENSES\FMOD_LICENSE.TXT">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBATRAC9_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBCELT-0061_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBCELT-0110_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\TWOLAME_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LAME_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBVORBIS_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\LIBOGG_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\OPUS_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\NEWTONSOFT_JSON_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\FFMPEG_XMA_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\FSBEXT_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\GUESSFSB_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\QT_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\VGMSTREAM_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\XMA2_RS_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\VGAUDIO_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\FMOD5SHARP_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="LICENSES\NLAYER_LICENSE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- FSBank build tool and the libraries it loads. It runs as its own process, so one copy serves both builds. -->
+    <Content Include="runtime\fmod\fsbank\fsbankcl.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\libfsbvorbis64.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\opus.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\Qt6Core.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\Qt6Gui.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\Qt6Network.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="runtime\fmod\fsbank\Qt6Widgets.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\README.txt">
+      <Link>README.txt</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
+  <!-- R12-04: the Clean target deletes what the tracked obj\<Platform>\<Configuration>\...FileListAbsolute.txt names,
+       and that log holds absolute paths from the machine that last built the tree. On a fresh clone every entry is
+       filtered out by the FindUnderPath calls in CoreClean, so Clean deletes nothing at all. The platform's own
+       outputs are therefore removed here by name; the log is not consulted and is excluded from the wildcard delete
+       so the tracked log itself is not rewritten by this target (an explicit Clean still removes the tracked build
+       outputs, which is what Clean means).
+
+       Every path this target deletes is derived from the properties of the configuration being cleaned -
+       $(TargetFileName) and $(IntermediateOutputPath) - and not from $(AssemblyName), which is what the first version
+       compared against the project name. That comparison only happened to be true for the two platform-pinned
+       configurations (they append _x64/_x86 to the assembly name), so an AnyCPU configuration skipped the target
+       entirely and its Clean left its own executable behind. AnyCPU is covered now: its TargetFileName carries no
+       architecture suffix, so it names one file in the shared output folder and cannot collide with the x64 or x86
+       executable, exactly like those two cannot collide with each other.
+
+       bin\Release and obj\<Platform>\Release are tracked in this repository. An explicit Clean deletes the current
+       platform's Release executable, symbols, config and intermediates by default, exactly as it deletes Debug ones;
+       set CleanTrackedReleaseOutput=false on a fresh tree to leave the tracked Release output alone. CoreClean alone
+       would still have deleted it from the tracked FileListAbsolute log, so the opt-out also points CleanFile at a skip
+       name under obj (see SkipTrackedFileListWhenReleaseCleanOptedOut below). The shared payload (runtime, LICENSES,
+       the reference assemblies and README) additionally requires CleanSharedPayload. -->
+  <PropertyGroup>
+    <CleanOutputForCurrentPlatform Condition="'$(CleanOutputForCurrentPlatform)' == ''">true</CleanOutputForCurrentPlatform>
+    <CleanSharedPayload Condition="'$(CleanSharedPayload)' == ''">false</CleanSharedPayload>
+    <CleanTrackedReleaseOutput Condition="'$(CleanTrackedReleaseOutput)' == ''">true</CleanTrackedReleaseOutput>
+  </PropertyGroup>
+  <Target Name="CleanCurrentPlatformOutput" AfterTargets="CoreClean"
+          Condition="'$(CleanOutputForCurrentPlatform)' == 'true' and '$(TargetFileName)' != ''">
+    <PropertyGroup>
+      <_CleanOutDir Condition="'$(OutDir)' != ''">$(OutDir)</_CleanOutDir>
+      <_CleanOutDir Condition="'$(_CleanOutDir)' == ''">$(OutputPath)</_CleanOutDir>
+      <_CleanIntermediateDir Condition="'$(IntermediateOutputPath)' != ''">$(IntermediateOutputPath)</_CleanIntermediateDir>
+      <_CleanIntermediateDir Condition="'$(_CleanIntermediateDir)' == ''">obj\$(Platform)\$(Configuration)\</_CleanIntermediateDir>
+      <!-- The wildcard below has to stay inside obj\: without the trailing separator it would widen to the whole
+           project, because it is expanded relative to the project directory. -->
+      <_CleanIntermediateDir Condition="!HasTrailingSlash('$(_CleanIntermediateDir)')">$(_CleanIntermediateDir)\</_CleanIntermediateDir>
+    </PropertyGroup>
+    <!-- Release output and intermediates of this project are tracked, so removing them is opt-in. -->
+    <PropertyGroup>
+      <_CleanTrackedRelease Condition="'$(Configuration)' == 'Release' and '$(CleanTrackedReleaseOutput)' != 'true'">false</_CleanTrackedRelease>
+      <_CleanTrackedRelease Condition="'$(_CleanTrackedRelease)' == ''">true</_CleanTrackedRelease>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_CleanTrackedRelease)' == 'true'">
+      <_CurrentPlatformOutput Include="$(_CleanOutDir)$(TargetFileName);$(_CleanOutDir)$(TargetName).pdb;$(_CleanOutDir)$(TargetFileName).config" />
+      <_CurrentPlatformIntermediate Include="$(_CleanIntermediateDir)**\*"
+                                   Exclude="$(_CleanIntermediateDir)$(MSBuildProjectFile).FileListAbsolute.txt;$(_CleanIntermediateDir)$(CleanFile)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(CleanSharedPayload)' == 'true' and '$(_CleanTrackedRelease)' == 'true'">
+      <_SharedPayload Include="$(_CleanOutDir)runtime\**\*;$(_CleanOutDir)LICENSES\**\*;$(_CleanOutDir)Newtonsoft.Json.dll;$(_CleanOutDir)Newtonsoft.Json.xml;$(_CleanOutDir)README.txt" />
+    </ItemGroup>
+    <Delete Files="@(_CurrentPlatformOutput);@(_CurrentPlatformIntermediate);@(_SharedPayload)" TreatErrorsAsWarnings="true" />
+  </Target>
+  <!-- R12-04: CleanTrackedReleaseOutput=false has to cover CoreClean as well. CoreClean deletes every file whose
+       absolute path the tracked FileListAbsolute log of this configuration records, so skipping
+       CleanCurrentPlatformOutput alone still removed the tracked Release outputs on any machine that had built the tree.
+       While the opt-out is active, CleanFile is pointed at a skip name that is never written; the file name resolves
+       against $(IntermediateOutputPath) exactly like the real log does in Microsoft.Common.CurrentVersion.targets
+       ("$(IntermediateOutputPath)$(CleanFile)"), so CoreClean reads no list and deletes nothing. The override happens in
+       a target rather than a property group because CleanFile is defined by the imported targets after this project's
+       own property groups. With the default true none of this runs and CleanCurrentPlatformOutput deletes the Release
+       outputs as before. -->
+  <Target Name="SkipTrackedFileListWhenReleaseCleanOptedOut" BeforeTargets="CoreClean"
+          Condition="'$(Configuration)' == 'Release' and '$(CleanTrackedReleaseOutput)' != 'true'">
+    <PropertyGroup>
+      <_CleanFileOptOutName>_clean-opt-out-$(Platform).txt</_CleanFileOptOutName>
+      <_CleanFileBeforeOptOut>$(CleanFile)</_CleanFileBeforeOptOut>
+      <CleanFile>$(_CleanFileOptOutName)</CleanFile>
+    </PropertyGroup>
+  </Target>
+  <!-- CoreClean ends by writing the remaining file list back to "$(IntermediateOutputPath)$(CleanFile)", which while the
+       opt-out is active is the skip file. That file is removed again and CleanFile is restored, so an opted-out Clean
+       leaves nothing behind under obj and a combined "/t:Clean;Build" run still records its file list in the tracked
+       log instead of the skip file. Both statements only ever touch the skip file: with the opt-out off the target is
+       skipped entirely. -->
+  <Target Name="RestoreCleanFileAfterOptedOutClean" AfterTargets="CoreClean"
+          Condition="'$(_CleanFileOptOutName)' != ''">
+    <PropertyGroup>
+      <CleanFile>$(_CleanFileBeforeOptOut)</CleanFile>
+    </PropertyGroup>
+    <Delete Files="$(IntermediateOutputPath)$(_CleanFileOptOutName)" TreatErrorsAsWarnings="true" />
+    <PropertyGroup>
+      <_CleanFileOptOutName></_CleanFileOptOutName>
+      <_CleanFileBeforeOptOut></_CleanFileBeforeOptOut>
+    </PropertyGroup>
+  </Target>
+  <!-- Both architectures deliberately share one output folder, so the runtime folders and the license texts are
+       owned by two projects' clean lists. Running Clean for one platform therefore removed the native libraries the
+       other platform's executable loads, and that executable then failed at its first FMOD or codec call. The shared
+       payload is restored right after a clean so a previously built architecture keeps working. -->
+  <Target Name="RestoreSharedOutputAfterClean" AfterTargets="Clean"
+          Condition="'$(CleanSharedPayload)' != 'true'">
+    <!-- CopyLocal reference outputs belong to the same shared payload as the runtime folders: every build copies
+         the reference, but a Clean for one platform deletes it from the shared output folder and the other
+         platform executable needs it at startup. -->
+    <Copy SourceFiles="..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll')" />
+    <Copy SourceFiles="..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.xml"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.xml')" />
+    <ItemGroup>
+      <_SharedRuntimeContent Include="runtime\**\*.*" />
+      <_SharedLicenseContent Include="LICENSES\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SharedRuntimeContent)"
+          DestinationFiles="@(_SharedRuntimeContent->'$(OutputPath)runtime\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'@(_SharedRuntimeContent)' != ''" />
+    <Copy SourceFiles="@(_SharedLicenseContent)"
+          DestinationFiles="@(_SharedLicenseContent->'$(OutputPath)LICENSES\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'@(_SharedLicenseContent)' != ''" />
+    <Copy SourceFiles="..\README.txt"
+          DestinationFiles="$(OutputPath)README.txt"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\README.txt')" />
+  </Target>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

@@ -1,0 +1,111 @@
+# ======================================================================
+# Git attributes: LF for source files, CRLF for Windows batch scripts
+# ======================================================================
+* text=auto eol=lf
+
+# ======================================================================
+# C# / C++ Sources and Visual Studio Project Files
+# ======================================================================
+*.cs              text eol=lf
+*.csproj          text eol=lf
+*.sln             text eol=lf
+*.vcxproj         text eol=lf
+*.vcxproj.filters text eol=lf
+*.manifest        text eol=lf
+*.config          text eol=lf
+*.resx            text eol=lf
+*.rc              text eol=lf
+*.h               text eol=lf
+*.hpp             text eol=lf
+*.cpp             text eol=lf
+*.recipe          text eol=lf
+*.pri             text eol=lf
+*.user            text eol=lf
+
+# ======================================================================
+# Documentation, Data, and Web Assets
+# ======================================================================
+*.json text eol=lf
+*.xml  text eol=lf
+*.md   text eol=lf
+*.txt  text eol=lf
+*.TXT  text eol=lf
+*.html text eol=lf
+*.css  text eol=lf
+*.js   text eol=lf
+*.svg  text eol=lf
+
+# ======================================================================
+# Windows Batch Scripts (Keep CRLF for Execution)
+# ======================================================================
+*.bat text eol=crlf
+
+# ======================================================================
+# Binary Assets and Compressed/Compiled Packages
+# ======================================================================
+*.dll   binary
+*.lib   binary
+*.a     binary
+*.exe   binary
+*.pdb   binary
+*.ico   binary
+*.png   binary
+*.gif   binary
+*.psd   binary
+*.woff  binary
+*.p7s   binary
+*.db    binary
+*.zip   binary
+*.res   binary
+*.fsb   binary
+*.bank  binary
+*.wav   binary
+*.ogg   binary
+*.mp3   binary
+
+# ======================================================================
+# Build Intermediates and IDE Caches
+# ======================================================================
+*.suo            binary
+*.nupkg          binary
+*.aps            binary
+*.cache          binary
+*.resources      binary
+*.vsidx          binary
+*.Up2Date        binary
+*.CopyComplete   binary
+*.ilk            binary
+*.obj            binary
+*.iobj           binary
+*.ipdb           binary
+*.idb            binary
+*.ipch           binary
+*.tlog           binary
+*.lastbuildstate binary
+
+# ======================================================================
+# GitHub Release Archive Exclusions
+# ======================================================================
+fmod.cs            export-ignore
+fmod_dsp.cs        export-ignore
+fmod_errors.cs     export-ignore
+fmod_studio.cs     export-ignore
+fmod.dll           export-ignore
+fmodL.dll          export-ignore
+fmodstudio.dll     export-ignore
+fsbank.dll         export-ignore
+fsbankcl.exe       export-ignore
+libEGL.dll         export-ignore
+libGLESv2.dll      export-ignore
+libfsbvorbis.dll   export-ignore
+libfsbvorbis64.dll export-ignore
+opus.dll           export-ignore
+Qt5Core.dll        export-ignore
+Qt5Gui.dll         export-ignore
+Qt5Network.dll     export-ignore
+Qt5Widgets.dll     export-ignore
+Qt5XML.dll         export-ignore
+Qt6Core.dll        export-ignore
+Qt6Gui.dll         export-ignore
+Qt6Network.dll     export-ignore
+Qt6Widgets.dll     export-ignore

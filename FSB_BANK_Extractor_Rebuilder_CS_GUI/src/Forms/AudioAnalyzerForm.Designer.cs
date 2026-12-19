@@ -9,7 +9,8 @@
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-11-14
  */
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
@@ -31,9 +32,28 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             {
                 components.Dispose();
             }
-            // Clean up visualization resources
-            if (_staticWaveformBitmap != null) _staticWaveformBitmap.Dispose();
+
+            // Clean up visualization resources. The bitmaps and fonts are nulled after they are released, so a second
+            // call skips them, and the palette releases its GDI+ objects here so every dispose path frees them
+            // instead of only the path that raises FormClosing.
+            _staticWaveformBitmap?.Dispose();
+            _staticWaveformBitmap = null;
+
             _spectrogramBitmap?.Dispose();
+            _spectrogramBitmap = null;
+
+            _fontTitle?.Dispose();
+            _fontTitle = null;
+            _fontLabel?.Dispose();
+            _fontLabel = null;
+            _fontValue?.Dispose();
+            _fontValue = null;
+            _fontAxis?.Dispose();
+            _fontAxis = null;
+
+            // The palette holds the brushes, pens and string formats of every frame.
+            _palette?.Dispose();
+
             base.Dispose(disposing);
         }
 
@@ -279,7 +299,7 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
             this.Controls.Add(this.panelSettings);
             this.DoubleBuffered = true;
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
-            this.MinimumSize = new System.Drawing.Size(720, 520);
+            this.MinimumSize = new System.Drawing.Size(640, 460);
             this.Name = "AudioAnalyzerForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "Audio Analyzer";

@@ -5,19 +5,23 @@
  *
  * @details
  * This class encapsulates the logic for real-time search within the application. It decouples search-related
- * responsibilities from the main form, handling user input, debouncing, asynchronous searching, and updating
+ * responsibilities from the main form, handling user input, debouncing, indexed searching, and updating
  * the search results data model. This approach improves code organization and maintains UI responsiveness
  * by employing an event-driven architecture.
  *
  * Key Features:
  *  - Decoupled Logic: Isolates search functionality from specific UI controls (MVVM-style).
  *  - Debounced Input: Uses a timer to delay search execution, preventing performance issues from rapid typing.
- *  - Asynchronous Searching: Performs search operations to keep the UI responsive.
- *  - Event Notifications: Notifies the view layer via events when results, status, or progress change.
+ *  - Indexed Searching: Queries a flat snapshot of the node tree instead of walking TreeNodes, so a query stays a
+ *    linear pass over cached strings. Building the snapshot is the only part that walks the TreeView, and it runs
+ *    once when the data source is set; the scan itself still runs on the calling (UI) thread, which the index makes
+ *    cheap enough that it does not need to be marshalled.
+ *  - Event Notifications: Notifies the view layer via events when results or status change.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: none
+ *  - Last Update: 2026-12-03
  */
 
 using System;
@@ -41,9 +45,16 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private const int DEBOUNCE_INTERVAL_MS = 500;
 
         /// <summary>
+        /// Upper bound on the rows a single search may produce. Every row becomes a non-virtualised ListView item
+        /// on the UI thread, so an unbounded result set turns each keystroke into a multi-second freeze. A query
+        /// that reaches the cap is reported as truncated instead of silently showing only the first part.
+        /// </summary>
+        private const int MAX_SEARCH_RESULTS = 5000;
+
+        /// <summary>
         /// Status message indicating the controller is idle and ready.
         /// </summary>
-        private const string MSG_READY = "[READY] Waiting for next operation.";
+        private const string MSG_READY = FSB_BANK_Extractor_Rebuilder_CS_GUI.UiConstants.StatusReady;
 
         /// <summary>
         /// Status message displayed while a search is in progress.
@@ -64,6 +75,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Format string for displaying the number of found items.
         /// </summary>
         private const string MSG_FOUND_FORMAT = "[SEARCH] Found {0} items.";
+
+        /// <summary>
+        /// Format string used when the result set reached <see cref="MAX_SEARCH_RESULTS"/> and was cut off.
+        /// Arguments: the shown count and the cap.
+        /// </summary>
+        private const string MSG_FOUND_TRUNCATED_FORMAT = "[SEARCH] Showing the first {0} matches (limit {1}); narrow the query to see more.";
 
         /// <summary>
         /// Default type name to display if a node's data is missing or invalid.
@@ -90,11 +107,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public event Action<string> OnStatusChanged;
 
         /// <summary>
-        /// Occurs when the progress state changes (isMarquee, max value).
-        /// </summary>
-        public event Action<bool, int> OnProgressChanged;
-
-        /// <summary>
         /// A timer to debounce user input, delaying search execution to improve performance.
         /// </summary>
         private readonly Timer _debounceTimer;
@@ -105,9 +117,17 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         private string _pendingQuery;
 
         /// <summary>
-        /// The complete list of original TreeNodes that serves as the data source for searching.
+        /// The original root nodes exactly as the caller supplied them. Queries never walk this list: it is kept
+        /// only so the flat index can be rebuilt from it, and every query runs against <see cref="_index"/>.
         /// </summary>
-        private List<TreeNode> _dataSource = new List<TreeNode>();
+        private List<TreeNode> _sourceNodes = new List<TreeNode>();
+
+        /// <summary>
+        /// A flat, pre-order snapshot of the data source. Every query is matched against this list instead of the
+        /// TreeView: reading <see cref="TreeNode"/> properties walks native nodes and raises cross-thread checks, so
+        /// the walk was done once per keystroke; over the cached strings it is a plain scan of an array.
+        /// </summary>
+        private readonly List<IndexedNode> _index = new List<IndexedNode>();
 
         #endregion
 
@@ -145,9 +165,99 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// Sets the data source of original tree nodes to be used for searching.
         /// </summary>
         /// <param name="originalNodes">The list of root TreeNodes from the main view. Can be <c>null</c>, in which case the data source will be cleared.</param>
+        /// <remarks>
+        /// The flat search index is rebuilt here, so the cost is paid once per load instead of once per query.
+        /// </remarks>
         public void SetDataSource(List<TreeNode> originalNodes)
         {
-            _dataSource = originalNodes ?? new List<TreeNode>();
+            _sourceNodes = originalNodes ?? new List<TreeNode>();
+
+            _index.Clear();
+            BuildIndexRecursive(_sourceNodes, _index, string.Empty);
+        }
+
+        /// <summary>
+        /// Drops the data source together with the search index and the current results.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="SetDataSource"/> stores the caller's list by reference and is only reached on the success path of a
+        /// load, so a cancelled or failed load left the previous bank indexed while its nodes were no longer in the
+        /// tree: a query then reported rows that pointed at a bank that is not on screen. A pending debounce is dropped
+        /// as well, so the queued tick cannot rebuild a result set from what was just discarded. The method is
+        /// idempotent and raises only the results event, because the caller owns the status line.
+        /// </remarks>
+        public void ClearDataSource()
+        {
+            _debounceTimer.Stop();
+            _pendingQuery = null;
+
+            _sourceNodes = new List<TreeNode>();
+            _index.Clear();
+            Results.Clear();
+
+            OnResultsUpdated?.Invoke();
+        }
+
+        /// <summary>
+        /// Re-seeds every result row's checked state from its backing node.
+        /// </summary>
+        /// <remarks>
+        /// The tree is the single source of truth for what will be extracted, and a check made on the tree (or
+        /// propagated to its children by <c>TreeViewInfo_AfterCheck</c>) does not touch the result rows on its own.
+        /// Without this the panel could show an unchecked row for a node that is checked, or the reverse, and the
+        /// extraction that follows uses the tree. The state is copied into the result items and the update event is
+        /// raised so the list view repaints from them.
+        /// </remarks>
+        public void SyncCheckedFromNodes()
+        {
+            if (Results.Count == 0)
+            {
+                return;
+            }
+
+            bool changed = false;
+            foreach (SearchResultItem item in Results)
+            {
+                if (item.Tag is TreeNode node && item.Checked != node.Checked)
+                {
+                    item.Checked = node.Checked;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                OnResultsUpdated?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Applies one node's checked state to its result row without raising <see cref="OnResultsUpdated"/>.
+        /// </summary>
+        /// <param name="node">The tree node whose row is to be updated.</param>
+        /// <param name="isChecked">The new checked state.</param>
+        /// <remarks>
+        /// A check made on a search row updates only that one row before the node is written. The node write
+        /// raises AfterCheck, which propagates the state to any child nodes and then calls
+        /// <see cref="SyncCheckedFromNodes"/>; for a row whose node has children the child rows still differ from
+        /// their nodes, so the list is rebuilt (which also resets the selection and the details panel) from inside
+        /// the click. Only a leaf row sees no difference and avoids the rebuild.
+        /// </remarks>
+        public void SyncCheckedFromNode(TreeNode node, bool isChecked)
+        {
+            if (node == null)
+            {
+                return;
+            }
+
+            foreach (SearchResultItem item in Results)
+            {
+                if (ReferenceEquals(item.Tag, node))
+                {
+                    item.Checked = isChecked;
+                    return;
+                }
+            }
         }
 
         /// <summary>
@@ -166,13 +276,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Clears the search results and resets the UI state to idle.
         /// </summary>
+        /// <remarks>
+        /// A pending debounce is dropped as well. Without that, a programmatic clear (the search box being emptied
+        /// while a folder loads) was followed by the queued tick, whose fresh <see cref="ClearSearch"/> overwrote the
+        /// status line the load had written in the meantime.
+        /// </remarks>
         public void ClearSearch()
         {
+            _debounceTimer.Stop();
+            _pendingQuery = null;
             Results.Clear();
 
             // Reset UI indicators to the ready state.
             OnStatusChanged?.Invoke(MSG_READY);
-            OnProgressChanged?.Invoke(false, 0);
             OnResultsUpdated?.Invoke();
         }
 
@@ -195,15 +311,20 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         }
 
         /// <summary>
-        /// Performs an asynchronous search based on the provided query and notifies listeners of the results.
+        /// Performs a search based on the provided query and notifies listeners of the results.
         /// </summary>
         /// <param name="query">The search string entered by the user. Can be <c>null</c> or whitespace, which will clear the results.</param>
+        /// <remarks>
+        /// The match runs over <see cref="_index"/>, so nothing here walks the TreeView and the work is proportional
+        /// to the number of cached strings rather than to a native tree walk.
+        /// </remarks>
         private async Task PerformSearchAsync(string query)
         {
-            string lowerQuery = query?.ToLower() ?? "";
+            // The comparison itself is culture-independent (OrdinalIgnoreCase), so the query is only trimmed here.
+            string searchQuery = query?.Trim() ?? "";
 
             // Validate the query; if empty, clear the search state.
-            if (string.IsNullOrWhiteSpace(lowerQuery))
+            if (string.IsNullOrWhiteSpace(searchQuery))
             {
                 ClearSearch();
                 return;
@@ -211,83 +332,129 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 
             // Notify the UI that a search operation is starting.
             OnStatusChanged?.Invoke(MSG_SEARCHING);
-            OnProgressChanged?.Invoke(true, 0);
 
             // Check if there is data available to search.
-            if (_dataSource.Count > 0)
+            if (_index.Count > 0)
             {
-                // Execute the recursive search synchronously on the UI thread.
-                // Accessing TreeNode properties (like Text) from a background thread via Task.Run 
-                // causes cross-thread exceptions, so we perform this operation directly here.
+                // Yield so pending message-loop work runs first; the scan itself still runs on the UI thread, which
+                // the pre-built index keeps cheap enough that it does not need to be marshalled.
+                await Task.Yield();
+
                 var matchedItems = new List<SearchResultItem>();
-                SearchNodesRecursive(_dataSource, lowerQuery, matchedItems);
+                foreach (IndexedNode entry in _index)
+                {
+                    if (matchedItems.Count >= MAX_SEARCH_RESULTS)
+                    {
+                        break;
+                    }
+
+                    // Ordinal comparison on purpose: ToLower() follows the current culture, so under a Turkish locale
+                    // "INFO".ToLower() is "ınfo" and a plain lowercase query no longer matches.
+                    if (entry.Text.IndexOf(searchQuery, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        matchedItems.Add(new SearchResultItem
+                        {
+                            Name = entry.Text,
+                            Type = entry.Type,
+                            FullPath = entry.FullPath,
+                            Checked = entry.Node.Checked,
+                            Tag = entry.Node // Store reference to original node for navigation.
+                        });
+                    }
+                }
 
                 Results = matchedItems;
 
                 // Update the status message based on whether items were found.
-                if (Results.Count > 0)
-                {
-                    OnStatusChanged?.Invoke(string.Format(MSG_FOUND_FORMAT, Results.Count));
-                    OnProgressChanged?.Invoke(false, Results.Count);
-                }
-                else
-                {
-                    OnStatusChanged?.Invoke(MSG_NO_MATCH);
-                    OnProgressChanged?.Invoke(false, 0);
-                }
+                // A capped result set is reported as truncated so an incomplete list is never mistaken for the
+                // complete one.
+                OnStatusChanged?.Invoke(Results.Count > 0
+                    ? (Results.Count >= MAX_SEARCH_RESULTS
+                        ? string.Format(MSG_FOUND_TRUNCATED_FORMAT, Results.Count, MAX_SEARCH_RESULTS)
+                        : string.Format(MSG_FOUND_FORMAT, Results.Count))
+                    : MSG_NO_MATCH);
             }
             else
             {
                 // Handle the case where the data source is empty or not loaded.
                 Results.Clear();
                 OnStatusChanged?.Invoke(MSG_NO_DATA);
-                OnProgressChanged?.Invoke(false, 0);
             }
 
             // Notify listeners that the results list has been updated.
             OnResultsUpdated?.Invoke();
-
-            // Yield execution to ensure the UI remains responsive during the update cycle.
-            await Task.CompletedTask;
         }
 
         /// <summary>
-        /// Recursively searches a collection of TreeNodes for matches against the search query.
+        /// Flattens a collection of TreeNodes into the search index, preserving the pre-order the recursive walk used.
         /// </summary>
-        /// <param name="nodes">The collection of TreeNodes to search through. Must not be <c>null</c>.</param>
-        /// <param name="query">The lowercased search query. Must not be <c>null</c>.</param>
-        /// <param name="results">A list to which matched items will be added. Must not be <c>null</c>.</param>
-        private void SearchNodesRecursive(IEnumerable<TreeNode> nodes, string query, List<SearchResultItem> results)
+        /// <param name="nodes">The collection of TreeNodes to index. Must not be <c>null</c>.</param>
+        /// <param name="target">The flat list the entries are appended to. Must not be <c>null</c>.</param>
+        /// <remarks>
+        /// The path is accumulated during the walk instead of calling <see cref="TreeNode.FullPath"/> for every node.
+        /// FullPath walks the parent chain again for each node, so indexing a large bank cost O(n * depth) native
+        /// reads and allocations inside the load's UI continuation.
+        /// </remarks>
+        private static void BuildIndexRecursive(IEnumerable<TreeNode> nodes, List<IndexedNode> target, string parentPath)
         {
             foreach (TreeNode node in nodes)
             {
-                // Check if the node's text matches the query (case-insensitive).
-                if (node.Text.ToLower().Contains(query))
+                // Attempt to resolve the node type from its tag data.
+                string type = TYPE_UNKNOWN;
+                if (node.Tag is NodeData data)
                 {
-                    // Attempt to resolve the node type from its tag data.
-                    string type = TYPE_UNKNOWN;
-                    if (node.Tag is NodeData data)
-                    {
-                        type = data.Type.ToString();
-                    }
-
-                    results.Add(new SearchResultItem
-                    {
-                        Name = node.Text,
-                        Type = type,
-                        FullPath = node.FullPath,
-                        Checked = node.Checked,
-                        Tag = node // Store reference to original node for navigation.
-                    });
+                    type = data.Type.ToString();
                 }
 
-                // Continue the search into child nodes if they exist.
+                string text = node.Text ?? string.Empty;
+                string fullPath = string.IsNullOrEmpty(parentPath) ? text : parentPath + "\\" + text;
+
+                target.Add(new IndexedNode
+                {
+                    Node = node,
+                    Text = text,
+                    Type = type,
+                    FullPath = fullPath
+                });
+
+                // Continue the index into child nodes if they exist.
                 if (node.Nodes.Count > 0)
                 {
-                    SearchNodesRecursive(node.Nodes.Cast<TreeNode>(), query, results);
+                    BuildIndexRecursive(node.Nodes.Cast<TreeNode>(), target, fullPath);
                 }
             }
         }
+
+        #endregion
+
+        #region 6. Nested Types
+
+        /// <summary>
+        /// One entry of the flat search index: the node it came from plus the strings a query is matched against.
+        /// </summary>
+        private sealed class IndexedNode
+        {
+            /// <summary>
+            /// The node this entry was built from; the result row keeps it so navigation can still select it.
+            /// </summary>
+            public TreeNode Node { get; set; }
+
+            /// <summary>
+            /// The node's display text, cached because the match reads it for every query.
+            /// </summary>
+            public string Text { get; set; }
+
+            /// <summary>
+            /// The display name of the node type, cached because resolving it reads the tag object.
+            /// </summary>
+            public string Type { get; set; }
+
+            /// <summary>
+            /// The node's hierarchical path, cached because reading it walks the native tree.
+            /// </summary>
+            public string FullPath { get; set; }
+        }
+
         #endregion
     }
 }

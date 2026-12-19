@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("(Github) IZH318")]
 [assembly: AssemblyProduct("FSB/BANK Extractor & Rebuilder (GUI)")]
-[assembly: AssemblyCopyright("Copyright (C) 2025 (Github) IZH318")]
+[assembly: AssemblyCopyright("Copyright (C) 2026 (Github) IZH318")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
@@ -29,5 +29,5 @@ using System.Runtime.InteropServices;
 //      빌드 번호
 //      수정 버전
 //
-[assembly: AssemblyVersion("3.3.1.0")]
-[assembly: AssemblyFileVersion("3.3.1.0")]
+[assembly: AssemblyVersion("3.4.0.0")]
+[assembly: AssemblyFileVersion("3.4.0.0")]

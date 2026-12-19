@@ -1,38 +1,33 @@
 ﻿/**
  * @file DataModels.cs
- * @brief Contains all data structures, enumerations, and node classes used throughout the application.
+ * @brief Contains the shared specifications, enumerations and rebuild format profile used throughout the application.
  * @author (Github) IZH318 (https://github.com/IZH318)
  *
  * @details
- * This file centralizes the definitions of core data models, including FMOD-related specifications,
- * file system structures, and manifest schemas for rebuilding. It uses an inheritance-based 
- * approach for TreeView nodes to store FMOD objects and metadata efficiently.
+ * This file is the shared part of the DataModels split. It holds the application-wide constants, the FSB
+ * format specifications, the enumerations and data structures, and the rebuild format profile; the
+ * TreeView node classes, manifest schema and helper types live in the other DataModels files.
  *
  * Key Features:
- *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, and FSB3 headers.
- *  - Node Hierarchy: Provides specialized classes for Banks, Events, Busses, and Audio Data.
- *  - Manifest System: Defines the JSON structure used for maintaining audio metadata during rebuilding.
- *  - Progress Tracking: Includes structures for reporting asynchronous operation status.
- *  - Thread-safe Logging: Implements a synchronized LogWriter for multi-threaded operations.
- *  - Search Data Model: Defines a pure data class for search results, decoupling logic from UI controls.
+ *  - FMOD Specifications: Defines constants and offsets for FSB5, FSB4, FSB3, FSB2 and FSB1 headers.
+ *  - Shared Constants: Defines I/O buffer sizes, unit conversions and progress weights.
+ *  - Rebuild Profile: Derives the valid rebuild path and selectable target formats for a source container.
  *
  * Technical Environment:
  *  - Target Framework: .NET Framework 4.8
- *  - Key Dependencies: FMOD Core/Studio API, Newtonsoft.Json
- *  - Last Update: 2025-12-30
+ *  - Key Dependencies: FMOD Core API
+ *  - Last Update: 2026-12-12
  */
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using FMOD; // Core API
-using FMOD.Studio; // Studio API
-using Newtonsoft.Json; // Required for manifest generation.
 
 namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
 {
     #region 1. Shared Specs & Enums
 
+    #region App Constants & Buffer Sizes
     /// <summary>
     /// Contains application-wide constants for buffer sizes, units, and algorithm weights.
     /// </summary>
@@ -71,6 +66,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public const double BytesToMegabytes = 1048576.0;
 
+        /// <summary>
+        /// Represents the conversion factor from bytes to gigabytes (1073741824.0).
+        /// </summary>
+        public const double BytesToGigabytes = 1073741824.0;
+
         // Progress Calculation Weights (AssetLoader).
 
         /// <summary>
@@ -91,6 +91,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const string FsBankExecutable = "fsbankcl.exe";
     }
 
+    #endregion
+    #region FSB Header Layout Specs
     /// <summary>
     /// Contains constant values and offsets related to FMOD Sound Bank (FSB) file structures.
     /// </summary>
@@ -131,14 +133,39 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int Offset_0x0C = 0x0C;
 
         /// <summary>
-        /// Defines the offset 0x10 in the FSB5 header.
+        /// Defines the offset 0x10 in the FSB5 header, which holds the size of the name table.
         /// </summary>
         public const int Offset_0x10 = 0x10;
+
+        /// <summary>
+        /// Defines the offset 0x14 in the FSB5 header, which holds the size of the sample data section.
+        /// </summary>
+        public const int Offset_0x14 = 0x14;
 
         /// <summary>
         /// Defines the standard size of the FSB5 header (0x40 bytes).
         /// </summary>
         public const int HeaderSize_FSB5 = 0x40;
+
+        /// <summary>
+        /// Defines the size of the FSB5 version 0 header (0x40 bytes).
+        /// </summary>
+        public const int HeaderSize_FSB5_V0 = 0x40;
+
+        /// <summary>
+        /// Defines the size of the FSB5 version 1 header (0x3C bytes).
+        /// </summary>
+        public const int HeaderSize_FSB5_V1 = 0x3C;
+
+        /// <summary>
+        /// Gets the fixed header size for the specified FSB5 sub-version.
+        /// </summary>
+        /// <param name="version">The FSB5 sub-version stored at offset 0x04 of the header.</param>
+        /// <returns>The header size in bytes for version 0 or 1; the version 0 size for any other value.</returns>
+        public static int GetFsb5HeaderSize(uint version)
+        {
+            return version == 1 ? HeaderSize_FSB5_V1 : HeaderSize_FSB5_V0;
+        }
 
         // FSB5 Sample Header Versioning.
 
@@ -200,6 +227,27 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int HeaderSize_FSB3 = 24;
 
         /// <summary>
+        /// Size of the FSB2 main header in bytes (signature, sample count, sample-header size, data size).
+        /// </summary>
+        public const int HeaderSize_FSB2 = 16;
+
+        /// <summary>
+        /// Size of the FSB1 main header in bytes (signature, sample count, data size, unused field).
+        /// </summary>
+        public const int HeaderSize_FSB1 = 16;
+
+        /// <summary>
+        /// Fixed size of an FSB1 sample header in bytes. FSB1 has no per-entry size field, so every entry is exactly
+        /// this wide and carries a 32-byte name (the later formats store 30 bytes after a 2-byte size field).
+        /// </summary>
+        public const int Fsb1SampleHeaderSize = 64;
+
+        /// <summary>
+        /// Length of the FSB1 sample name field, which is wider than the later formats' 30-byte field.
+        /// </summary>
+        public const int Fsb1NameFieldLength = 32;
+
+        /// <summary>
         /// Defines the offset to the number of samples in FSB3.
         /// </summary>
         public const int Offset_FSB3_NumSamples = 0x04;
@@ -219,7 +267,21 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// </summary>
         public const int Offset_FSB3_Mode = 0x14;
 
+        // Legacy FSB header flags (the uint32 at offset 0x14).
+
+        /// <summary>
+        /// Defines the main-header flag (FSOUND_FSB_SOURCE_BASICHEADERS) that switches every sample
+        /// after the first to the 8-byte compact header. The first sample always keeps the full header.
+        /// </summary>
+        public const uint FlagBasicHeaders = 0x00000002;
+
         // Legacy Sample Header field sizes.
+
+        /// <summary>
+        /// Defines the size of the compact (basic) sample header in legacy headers (8 bytes:
+        /// a uint32 length in samples followed by a uint32 compressed size).
+        /// </summary>
+        public const int CompactSampleHeaderSize = 8;
 
         /// <summary>
         /// Defines the size of the sample size field in legacy headers (2 bytes).
@@ -231,14 +293,19 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// <summary>
         /// Defines the minimum allowed size for a sample header.
         /// </summary>
-        /// <remarks>This constraint prevents buffer overflows when parsing potentially malformed legacy FSB files.</remarks>
+        /// <remarks>Declared for reference only: no parsing code reads this constant, so it does not bound any sample header.</remarks>
         public const int MinSampleHeaderSize = 24;
 
         /// <summary>
         /// Defines the maximum allowed size for a sample header.
         /// </summary>
-        /// <remarks>This constraint acts as a sanity check to avoid reading excessively large or invalid header data.</remarks>
-        public const int MaxSampleHeaderSize = 128;
+        /// <remarks>
+        /// This is a sanity bound, not the structural limit: the parser also requires the stride to stay inside the
+        /// declared sample-header table. It is set high enough for a multichannel GC-ADPCM entry, which stores
+        /// 0x2E bytes of coefficients per channel after the 0x50-byte fixed part (8 channels already reach 0x1C0),
+        /// because the previous 128-byte value rejected those containers outright.
+        /// </remarks>
+        public const int MaxSampleHeaderSize = 4096;
 
         /// <summary>
         /// Defines the length of the name field in legacy headers.
@@ -246,19 +313,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public const int NameFieldLength = 30;
 
         /// <summary>
-        /// Defines the byte alignment requirement for legacy formats.
-        /// </summary>
-        /// <remarks>
-        /// Legacy audio hardware and file formats often required data chunks to be aligned to 32-byte boundaries for optimal read performance.
-        /// </remarks>
-        public const int LegacyAlignment = 32;
-
-        /// <summary>
         /// Defines the overlap size used during scanning.
         /// </summary>
         public const int ScanOverlapSize = 64;
     }
 
+    #endregion
+    #region FSB Mode Flags & Node Types
     /// <summary>
     /// Defines flags for FMOD Sound Bank playback and encoding modes.
     /// </summary>
@@ -276,6 +337,11 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         LoopNormal = 0x00000002,
 
         /// <summary>
+        /// Indicates that the sound loops bi-directionally (ping-pong).
+        /// </summary>
+        LoopBidi = 0x00000004,
+
+        /// <summary>
         /// Indicates 8-bit audio data.
         /// </summary>
         Bits8 = 0x00000008,
@@ -291,14 +357,31 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         Stereo = 0x00000040,
 
         /// <summary>
-        /// Indicates MPEG (MP3) compression.
+        /// Indicates 8-bit PCM stored unsigned (FSOUND_UNSIGNED).
         /// </summary>
-        Mpeg = 0x00020000,
+        /// <remarks>
+        /// This is an FSOUND format bit, not an FSB sample-mode bit: it shares its value with <c>MODE.CREATESTREAM</c>,
+        /// so it may only be tested against a raw FSOUND mode word, i.e. gated on <see cref="AudioInfo.ModeIsFsbSample"/>
+        /// the same way <see cref="GcAdpcm"/> is.
+        /// </remarks>
+        Unsigned8 = 0x00000080,
 
         /// <summary>
-        /// Indicates MPEG compression with padding.
+        /// Indicates PCM stored signed (FSOUND_SIGNED). It is the default FSOUND sign, so an 8-bit payload carrying
+        /// neither sign bit is signed.
         /// </summary>
-        MpegPadded = 0x00200000,
+        /// <remarks>
+        /// This is an FSOUND format bit, not an FSB sample-mode bit: it shares its value with <c>MODE.CREATESAMPLE</c>,
+        /// so it may only be tested against a raw FSOUND mode word, i.e. gated on <see cref="AudioInfo.ModeIsFsbSample"/>
+        /// the same way <see cref="GcAdpcm"/> is.
+        /// </remarks>
+        Signed8 = 0x00000100,
+
+        /// <summary>
+        /// Indicates MPEG (MP3) compression. This is FSOUND_MPEG; verified against real MPEG banks
+        /// whose samples carry this bit (e.g., 0x00002220 = MPEG | MONO).
+        /// </summary>
+        Mpeg = 0x00000200,
 
         /// <summary>
         /// Indicates IMA ADPCM compression.
@@ -322,6 +405,18 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// This flag shares the same value as <see cref="IgnoreTags"/>. The FMOD SDK likely repurposed this bit in the mode flags over time.
         /// </remarks>
         GcAdpcm = 0x02000000,
+
+        /// <summary>
+        /// Indicates that the sample interleaves more than two channels (FSOUND_MULTICHANNEL).
+        /// For IMA ADPCM this selects the interleaved-header FSB layout instead of Xbox IMA.
+        /// </summary>
+        Multichannel = 0x04000000,
+
+        /// <summary>
+        /// Indicates that IMA ADPCM is true stereo rather than two interleaved mono streams
+        /// (FSOUND_IMAADPCMSTEREO).
+        /// </summary>
+        ImaAdpcmStereo = 0x20000000,
 
         /// <summary>
         /// Indicates that tags should be ignored.
@@ -373,6 +468,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         AudioData
     }
 
+    #endregion
+    #region Batch & Audio Data Structs
     /// <summary>
     /// Represents a single audio replacement task in a batch rebuild operation.
     /// </summary>
@@ -433,6 +530,13 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public int Bits;
 
         /// <summary>
+        /// Whether an 8-bit PCM payload is stored unsigned (FSOUND_UNSIGNED). RIFF 8-bit PCM is always unsigned, so
+        /// the wrap path has to flip the sign of a payload stored signed. The flag only describes
+        /// <see cref="SOUND_FORMAT.PCM8"/> samples.
+        /// </summary>
+        public bool Pcm8Unsigned;
+
+        /// <summary>
         /// The sample rate of the audio in Hertz (Hz).
         /// </summary>
         public int Frequency;
@@ -445,19 +549,48 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         // Looping.
 
         /// <summary>
-        /// The loop start point in PCM samples.
+        /// The loop start point in milliseconds.
         /// </summary>
+        /// <remarks>
+        /// Milliseconds, not samples: both producers (the FMOD API read and the legacy parser's conversion) store the
+        /// millisecond form here. The exact sample positions are carried by
+        /// <see cref="LoopStartSamples"/>/<see cref="LoopEndSamples"/>.
+        /// </remarks>
         public uint LoopStart;
 
         /// <summary>
-        /// The loop end point in PCM samples.
+        /// The loop end point in milliseconds.
         /// </summary>
         public uint LoopEnd;
 
         /// <summary>
+        /// The loop start point exactly as stored in the legacy sample header, in PCM samples. It is kept
+        /// alongside the millisecond value in <see cref="LoopStart"/> so a rebuild can restore precise points.
+        /// </summary>
+        public uint LoopStartSamples;
+
+        /// <summary>
+        /// The loop end point exactly as stored in the legacy sample header, in PCM samples. It is kept
+        /// alongside the millisecond value in <see cref="LoopEnd"/> so a rebuild can restore precise points.
+        /// </summary>
+        public uint LoopEndSamples;
+
+        /// <summary>
         /// The mode flags, including looping and 3D settings.
         /// </summary>
+        /// <remarks>
+        /// This holds a raw FSB sample-mode word only when <see cref="ModeIsFsbSample"/> is set (the legacy FSB3/4
+        /// parser); otherwise it is an <see cref="MODE"/> value reported by FMOD. The two share bit positions -
+        /// <c>MODE.IGNORETAGS</c> equals <see cref="FsbModeFlags.GcAdpcm"/> and
+        /// <c>MODE.CREATECOMPRESSEDSAMPLE</c> equals <see cref="FsbModeFlags.Mpeg"/> - so a raw-flag test must be
+        /// gated on that flag to avoid decoding every FSB5 sample as the wrong codec.
+        /// </remarks>
         public MODE Mode;
+
+        /// <summary>
+        /// Whether <see cref="Mode"/> carries a raw FSB sample-mode word instead of an FMOD <see cref="MODE"/> value.
+        /// </summary>
+        public bool ModeIsFsbSample;
 
         // File Info.
 
@@ -470,6 +603,12 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The full path to the source file (.bank or .fsb) containing this sound.
         /// </summary>
         public string SourcePath;
+
+        /// <summary>
+        /// The container path the user actually loaded, when <see cref="SourcePath"/> points at a decrypted
+        /// temporary copy. <c>null</c> or empty for an ordinary source file.
+        /// </summary>
+        public string OriginalSourcePath;
 
         /// <summary>
         /// The file offset of the parent FSB container.
@@ -485,6 +624,54 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         /// The length of the raw audio data in bytes.
         /// </summary>
         public uint DataLength;
+
+        /// <summary>
+        /// The libcelt bitstream version of an Ogg Vorbis / CELT sample, or 0 when it is not known. FSB3.1/FSB4
+        /// store the value; FSB5 stores only codec id 12, so the parser fills this after a bounded 0.6.1/0.11.0
+        /// probe. It decides which bundled libcelt build can decode the payload
+        /// (<c>0x80000009</c> = libcelt 0.6.1, <c>0x80000010</c> = libcelt 0.11.0).
+        /// </summary>
+        public uint CeltLibVersion;
+
+        /// <summary>
+        /// Whether <see cref="CeltLibVersion"/> came from a reliable source. Legacy FSB3/4 read it from the
+        /// container; FSB5 fills it from the bounded probe, which can be inconclusive.
+        /// </summary>
+        public bool CeltLibVersionConclusive;
+
+        /// <summary>
+        /// Whether the container stores the per-channel payloads one after another instead of interleaving them.
+        /// FSB sets this for PSX/DSP content so the decoder knows the block layout of multi-channel samples.
+        /// </summary>
+        public bool NonInterleaved;
+
+        /// <summary>
+        /// GC-ADPCM coefficients of the sample, 16 per channel in channel-major order, or <c>null</c> when the
+        /// container stores none. Each pair describes one predictor used by the 8-byte DSP frames.
+        /// </summary>
+        public short[] DspCoefficients;
+
+        /// <summary>
+        /// ATRAC9 configuration word of an FSB5 AT9 sample, or 0 when the container stores none. The value is
+        /// kept in file (big-endian) order; <see cref="Utilities.TryDecodeAt9ToWav"/> turns it back into the
+        /// four bytes the decoder expects.
+        /// </summary>
+        public uint At9ConfigData;
+
+        /// <summary>
+        /// Size in bytes of the FSB5 AT9 extra-data block that carried the configuration.
+        /// </summary>
+        public int At9ConfigSize;
+
+        /// <summary>
+        /// XMA revision of the sample: 1 for XMA1 (FSB3), 2 for XMA2 (FSB4/FSB5), or 0 when unknown.
+        /// </summary>
+        public int XmaVersion;
+
+        /// <summary>
+        /// Codec identifier of the FSB5 container the sample came from, or 0 for legacy containers.
+        /// </summary>
+        public int Fsb5Codec;
 
         // Extended FMOD Info (For Detailed View).
 
@@ -534,6 +721,8 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public List<string> SyncPoints;
     }
 
+    #endregion
+    #region FSB Container Info
     /// <summary>
     /// Contains summary metadata for an entire FSB container.
     /// </summary>
@@ -595,6 +784,339 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public List<string> SyncPoints;
     }
 
+    #endregion
+    #region Rebuild Format Profiles
+    /// <summary>
+    /// Describes which rebuild path a source container uses and which output formats are valid for it.
+    /// </summary>
+    public enum RebuildFormatKind
+    {
+        /// <summary>FSB1~4, patched in place so the container version and codec are preserved.</summary>
+        Legacy,
+
+        /// <summary>FSB5 CELT, re-encoded with the source libcelt revision and spliced into the original data window.</summary>
+        Fsb5Celt,
+
+        /// <summary>FSB5 GC-ADPCM, re-encoded and spliced into the original data window.</summary>
+        Fsb5GcAdpcm,
+
+        /// <summary>FSB5 IMA ADPCM, re-encoded and spliced into the original data window.</summary>
+        Fsb5Ima,
+
+        /// <summary>FSB5 built by fsbankcl, with a selectable target format.</summary>
+        Fsb5Generic,
+
+        /// <summary>Container or codec that the rebuild pipeline cannot handle.</summary>
+        Unsupported
+    }
+
+    /// <summary>
+    /// Holds the rebuild capabilities derived from the source container. The legacy branch marks every FSB1-FSB4
+    /// container as rebuildable from the container version alone; it does not check whether the codec has an
+    /// encoder. The rebuild service runs that check per sub-sound, so the UI can offer a legacy rebuild that the
+    /// service later rejects.
+    /// </summary>
+    public sealed class RebuildFormatProfile
+    {
+        /// <summary>
+        /// The source FSB version character, or <see cref="Utilities.INVALID_FSB_VERSION_CHAR"/> when unknown.
+        /// </summary>
+        public char FsbVersion { get; private set; }
+
+        /// <summary>
+        /// The rebuild path selected for this source.
+        /// </summary>
+        public RebuildFormatKind Kind { get; private set; }
+
+        /// <summary>
+        /// The FSB5 codec identifier, or zero for legacy containers.
+        /// </summary>
+        public int Fsb5Codec { get; private set; }
+
+        /// <summary>
+        /// Human-readable source codec, for example <c>FSB4 / MPEG</c>.
+        /// </summary>
+        public string SourceFormatLabel { get; private set; }
+
+        /// <summary>
+        /// The single fixed format shown while the selector is disabled.
+        /// </summary>
+        public string FixedFormatLabel { get; private set; }
+
+        /// <summary>
+        /// Whether the target format can actually be selected for this source.
+        /// </summary>
+        public bool CanSelectFormat { get; private set; }
+
+        /// <summary>
+        /// Whether the source can be rebuilt at all.
+        /// </summary>
+        public bool CanRebuild { get; private set; }
+
+        /// <summary>
+        /// Whether the generic FSB5 path requires fsbankcl.exe.
+        /// </summary>
+        public bool RequiresFsBank { get; private set; }
+
+        /// <summary>
+        /// The format selected by default. It is the original format whenever that format is a valid target.
+        /// </summary>
+        public SOUND_TYPE DefaultFormat { get; private set; }
+
+        /// <summary>
+        /// Formats the generic FSB5 path can write. Empty when the selector is fixed.
+        /// </summary>
+        public IList<SOUND_TYPE> AllowedFormats { get; private set; }
+
+        /// <summary>
+        /// Why the source cannot be rebuilt, or an empty string when it can.
+        /// </summary>
+        public string Reason { get; private set; }
+
+        private RebuildFormatProfile()
+        {
+            AllowedFormats = new List<SOUND_TYPE>();
+            SourceFormatLabel = "Unknown";
+            FixedFormatLabel = "Unknown";
+            Reason = string.Empty;
+        }
+
+        /// <summary>
+        /// Builds the capability profile for the first sample of one container.
+        /// </summary>
+        /// <param name="items">The samples selected for the rebuild. All must belong to the same container.</param>
+        /// <returns>A profile that describes the only valid rebuild path for the source.</returns>
+        public static RebuildFormatProfile Create(IList<AudioInfo> items)
+        {
+            if (items == null || items.Count == 0)
+            {
+                return Unsupported("No audio samples were supplied for the rebuild.", Utilities.INVALID_FSB_VERSION_CHAR, 0);
+            }
+
+            AudioInfo first = items[0];
+            char version = Utilities.GetFsbVersion(first.SourcePath, first.FileOffset);
+            if (version >= '1' && version <= '4')
+            {
+                string codec = GetLegacyCodecLabel(first);
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Legacy,
+                    SourceFormatLabel = "FSB" + version + " / " + codec,
+                    FixedFormatLabel = codec + " (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = first.Type,
+                    Reason = string.Empty
+                };
+            }
+
+            if (version != '5')
+            {
+                string versionLabel = version == Utilities.INVALID_FSB_VERSION_CHAR ? "unknown" : version.ToString();
+                return Unsupported("Unsupported source FSB version: " + versionLabel + ".", version, 0);
+            }
+
+            int fsb5Codec = first.Fsb5Codec > 0
+                ? first.Fsb5Codec
+                : Utilities.ReadFsb5Codec(first.SourcePath, first.FileOffset);
+            if (fsb5Codec < 0)
+            {
+                return Unsupported("The FSB5 codec identifier could not be read.", version, fsb5Codec);
+            }
+
+            string codecLabel = Utilities.GetFsb5CodecLabel(fsb5Codec);
+            string sourceLabel = "FSB5 / " + codecLabel;
+
+            if (fsb5Codec == Utilities.Fsb5CodecCelt)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Celt,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "CELT (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
+            if (fsb5Codec == Utilities.Fsb5CodecGcadpcm)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5GcAdpcm,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "GC-ADPCM (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
+            if (fsb5Codec == Utilities.Fsb5CodecImaAdpcm)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Ima,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = "IMA ADPCM (preserved)",
+                    CanSelectFormat = false,
+                    CanRebuild = true,
+                    RequiresFsBank = false,
+                    DefaultFormat = SOUND_TYPE.UNKNOWN,
+                    Reason = string.Empty
+                };
+            }
+
+            if (IsUnsupportedFsb5Codec(fsb5Codec))
+            {
+                return Unsupported(
+                    "FSB5 " + codecLabel + " cannot be rebuilt:\nFMOD cannot enumerate this bank and fsbankcl has no matching encoder/workspace.",
+                    version,
+                    fsb5Codec);
+            }
+
+            if (fsb5Codec == Utilities.Fsb5CodecMpeg)
+            {
+                return new RebuildFormatProfile
+                {
+                    FsbVersion = version,
+                    Kind = RebuildFormatKind.Fsb5Generic,
+                    Fsb5Codec = fsb5Codec,
+                    SourceFormatLabel = sourceLabel,
+                    FixedFormatLabel = codecLabel + " (source)",
+                    CanSelectFormat = true,
+                    CanRebuild = true,
+                    RequiresFsBank = true,
+                    DefaultFormat = SOUND_TYPE.MPEG,
+                    AllowedFormats = new List<SOUND_TYPE>
+                    {
+                        SOUND_TYPE.MPEG,
+                        SOUND_TYPE.VORBIS,
+                        SOUND_TYPE.FADPCM,
+                        SOUND_TYPE.USER,
+                        SOUND_TYPE.OPUS
+                    },
+                    Reason = string.Empty
+                };
+            }
+
+            return new RebuildFormatProfile
+            {
+                FsbVersion = version,
+                Kind = RebuildFormatKind.Fsb5Generic,
+                Fsb5Codec = fsb5Codec,
+                SourceFormatLabel = sourceLabel,
+                FixedFormatLabel = codecLabel + " (source)",
+                CanSelectFormat = true,
+                CanRebuild = true,
+                RequiresFsBank = true,
+                DefaultFormat = GetDefaultTargetFormat(fsb5Codec),
+                AllowedFormats = new List<SOUND_TYPE>
+                {
+                    SOUND_TYPE.VORBIS,
+                    SOUND_TYPE.FADPCM,
+                    SOUND_TYPE.USER,
+                    SOUND_TYPE.OPUS
+                },
+                Reason = string.Empty
+            };
+        }
+
+        private static RebuildFormatProfile Unsupported(string reason, char version, int fsb5Codec)
+        {
+            return new RebuildFormatProfile
+            {
+                FsbVersion = version,
+                Kind = RebuildFormatKind.Unsupported,
+                Fsb5Codec = fsb5Codec,
+                SourceFormatLabel = fsb5Codec > 0 ? "FSB5 / " + Utilities.GetFsb5CodecLabel(fsb5Codec) : "Unknown",
+                FixedFormatLabel = "Unavailable",
+                CanSelectFormat = false,
+                CanRebuild = false,
+                RequiresFsBank = false,
+                DefaultFormat = SOUND_TYPE.UNKNOWN,
+                Reason = reason
+            };
+        }
+
+        private static string GetLegacyCodecLabel(AudioInfo info)
+        {
+            switch (info.Type)
+            {
+                case SOUND_TYPE.MPEG:
+                    return "MPEG";
+                case SOUND_TYPE.OGGVORBIS:
+                case SOUND_TYPE.VORBIS:
+                    return "Vorbis";
+                case SOUND_TYPE.FADPCM:
+                    return "FADPCM";
+                case SOUND_TYPE.RAW:
+                    return info.Format == SOUND_FORMAT.PCM8
+                        || info.Format == SOUND_FORMAT.PCM16
+                        || info.Format == SOUND_FORMAT.PCM24
+                        || info.Format == SOUND_FORMAT.PCM32
+                        || info.Format == SOUND_FORMAT.PCMFLOAT
+                        ? "PCM"
+                        : "RAW";
+                default:
+                    return info.Type.ToString();
+            }
+        }
+
+        private static bool IsUnsupportedFsb5Codec(int codec)
+        {
+            // These are the codes the fsbankcl pipeline cannot rebuild: it enumerates the source through FMOD first
+            // (RebuildService.Workflow.SetupWorkspaceAsync), and the bundled FMOD build cannot open FSB5 XMA, ATRAC9
+            // or VAG. CELT, GC-ADPCM and IMA ADPCM have their own same-codec splice paths and Opus has an in-house
+            // decode workspace, so none of those four is rejected here.
+            //
+            // This is deliberately NOT the same set as AssetLoader.Discovery.IsInHouseFsb5Codec: CELT is absent here
+            // because it has its own same-codec splice path (RebuildService.Fsb5Celt), while VAG is present here but
+            // absent there because this build has no VAG FSB5 parser.
+            return codec == Utilities.Fsb5CodecXma
+                || codec == Utilities.Fsb5CodecAt9
+                || codec == Utilities.Fsb5CodecVag;
+        }
+
+        private static SOUND_TYPE GetDefaultTargetFormat(int codec)
+        {
+            switch (codec)
+            {
+                case Utilities.Fsb5CodecVorbis:
+                    return SOUND_TYPE.VORBIS;
+                case Utilities.Fsb5CodecFadpcm:
+                    return SOUND_TYPE.FADPCM;
+                case Utilities.Fsb5CodecMpeg:
+                    return SOUND_TYPE.MPEG;
+                case Utilities.Fsb5CodecOpus:
+                    return SOUND_TYPE.OPUS;
+                case Utilities.Fsb5CodecPcm8:
+                case Utilities.Fsb5CodecPcm16:
+                case Utilities.Fsb5CodecPcm24:
+                case Utilities.Fsb5CodecPcm32:
+                case Utilities.Fsb5CodecPcmFloat:
+                    return SOUND_TYPE.USER;
+                default:
+                    return SOUND_TYPE.VORBIS;
+            }
+        }
+    }
+
+    #endregion
+    #region Rebuild Options
     /// <summary>
     /// Defines the configuration settings for the FMOD Sound Bank rebuilding process.
     /// </summary>
@@ -611,6 +1133,23 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
         public int Quality { get; set; }
 
         /// <summary>
+        /// Gets or sets a value indicating whether the Vorbis quality search is skipped and the bank is encoded once
+        /// at <see cref="Quality"/>.
+        /// </summary>
+        /// <remarks>
+        /// The search tries several qualities to make the rebuilt bank fit the original chunk exactly. Each trial
+        /// encodes every sub-sound, so a bank of twenty thousand samples needs hours per trial and the search turned
+        /// a rebuild into days. A caller that only needs the bank rebuilt sets this to trade the best quality for a
+        /// single pass; the size check, the loop restoration and the padding all still run.
+        /// </remarks>
+        public bool SkipQualitySearch { get; set; }
+
+        /// <summary>
+        /// Forces the FSB5 CELT libcelt revision; any known value overrides the automatic probe, and zero means auto.
+        /// </summary>
+        public uint ForcedCeltLibVersion { get; set; }
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="RebuildOptions"/> class.
         /// </summary>
         public RebuildOptions()
@@ -620,895 +1159,6 @@ namespace FSB_BANK_Extractor_Rebuilder_CS_GUI
     }
 
     #endregion
-
-    #region 2. Node Data Models
-
-    /// <summary>
-    /// Serves as the base class for all data objects attached to TreeView nodes.
-    /// </summary>
-    public abstract class NodeData
-    {
-        /// <summary>
-        /// Gets the category of the node.
-        /// </summary>
-        public abstract NodeType Type { get; }
-
-        /// <summary>
-        /// Gets or sets the associated native FMOD object (e.g., Bank, EventDescription).
-        /// </summary>
-        public object FmodObject { get; set; }
-
-        /// <summary>
-        /// Gets or sets additional contextual information, such as file paths.
-        /// </summary>
-        public string ExtraInfo { get; set; }
-
-        /// <summary>
-        /// Gets or sets the byte offset of the FSB chunk within a parent bank file.
-        /// </summary>
-        public long FsbChunkOffset { get; set; }
-
-        /// <summary>
-        /// Retrieves a formatted list of properties and their values for the details panel.
-        /// </summary>
-        /// <returns>
-        /// A list of key-value pairs representing object metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public abstract List<KeyValuePair<string, string>> GetDetails();
-    }
-
-    /// <summary>
-    /// Represents a leaf node containing specific audio data and its technical properties.
-    /// </summary>
-    public class AudioDataNode : NodeData
-    {
-        /// <summary>
-        /// Defines constants for strings used in the details view UI.
-        /// This centralizes UI text for easier maintenance and potential localization.
-        /// </summary>
-        private static class DetailViewStrings
-        {
-            // Category Headers.
-            public const string CatBasicInfo = "Basic Information";
-            public const string CatFormat = "Format";
-            public const string Cat3D = "3D Settings";
-            public const string CatLooping = "Looping";
-            public const string CatMusic = "Music Info";
-            public const string CatTags = "Metadata Tags";
-            public const string CatSync = "Sync Points";
-            public const string CatData = "Data Layout";
-
-            // Encoding Formats.
-            public const string EncodingVorbis = "Vorbis";
-            public const string EncodingFadpcm = "FADPCM";
-            public const string EncodingAtrac9 = "ATRAC9";
-            public const string EncodingXma = "XMA";
-            public const string EncodingMpeg = "MPEG (MP3)";
-            public const string EncodingImaAdpcm = "IMA ADPCM";
-            public const string EncodingGcAdpcm = "GameCube ADPCM";
-            public const string EncodingVag = "VAG (PlayStation)";
-            public const string EncodingPcm16 = "PCM 16-bit";
-            public const string EncodingPcm8 = "PCM 8-bit";
-            public const string EncodingPcmFloat32 = "PCM Float 32-bit";
-
-            // Container Types.
-            public const string ContainerFsbCompressed = "FSB (Compressed)";
-
-            // Default/Fallback Values.
-            public const string ValueNone = "None";
-        }
-
-        /// <summary>
-        /// Gets the category as AudioData.
-        /// </summary>
-        public override NodeType Type => NodeType.AudioData;
-
-        /// <summary>
-        /// Gets the underlying audio metadata structure.
-        /// </summary>
-        public AudioInfo CachedAudio { get; }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="AudioDataNode"/> class.
-        /// </summary>
-        /// <param name="audioInfo">The metadata associated with the audio stream. Must not be null.</param>
-        /// <param name="fsbOffset">The offset of the parent FSB container within its source file.</param>
-        /// <param name="sourcePath">The path to the source file containing this audio.</param>
-        public AudioDataNode(AudioInfo audioInfo, long fsbOffset, string sourcePath)
-        {
-            CachedAudio = audioInfo;
-            FsbChunkOffset = fsbOffset;
-            ExtraInfo = sourcePath;
-        }
-
-        /// <summary>
-        /// Generates a detailed list of technical specifications for the audio.
-        /// </summary>
-        /// <remarks>
-        /// This method now includes extended FMOD properties such as 3D settings, metadata tags, and sync points.
-        /// </remarks>
-        /// <returns>
-        /// A list of key-value pairs representing audio metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public override List<KeyValuePair<string, string>> GetDetails()
-        {
-            var details = new List<KeyValuePair<string, string>>();
-            var info = CachedAudio;
-
-            // Add basic information.
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Name: {info.Name}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Source File: {Path.GetFileName(info.SourcePath)}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Index: {info.Index}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatBasicInfo, $"Length: {info.LengthMs} ms ({info.LengthPcm} samples)"));
-
-            // Determine the display string for the audio encoding and container format.
-            // This logic block translates low-level FMOD enums into human-readable strings.
-            string encodingDisplay = info.Type.ToString();
-            string containerDisplay = info.Format.ToString();
-            uint modeFlags = (uint)info.Mode;
-
-            if (info.Type == SOUND_TYPE.VORBIS)
-            {
-                encodingDisplay = DetailViewStrings.EncodingVorbis;
-            }
-            else if (info.Type == SOUND_TYPE.FADPCM)
-            {
-                encodingDisplay = DetailViewStrings.EncodingFadpcm;
-            }
-            else if (info.Type == SOUND_TYPE.AT9)
-            {
-                encodingDisplay = DetailViewStrings.EncodingAtrac9;
-            }
-            else if (info.Type == SOUND_TYPE.XMA)
-            {
-                encodingDisplay = DetailViewStrings.EncodingXma;
-            }
-            else if (info.Type == SOUND_TYPE.MPEG)
-            {
-                encodingDisplay = DetailViewStrings.EncodingMpeg;
-            }
-            else
-            {
-                // Handle legacy and compressed formats by inspecting mode flags.
-                if ((modeFlags & (uint)FsbModeFlags.ImaAdpcm) != 0)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingImaAdpcm;
-                    containerDisplay = DetailViewStrings.ContainerFsbCompressed;
-                }
-                else if ((modeFlags & (uint)FsbModeFlags.GcAdpcm) != 0 && info.Type == SOUND_TYPE.RAW)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingGcAdpcm;
-                    containerDisplay = DetailViewStrings.ContainerFsbCompressed;
-                }
-                else if ((modeFlags & (uint)FsbModeFlags.Xma) != 0)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingXma;
-                    containerDisplay = DetailViewStrings.ContainerFsbCompressed;
-                }
-                else if ((modeFlags & (uint)FsbModeFlags.Vag) != 0)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingVag;
-                    containerDisplay = DetailViewStrings.ContainerFsbCompressed;
-                }
-                else if (info.Format == SOUND_FORMAT.PCM16)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingPcm16;
-                }
-                else if (info.Format == SOUND_FORMAT.PCM8)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingPcm8;
-                }
-                else if (info.Format == SOUND_FORMAT.PCMFLOAT)
-                {
-                    encodingDisplay = DetailViewStrings.EncodingPcmFloat32;
-                }
-            }
-
-            // Add format and technical properties.
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Encoding: {encodingDisplay}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Container: {containerDisplay}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Channels: {info.Channels}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Frequency: {info.Frequency} Hz"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Bits: {info.Bits}-bit"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatFormat, $"Priority: {info.Priority}"));
-
-            // Add 3D sound settings if applicable.
-            if ((info.Mode & MODE._3D) != 0)
-            {
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.Cat3D, $"Min/Max Distance: {info.MinDistance3D:F2} / {info.MaxDistance3D:F2}"));
-
-                // Check if custom cone settings are applied (360 is the default full circle).
-                if (info.InsideConeAngle < 360 || info.OutsideConeAngle < 360)
-                {
-                    details.Add(new KeyValuePair<string, string>(DetailViewStrings.Cat3D, $"Cone (In/Out/Vol): {info.InsideConeAngle}/{info.OutsideConeAngle}/{info.OutsideVolume}"));
-                }
-            }
-
-            // Add looping information.
-            bool hasLoop = (info.Mode & MODE.LOOP_NORMAL) != 0 || (info.LoopStart != 0 || info.LoopEnd != 0);
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatLooping, $"Enabled: {hasLoop}"));
-
-            if (hasLoop)
-            {
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatLooping, $"Range (ms): {info.LoopStart} - {info.LoopEnd}"));
-            }
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatLooping, $"Mode Flags: {info.Mode}"));
-
-            // Add music module information.
-            if (info.MusicChannelCount > 0)
-            {
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatMusic, $"Channels: {info.MusicChannelCount}"));
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatMusic, $"Speed: {info.MusicSpeed}"));
-            }
-
-            // Add metadata tags.
-            if (info.Tags != null && info.Tags.Count > 0)
-            {
-                foreach (var tag in info.Tags)
-                {
-                    details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatTags, tag));
-                }
-            }
-            else
-            {
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatTags, DetailViewStrings.ValueNone));
-            }
-
-            // Add sync points.
-            if (info.SyncPoints != null && info.SyncPoints.Count > 0)
-            {
-                foreach (var point in info.SyncPoints)
-                {
-                    details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatSync, point));
-                }
-            }
-            else
-            {
-                details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatSync, DetailViewStrings.ValueNone));
-            }
-
-            // Add raw data layout information.
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatData, $"Offset: 0x{info.DataOffset:X}"));
-            details.Add(new KeyValuePair<string, string>(DetailViewStrings.CatData, $"Size: {info.DataLength} bytes"));
-
-            return details;
-        }
-    }
-
-    /// <summary>
-    /// Represents an FMOD Studio Bank file.
-    /// </summary>
-    public class BankNode : NodeData
-    {
-        /// <summary>
-        /// Defines constants for strings used in the details view UI.
-        /// </summary>
-        private static class DetailViewStrings
-        {
-            public const string StatusInvalidObject = "Status: Not loaded or invalid FMOD object";
-        }
-
-        /// <summary>
-        /// Gets the category as Bank.
-        /// </summary>
-        public override NodeType Type => NodeType.Bank;
-
-        /// <summary>
-        /// Gets the native FMOD Studio Bank object.
-        /// </summary>
-        public Bank BankObject => (Bank)FmodObject;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="BankNode"/> class.
-        /// </summary>
-        /// <param name="path">The full path to the .bank file.</param>
-        public BankNode(string path)
-        {
-            ExtraInfo = path;
-        }
-
-        /// <summary>
-        /// Retrieves the bank's file path, FMOD path, GUID, and loading status.
-        /// </summary>
-        /// <returns>
-        /// A list of key-value pairs representing bank metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public override List<KeyValuePair<string, string>> GetDetails()
-        {
-            var details = new List<KeyValuePair<string, string>>();
-
-            // Add basic file information.
-            details.Add(new KeyValuePair<string, string>("Bank Information", $"File Path: {ExtraInfo}"));
-
-            if (FmodObject is Bank bank && bank.isValid())
-            {
-                // Retrieve FMOD object identification.
-                bank.getID(out GUID id);
-                bank.getPath(out string fmodPath);
-                details.Add(new KeyValuePair<string, string>("Bank Information", $"FMOD Path: {fmodPath}"));
-                details.Add(new KeyValuePair<string, string>("Bank Information", $"GUID: {Utilities.GuidToString(id)}"));
-
-                // Retrieve loading states.
-                bank.getLoadingState(out LOADING_STATE loadingState);
-                bank.getSampleLoadingState(out LOADING_STATE sampleLoadingState);
-                details.Add(new KeyValuePair<string, string>("State", $"Bank Loading: {loadingState}"));
-                details.Add(new KeyValuePair<string, string>("State", $"Sample Loading: {sampleLoadingState}"));
-
-                // Retrieve content counts.
-                bank.getEventCount(out int eventCount);
-                bank.getBusCount(out int busCount);
-                bank.getVCACount(out int vcaCount);
-                bank.getStringCount(out int stringCount);
-                details.Add(new KeyValuePair<string, string>("Contents", $"Event Count: {eventCount}"));
-                details.Add(new KeyValuePair<string, string>("Contents", $"Bus Count: {busCount}"));
-                details.Add(new KeyValuePair<string, string>("Contents", $"VCA Count: {vcaCount}"));
-                details.Add(new KeyValuePair<string, string>("Contents", $"String Count: {stringCount}"));
-            }
-            else
-            {
-                details.Add(new KeyValuePair<string, string>("Bank Information", DetailViewStrings.StatusInvalidObject));
-            }
-            return details;
-        }
-    }
-
-    /// <summary>
-    /// Represents an FMOD Studio Event.
-    /// </summary>
-    public class EventNode : NodeData
-    {
-        /// <summary>
-        /// Gets the category as Event.
-        /// </summary>
-        public override NodeType Type => NodeType.Event;
-
-        /// <summary>
-        /// Gets the native FMOD Studio EventDescription object.
-        /// </summary>
-        public EventDescription EventObject => (EventDescription)FmodObject;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="EventNode"/> class.
-        /// </summary>
-        /// <param name="evt">The native FMOD event description. Must be a valid handle.</param>
-        public EventNode(EventDescription evt)
-        {
-            FmodObject = evt;
-        }
-
-        /// <summary>
-        /// Retrieves the event's full path and GUID.
-        /// </summary>
-        /// <returns>
-        /// A list of key-value pairs representing event metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public override List<KeyValuePair<string, string>> GetDetails()
-        {
-            var details = new List<KeyValuePair<string, string>>();
-            if (FmodObject is EventDescription evt && evt.isValid())
-            {
-                evt.getID(out GUID id);
-                evt.getPath(out string path);
-                details.Add(new KeyValuePair<string, string>("Event", $"Path: {path}"));
-                details.Add(new KeyValuePair<string, string>("Event", $"GUID: {Utilities.GuidToString(id)}"));
-            }
-            return details;
-        }
-    }
-
-    /// <summary>
-    /// Represents an FMOD Studio Bus.
-    /// </summary>
-    public class BusNode : NodeData
-    {
-        /// <summary>
-        /// Gets the category as Bus.
-        /// </summary>
-        public override NodeType Type => NodeType.Bus;
-
-        /// <summary>
-        /// Gets the native FMOD Studio Bus object.
-        /// </summary>
-        public Bus BusObject => (Bus)FmodObject;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="BusNode"/> class.
-        /// </summary>
-        /// <param name="bus">The native FMOD bus object. Must be a valid handle.</param>
-        public BusNode(Bus bus)
-        {
-            FmodObject = bus;
-        }
-
-        /// <summary>
-        /// Retrieves the bus's path and GUID.
-        /// </summary>
-        /// <returns>
-        /// A list of key-value pairs representing bus metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public override List<KeyValuePair<string, string>> GetDetails()
-        {
-            var details = new List<KeyValuePair<string, string>>();
-            if (FmodObject is Bus bus && bus.isValid())
-            {
-                bus.getID(out GUID id);
-                bus.getPath(out string path);
-                details.Add(new KeyValuePair<string, string>("Bus", $"Path: {path}"));
-                details.Add(new KeyValuePair<string, string>("Bus", $"GUID: {Utilities.GuidToString(id)}"));
-            }
-            return details;
-        }
-    }
-
-    /// <summary>
-    /// Represents a standalone or embedded FMOD Sound Bank (FSB) container.
-    /// </summary>
-    public class FsbFileNode : NodeData
-    {
-        /// <summary>
-        /// Defines constants for strings used in the details view UI.
-        /// </summary>
-        private static class DetailViewStrings
-        {
-            public const string ValueNone = "None";
-        }
-
-        /// <summary>
-        /// Gets the category of the node.
-        /// </summary>
-        public override NodeType Type => NodeType.FsbFile;
-
-        /// <summary>
-        /// Gets or sets the summary metadata for the FSB container.
-        /// </summary>
-        public FsbContainerInfo? ContainerInfo { get; set; }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="FsbFileNode"/> class.
-        /// </summary>
-        /// <param name="sourcePath">The path to the file containing this FSB.</param>
-        /// <param name="fsbOffset">The byte offset of this FSB within the source file.</param>
-        public FsbFileNode(string sourcePath, long fsbOffset)
-        {
-            ExtraInfo = sourcePath;
-            FsbChunkOffset = fsbOffset;
-        }
-
-        /// <summary>
-        /// Retrieves detailed information about the FSB container.
-        /// </summary>
-        /// <returns>
-        /// A list of key-value pairs representing FSB metadata, where the key is a category
-        /// header and the value is the formatted property string.
-        /// </returns>
-        public override List<KeyValuePair<string, string>> GetDetails()
-        {
-            var details = new List<KeyValuePair<string, string>>
-            {
-                new KeyValuePair<string, string>("FSB Container", $"Source File: {Path.GetFileName(ExtraInfo)}"),
-                new KeyValuePair<string, string>("FSB Container", $"File Offset: 0x{FsbChunkOffset:X}")
-            };
-
-            // If detailed container info is available, display it.
-            if (ContainerInfo.HasValue)
-            {
-                var info = ContainerInfo.Value;
-
-                // Add basic information.
-                details.Add(new KeyValuePair<string, string>("Basic Information", $"Length: {info.LengthMs} ms"));
-                details.Add(new KeyValuePair<string, string>("Basic Information", $"Sound Type: {info.Type}"));
-                details.Add(new KeyValuePair<string, string>("Basic Information", $"Sound Format: {info.Format}"));
-                details.Add(new KeyValuePair<string, string>("Basic Information", $"Channels: {info.Channels}"));
-                details.Add(new KeyValuePair<string, string>("Basic Information", $"Bits Per Sample: {info.Bits}"));
-
-                // Add FSB file structure info.
-                details.Add(new KeyValuePair<string, string>("FSB Structure", $"Sub Sound Count: {info.NumSubSounds}"));
-
-                // Add default settings and loop information.
-                details.Add(new KeyValuePair<string, string>("Default Settings", $"Frequency: {info.Frequency}"));
-                details.Add(new KeyValuePair<string, string>("Default Settings", $"Priority: {info.Priority}"));
-                details.Add(new KeyValuePair<string, string>("Default Settings", $"Mode: {info.Mode}"));
-
-                // Add metadata tags.
-                if (info.Tags != null && info.Tags.Count > 0)
-                {
-                    foreach (var tag in info.Tags)
-                    {
-                        details.Add(new KeyValuePair<string, string>("Metadata Tags", tag));
-                    }
-                }
-                else
-                {
-                    details.Add(new KeyValuePair<string, string>("Metadata Tags", DetailViewStrings.ValueNone));
-                }
-
-                // Add sync points.
-                if (info.SyncPoints != null && info.SyncPoints.Count > 0)
-                {
-                    foreach (var point in info.SyncPoints)
-                    {
-                        details.Add(new KeyValuePair<string, string>("Sync Points", point));
-                    }
-                }
-                else
-                {
-                    details.Add(new KeyValuePair<string, string>("Sync Points", DetailViewStrings.ValueNone));
-                }
-            }
-            return details;
-        }
-    }
-
     #endregion
 
-    #region 3. Manifest Models for Rebuilding
-
-    /// <summary>
-    /// Defines the root structure of the manifest file used for rebuilding an FSB container.
-    /// </summary>
-    public class FsbManifest
-    {
-        /// <summary>
-        /// Gets or sets the target encoding format for the rebuild.
-        /// </summary>
-        [JsonProperty("build_format")]
-        public SOUND_TYPE BuildFormat { get; set; } = SOUND_TYPE.VORBIS;
-
-        /// <summary>
-        /// Gets or sets the list of metadata for each sub-sound.
-        /// </summary>
-        [JsonProperty("sub_sounds")]
-        public List<SubSoundManifestInfo> SubSounds { get; set; }
-    }
-
-    /// <summary>
-    /// Contains metadata and timeline information for a single sub-sound within a manifest.
-    /// </summary>
-    public class SubSoundManifestInfo
-    {
-        /// <summary>
-        /// Gets or sets the index of the sub-sound.
-        /// </summary>
-        [JsonProperty("index")]
-        public int Index { get; set; }
-
-        /// <summary>
-        /// Gets or sets the name of the sub-sound.
-        /// </summary>
-        [JsonProperty("name")]
-        public string Name { get; set; }
-
-        /// <summary>
-        /// Gets or sets the original file name of the sub-sound.
-        /// </summary>
-        [JsonProperty("original_file_name")]
-        public string OriginalFileName { get; set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether the sub-sound loops.
-        /// </summary>
-        [JsonProperty("looping")]
-        public bool Looping { get; set; }
-
-        /// <summary>
-        /// Gets or sets the loop start point in milliseconds.
-        /// </summary>
-        [JsonProperty("loop_start_ms")]
-        public uint LoopStart { get; set; }
-
-        /// <summary>
-        /// Gets or sets the loop end point in milliseconds.
-        /// </summary>
-        [JsonProperty("loop_end_ms")]
-        public uint LoopEnd { get; set; }
-    }
-
-    #endregion
-
-    #region 4. Rebuild Service Models
-
-    /// <summary>
-    /// Enumerates the possible outcomes of a rebuild operation.
-    /// </summary>
-    public enum RebuildStatus
-    {
-        /// <summary>
-        /// Indicates that the rebuild operation completed successfully.
-        /// </summary>
-        Success,
-
-        /// <summary>
-        /// Indicates that the rebuild operation failed due to an error.
-        /// </summary>
-        Failed,
-
-        /// <summary>
-        /// Indicates that the operation was cancelled by the user.
-        /// </summary>
-        CancelledByUser,
-
-        /// <summary>
-        /// Indicates that the rebuilt file is larger than the original and requires user confirmation.
-        /// </summary>
-        OversizedConfirmationNeeded
-    }
-
-    /// <summary>
-    /// Represents the final report of a rebuild operation.
-    /// </summary>
-    public class RebuildResult
-    {
-        /// <summary>
-        /// Gets or sets the status of the operation.
-        /// </summary>
-        public RebuildStatus Status { get; set; }
-
-        /// <summary>
-        /// Gets or sets a descriptive message regarding the result.
-        /// </summary>
-        public string Message { get; set; }
-
-        /// <summary>
-        /// Gets or sets the path to the temporary workspace used during rebuilding.
-        /// </summary>
-        public string WorkspacePath { get; set; }
-
-        /// <summary>
-        /// Gets a value indicating whether the operation was successful.
-        /// </summary>
-        public bool Success => Status == RebuildStatus.Success;
-
-        /// <summary>
-        /// Gets or sets the path to the rebuilt FSB file in the temporary workspace.
-        /// This is used to resume an oversized build without rebuilding.
-        /// </summary>
-        public string TemporaryFsbPath { get; set; }
-
-        /// <summary>
-        /// Gets or sets the size of the original FSB chunk in bytes.
-        /// </summary>
-        public long OriginalFsbSize { get; set; }
-
-        /// <summary>
-        /// Gets or sets the size of the newly built FSB chunk in bytes.
-        /// </summary>
-        public long NewFsbSize { get; set; }
-    }
-
-    #endregion
-
-    #region 5. Helper Classes & Structs
-
-    /// <summary>
-    /// Encapsulates a progress update containing a message and a percentage value.
-    /// </summary>
-    public struct ProgressReport
-    {
-        /// <summary>
-        /// Gets the current status message.
-        /// </summary>
-        public string Status { get; }
-
-        /// <summary>
-        /// Gets the progress percentage (0-100).
-        /// </summary>
-        public int Percentage { get; }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="ProgressReport"/> struct.
-        /// </summary>
-        /// <param name="status">The message describing the current step.</param>
-        /// <param name="percentage">The completion percentage, clamped between 0 and 100.</param>
-        public ProgressReport(string status, int percentage)
-        {
-            Status = status;
-            Percentage = Math.Max(0, Math.Min(100, percentage));
-        }
-    }
-
-    /// <summary>
-    /// Provides thread-safe logging functionality to a text file.
-    /// </summary>
-    public class LogWriter : IDisposable
-    {
-        /// <summary>
-        /// Defines the severity levels for log entries.
-        /// </summary>
-        public enum LogLevel
-        {
-            /// <summary>
-            /// Represents an informational message.
-            /// </summary>
-            INFO,
-
-            /// <summary>
-            /// Represents a warning message.
-            /// </summary>
-            WARNING,
-
-            /// <summary>
-            /// Represents an error message.
-            /// </summary>
-            ERROR
-        }
-
-        /// <summary>
-        /// The underlying stream writer for the log file.
-        /// </summary>
-        private StreamWriter _writer;
-
-        /// <summary>
-        /// A lock object to ensure thread-safe access to the stream writer.
-        /// </summary>
-        private readonly object _lock = new object();
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="LogWriter"/> class and opens the file stream.
-        /// </summary>
-        /// <param name="path">The full path to the log file to be created or overwritten.</param>
-        public LogWriter(string path)
-        {
-            try
-            {
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-
-                _writer = new StreamWriter(path, false, System.Text.Encoding.UTF8)
-                {
-                    AutoFlush = true
-                };
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"FATAL: Failed to initialize LogWriter for path '{path}'. Reason: {ex.Message}");
-                _writer = null;
-            }
-        }
-
-        /// <summary>
-        /// Writes a timestamped message to the log.
-        /// </summary>
-        /// <param name="message">The message to record.</param>
-        public void WriteRaw(string message)
-        {
-            if (_writer == null)
-            {
-                return;
-            }
-
-            try
-            {
-                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
-                lock (_lock)
-                {
-                    _writer.WriteLine($"{timestamp} | {message}");
-                }
-            }
-            catch
-            {
-                // Silently ignore logging failures to prevent application crashes.
-            }
-        }
-
-        /// <summary>
-        /// Writes a message to the log file without adding a new timestamp.
-        /// </summary>
-        /// <remarks>
-        /// This is used when the message is already fully formatted, such as when relaying output from an external tool.
-        /// </remarks>
-        /// <param name="formattedMessage">The pre-formatted message to write directly to the log.</param>
-        public void WriteRawNoTimestamp(string formattedMessage)
-        {
-            if (_writer == null)
-            {
-                return;
-            }
-
-            try
-            {
-                lock (_lock)
-                {
-                    _writer.WriteLine(formattedMessage);
-                }
-            }
-            catch
-            {
-                // Silently ignore logging failures.
-            }
-        }
-
-        /// <summary>
-        /// Writes a structured tab-separated entry to the log, primarily for extraction reports.
-        /// </summary>
-        /// <param name="level">The severity level of the log entry.</param>
-        /// <param name="values">The values to be recorded in separate columns.</param>
-        public void LogTSV(LogLevel level, params string[] values)
-        {
-            if (_writer == null)
-            {
-                return;
-            }
-
-            try
-            {
-                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
-                string line = $"{timestamp} | {level}\t{string.Join("\t", values)}";
-
-                lock (_lock)
-                {
-                    _writer.WriteLine(line);
-                }
-            }
-            catch
-            {
-                // Silently ignore logging failures.
-            }
-        }
-
-        /// <summary>
-        /// Closes and disposes of the underlying stream writer.
-        /// </summary>
-        public void Dispose()
-        {
-            if (_writer != null)
-            {
-                try
-                {
-                    lock (_lock)
-                    {
-                        _writer.Close();
-                        _writer.Dispose();
-                        _writer = null;
-                    }
-                }
-                catch
-                {
-                    // Ignore errors during disposal.
-                    _writer = null;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Represents a single search result item, decoupled from UI controls for better testability and data management.
-    /// </summary>
-    public class SearchResultItem
-    {
-        /// <summary>
-        /// Gets or sets the display name of the item.
-        /// </summary>
-        public string Name { get; set; }
-
-        /// <summary>
-        /// Gets or sets the type description of the item (e.g., "Event", "SubSound").
-        /// </summary>
-        public string Type { get; set; }
-
-        /// <summary>
-        /// Gets or sets the full hierarchical path of the item.
-        /// </summary>
-        public string FullPath { get; set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether the item is checked.
-        /// </summary>
-        public bool Checked { get; set; }
-
-        /// <summary>
-        /// Gets or sets the underlying data object (typically a <see cref="System.Windows.Forms.TreeNode"/>)
-        /// that this search result represents.
-        /// </summary>
-        public object Tag { get; set; }
-    }
-
-    #endregion
 }
